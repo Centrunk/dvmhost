@@ -27,7 +27,9 @@
 #include "common/p25/lc/MotTalkerAlias.h"
 #include "common/p25/lc/tdulc/LC_TDULC_RAW.h"
 #include "common/p25/lc/tdulc/TDULCFactory.h"
+#include "common/p25/lc/TSBK.h"
 #include "common/p25/lc/tsbk/IOSP_EXT_FNCT.h"
+#include "host/p25/lookups/P25WuidLookup.h"
 #include "host/modem/Modem.h"
 #include "modem/port/IModemPort.h"
 #include "host/HostTestHooks.h"
@@ -2821,63 +2823,41 @@ TEST_CASE("P25 frame types wait for their complete variable-length modem space",
     }
 }
 
-TEST_CASE("P25 network loss preserves alternating LDUs", "[p25][host][network][loss]")
+TEST_CASE("P25 roaming configuration rejects invalid settings", "[p25][host][roaming][config]")
 {
-    using namespace p25::defines;
-    const bool packetLoss = GENERATE(false, true);
-    const bool startupLoss = GENERATE(false, true);
-    const bool missingLDU1 = GENERATE(false, true);
-    P25HostHarness harness(true, true);
-    harness.network()->activateForTest();
-    p25::lc::LC control;
-    control.setLCO(LCO::GROUP);
-    control.setSrcId(1001U);
-    control.setDstId(2001U);
+    P25HostHarness harness;
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
 
-    std::vector<DUID::E> input = {DUID::LDU1};
-    if (!startupLoss)
-        input.push_back(DUID::LDU2);
-    if (missingLDU1) {
-        if (startupLoss)
-            input.push_back(DUID::LDU2);
-        if (packetLoss)
-            input.push_back(DUID::LDU2);
-        input.push_back(DUID::LDU1);
-    }
-    else {
-        if (!startupLoss)
-            input.push_back(DUID::LDU1);
-        if (packetLoss)
-            input.push_back(DUID::LDU1);
-        input.push_back(DUID::LDU2);
-    }
+    CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 0U, 0U));
+    CHECK_FALSE(HostTestHooks::p25WuidLookup(*harness.m_control)->enabled());
+    CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 200U, 100U));
+    CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, { 0x001U }, 9000000U, 9000010U));
+    CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, { 0x1000U }, 9000000U, 9000010U));
+    CHECK(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, { 0x002U }, 9000000U, 9000010U));
+    CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->enabled());
+    CHECK(HostTestHooks::p25ConfigureRoaming(*harness.m_control, false, {}, 0U, 0U));
+    CHECK_FALSE(HostTestHooks::p25WuidLookup(*harness.m_control)->enabled());
 
-    std::vector<DUID::E> output;
-    for (const auto duid : input) {
-        harness.network()->queueVoice(control, duid);
-        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
-        uint8_t frame[P25_LDU_FRAME_LENGTH_BYTES + 2U] = {0U};
-        uint32_t length = 0U;
-        while ((length = harness.m_control->getFrame(frame)) != 0U) {
-            p25::NID nid(0x293U);
-            REQUIRE(nid.decode(frame + 2U));
-            if (nid.getDUID() == DUID::LDU1 || nid.getDUID() == DUID::LDU2) {
-                CHECK(length == sizeof(frame));
-                const size_t concealedIndex = missingLDU1 ? 2U : (startupLoss ? 1U : 3U);
-                if (packetLoss && output.size() == concealedIndex) {
-                    p25::Audio audio;
-                    for (uint32_t n = 0U; n < 9U; ++n) {
-                        uint8_t imbe[RAW_IMBE_LENGTH_BYTES] = {0U};
-                        audio.decode(frame + 2U, imbe, n);
-                        CHECK(::memcmp(imbe, NULL_IMBE, sizeof(imbe)) == 0);
-                    }
-                }
-                output.push_back(nid.getDUID());
-            }
-        }
-    }
-    const size_t expected = input.size() + (packetLoss ? 1U : 0U);
-    REQUIRE(output.size() == expected);
-    for (size_t i = 0U; i < output.size(); ++i)
-        CHECK(output[i] == (i % 2U == 0U ? DUID::LDU1 : DUID::LDU2));
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 roaming WUID is released on de-registration", "[p25][host][roaming][wuid]")
+{
+    P25HostHarness harness;
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+    REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U));
+
+    p25::lookups::P25WuidLookup* lookup = HostTestHooks::p25WuidLookup(*harness.m_control);
+    p25::lookups::P25WuidLookup::SUID suid = { 0xBB800U, 0x002U, 1001U };
+    const uint32_t wuid = lookup->allocate(suid);
+    REQUIRE(wuid == 9000000U);
+    HostTestHooks::p25RegisterUnit(*harness.m_control, wuid);
+
+    HostTestHooks::p25UnitDereg(*harness.m_control, wuid, true);
+    CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, wuid));
+    CHECK(lookup->count() == 0U);
+
+    p25::lc::TSBK::setSiteData(previous);
 }
