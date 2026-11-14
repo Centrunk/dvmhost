@@ -47,6 +47,7 @@
 #include "fne/network/SpanningTree.h"
 #include "fne/network/SubscriberOperationStore.h"
 #include "fne/network/UnitRouteRegistry.h"
+#include "fne/network/RoamingConfig.h"
 #include "fne/network/HAParameters.h"
 #include "fne/network/PeerDiagnosticRules.h"
 #include "fne/PatchStatusRegistry.h"
@@ -388,10 +389,15 @@ namespace network
         void setPeerReplica(bool replica);
 
         /**
-         * @brief Gets runtime diagnostic suppression rules owned by this network.
-         * @returns Thread-safe rule store; valid for this network's lifetime.
+         * @brief Sets this FNE's P25 system identity and roaming parameters (spec 2.1, 7). Call before open().
+         * @param config Loaded roaming configuration.
          */
-        PeerDiagnosticRules& peerDiagnosticRules() { return m_peerDiagnosticRules; }
+        void setP25RoamingConfig(const RoamingConfig& config);
+        /**
+         * @brief Gets this FNE's P25 system identity and roaming parameters.
+         * @returns const RoamingConfig& Roaming configuration.
+         */
+        const RoamingConfig& p25RoamingConfig() const { return m_roamingConfig; }
 
     private:
 #if defined(CATCH2_TEST_COMPILATION)
@@ -473,6 +479,7 @@ namespace network
         PeerDiagnosticRules m_peerDiagnosticRules;
         mutable std::mutex m_affiliationUpdateMutex;
         UnitRouteRegistry m_unitRouteRegistry;
+        RoamingConfig m_roamingConfig;
         SubscriberOperationStore m_subscriberOperations;
         std::unordered_map<uint32_t, SubscriberOperationProxyPending> m_subscriberOperationProxyPending;
         std::mutex m_subscriberOperationProxyMutex;
