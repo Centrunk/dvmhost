@@ -159,6 +159,14 @@ bool TrafficNetwork::updatePeerUnitRegistration(uint32_t peerId, uint32_t srcId,
     }
 
     publishAggregatedUnitRegistrations(aggregate);
+
+    // a home SU registering on a home site ends any registration at a serving RFSS (BACA 5.1); a downstream
+    //  neighbor FNE is another system, never a home site of this one
+    PeerConnectionPtr registrar = findPeer(peerId);
+    if (registrar == nullptr || registrar->peerClass() != PEER_CONN_CLASS_NEIGHBOR) {
+        const uint64_t roamNow = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        m_roaming->localRegistration(srcId, roamNow);
+    }
     return true;
 }
 
