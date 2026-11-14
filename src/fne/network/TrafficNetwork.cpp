@@ -1869,7 +1869,7 @@ void TrafficNetwork::learnUnitRouteFromTraffic(uint32_t peerId, uint32_t srcId, 
     // update the peer unit registration
     const UnitRoute current = m_unitRouteRegistry.resolve(srcId, now);
     if (!current.valid || current.peerId != peerId) {
-        updatePeerUnitRegistration(peerId, srcId, ssrc, false);
+        updatePeerUnitRegistration(peerId, srcId, ssrc, false, true);
     }
 
     m_unitRouteRegistry.update(srcId, peerId, ssrc, true, now);
