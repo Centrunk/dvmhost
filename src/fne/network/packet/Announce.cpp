@@ -134,8 +134,11 @@ void TrafficNetwork::publishAggregatedAffiliations(const std::unordered_map<uint
 
 /* Adds one peer unit registration and publishes the aggregate upstream. */
 
-bool TrafficNetwork::updatePeerUnitRegistration(uint32_t peerId, uint32_t srcId, uint32_t ssrc, bool log, bool learned)
+bool TrafficNetwork::updatePeerUnitRegistration(uint32_t peerId, uint32_t srcId, uint32_t ssrc, NET_SUBFUNC::ENUM protocol, bool log,
+    bool learned)
 {
+    const bool p25Registered = !learned && protocol == NET_SUBFUNC::PROTOCOL_SUBFUNC_P25;
+
     std::vector<uint32_t> aggregate;
 
     if (srcId == P25DEF::WUID_FNE) {
@@ -153,7 +156,7 @@ bool TrafficNetwork::updatePeerUnitRegistration(uint32_t peerId, uint32_t srcId,
         registrations->unitReg(srcId, ssrc, log);
 
         const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        m_unitRouteRegistry.update(srcId, peerId, ssrc, false, now);
+        m_unitRouteRegistry.update(srcId, peerId, ssrc, false, now, p25Registered);
 
         aggregate = buildAggregatedUnitRegistrations();
     }
@@ -162,8 +165,9 @@ bool TrafficNetwork::updatePeerUnitRegistration(uint32_t peerId, uint32_t srcId,
 
     // a home SU registering on a home site ends any registration at a serving RFSS (BACA 5.1); a downstream
     //  neighbor FNE is another system, never a home site of this one, and a route learned from traffic is not
-    //  a registration on the site
-    if (learned) {
+    //  a registration on the site. Radios of other protocols may share the unit number, so only a P25-tagged
+    //  registration counts; an untagged one (older host), DMR or NXDN never releases a roamer
+    if (!p25Registered) {
         return true;
     }
 
@@ -353,9 +357,16 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
                         uint32_t srcId = GET_UINT24(req->buffer, 0U);           // Source Address
                         network->subscriberOperations().oneShot(SubscriberOperationStore::Protocol::SYSTEM, SubscriberOperationStore::Kind::UNIT_REG, srcId, peerId);
 
+                        // the protocol byte is optional (older hosts send 3 bytes); DMR is 0x00, so presence is
+                        //  decided by length, never by value
+                        NET_SUBFUNC::ENUM protocol = NET_SUBFUNC::NOP;
+                        if (req->length >= static_cast<int>(MSG_ANNC_UNIT_REG_PROTO)) {
+                            protocol = static_cast<NET_SUBFUNC::ENUM>(req->buffer[3U]);
+                        }
+
                         // update unit registration only for non-replica peers
                         if (!connection->isReplica())
-                            network->updatePeerUnitRegistration(peerId, srcId, ssrc);
+                            network->updatePeerUnitRegistration(peerId, srcId, ssrc, protocol);
 
                         // propagate the unit registration to enabled replica peers
                         for (auto& peer : network->m_host->m_peerNetworks) {
@@ -363,7 +374,7 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
                             if (upstream == nullptr || !upstream->isEnabled() || !upstream->isReplica())
                                 continue;
 
-                            upstream->announceUnitRegistration(srcId);
+                            upstream->announceUnitRegistration(srcId, protocol);
                         }
                     }
                     else {
@@ -392,8 +403,15 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
                 // validate peer (simple validation really)
                 if (connection->connected() && connection->address() == ip && aff != nullptr) {
                     if (req->length >= static_cast<int>(MSG_ANNC_UNIT_REG)) {
+                        // removal is protocol agnostic; the optional protocol byte at offset 3 is not used here
                         uint32_t srcId = GET_UINT24(req->buffer, 0U);           // Source Address
                         network->subscriberOperations().oneShot(SubscriberOperationStore::Protocol::SYSTEM, SubscriberOperationStore::Kind::UNIT_DEREG, srcId, peerId);
+
+                        // the optional protocol byte is only relayed to replica peers
+                        NET_SUBFUNC::ENUM protocol = NET_SUBFUNC::NOP;
+                        if (req->length >= static_cast<int>(MSG_ANNC_UNIT_REG_PROTO)) {
+                            protocol = static_cast<NET_SUBFUNC::ENUM>(req->buffer[3U]);
+                        }
 
                         // update unit deregistration only for non-replica peers
                         if (!connection->isReplica())
@@ -405,7 +423,7 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
                             if (upstream == nullptr || !upstream->isEnabled() || !upstream->isReplica())
                                 continue;
 
-                            upstream->announceUnitDeregistration(srcId);
+                            upstream->announceUnitDeregistration(srcId, protocol);
                         }
                     }
                     else {
@@ -545,6 +563,7 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
                             registrations.push_back(srcId);
                         }
 
+                        // the snapshot carries no protocol, so it never releases a P25 roamer (no localRegistration)
                         network->replacePeerUnitRegistrations(peerId, registrations, ssrc);
                         LogInfoEx(LOG_MASTER, "PEER %u (%s) announced %u unit registrations", peerId, connection->identWithQualifier().c_str(), len);
                     }
