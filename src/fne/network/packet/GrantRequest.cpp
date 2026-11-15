@@ -39,12 +39,13 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
                 return;
             }
 
-            // bytes 4-8 carry the source radio's home WACN ID and System ID; zero means this system (spec 3.3)
+            // bytes 4-8 carry the source radio's home WACN ID and System ID; zero means this system; the decoder also
+            //  proves the buffer holds a complete GRANT_REQ
             uint32_t srcNetId = 0U;
             uint32_t srcSysId = 0U;
-            if (!roaming::RoamingCodec::decodeGrantSource(req->buffer, static_cast<uint32_t>(req->length), srcNetId, srcSysId)) {
-                LogWarning(LOG_MASTER, "PEER %u (%s) malformed grant request source system, dropped", peerId,
-                    connection->identWithQualifier().c_str());
+            if (req->length <= 0 || !roaming::RoamingCodec::decodeGrantSource(req->buffer, static_cast<uint32_t>(req->length), srcNetId, srcSysId)) {
+                LogWarning(LOG_MASTER, "PEER %u (%s) malformed grant request, length = %d, dropped", peerId,
+                    connection->identWithQualifier().c_str(), req->length);
                 return;
             }
 
@@ -52,7 +53,7 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
                 (network->m_roamingConfig.enabled() && srcNetId == network->m_roamingConfig.netId() &&
                  srcSysId == network->m_roamingConfig.sysId());
             if (!ownSystem) {
-                // cross-system grants arrive with group and unit-to-unit mobility (sub-projects 3c/3d)
+                // TODO(P25-ROAM): cross-system grant requests are not handled; remove when group and unit-to-unit roaming is supported.
                 LogWarning(LOG_MASTER, "PEER %u (%s) grant request for a roaming source ($%05X.$%03X) is not supported, dropped",
                     peerId, connection->identWithQualifier().c_str(), srcNetId, srcSysId);
                 return;
