@@ -1869,7 +1869,7 @@ void TrafficNetwork::learnUnitRouteFromTraffic(uint32_t peerId, uint32_t srcId, 
     // update the peer unit registration
     const UnitRoute current = m_unitRouteRegistry.resolve(srcId, now);
     if (!current.valid || current.peerId != peerId) {
-        updatePeerUnitRegistration(peerId, srcId, ssrc, false, true);
+        updatePeerUnitRegistration(peerId, srcId, ssrc, NET_SUBFUNC::NOP, false, true);
     }
 
     m_unitRouteRegistry.update(srcId, peerId, ssrc, true, now);
@@ -2332,10 +2332,15 @@ bool TrafficNetwork::RoamingHostAdapter::isHomeUnitAuthorized(uint32_t unitId)
 
 uint32_t TrafficNetwork::RoamingHostAdapter::findLocalUnitPeer(uint32_t unitId)
 {
-    const uint32_t peerId = m_network->findPeerUnitReg(unitId);
-    if (peerId == 0U) {
+    // only a P25-tagged explicit registration is released; a DMR or NXDN holder of the same Unit ID, an untagged
+    //  (older host or bulk snapshot) registration and a traffic-learned route are left in place
+    const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    const UnitRoute route = m_network->m_unitRouteRegistry.resolve(unitId, now);
+    if (!route.valid || route.learned || !route.p25Registered) {
         return 0U;
     }
+
+    const uint32_t peerId = route.peerId;
 
     // a home site is a host peer of this FNE, never a neighbor FNE
     PeerConnectionPtr connection = m_network->findPeer(peerId);
