@@ -31,20 +31,32 @@ doesn't ship pre-built.
   target), runs it **headless** via `-ws -f` (websocket mode skips the FinalCut
   TUI, which needs a TTY; foreground keeps it PID 1 for the container), as a
   **non-root** user (uid 10001).
-- Image: `harbor.tatrs.org/myctrs/sysview:0.1.0`, consumed by the
-  `myctrs-fne-monitor` pod (see `myctrs` repo `CLAUDE.md` / `k8s/fne-monitor/`).
+- `.woodpecker.yaml` — every push to this branch builds the image in-cluster
+  (kaniko) and publishes `harbor.tatrs.org/myctrs/sysview:<short sha>`. Nothing
+  deploys it: the tag is pinned in the talos repo
+  (`manifests/myctrs/base/fne-monitor.yaml`) and bumped deliberately. The image
+  is consumed by the `myctrs-fne-monitor` pod.
 
 ## Base
 
-- **Upstream:** `DVMProject/dvmhost`, branch `r05a06_dev` (tracked directly, not
-  a pinned commit — no source delta to keep stable against).
-- **Branch:** `centrunk/sysview-netevent`
+- **Upstream:** `DVMProject/dvmhost`, branch `r05a06_dev`, **pinned to the
+  commit the production FNE was built from** (currently `2b63866f`, FNE
+  R06A00). SysView logs into that FNE as a peer, so the two must speak the same
+  protocol version.
+- **Branch:** `master` (replaces `centrunk/sysview-netevent`,
+  which was based on R05A04 and still sent the deprecated `externalPeer` flag,
+  so the FNE classed the monitor as a neighbor FNE instead of SysView).
 
-## Rebasing onto a newer upstream
+## Keeping it current
+
+Whenever the FNE image is bumped, rebase onto the FNE's build commit and push:
 
 ```
-git fetch upstream && git rebase upstream/r05a06_dev
+git fetch origin && git rebase <fne build commit>
+git push --force-with-lease centrunk HEAD:master
 ```
 
-No conflicts expected — the fork only adds `Dockerfile.sysview` and this file,
-neither of which upstream touches.
+No conflicts expected: the fork only adds `Dockerfile.sysview`,
+`.woodpecker.yaml` and this file, none of which upstream touches. Then bump the
+tag in the talos manifest and check the FNE's `/peer/query` reports the monitor
+peer with `peerClass` SysView.

@@ -1,0 +1,50 @@
+# Builds the headless SysView image on every push to this branch and publishes
+# it to Harbor as myctrs/sysview:<short commit sha>. No deploy step: the talos
+# repo pins the tag in manifests/myctrs/base/fne-monitor.yaml, so a new build
+# runs nowhere until that pin is bumped deliberately.
+#
+# Keep SysView on the same upstream commit as the production FNE: rebase this
+# branch onto the FNE's build commit whenever the FNE image is bumped.
+when:
+  - event: push
+    branch: master
+
+steps:
+  - name: build-and-push
+    # :debug tag includes busybox so Woodpecker can run its shell wrapper.
+    image: gcr.io/kaniko-project/executor:debug
+    commands:
+      # Pushing to harbor-core.harbor.svc.cluster.local (in-cluster, port 80)
+      # bypasses the Cloudflare tunnel's 100MB request-body cap; same route
+      # and flags as the myctrs and dvmfne pipelines.
+      #
+      # $$VAR escapes Woodpecker's parse-time substitution so the shell
+      # expands it at runtime from the container environment.
+      - mkdir -p /kaniko/.docker
+      - |
+        cat > /kaniko/.docker/config.json <<EOF
+        {
+          "auths": {
+            "harbor-core.harbor.svc.cluster.local": {
+              "auth": "$(echo -n "$${HARBOR_USERNAME}:$${HARBOR_PASSWORD}" | base64 -w0)"
+            }
+          }
+        }
+        EOF
+      - |
+        /kaniko/executor \
+          --context=$${CI_WORKSPACE} \
+          --dockerfile=$${CI_WORKSPACE}/Dockerfile.sysview \
+          --destination=harbor-core.harbor.svc.cluster.local/myctrs/sysview:$${CI_COMMIT_SHA:0:7} \
+          --cache=true \
+          --cache-repo=harbor-core.harbor.svc.cluster.local/myctrs/sysview-cache \
+          --cache-copy-layers \
+          --cache-ttl=336h \
+          --snapshot-mode=redo \
+          --insecure \
+          --skip-tls-verify
+    environment:
+      HARBOR_USERNAME:
+        from_secret: harbor_username
+      HARBOR_PASSWORD:
+        from_secret: harbor_password
