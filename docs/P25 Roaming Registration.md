@@ -42,32 +42,45 @@ lies inside the pool is refused.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `p25NetId` | unset (example: `0`) | This system's WACN ID (hexadecimal, 1 - FFFFF). |
-| `p25SysId` | unset (example: `0`) | This system's System ID (hexadecimal, 1 - FFF). |
-| `p25RoamingExpires` | `18000` | Seconds a home registration lasts; values of 14400 or less disable roaming at startup (an error is logged and the FNE keeps running without roaming). |
+| `systemIdentityEnforcement` | `false` | Enforce this system's P25 identity on hosts at login. While `false`, `p25NetId` and `p25SysId` are ignored. Restart required. |
+| `p25NetId` | unset (example: `0`) | This system's WACN ID (hexadecimal, 1 - FFFFF). Required while enforcement is on. |
+| `p25SysId` | unset (example: `0`) | This system's System ID (hexadecimal, 0 - FFF). `0` or unset accepts hosts with any System ID in the WACN and disables roaming. |
+| `p25RoamingExpires` | `18000` | Seconds a home registration lasts. Must be greater than 14400 while roaming is available. |
 
-Exactly one FNE per system (WACN ID + System ID) may set `p25NetId` and `p25SysId`: that FNE is the
-system's home, because each SU has exactly one Home RFSS found from its WACN ID and System ID
-(TIA-102.BACA-B 2.1.3.1.1). Downstream FNEs of the same system must leave both keys unset. A downstream
-FNE that offers this FNE's own identity at login, or an upstream master that answers with it, is logged
-as a warning naming the peer and the link is treated as not roaming capable.
+The three keys give three modes:
 
-P25 roaming between DVM systems is negotiated only when both identity keys are set to non-zero
-values. Both absent, or both `0` (as in `fne-config.example.yml`), means the FNE has no P25
-identity and behaves as it did before roaming; setting only one of the two disables roaming and
-logs an error. A WACN ID in BEE00 - BEEFF stops the FNE from starting whatever `p25SysId` holds;
-this protection must never be disabled (see the WACN restrictions in `AGENTS.md`). The same range is
-refused from peers: a host or downstream FNE that offers a WACN ID in BEE00 - BEEFF at login is rejected
-(RPTC NAK).
+| `systemIdentityEnforcement` | `p25NetId` | `p25SysId` | Host login check | P25 roaming |
+| --- | --- | --- | --- | --- |
+| `false` | ignored | ignored | none | not available |
+| `true` | set | `0` or unset | WACN ID must match | not available |
+| `true` | set | set | WACN ID and System ID must match | available |
 
-While the FNE has an identity, a host that offers a `rfssConfig` WACN ID or System ID different from
-it is rejected at login (RPTC NAK, logged as an identity mismatch). Only a host with P25 enabled
-and `protocols.p25.allowRoaming: true` offers its identity (`p25Roaming` in the RPTC configuration).
-A host that offers none (P25 disabled or `allowRoaming` off, as for conventional, DVRS and voice
-channel hosts) is never identity-checked and can share the FNE unchanged. A downstream neighbor FNE is exempt from the mismatch check because it
+With enforcement off the FNE has no P25 identity and behaves as it did before roaming; identity keys
+left set are ignored and a warning is logged at startup (both absent, or `0` as in
+`fne-config.example.yml`, is silent). With enforcement on, a configuration error stops the FNE from
+starting: a missing, zero, malformed or out-of-range `p25NetId`, a malformed or out-of-range
+`p25SysId`, or, when a System ID is set, a `p25RoamingExpires` of 14400 or less. A WACN ID in
+BEE00 - BEEFF stops the FNE from starting whatever the other keys hold, enforcement included;
+this protection must never be disabled (see the WACN restrictions in `AGENTS.md`). While enforcement
+is on, the same range is refused from peers: a host or downstream FNE that offers a WACN ID in
+BEE00 - BEEFF at login is rejected (RPTC NAK).
+
+Exactly one FNE per system (WACN ID + System ID) may enable roaming by setting both `p25NetId` and
+`p25SysId`: that FNE is the system's home, because each SU has exactly one Home RFSS found from its
+WACN ID and System ID (TIA-102.BACA-B 2.1.3.1.1). Downstream FNEs of the same system must not set the
+same pair. A downstream FNE that offers this FNE's own identity at login, or an upstream master that
+answers with it, is logged as a warning naming the peer and the link is treated as not roaming
+capable.
+
+While enforcement is on, a host that offers a `rfssConfig` WACN ID different from `p25NetId`, or a
+System ID different from a non-zero `p25SysId`, is rejected at login (RPTC NAK, logged as an identity
+mismatch). Only a host with P25 enabled and `protocols.p25.allowRoaming: true` offers its identity
+(`p25Roaming` in the RPTC configuration). A host that offers none (P25 disabled, `allowRoaming` off as
+for conventional, DVRS and voice channel hosts, or an older build) is never identity-checked and can
+share the FNE unchanged, but takes no part in roaming. A downstream neighbor FNE is exempt from the mismatch check because it
 has an identity of its own; the neighbor decision uses the same peer class precedence (`peerClass`
 over the legacy `externalPeer`) as the peer class the FNE stores for the connection. A downstream FNE
-offers its own `p25NetId` and `p25SysId`, and an FNE with an identity offers it to its upstream
+offers its own `p25NetId` and `p25SysId`, and an FNE with roaming available offers its identity to its upstream
 master. The master answers in the RPTC ACK. A link carries roaming messages only when both ends
 advertised roaming; a link that did not negotiate it behaves exactly as before and stays silent in
 the roaming log.
