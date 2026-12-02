@@ -22,6 +22,7 @@ using namespace network::roaming;
 /* Initializes a new instance of the RoamingConfig class. */
 
 RoamingConfig::RoamingConfig() :
+    m_enforced(false),
     m_enabled(false),
     m_netId(0U),
     m_sysId(0U),
@@ -30,51 +31,62 @@ RoamingConfig::RoamingConfig() :
     /* stub */
 }
 
-/* Loads system.p25NetId, system.p25SysId and system.p25RoamingExpires. */
+/* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId and system.p25RoamingExpires. */
 
 RoamingConfigLoad::E RoamingConfig::load(yaml::Node& systemConf)
 {
+    m_enforced = false;
     m_enabled = false;
     m_netId = 0U;
     m_sysId = 0U;
     m_expires = systemConf["p25RoamingExpires"].as<uint32_t>(ROAM_DEFAULT_EXPIRES);
 
+    const bool enforce = systemConf["systemIdentityEnforcement"].as<bool>(false);
     const std::string netText = systemConf["p25NetId"].as<std::string>("");
     const std::string sysText = systemConf["p25SysId"].as<std::string>("");
-    if (netText.empty() && sysText.empty()) {
-        return RoamingConfigLoad::OK;
-    }
 
     uint32_t netId = 0U;
     uint32_t sysId = 0U;
-    if (!parseHex(netText, ROAM_MAX_WACN, netId)) {
-        return RoamingConfigLoad::INVALID;
-    }
+    const bool netValid = parseHex(netText, ROAM_MAX_WACN, netId);
+    const bool sysValid = parseHex(sysText, ROAM_MAX_SYSID, sysId);
 
-    // the protected WACN range fails startup whatever p25SysId holds
-    if (netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END) {
+    // the protected WACN range fails startup whatever else is configured, enforcement included
+    if (netValid && netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END) {
         return RoamingConfigLoad::PROTECTED_WACN;
     }
 
-    if (!parseHex(sysText, ROAM_MAX_SYSID, sysId)) {
+    if (!enforce) {
+        // an absent key or 0 (as in the example configuration) is no identity
+        const bool netSet = !netText.empty() && !(netValid && netId == 0U);
+        const bool sysSet = !sysText.empty() && !(sysValid && sysId == 0U);
+        return (netSet || sysSet) ? RoamingConfigLoad::IDENTITY_IGNORED : RoamingConfigLoad::OK;
+    }
+
+    // enforcement requires a WACN ID; an absent or 0 System ID accepts any System ID in that WACN
+    if (!netValid || netId == 0U) {
         return RoamingConfigLoad::INVALID;
     }
 
-    // both zero is the same as both absent: no P25 identity
-    if (netId == 0U && sysId == 0U) {
+    if (sysText.empty()) {
+        sysId = 0U;
+    }
+    else if (!sysValid) {
+        return RoamingConfigLoad::INVALID;
+    }
+
+    m_enforced = true;
+    m_netId = netId;
+    m_sysId = sysId;
+
+    // roaming needs a single home System ID
+    if (sysId == 0U) {
         return RoamingConfigLoad::OK;
-    }
-
-    if (netId == 0U || sysId == 0U) {
-        return RoamingConfigLoad::INVALID;
     }
 
     if (m_expires <= ROAM_MIN_EXPIRES) {
         return RoamingConfigLoad::EXPIRES_TOO_SHORT;
     }
 
-    m_netId = netId;
-    m_sysId = sysId;
     m_enabled = true;
     return RoamingConfigLoad::OK;
 }
@@ -83,6 +95,7 @@ RoamingConfigLoad::E RoamingConfig::load(yaml::Node& systemConf)
 
 bool RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
 {
+    m_enforced = false;
     m_enabled = false;
     m_netId = 0U;
     m_sysId = 0U;
@@ -93,6 +106,7 @@ bool RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
         return false;
     }
 
+    m_enforced = true;
     m_netId = netId;
     m_sysId = sysId;
     m_enabled = true;
@@ -106,8 +120,8 @@ RoamingLogin::E RoamingConfig::evaluateLogin(const json::object& peerConfig, boo
     peer = RoamingPeerConfig();
     const bool offered = Roaming::parseConfig(peerConfig, peer);
 
-    // an FNE without an identity never negotiates roaming
-    if (!m_enabled) {
+    // an FNE that does not enforce its identity never rejects and never negotiates roaming
+    if (!m_enforced) {
         return RoamingLogin::NOT_CAPABLE;
     }
 
@@ -117,9 +131,15 @@ RoamingLogin::E RoamingConfig::evaluateLogin(const json::object& peerConfig, boo
         return RoamingLogin::REJECT_PROTECTED_WACN;
     }
 
-    // a host belongs to this system; a different WACN ID or System ID would break every home decision
-    if (!neighbor && offered && (peer.netId != m_netId || peer.sysId != m_sysId)) {
+    // a host belongs to this system; a different WACN ID or System ID would break every home decision. A System ID
+    //  of 0 accepts any System ID in the WACN
+    if (!neighbor && offered && (peer.netId != m_netId || (m_sysId != 0U && peer.sysId != m_sysId))) {
         return RoamingLogin::REJECT_MISMATCH;
+    }
+
+    // roaming needs a single home System ID
+    if (!m_enabled) {
+        return RoamingLogin::NOT_CAPABLE;
     }
 
     // Each SU has one Home RFSS (BACA 2.1.3.1.1), found from the WACN ID and System ID of its SUID, so exactly one FNE

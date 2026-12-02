@@ -133,47 +133,79 @@ namespace {
 TEST_CASE("FNE P25 roaming configuration loads and validates the system identity", "[fne][roaming][config]")
 {
     RoamingConfig config;
+    const std::string on = "systemIdentityEnforcement: true\n";
 
+    // enforcement off (the default): no identity, no roaming
     CHECK(loadFrom("identity: MASTERFNE\n", config) == RoamingConfigLoad::OK);
+    CHECK_FALSE(config.enforced());
     CHECK_FALSE(config.enabled());
     CHECK(config.expires() == ROAM_DEFAULT_EXPIRES);
 
     CHECK(loadFrom("p25NetId: 0\np25SysId: 0\n", config) == RoamingConfigLoad::OK);
-    CHECK_FALSE(config.enabled());
+    CHECK_FALSE(config.enforced());
 
-    REQUIRE(loadFrom("p25NetId: DEE00\np25SysId: 13B\n", config) == RoamingConfigLoad::OK);
+    // identity keys without enforcement are ignored, whatever they hold
+    CHECK(loadFrom("p25NetId: DEE00\np25SysId: 13B\n", config) == RoamingConfigLoad::IDENTITY_IGNORED);
+    CHECK(loadFrom("systemIdentityEnforcement: false\np25NetId: DEE00\n", config) == RoamingConfigLoad::IDENTITY_IGNORED);
+    CHECK(loadFrom("p25SysId: XYZ\n", config) == RoamingConfigLoad::IDENTITY_IGNORED);
+    CHECK_FALSE(config.enforced());
+    CHECK_FALSE(config.enabled());
+    CHECK(config.netId() == 0U);
+    CHECK(config.sysId() == 0U);
+
+    // enforcement with a specific System ID enables roaming
+    REQUIRE(loadFrom(on + "p25NetId: DEE00\np25SysId: 13B\n", config) == RoamingConfigLoad::OK);
+    CHECK(config.enforced());
     CHECK(config.enabled());
     CHECK(config.netId() == 0xDEE00U);
     CHECK(config.sysId() == 0x13BU);
     CHECK(config.expires() == 18000U);
 
-    REQUIRE(loadFrom("p25NetId: 0xDEE00\np25SysId: 0x911\np25RoamingExpires: 14401\n", config) == RoamingConfigLoad::OK);
+    REQUIRE(loadFrom(on + "p25NetId: 0xDEE00\np25SysId: 0x911\np25RoamingExpires: 14401\n", config) == RoamingConfigLoad::OK);
     CHECK(config.enabled());
     CHECK(config.sysId() == 0x911U);
     CHECK(config.expires() == 14401U);
 
-    CHECK(loadFrom("p25NetId: DEE00\np25SysId: 13B\np25RoamingExpires: 14400\n", config) == RoamingConfigLoad::EXPIRES_TOO_SHORT);
+    CHECK(loadFrom(on + "p25NetId: DEE00\np25SysId: 13B\np25RoamingExpires: 14400\n", config) == RoamingConfigLoad::EXPIRES_TOO_SHORT);
     CHECK_FALSE(config.enabled());
 
-    // the BEE00 - BEEFF range is never accepted (AGENTS.md P25 WACN protection)
-    CHECK(loadFrom("p25NetId: BEE00\np25SysId: 13B\n", config) == RoamingConfigLoad::PROTECTED_WACN);
-    CHECK(loadFrom("p25NetId: BEE10\np25SysId: 13B\n", config) == RoamingConfigLoad::PROTECTED_WACN);
-    CHECK(loadFrom("p25NetId: BEEFF\np25SysId: 13B\n", config) == RoamingConfigLoad::PROTECTED_WACN);
+    // enforcement with System ID 0 or absent accepts any System ID in the WACN, without roaming
+    REQUIRE(loadFrom(on + "p25NetId: DEE00\np25SysId: 0\n", config) == RoamingConfigLoad::OK);
+    CHECK(config.enforced());
+    CHECK_FALSE(config.enabled());
+    CHECK(config.netId() == 0xDEE00U);
+    CHECK(config.sysId() == 0U);
+    REQUIRE(loadFrom(on + "p25NetId: DEE00\n", config) == RoamingConfigLoad::OK);
+    CHECK(config.enforced());
+    CHECK_FALSE(config.enabled());
+    // without roaming the expires floor does not apply
+    CHECK(loadFrom(on + "p25NetId: DEE00\np25SysId: 0\np25RoamingExpires: 100\n", config) == RoamingConfigLoad::OK);
+
+    // the BEE00 - BEEFF range is never accepted (AGENTS.md P25 WACN protection), with or without enforcement
+    CHECK(loadFrom(on + "p25NetId: BEE00\np25SysId: 13B\n", config) == RoamingConfigLoad::PROTECTED_WACN);
+    CHECK(loadFrom(on + "p25NetId: BEE10\np25SysId: 13B\n", config) == RoamingConfigLoad::PROTECTED_WACN);
+    CHECK(loadFrom(on + "p25NetId: BEEFF\np25SysId: 13B\n", config) == RoamingConfigLoad::PROTECTED_WACN);
+    CHECK_FALSE(config.enforced());
     CHECK_FALSE(config.enabled());
     // the protected range fails startup whatever p25SysId holds
-    CHECK(loadFrom("p25NetId: BEE00\n", config) == RoamingConfigLoad::PROTECTED_WACN);
-    CHECK(loadFrom("p25NetId: BEE00\np25SysId: 0\n", config) == RoamingConfigLoad::PROTECTED_WACN);
-    CHECK(loadFrom("p25NetId: BEEFF\np25SysId: XYZ\n", config) == RoamingConfigLoad::PROTECTED_WACN);
-    CHECK(loadFrom("p25NetId: BEE80\np25SysId: 1000\np25RoamingExpires: 100\n", config) == RoamingConfigLoad::PROTECTED_WACN);
+    CHECK(loadFrom(on + "p25NetId: BEE00\n", config) == RoamingConfigLoad::PROTECTED_WACN);
+    CHECK(loadFrom(on + "p25NetId: BEE00\np25SysId: 0\n", config) == RoamingConfigLoad::PROTECTED_WACN);
+    CHECK(loadFrom(on + "p25NetId: BEEFF\np25SysId: XYZ\n", config) == RoamingConfigLoad::PROTECTED_WACN);
+    CHECK(loadFrom(on + "p25NetId: BEE80\np25SysId: 1000\np25RoamingExpires: 100\n", config) == RoamingConfigLoad::PROTECTED_WACN);
+    CHECK(loadFrom("p25NetId: BEE00\np25SysId: 13B\n", config) == RoamingConfigLoad::PROTECTED_WACN);
     CHECK_FALSE(config.enabled());
-    CHECK(loadFrom("p25NetId: BEDFF\np25SysId: 13B\n", config) == RoamingConfigLoad::OK);
-    CHECK(loadFrom("p25NetId: BEF00\np25SysId: 13B\n", config) == RoamingConfigLoad::OK);
+    CHECK(loadFrom(on + "p25NetId: BEDFF\np25SysId: 13B\n", config) == RoamingConfigLoad::OK);
+    CHECK(loadFrom(on + "p25NetId: BEF00\np25SysId: 13B\n", config) == RoamingConfigLoad::OK);
 
-    CHECK(loadFrom("p25NetId: DEE00\n", config) == RoamingConfigLoad::INVALID);
-    CHECK(loadFrom("p25NetId: DEE00\np25SysId: 0\n", config) == RoamingConfigLoad::INVALID);
-    CHECK(loadFrom("p25NetId: XYZ\np25SysId: 13B\n", config) == RoamingConfigLoad::INVALID);
-    CHECK(loadFrom("p25NetId: 100000\np25SysId: 13B\n", config) == RoamingConfigLoad::INVALID);
-    CHECK(loadFrom("p25NetId: DEE00\np25SysId: 1000\n", config) == RoamingConfigLoad::INVALID);
+    // enforcement requires a valid, non-zero WACN ID and a valid System ID
+    CHECK(loadFrom(on, config) == RoamingConfigLoad::INVALID);
+    CHECK(loadFrom(on + "p25NetId: 0\np25SysId: 13B\n", config) == RoamingConfigLoad::INVALID);
+    CHECK(loadFrom(on + "p25SysId: 13B\n", config) == RoamingConfigLoad::INVALID);
+    CHECK(loadFrom(on + "p25NetId: XYZ\np25SysId: 13B\n", config) == RoamingConfigLoad::INVALID);
+    CHECK(loadFrom(on + "p25NetId: 100000\np25SysId: 13B\n", config) == RoamingConfigLoad::INVALID);
+    CHECK(loadFrom(on + "p25NetId: DEE00\np25SysId: 1000\n", config) == RoamingConfigLoad::INVALID);
+    CHECK(loadFrom(on + "p25NetId: DEE00\np25SysId: XYZ\n", config) == RoamingConfigLoad::INVALID);
+    CHECK_FALSE(config.enforced());
     CHECK_FALSE(config.enabled());
 
     uint32_t value = 0U;
@@ -229,6 +261,47 @@ TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[fne][roami
     REQUIRE(config.buildConfigAck(payload, sizeof(payload)) == 6U);
     CHECK(std::vector<uint8_t>(payload, payload + 6U) == std::vector<uint8_t>({ 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU }));
     REQUIRE(disabled.buildConfigAck(payload, sizeof(payload)) == 1U);
+    CHECK(payload[0U] == 0x80U);
+}
+
+TEST_CASE("FNE enforcing a WACN ID without a System ID accepts any System ID and never negotiates roaming", "[fne][roaming][login]")
+{
+    RoamingConfig config;
+    REQUIRE(loadFrom("systemIdentityEnforcement: true\np25NetId: DEE00\n", config) == RoamingConfigLoad::OK);
+    REQUIRE(config.enforced());
+    REQUIRE_FALSE(config.enabled());
+
+    RoamingPeerConfig peer;
+
+    // any System ID inside the WACN is accepted, but the link is never roaming capable
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1}}"),
+        false, peer) == RoamingLogin::NOT_CAPABLE);
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 2321, \"rfssId\": 1}}"),
+        false, peer) == RoamingLogin::NOT_CAPABLE);
+
+    // a host on another WACN is rejected
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 703710, \"sysId\": 315, \"rfssId\": 1}}"),
+        false, peer) == RoamingLogin::REJECT_MISMATCH);
+    CHECK(peer.netId == 0xABCDEU);
+
+    // a host that presents no identity is accepted
+    CHECK(config.evaluateLogin(parseObject("{\"identity\": \"old host\"}"), false, peer) == RoamingLogin::NOT_CAPABLE);
+
+    // the protected range is refused from hosts and downstream FNEs alike
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 781824, \"sysId\": 315, \"rfssId\": 1}}"),
+        false, peer) == RoamingLogin::REJECT_PROTECTED_WACN);
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 781824, \"sysId\": 315, \"rfssId\": 0}}"),
+        true, peer) == RoamingLogin::REJECT_PROTECTED_WACN);
+
+    // a downstream FNE is another system: exempt from the mismatch check, and never roaming capable here
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 703710, \"sysId\": 2321, \"rfssId\": 0}}"),
+        true, peer) == RoamingLogin::NOT_CAPABLE);
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 0}}"),
+        true, peer) == RoamingLogin::NOT_CAPABLE);
+
+    // the RPTC ACK carries no roaming capability or identity
+    uint8_t payload[CONFIG_ACK_ROAMING_LEN];
+    REQUIRE(config.buildConfigAck(payload, sizeof(payload)) == 1U);
     CHECK(payload[0U] == 0x80U);
 }
 
