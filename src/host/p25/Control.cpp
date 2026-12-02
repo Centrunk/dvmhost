@@ -2837,7 +2837,16 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
     m_roamingSysIds.clear();
     m_wuidLookup->clear();
     if (m_network != nullptr) {
-        m_network->setP25RoamingIdentity(0U, 0U, 0U);
+        // a control channel broadcasts this site's WACN ID and System ID, so it always offers its identity for the
+        //  FNE's login identity check, without roaming; conventional, DVRS and voice channel hosts sharing the FNE
+        //  offer none and are never subject to the check
+        if (m_enableControl) {
+            m_network->setP25RoamingIdentity(m_siteData.netId(), m_siteData.sysId(), m_siteData.rfssId(), false);
+        }
+        else {
+            m_network->setP25RoamingIdentity(0U, 0U, 0U);
+        }
+
         m_network->setP25RoamingCallback(nullptr);
     }
 
@@ -2892,8 +2901,7 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
     m_roamingSysIds = sysIds;
     m_allowRoaming = true;
 
-    // offer this site's identity to the FNE only when roaming is in effect, so conventional, DVRS and
-    //  voice channel hosts sharing the FNE are never subject to the identity check
+    // roaming is in effect: offer it with this site's identity
     if (m_network != nullptr) {
         m_network->setP25RoamingIdentity(m_siteData.netId(), m_siteData.sysId(), m_siteData.rfssId());
         m_network->setP25RoamingCallback([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {

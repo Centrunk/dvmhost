@@ -454,13 +454,15 @@ namespace network
         void setKEKKeyResponseCallback(KEKKeyResponseCallback&& callback) { m_kekKeyRespCallback = callback; }
 
         /**
-         * @brief Sets the P25 identity offered to the master for roaming negotiation.
+         * @brief Sets the P25 identity offered to the master for the login identity check and roaming negotiation.
          *  A zero or out-of-range WACN ID or System ID withdraws the offer.
          * @param netId P25 WACN ID (20-bit).
          * @param sysId P25 System ID (12-bit).
          * @param rfssId P25 RFSS ID (0 for a downstream FNE).
+         * @param roaming Flag indicating P25 roaming is offered; when false the identity is offered for the
+         *  master's login identity check only and roaming is never negotiated.
          */
-        void setP25RoamingIdentity(uint32_t netId, uint32_t sysId, uint8_t rfssId);
+        void setP25RoamingIdentity(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming = true);
         /**
          * @brief Gets whether P25 roaming is active on the link to the master.
          * @returns bool True if this peer offered roaming, the master answered capable and the link is running; otherwise, false.
@@ -684,8 +686,10 @@ namespace network
          */
         KEKKeyResponseCallback m_kekKeyRespCallback;
 
-        /** @brief Flag indicating this peer offers a P25 identity for roaming negotiation. */
+        /** @brief Flag indicating this peer offers a P25 identity to the master. */
         bool m_p25RoamingConfigured;
+        /** @brief Flag indicating the offered P25 identity also offers P25 roaming. */
+        bool m_p25RoamingOffered;
         /** @brief Offered P25 WACN ID. */
         uint32_t m_p25RoamingNetId;
         /** @brief Offered P25 System ID. */

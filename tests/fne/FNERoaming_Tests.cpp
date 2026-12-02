@@ -252,6 +252,15 @@ TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[fne][roami
     CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 782079, \"sysId\": 315, \"rfssId\": 1}}"),
         false, peer) == RoamingLogin::REJECT_PROTECTED_WACN);
 
+    // a host that offers its identity for the login check only is checked, but never roaming capable
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"roaming\": false}}"),
+        false, peer) == RoamingLogin::NOT_CAPABLE);
+    CHECK_FALSE(peer.roaming);
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 2321, \"rfssId\": 1, \"roaming\": false}}"),
+        false, peer) == RoamingLogin::REJECT_MISMATCH);
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 781824, \"sysId\": 315, \"rfssId\": 1, \"roaming\": false}}"),
+        false, peer) == RoamingLogin::REJECT_PROTECTED_WACN);
+
     // an FNE without an identity never negotiates and never rejects
     RoamingConfig disabled;
     CHECK(disabled.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 2321, \"rfssId\": 1}}"),
@@ -286,6 +295,12 @@ TEST_CASE("FNE enforcing a WACN ID without a System ID accepts any System ID and
 
     // a host that presents no identity is accepted
     CHECK(config.evaluateLogin(parseObject("{\"identity\": \"old host\"}"), false, peer) == RoamingLogin::NOT_CAPABLE);
+
+    // an identity offered for the login check only is held to the same WACN ID
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 2321, \"rfssId\": 1, \"roaming\": false}}"),
+        false, peer) == RoamingLogin::NOT_CAPABLE);
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 703710, \"sysId\": 315, \"rfssId\": 1, \"roaming\": false}}"),
+        false, peer) == RoamingLogin::REJECT_MISMATCH);
 
     // the protected range is refused from hosts and downstream FNEs alike
     CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 781824, \"sysId\": 315, \"rfssId\": 1}}"),

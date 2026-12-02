@@ -1067,6 +1067,19 @@ TEST_CASE("Network negotiates P25 roaming from the config ack", "[network][loopb
     sendConfigAck(extendedAck);
     CHECK_FALSE(network.isP25RoamingActive());
 
+    // an identity offered for the login check only is sent, marked as not roaming, and never activates roaming
+    network.setP25RoamingIdentity(0xDEE00U, 0x13BU, 0x01U, false);
+    json::object identityOnly = network.roamingConfigForTest();
+    REQUIRE(identityOnly["p25Roaming"].is<json::object>());
+    json::object identityRoam = identityOnly["p25Roaming"].get<json::object>();
+    CHECK(identityRoam["netId"].get<uint32_t>() == 0xDEE00U);
+    CHECK(identityRoam["sysId"].get<uint32_t>() == 0x13BU);
+    REQUIRE(identityRoam["roaming"].is<bool>());
+    CHECK_FALSE(identityRoam["roaming"].get<bool>());
+    sendConfigAck(extendedAck);
+    CHECK_FALSE(network.isP25RoamingActive());
+    CHECK(network.getMasterP25NetId() == 0U);
+
     network.setP25RoamingIdentity(0xDEE00U, 0x13BU, 0x01U);
     json::object config = network.roamingConfigForTest();
     REQUIRE(config["p25Roaming"].is<json::object>());
@@ -1075,6 +1088,7 @@ TEST_CASE("Network negotiates P25 roaming from the config ack", "[network][loopb
     CHECK(roam["netId"].get<uint32_t>() == 0xDEE00U);
     CHECK(roam["sysId"].get<uint32_t>() == 0x13BU);
     CHECK(roam["rfssId"].get<uint32_t>() == 1U);
+    CHECK(roam.find("roaming") == roam.end());
 
     // an older master sends a 1-byte payload without the capability bit
     sendConfigAck(legacyAck);

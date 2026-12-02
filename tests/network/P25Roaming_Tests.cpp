@@ -568,6 +568,46 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[network][roaming
         peer.rfssId = 9U;
         REQUIRE(Roaming::parseConfig(ok.get<json::object>(), peer));
         CHECK(peer.rfssId == 0U);
+        // an absent roaming member offers roaming
+        CHECK(peer.roaming);
+    }
+
+    SECTION("RPTC_JSON_Object_Identity_Only") {
+        // a roaming offer is unchanged on the wire; an identity-only offer adds "roaming": false
+        json::object offer = Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U, true);
+        CHECK(offer.find("roaming") == offer.end());
+
+        json::object identityOnly = Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U, false);
+        REQUIRE(identityOnly["roaming"].is<bool>());
+        CHECK_FALSE(identityOnly["roaming"].get<bool>());
+
+        json::object config = json::object();
+        config["p25Roaming"].set<json::object>(identityOnly);
+        RoamingPeerConfig built;
+        REQUIRE(Roaming::parseConfig(config, built));
+        CHECK(built.netId == 0xDEE00U);
+        CHECK(built.sysId == 0x13BU);
+        CHECK(built.rfssId == 0x01U);
+        CHECK_FALSE(built.roaming);
+
+        json::value v;
+        REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"roaming\": false }}")).empty());
+        RoamingPeerConfig peer;
+        REQUIRE(Roaming::parseConfig(v.get<json::object>(), peer));
+        CHECK_FALSE(peer.roaming);
+
+        REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"roaming\": true }}")).empty());
+        REQUIRE(Roaming::parseConfig(v.get<json::object>(), peer));
+        CHECK(peer.roaming);
+
+        // a present roaming member that is not a boolean is rejected and leaves the output untouched
+        RoamingPeerConfig untouched;
+        untouched.netId = 7U;
+        REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"roaming\": 0 }}")).empty());
+        CHECK_FALSE(Roaming::parseConfig(v.get<json::object>(), untouched));
+        REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"roaming\": \"no\" }}")).empty());
+        CHECK_FALSE(Roaming::parseConfig(v.get<json::object>(), untouched));
+        CHECK(untouched.netId == 7U);
     }
 
     SECTION("RPTC_ACK_Payload") {

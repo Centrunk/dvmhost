@@ -60,7 +60,7 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
             network->m_p25RoamingActive = false;
             network->m_masterP25NetId = 0U;
             network->m_masterP25SysId = 0U;
-            if (network->m_p25RoamingConfigured && length > 6) {
+            if (network->m_p25RoamingOffered && length > 6) {
                 bool capable = false;
                 uint32_t masterNetId = 0U;
                 uint32_t masterSysId = 0U;

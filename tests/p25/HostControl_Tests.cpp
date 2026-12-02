@@ -639,6 +639,19 @@ public:
     }
 
     /**
+     * @brief Checks whether the offered identity also offers P25 roaming.
+     * @returns bool True if the P25 roaming object is carried without a false roaming member; otherwise, false.
+     */
+    bool offersRoaming() const
+    {
+        json::object config;
+        appendP25RoamingConfig(config);
+
+        network::roaming::RoamingPeerConfig peer;
+        return network::roaming::Roaming::parseConfig(config, peer) && peer.roaming;
+    }
+
+    /**
      * @brief Checks whether the P25 roaming message callback is installed.
      * @returns bool True if a callback is installed; otherwise, false.
      */
@@ -3349,33 +3362,49 @@ TEST_CASE("P25 roaming configuration rejects invalid settings", "[p25][host][roa
     p25::lc::TSBK::setSiteData(previous);
 }
 
-TEST_CASE("P25 host offers the roaming identity to the FNE only when roaming is in effect", "[p25][host][roaming][config]")
+TEST_CASE("P25 control channel host always offers its identity to the FNE and offers roaming only when it is in effect", "[p25][host][roaming][config]")
 {
     const p25::SiteData previous = p25::lc::TSBK::getSiteData();
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort);
     HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
-    CHECK_FALSE(harness.network()->offersRoamingIdentity());
 
-    SECTION("Valid_Configuration_Offers_Identity") {
+    SECTION("Valid_Configuration_Offers_Roaming") {
         REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U));
         CHECK(harness.network()->offersRoamingIdentity());
+        CHECK(harness.network()->offersRoaming());
         CHECK(harness.network()->hasRoamingCallback());
     }
 
-    SECTION("Rejected_Configuration_Does_Not_Offer_Identity") {
+    SECTION("Rejected_Configuration_Offers_Identity_Without_Roaming") {
         CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000010U, 9000000U));
-        CHECK_FALSE(harness.network()->offersRoamingIdentity());
+        CHECK(harness.network()->offersRoamingIdentity());
+        CHECK_FALSE(harness.network()->offersRoaming());
         CHECK_FALSE(harness.network()->hasRoamingCallback());
     }
 
-    SECTION("Disabled_Roaming_Withdraws_Identity") {
+    SECTION("Disabled_Roaming_Keeps_Identity_Without_Roaming") {
         REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U));
         REQUIRE(harness.network()->hasRoamingCallback());
         REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, false, {}, 0U, 0U));
-        CHECK_FALSE(harness.network()->offersRoamingIdentity());
+        CHECK(harness.network()->offersRoamingIdentity());
+        CHECK_FALSE(harness.network()->offersRoaming());
         CHECK_FALSE(harness.network()->hasRoamingCallback());
+    }
+
+    SECTION("Host_Without_Control_Channel_Offers_No_Identity") {
+        // conventional, DVRS and voice channel hosts are never subject to the FNE identity check
+        REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, false, {}, 0U, 0U, false));
+        CHECK_FALSE(harness.network()->offersRoamingIdentity());
+        CHECK_FALSE(harness.network()->offersRoaming());
+        CHECK_FALSE(harness.network()->hasRoamingCallback());
+
+        // a withdrawn control channel withdraws the identity
+        REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, false, {}, 0U, 0U, true));
+        REQUIRE(harness.network()->offersRoamingIdentity());
+        REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, false, {}, 0U, 0U, false));
+        CHECK_FALSE(harness.network()->offersRoamingIdentity());
     }
 
     p25::lc::TSBK::setSiteData(previous);
