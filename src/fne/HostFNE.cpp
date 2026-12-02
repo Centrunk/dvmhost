@@ -684,28 +684,47 @@ bool HostFNE::createMasterNetwork()
 
     m_network->setLookups(m_ridLookup, m_ridAliasLookup, m_tidLookup, m_peerListLookup, m_cryptoLookup, m_adjSiteMapLookup);
 
-    // P25 system identity and roaming parameters
+    // P25 system identity enforcement and roaming parameters
     network::RoamingConfig roamingConfig;
+    const char* identityError = nullptr;
     switch (roamingConfig.load(systemConf)) {
     case network::RoamingConfigLoad::PROTECTED_WACN:
-        LogError(LOG_HOST, "system.p25NetId lies in the protected WACN range BEE00 - BEEFF; this range must never be configured");
-        delete m_network;
-        m_network = nullptr;
-        return false;
+        identityError = "system.p25NetId lies in the protected WACN range BEE00 - BEEFF; this range must never be configured";
+        break;
     case network::RoamingConfigLoad::INVALID:
-        LogError(LOG_HOST, "P25 roaming disabled, system.p25NetId and system.p25SysId must both be hexadecimal values (WACN 1 - FFFFF, System ID 1 - FFF)");
+        identityError = "system.systemIdentityEnforcement requires system.p25NetId (hexadecimal, 1 - FFFFF) and, when set, system.p25SysId (hexadecimal, 0 - FFF)";
         break;
     case network::RoamingConfigLoad::EXPIRES_TOO_SHORT:
-        LogError(LOG_HOST, "P25 roaming disabled, system.p25RoamingExpires must be greater than %u seconds", network::roaming::ROAM_MIN_EXPIRES);
+        LogError(LOG_HOST, "system.p25RoamingExpires must be greater than %u seconds", network::roaming::ROAM_MIN_EXPIRES);
+        identityError = "P25 roaming configuration is invalid";
+        break;
+    case network::RoamingConfigLoad::IDENTITY_IGNORED:
+        LogWarning(LOG_HOST, "system.p25NetId and system.p25SysId are ignored while system.systemIdentityEnforcement is off");
         break;
     default:
         break;
     }
 
+    if (identityError != nullptr) {
+        LogError(LOG_HOST, "%s", identityError);
+        delete m_network;
+        m_network = nullptr;
+        return false;
+    }
+
+    LogInfo("    System Identity Enforcement: %s", roamingConfig.enforced() ? "yes" : "no");
+    if (roamingConfig.enforced()) {
+        LogInfo("    P25 Network Id: $%05X", roamingConfig.netId());
+        if (roamingConfig.sysId() != 0U) {
+            LogInfo("    P25 System Id: $%03X", roamingConfig.sysId());
+        }
+        else {
+            LogInfo("    P25 System Id: any");
+        }
+    }
+
     LogInfo("    P25 Roaming: %s", roamingConfig.enabled() ? "enabled" : "disabled");
     if (roamingConfig.enabled()) {
-        LogInfo("    P25 Network Id: $%05X", roamingConfig.netId());
-        LogInfo("    P25 System Id: $%03X", roamingConfig.sysId());
         LogInfo("    P25 Roaming Expires: %us", roamingConfig.expires());
     }
 
