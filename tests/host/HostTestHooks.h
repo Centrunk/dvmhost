@@ -376,10 +376,11 @@ public:
      * @param sysIds Permitted home System IDs (empty permits any in the WACN).
      * @param wuidStart First roaming WUID (inclusive).
      * @param wuidEnd Last roaming WUID (inclusive).
+     * @param enableControl Flag indicating the host runs a control channel while roaming is configured.
      * @returns bool True if the configuration was applied; otherwise, false.
      */
     static bool p25ConfigureRoaming(p25::Control& control, bool allow, const std::vector<uint32_t>& sysIds,
-        uint32_t wuidStart, uint32_t wuidEnd);
+        uint32_t wuidStart, uint32_t wuidEnd, bool enableControl = true);
     /**
      * @brief Gets the P25 roaming WUID lookup.
      * @param control P25 controller.

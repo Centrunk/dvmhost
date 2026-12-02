@@ -74,10 +74,14 @@ capable.
 
 While enforcement is on, a host that offers a `rfssConfig` WACN ID different from `p25NetId`, or a
 System ID different from a non-zero `p25SysId`, is rejected at login (RPTC NAK, logged as an identity
-mismatch). Only a host with P25 enabled and `protocols.p25.allowRoaming: true` offers its identity
-(`p25Roaming` in the RPTC configuration). A host that offers none (P25 disabled, `allowRoaming` off as
-for conventional, DVRS and voice channel hosts, or an older build) is never identity-checked and can
-share the FNE unchanged, but takes no part in roaming. A downstream neighbor FNE is exempt from the mismatch check because it
+mismatch). A host with P25 enabled and a P25 control channel (`protocols.p25.control.enable: true`)
+always offers its identity (`p25Roaming` in the RPTC configuration), because the control channel
+broadcasts that WACN ID and System ID over the air. With `protocols.p25.allowRoaming: true` and a valid
+roaming configuration the offer also negotiates roaming; otherwise the object carries
+`"roaming": false`, so the host is identity-checked but its link never carries roaming messages. A host
+that offers none (P25 disabled, no P25 control channel as for conventional, DVRS and voice channel
+hosts, or an older build) is never identity-checked and can share the FNE unchanged, but takes no part
+in roaming. A downstream neighbor FNE is exempt from the mismatch check because it
 has an identity of its own; the neighbor decision uses the same peer class precedence (`peerClass`
 over the legacy `externalPeer`) as the peer class the FNE stores for the connection. A downstream FNE
 offers its own `p25NetId` and `p25SysId`, and an FNE with roaming available offers its identity to its upstream

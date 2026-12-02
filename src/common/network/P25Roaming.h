@@ -329,6 +329,8 @@ namespace network
             uint32_t netId = 0U;                        //!< Peer WACN ID.
             uint32_t sysId = 0U;                        //!< Peer System ID.
             uint8_t rfssId = 0U;                        //!< Peer RFSS ID (0 for a downstream FNE).
+            bool roaming = true;                        //!< Flag indicating the peer offers P25 roaming; false when the
+                                                        //!<  identity is offered for the login identity check only.
         };
 
         // ---------------------------------------------------------------------------
@@ -433,14 +435,17 @@ namespace network
              * @param netId WACN ID.
              * @param sysId System ID.
              * @param rfssId RFSS ID (0 for a downstream FNE).
+             * @param roaming Flag indicating the peer offers P25 roaming; when false the object carries
+             *  "roaming": false and offers the identity for the login identity check only.
              * @returns json::object p25Roaming object.
              */
-            static json::object buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId);
+            static json::object buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming = true);
             /**
              * @brief Parses the RPTC p25Roaming object; a missing object or version other than 1 means not capable.
              * @param config RPTC configuration JSON.
              * @param[out] peer Offered identity; written only on success.
              * @returns bool True if a valid version 1 object with non-zero, in-range identity was found; otherwise, false.
+             *  An absent "roaming" member means the peer offers roaming; a present one must be a boolean.
              */
             static bool parseConfig(const json::object& config, RoamingPeerConfig& peer);
             /**

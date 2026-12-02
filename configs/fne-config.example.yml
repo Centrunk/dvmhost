@@ -457,10 +457,11 @@ system:
     identity: MASTERFNE
 
     # Flag indicating this FNE enforces its P25 system identity (p25NetId / p25SysId) on connecting hosts. While
-    #   enabled, a P25 host whose rfssConfig WACN ID (or System ID, when p25SysId is set) differs is rejected at
-    #   login; a host that presents no identity (P25 disabled, allowRoaming off, or an older build) is accepted
-    #   but cannot take part in P25 roaming. P25 roaming between linked DVM systems is available only while this
-    #   is enabled. When disabled, p25NetId and p25SysId are ignored. Restart required.
+    #   enabled, a P25 control channel host whose rfssConfig WACN ID (or System ID, when p25SysId is set) differs
+    #   is rejected at login; a host that presents no identity (P25 disabled, no P25 control channel as for
+    #   conventional, DVRS and voice channel hosts, or an older build) is accepted but cannot take part in P25
+    #   roaming. P25 roaming between linked DVM systems is available only while this is enabled. When disabled,
+    #   p25NetId and p25SysId are ignored. Restart required.
     systemIdentityEnforcement: false
     # P25 WACN ID of this system (hexadecimal string, 1 - FFFFF). Required while systemIdentityEnforcement is
     #   enabled; the FNE will not start without it. WACN IDs BEE00 - BEEFF are refused and stop the FNE from

@@ -148,7 +148,8 @@ RoamingLogin::E RoamingConfig::evaluateLogin(const json::object& peerConfig, boo
         return RoamingLogin::SAME_SYSTEM_FNE;
     }
 
-    return offered ? RoamingLogin::CAPABLE : RoamingLogin::NOT_CAPABLE;
+    // an identity offered for the login check only never negotiates roaming
+    return (offered && peer.roaming) ? RoamingLogin::CAPABLE : RoamingLogin::NOT_CAPABLE;
 }
 
 /* Builds the RPTC ACK payload. */

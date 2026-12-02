@@ -791,10 +791,14 @@ same for every protocol. The bulk `ANNC_SUBFUNC_UNIT_REGS` snapshot carries no p
 ROAMING messages and SUID announcements are sent only on links where the peer offered
 `"p25Roaming": { "version": 1, "netId", "sysId", "rfssId" }` in its RPTC configuration and the
 master answered with RPTC ACK payload byte 0 bit 6 set (bytes 1-3 master WACN ID, bytes 4-5 master
-System ID; older peers read only bit 7). A host offers the object only when P25 is enabled and
-`protocols.p25.allowRoaming` is true, and a downstream FNE only when its `system.p25NetId` and
-`system.p25SysId` are set (with `rfssId` 0); a missing object or a `version` other than 1 means the
-peer is not roaming capable. All fields are big-endian; a WACN ID is 3 bytes holding 20 bits and a
+System ID; older peers read only bit 7). A host offers the object when P25 is enabled with a P25
+control channel; it adds `"roaming": false` unless `protocols.p25.allowRoaming` is true with a valid
+roaming configuration, and such an identity-only offer is used for the master's login identity check
+and never negotiates roaming (the master leaves the link not roaming capable and the peer ignores bit
+6). A downstream FNE offers the object only when `system.systemIdentityEnforcement` is on and its
+`system.p25NetId` and `system.p25SysId` are set (with `rfssId` 0). An absent `roaming` member means
+roaming is offered; a present one must be a boolean. A missing object, a `version` other than 1 or a
+malformed member means the peer offered nothing. All fields are big-endian; a WACN ID is 3 bytes holding 20 bits and a
 System ID 2 bytes holding 12 bits. Every message starts with version (1), hop count (originator sets
 8, each forwarding FNE decrements, dropped at 0) and a 4-byte transaction ID echoed in the response.
 SUID = WACN (3), System ID (2), Unit ID (3); RFSS = WACN (3), System ID (2), RFSS ID (1).
@@ -1059,7 +1063,8 @@ The RPTC configuration uses a nested JSON structure with three main object group
   "software": "string",          // Software identifier (optional)
   "p25Roaming": {                // P25 roaming identity (optional, see P25 Roaming Sub-Functions)
     "version": 1,
-    "netId": 0, "sysId": 0, "rfssId": 0
+    "netId": 0, "sysId": 0, "rfssId": 0,
+    "roaming": false             // Present only for an identity-only offer (optional, absent = roaming offered)
   }
 }
 ```

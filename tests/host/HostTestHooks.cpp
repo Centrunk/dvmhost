@@ -573,9 +573,9 @@ void HostTestHooks::p25SetSiteData(p25::Control& control, const p25::SiteData& s
 /* Configures P25 roaming registration and enables control signaling. */
 
 bool HostTestHooks::p25ConfigureRoaming(p25::Control& control, bool allow, const std::vector<uint32_t>& sysIds,
-    uint32_t wuidStart, uint32_t wuidEnd)
+    uint32_t wuidStart, uint32_t wuidEnd, bool enableControl)
 {
-    control.m_enableControl = true;
+    control.m_enableControl = enableControl;
     return control.configureRoaming(allow, sysIds, wuidStart, wuidEnd);
 }
 

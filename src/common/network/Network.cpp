@@ -87,6 +87,7 @@ Network::Network(const std::string& address, uint16_t port, uint16_t localPort, 
     m_keyRespCallback(nullptr),
     m_kekKeyRespCallback(nullptr),
     m_p25RoamingConfigured(false),
+    m_p25RoamingOffered(false),
     m_p25RoamingNetId(0U),
     m_p25RoamingSysId(0U),
     m_p25RoamingRfssId(0U),
@@ -242,9 +243,10 @@ void Network::setRadioAliasLookups(lookups::RadioAliasLookup* ridAliasLookup)
 
 /* Sets the P25 identity offered to the master for roaming negotiation. */
 
-void Network::setP25RoamingIdentity(uint32_t netId, uint32_t sysId, uint8_t rfssId)
+void Network::setP25RoamingIdentity(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming)
 {
     m_p25RoamingConfigured = roaming::SUID::validIdentity(netId, sysId);
+    m_p25RoamingOffered = m_p25RoamingConfigured && roaming;
     m_p25RoamingNetId = m_p25RoamingConfigured ? netId : 0U;
     m_p25RoamingSysId = m_p25RoamingConfigured ? sysId : 0U;
     m_p25RoamingRfssId = m_p25RoamingConfigured ? rfssId : 0U;
@@ -265,7 +267,7 @@ void Network::appendP25RoamingConfig(json::object& config) const
         return;
     }
 
-    json::object roam = roaming::Roaming::buildConfig(m_p25RoamingNetId, m_p25RoamingSysId, m_p25RoamingRfssId);
+    json::object roam = roaming::Roaming::buildConfig(m_p25RoamingNetId, m_p25RoamingSysId, m_p25RoamingRfssId, m_p25RoamingOffered);
     config["p25Roaming"].set<json::object>(roam);
 }
 

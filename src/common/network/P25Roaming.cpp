@@ -424,7 +424,7 @@ bool Roaming::decodeSuidBulk(uint8_t subFunc, const uint8_t* data, uint32_t leng
 
 /* Builds the RPTC p25Roaming JSON object. */
 
-json::object Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId)
+json::object Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming)
 {
     uint32_t version = ROAM_CONFIG_VERSION;
     uint32_t rfss = rfssId;
@@ -434,6 +434,13 @@ json::object Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId
     roam["netId"].set<uint32_t>(netId);
     roam["sysId"].set<uint32_t>(sysId);
     roam["rfssId"].set<uint32_t>(rfss);
+
+    // absent means roaming is offered, so a roaming peer's object is unchanged
+    if (!roaming) {
+        bool offersRoaming = false;
+        roam["roaming"].set<bool>(offersRoaming);
+    }
+
     return roam;
 }
 
@@ -469,6 +476,18 @@ bool Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer)
         return false;
     }
 
+    // an absent roaming member offers roaming; a present but non-boolean one is rejected
+    bool offersRoaming = true;
+    auto roamingIt = roam.find("roaming");
+    if (roamingIt != roam.end()) {
+        if (!roamingIt->second.is<bool>()) {
+            return false;
+        }
+
+        offersRoaming = roamingIt->second.get<bool>();
+    }
+
+    peer.roaming = offersRoaming;
     peer.netId = netId;
     peer.sysId = sysId;
     peer.rfssId = (uint8_t)rfssId;
