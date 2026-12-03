@@ -620,6 +620,23 @@ public:
      */
     static size_t p25PendingU2UCount(const p25::Control& control);
     /**
+     * @brief Delivers a voice-channel permit RPC request to a P25 controller through its wire form.
+     * @param control P25 controller.
+     * @param req Permit request body.
+     * @returns bool True if the controller replied OK; otherwise, false.
+     */
+    static bool p25PermitTG(p25::Control& control, json::object& req);
+    /**
+     * @brief Tests a network destination against the current P25 voice-channel permit.
+     * @param control P25 controller.
+     * @param dstId Destination as the network message names it.
+     * @param dstSuid Flag indicating the destination is named by its home identity.
+     * @param netId Message header WACN ID.
+     * @param sysId Message header System ID.
+     * @returns bool True if the destination is a permitted party; otherwise, false.
+     */
+    static bool p25IsPermittedNetworkTarget(const p25::Control& control, uint32_t dstId, bool dstSuid, uint32_t netId, uint32_t sysId);
+    /**
      * @brief Advances P25 U2U availability transaction timers.
      * @param control P25 control instance.
      * @param ms Elapsed milliseconds.

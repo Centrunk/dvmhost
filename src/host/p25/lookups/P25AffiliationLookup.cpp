@@ -35,7 +35,8 @@ P25AffiliationLookup::~P25AffiliationLookup() = default;
 
 uint64_t P25AffiliationLookup::u2uPairKey(uint32_t srcId, uint32_t dstId)
 {
-    if (srcId == 0U || dstId == 0U || srcId == dstId) {
+    // one participant may be 0, a foreign SU with no address at this site
+    if (srcId == dstId) {
         return 0U;
     }
 
@@ -54,9 +55,10 @@ bool P25AffiliationLookup::grantCh(uint32_t dstId, uint32_t srcId, uint32_t gran
 
     if (!grp) {
         for (const auto& entry : m_u2uGrantOwners) {
+            // a 0 participant has no address here and never collides with another call's
             const uint32_t low = static_cast<uint32_t>((entry.first >> 24) & 0xFFFFFFU);
             const uint32_t high = static_cast<uint32_t>(entry.first & 0xFFFFFFU);
-            if (low == srcId || low == dstId || high == srcId || high == dstId) {
+            if ((low != 0U && (low == srcId || low == dstId)) || high == srcId || high == dstId) {
                 return false;
             }
         }
@@ -99,7 +101,7 @@ bool P25AffiliationLookup::releaseGrant(uint32_t dstId, bool releaseAll)
         for (const auto& entry : m_u2uGrantOwners) {
             const uint32_t low = static_cast<uint32_t>((entry.first >> 24) & 0xFFFFFFU);
             const uint32_t high = static_cast<uint32_t>(entry.first & 0xFFFFFFU);
-            if (low == dstId || high == dstId) {
+            if ((low != 0U && low == dstId) || high == dstId) {
                 grantOwner = entry.second;
                 break;
             }
@@ -155,6 +157,10 @@ uint32_t P25AffiliationLookup::getU2UGrantOwner(uint32_t srcId, uint32_t dstId) 
 
 uint32_t P25AffiliationLookup::getU2UGrantOwner(uint32_t unitId) const
 {
+    if (unitId == 0U) {
+        return 0U;
+    }
+
     for (const auto& entry : m_u2uGrantOwners) {
         const uint32_t low = static_cast<uint32_t>((entry.first >> 24) & 0xFFFFFFU);
         const uint32_t high = static_cast<uint32_t>(entry.first & 0xFFFFFFU);

@@ -843,6 +843,29 @@ size_t HostTestHooks::p25PendingU2UCount(const p25::Control& control)
     return control.m_control->m_u2uAvailabilityTransactions.size();
 }
 
+/* Delivers a voice-channel permit RPC request to a P25 controller. */
+
+bool HostTestHooks::p25PermitTG(p25::Control& control, json::object& req)
+{
+    // carry the request through its wire form, as NetRPC delivers it
+    json::value wire;
+    if (!json::parse(wire, json::value(req).serialize()).empty() || !wire.is<json::object>()) {
+        return false;
+    }
+
+    json::object received = wire.get<json::object>();
+    json::object reply = json::object();
+    control.RPC_permittedTG(received, reply);
+    return reply["status"].is<int>() && reply["status"].get<int>() == network::NetRPC::OK;
+}
+
+/* Tests a network destination against the current P25 voice-channel permit. */
+
+bool HostTestHooks::p25IsPermittedNetworkTarget(const p25::Control& control, uint32_t dstId, bool dstSuid, uint32_t netId, uint32_t sysId)
+{
+    return control.isPermittedNetworkTarget(dstId, dstSuid, netId, sysId);
+}
+
 /* Advances P25 U2U availability transaction timers. */
 
 void HostTestHooks::p25ClockU2U(p25::Control& control, uint32_t ms)

@@ -144,9 +144,10 @@ namespace p25
 
             /**
              * @brief Produces the stable unordered key for a private-call RID pair.
+             *  One participant may be 0: a foreign SU that has no address at this site.
              * @param srcId One participant RID.
              * @param dstId The other participant RID.
-             * @returns uint64_t Stable 48-bit pair key, or zero for an invalid pair.
+             * @returns uint64_t Stable 48-bit pair key, or zero for an invalid pair (both participants equal).
              */
             static uint64_t u2uPairKey(uint32_t srcId, uint32_t dstId);
         };
