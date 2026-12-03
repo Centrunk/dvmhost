@@ -461,9 +461,10 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                 RxStatus status = m_status[statusKey];
                 uint64_t duration = hrc::diff(pktTime, status.callStartTime);
 
-                // perform a test for grant demands, and if the TG isn't valid ignore the demand
+                // perform a test for grant demands, and if the TG isn't valid ignore the demand; a unit-to-unit
+                //  grant demand names a unit, not a TG
                 bool grantDemand = (data[14U] & network::NET_CTRL_GRANT_DEMAND) == network::NET_CTRL_GRANT_DEMAND;
-                if (grantDemand) {
+                if (grantDemand && control.getGroup()) {
                     lookups::TalkgroupRuleGroupVoice tg = m_network->m_tidLookup->find(control.getDstId());
                     if (!tg.config().active()) {
                         return false;
@@ -2899,6 +2900,12 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
             // a unit named by its home identity is never a talkgroup
             if (roamingDst) {
                 return false;
+            }
+
+            // a unit-to-unit terminator outside a private call (a grant demand) names a unit, not a talkgroup; it is
+            //  admitted as a unit-to-unit grant request is
+            if (!control.getGroup()) {
+                return m_network->isUnitToUnitPeerAllowed(peerId) && m_network->isUnitToUnitRouteAvailable(control.getDstId());
             }
 
             // is this a group call?

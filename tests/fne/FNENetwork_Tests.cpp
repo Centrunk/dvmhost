@@ -2027,6 +2027,60 @@ TEST_CASE("FNE P25 filtered terminators honor peer routing lists", "[fne][callha
         harness.traffic, OTHER_PEER, TALK_GROUP));
 }
 
+TEST_CASE("FNE P25 unit-to-unit grant demand is not validated as a talkgroup",
+    "[fne][callhandler][p25][u2u][grant-demand]")
+{
+    constexpr uint32_t CONVENTIONAL_PEER = 1001U;
+    constexpr uint32_t SITE_PEER = 1002U;
+    constexpr uint32_t SOURCE_ID = 2001U;
+    constexpr uint32_t DESTINATION_ID = 2002U;
+    constexpr uint32_t INACTIVE_TALK_GROUP = 3200U;
+
+    // P25 network TDU message (header only) carrying a grant demand, as a conventional host sends it
+    auto demand = [&](uint32_t dstId, bool unitToUnit) {
+        std::vector<uint8_t> frame(32U, 0x00U);
+        ::memcpy(frame.data(), "P25D", 4U);
+        frame[4U] = unitToUnit ? p25::defines::LCO::PRIVATE : p25::defines::LCO::GROUP;
+        SET_UINT24(SOURCE_ID, frame.data(), 5U);
+        SET_UINT24(dstId, frame.data(), 8U);
+        frame[14U] = network::NET_CTRL_GRANT_DEMAND | (unitToUnit ? network::NET_CTRL_U2U : 0U);
+        frame[22U] = p25::defines::DUID::TDU;
+        frame[23U] = 0x18U;
+        return frame;
+    };
+
+    for (bool filter : { true, false }) {
+        CAPTURE(filter);
+        FNEHarness harness;
+        FNETestHooks::filterTerminators(harness.traffic, filter);
+        FNETestHooks::configurePrivateCallRouting(harness.traffic, true, "reject", true, 300000U);
+        FNETestHooks::addPeer(harness.traffic, CONVENTIONAL_PEER, network::NET_STAT_RUNNING, true);
+        FNETestHooks::addPeer(harness.traffic, SITE_PEER, network::NET_STAT_RUNNING, true);
+        harness.radios.addEntry(SOURCE_ID, true, "test source");
+        harness.radios.addEntry(DESTINATION_ID, true, "test destination");
+        harness.talkgroups.addEntry(INACTIVE_TALK_GROUP, 0U, false);
+        FNETestHooks::registerP25Unit(harness.traffic, SITE_PEER, DESTINATION_ID);
+
+        // peers the grant demand is repeated to
+        auto run = [&](const std::vector<uint8_t>& message, uint32_t streamId) {
+            std::vector<FNETestHooks::PeerWrite> writes;
+            FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+            FNETestHooks::processP25Frame(harness.traffic, message, CONVENTIONAL_PEER, streamId);
+            FNETestHooks::clearPeerWriteCapture(harness.traffic);
+
+            std::vector<uint32_t> peers;
+            for (const FNETestHooks::PeerWrite& write : writes) {
+                if (write.function == network::NET_FUNC::PROTOCOL)
+                    peers.push_back(write.peerId);
+            }
+            return peers;
+        };
+
+        CHECK(run(demand(DESTINATION_ID, true), 0x7001U) == std::vector<uint32_t>{ SITE_PEER });
+        CHECK(run(demand(INACTIVE_TALK_GROUP, false), 0x7002U).empty());
+    }
+}
+
 TEST_CASE("Affiliation snapshots replace prior state", "[fne][affiliations]")
 {
     lookups::AffiliationLookup affiliations("test-affiliations", nullptr, false);
