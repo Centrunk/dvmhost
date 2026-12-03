@@ -460,6 +460,19 @@ namespace network
              */
             static bool isUnitAddressedTSBK(const p25::lc::TSBK* tsbk);
             /**
+             * @brief Helper to determine if a trunking block carries a supplementary data service (call alert, message,
+             *  status, radio unit monitor, extended function, emergency alarm, or their acknowledgements).
+             * @param[in] tsbk Instance of p25::lc::TSBK (may be nullptr).
+             * @returns bool True, if the block is a standard supplementary data block, otherwise false.
+             */
+            static bool isSuppDataTSBK(const p25::lc::TSBK* tsbk);
+            /**
+             * @brief Helper to determine if a destination Unit ID names a unit of this system registered in another system.
+             * @param dstId Destination Unit ID.
+             * @returns bool True, if this system holds a home location record for the unit, otherwise false.
+             */
+            bool isOwnUnitAway(uint32_t dstId) const;
+            /**
              * @brief Helper to find the next hop toward a unit named by its home identity: its SUID route, otherwise
              *  the link toward its home system.
              * @param netId Home WACN ID of the unit.
