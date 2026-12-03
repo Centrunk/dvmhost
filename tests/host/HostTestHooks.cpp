@@ -34,6 +34,7 @@
 
 #include <cstring>
 #include <memory>
+#include <mutex>
 
 #if defined(CATCH2_TEST_COMPILATION)
 
@@ -908,6 +909,7 @@ void HostTestHooks::p25UnitCallGrantReleased(p25::Control& control, uint32_t dst
 bool HostTestHooks::p25GroupCallRequest(const p25::Control& control, uint32_t srcId, uint32_t wgid, uint32_t& netSrcId, uint8_t& roamFlags,
     network::roaming::SGID& sgid)
 {
+    std::lock_guard<std::mutex> lock(control.m_control->m_groupCall->m_mutex);
     for (const auto& req : control.m_control->m_groupCall->m_requests) {
         if (req.srcId == srcId && req.wgid == wgid) {
             netSrcId = req.netSrcId;
@@ -924,6 +926,7 @@ bool HostTestHooks::p25GroupCallRequest(const p25::Control& control, uint32_t sr
 
 size_t HostTestHooks::p25GroupCallRequestCount(const p25::Control& control)
 {
+    std::lock_guard<std::mutex> lock(control.m_control->m_groupCall->m_mutex);
     return control.m_control->m_groupCall->m_requests.size();
 }
 
@@ -939,6 +942,42 @@ bool HostTestHooks::p25GroupCallGrant(const p25::Control& control, uint32_t wgid
 bool HostTestHooks::p25GroupCallGrantReleased(p25::Control& control, uint32_t wgid)
 {
     return control.m_control->m_groupCall->grantReleased(wgid);
+}
+
+/* Gets P25 unit call control. */
+
+p25::packet::UnitCallControl* HostTestHooks::p25UnitCall(p25::Control& control)
+{
+    return control.m_control->m_unitCall;
+}
+
+/* Gets P25 group call control. */
+
+p25::packet::GroupCallControl* HostTestHooks::p25GroupCall(p25::Control& control)
+{
+    return control.m_control->m_groupCall;
+}
+
+/* Gets P25 supplementary data control. */
+
+p25::packet::SuppDataControl* HostTestHooks::p25SuppData(p25::Control& control)
+{
+    return control.m_control->m_suppData;
+}
+
+/* Gets the number of deliveries P25 supplementary data control holds. */
+
+size_t HostTestHooks::p25SuppDataDeliveryCount(const p25::Control& control)
+{
+    std::lock_guard<std::mutex> lock(control.m_control->m_suppData->m_mutex);
+    return control.m_control->m_suppData->m_deliveries.size();
+}
+
+/* Names a unit by its on-air address at this site. */
+
+bool HostTestHooks::p25AirUnitParty(const p25::Control& control, uint32_t address, p25::UnitParty& party)
+{
+    return control.airUnitParty(address, party);
 }
 
 /* Gets the group homed in another system the current P25 voice channel permit names. */

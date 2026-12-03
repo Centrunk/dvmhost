@@ -19,10 +19,14 @@
 #include "Defines.h"
 #include "common/network/P25RoamingSuppData.h"
 #include "common/p25/lc/TSBK.h"
+#include "p25/DeferredActions.h"
 #include "p25/UnitParty.h"
 
 #include <cstdint>
+#include <mutex>
 #include <vector>
+
+class HostTestHooks;
 
 namespace p25
 {
@@ -46,7 +50,14 @@ namespace p25
          *  FNE delivers for a unit registered here is aired to that unit, and its acknowledgement is answered as
          *  SD_RSP; a group delivery is answered without airing anything. Supplementary data between own units keeps the
          *  existing path.
-         *  (Runs on the host main loop thread: RF processing, the network callback and the clock share it.)
+         *
+         *  Threading: processRF() runs on the modem RF frame thread; processNetwork(), clock() and reset() run on the
+         *  host main loop (the network callback and clocking). One mutex guards the request, delivery and own tag
+         *  tables and the identifier counters, and is taken by every public method. It is never held across an RF or
+         *  network write or a call into Control that acts: those are collected as deferred actions, or made with a
+         *  copy of the record, after it is released. Only side-effect-free lookups that take no lock of a class
+         *  calling into this one are made under it. Lock order: this mutex is outermost and is never held together
+         *  with the UnitCallControl or GroupCallControl mutex.
          * @ingroup host_p25
          */
         class HOST_SW_API SuppDataControl {
@@ -89,9 +100,11 @@ namespace p25
              * @brief Gets the number of requests waiting for the FNE's response.
              * @returns size_t Number of pending requests.
              */
-            size_t requestCount() const { return m_requests.size(); }
+            size_t requestCount() const;
 
         private:
+            friend class ::HostTestHooks;
+
             /**
              * @brief One request this host sent as calling serving.
              * @ingroup host_p25
@@ -143,12 +156,21 @@ namespace p25
                 uint32_t elapsedMs;                 //!< Time since the request was sent, in milliseconds.
             };
 
+            /** @brief Owning P25 control instance. */
             Control* m_p25;
+            /** @brief Requests from units here waiting for the FNE's answer. */
             std::vector<Request> m_requests;
+            /** @brief Deliveries from the FNE aired, answered or lingering. */
             std::vector<Delivery> m_deliveries;
+            /** @brief Group request tag sequences this host sent, kept to recognize its own requests coming back. */
             std::vector<OwnTag> m_ownTags;
+            /** @brief Last transaction ID allocated. */
             uint32_t m_nextTxnId;
+            /** @brief Last SD tag sequence number allocated. */
             uint32_t m_nextTagSeq;
+            /** @brief Guards the request, delivery and own tag tables and the counters; never held across an
+             *  out-of-class call that acts. */
+            mutable std::mutex m_mutex;
 
             /**
              * @brief Tests whether the FNE link negotiated P25 roaming, over which supplementary data runs.
@@ -162,11 +184,17 @@ namespace p25
              */
             static uint32_t allocate(uint32_t& counter);
             /**
-             * @brief Encodes and sends an SD_REQ or SD_RSP to the FNE.
+             * @brief Encodes and sends an SD_REQ or SD_RSP to the FNE (caller holds no mutex).
              * @param msg Message.
              * @returns bool True if the message was handed to the network; otherwise, false.
              */
             bool send(const network::roaming::SuppDataMessage& msg);
+            /**
+             * @brief Queues an SD_REQ or SD_RSP to be sent once the mutex is released (caller holds m_mutex).
+             * @param[in,out] actions Deferred actions.
+             * @param msg Message (copied).
+             */
+            void queueSend(ActionList& actions, const network::roaming::SuppDataMessage& msg);
 
             /**
              * @brief Handles a unit-addressed supplementary data request from RF (calling serving).
@@ -197,7 +225,7 @@ namespace p25
              */
             bool checkSource(const UnitParty& source, uint8_t lco, bool emergency, uint32_t groupId);
             /**
-             * @brief Writes a deny response to a requesting SU; it never reaches the network.
+             * @brief Writes a deny response to a requesting SU; it never reaches the network (caller holds no mutex).
              * @param address Address of the requesting SU here.
              * @param groupId Talkgroup of a group request (0 for a unit request, whose target is not named).
              * @param reason Deny reason (ReasonCode::DENY_*).
@@ -211,42 +239,46 @@ namespace p25
              */
             network::roaming::SGID affiliatedGroup(uint32_t address) const;
             /**
-             * @brief Builds an SD_REQ with role calling serving for a request from RF, sends it and records it.
+             * @brief Builds an SD_REQ with role calling serving for a request from RF, records it and sends it; a
+             *  unit request the SU repeats while it is pending is acknowledged again instead (caller holds no mutex).
              * @param msg Request with the parties, function and parameters filled.
              * @param lco Service type acknowledged or denied on air.
              * @param source Requesting SU.
              * @param dest Destination SU (unit requests).
              * @param groupId Talkgroup of a group request (0 for a unit request).
-             * @returns bool True if the request was sent; otherwise, false (denied on air).
+             * @returns bool True if the request was sent or is already pending; otherwise, false (denied on air).
              */
             bool sendRequest(network::roaming::SuppDataMessage& msg, uint8_t lco, const UnitParty& source, const UnitParty& dest,
                 uint32_t groupId);
             /**
-             * @brief Airs the outcome of a request to the requesting SU.
+             * @brief Airs the outcome of a request to the requesting SU (caller holds no mutex).
              * @param req Request record.
              * @param result Result code (network::roaming::SuppDataResult::E).
              */
             void airResult(const Request& req, uint8_t result);
 
             /**
-             * @brief Handles an SD_REQ asking this host for the destination serving role.
+             * @brief Handles an SD_REQ asking this host for the destination serving role (caller holds no mutex).
              * @param msg Decoded SD_REQ.
              */
             void handleDelivery(const network::roaming::SuppDataMessage& msg);
             /**
-             * @brief Airs the OSP of a delivery to the destination SU.
+             * @brief Airs the OSP of a delivery to the destination SU (caller holds no mutex).
              * @param delivery Delivery record.
              * @returns bool True if the function has an OSP this host airs; otherwise, false.
              */
             bool airDelivery(const Delivery& delivery);
             /**
-             * @brief Answers a delivery with SD_RSP and keeps it to answer a repeated request.
+             * @brief Answers a delivery with SD_RSP and keeps it to answer a repeated request (caller holds m_mutex;
+             *  the SD_RSP is sent once it is released).
+             * @param[in,out] actions Deferred actions.
              * @param delivery Delivery record.
              * @param result Result code (network::roaming::SuppDataResult::E).
              * @param params Response parameter octets (nullptr for none).
              * @param paramLen Number of response parameter octets.
              */
-            void answerDelivery(Delivery& delivery, uint8_t result, const uint8_t* params = nullptr, uint8_t paramLen = 0U);
+            void answerDelivery(ActionList& actions, Delivery& delivery, uint8_t result, const uint8_t* params = nullptr,
+                uint8_t paramLen = 0U);
             /**
              * @brief Answers an SD_REQ that is refused before a delivery record exists.
              * @param msg Decoded SD_REQ.
@@ -254,11 +286,13 @@ namespace p25
              */
             void refuseDelivery(const network::roaming::SuppDataMessage& msg, uint8_t result);
             /**
-             * @brief Matches an inbound response TSBK to a delivery waiting for the destination SU's acknowledgement.
+             * @brief Matches an inbound response TSBK to a delivery waiting for the destination SU's acknowledgement
+             *  (caller holds m_mutex).
+             * @param[in,out] actions Deferred actions.
              * @param tsbk Decoded inbound TSBK.
              * @returns bool True if the TSBK acknowledged a delivery; otherwise, false.
              */
-            bool processAcknowledgement(lc::TSBK* tsbk);
+            bool processAcknowledgement(ActionList& actions, lc::TSBK* tsbk);
             /**
              * @brief Handles an SD_RSP for a request this host sent.
              * @param msg Decoded SD_RSP.
