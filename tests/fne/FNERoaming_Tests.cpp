@@ -12,6 +12,7 @@
 
 #include "fne/FNETestHooks.h"
 #include "fne/HostFNE.h"
+#include "fne/network/PeerNetwork.h"
 #include "fne/network/RoamingConfig.h"
 #include "common/BitManipulation.h"
 #include "common/lookups/PeerListLookup.h"
@@ -651,6 +652,7 @@ TEST_CASE("FNE names traffic sources by home identity across a link to another s
 {
     constexpr uint32_t SITE_PEER = 1001U;
     constexpr uint32_t PLAIN_PEER = 1002U;
+    constexpr uint32_t CONVENTIONAL_PEER = 1003U;
     constexpr uint32_t NEIGHBOR_PEER = 3001U;
     constexpr uint32_t TALKGROUP = 500U;
     constexpr uint32_t HOME_UNIT = 2001U;
@@ -660,6 +662,8 @@ TEST_CASE("FNE names traffic sources by home identity across a link to another s
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
     FNETestHooks::addPeer(harness.traffic, SITE_PEER, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
     FNETestHooks::addPeer(harness.traffic, PLAIN_PEER, network::NET_STAT_RUNNING, true);
+    // a current host without a P25 identity (conventional, DVRS) says it understands home identities
+    FNETestHooks::addPeer(harness.traffic, CONVENTIONAL_PEER, network::NET_STAT_RUNNING, true).p25HomeIdentity(true);
     FNETestHooks::addPeer(harness.traffic, NEIGHBOR_PEER, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
     FNETestHooks::roamingLinkUp(harness.traffic, SITE_PEER, false, false, 0xDEE00U, 0x13BU);
     FNETestHooks::roamingLinkUp(harness.traffic, NEIGHBOR_PEER, false, true, 0xDEE00U, 0x911U);
@@ -736,13 +740,16 @@ TEST_CASE("FNE names traffic sources by home identity across a link to another s
     SECTION("Roaming_Source_From_A_Site_Reaches_Other_Sites_And_The_Other_System_Unchanged") {
         const std::vector<FNETestHooks::PeerWrite> writes = run(ldu1(FOREIGN_UNIT, 0xDEE00U, 0x911U, network::NET_CTRL_SRC_SUID),
             SITE_PEER, 0x1004U);
-        for (uint32_t peerId : { PLAIN_PEER, NEIGHBOR_PEER }) {
+        for (uint32_t peerId : { CONVENTIONAL_PEER, NEIGHBOR_PEER }) {
             const FNETestHooks::PeerWrite* write = find(writes, peerId);
             REQUIRE(write != nullptr);
             CHECK((write->data[14U] & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID);
             CHECK(netIdOf(*write) == 0xDEE00U);
             CHECK(sysIdOf(*write) == 0x911U);
         }
+
+        // an older host would read the home Unit ID as one of its own units
+        CHECK(find(writes, PLAIN_PEER) == nullptr);
     }
 
     SECTION("Roaming_Source_From_A_Site_Without_P25_Roaming_Is_Dropped") {
@@ -2303,4 +2310,211 @@ TEST_CASE("FNE keeps supplementary data blocks with a roaming party off other sy
         CHECK(find(writes, U2U_SITE_A) != nullptr);
         CHECK(find(writes, U2U_LINK_911) == nullptr);
     }
+}
+
+// ---------------------------------------------------------------------------
+//  Mixed-Version (Older Peer) Compatibility
+// ---------------------------------------------------------------------------
+
+TEST_CASE("FNE answers the login of an older host or FNE with the base configuration ACK", "[fne][roaming][compat][login]")
+{
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+    std::vector<FNETestHooks::PeerWrite> writes;
+    FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+
+    auto login = [&](uint32_t peerId, const std::string& json) {
+        writes.clear();
+        FNETestHooks::addPeer(harness.traffic, peerId, network::NET_STAT_WAITING_CONFIG);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, peerId, rptcPacket(json));
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == peerId && write.function == network::NET_FUNC::ACK) {
+                return write.data;
+            }
+        }
+        return std::vector<uint8_t>();
+    };
+
+    // base ACK (RepeaterConfig.cpp at the base commit): peer ID (4), 2 zero bytes, payload $80, 4-byte zero trailer
+    auto baseAck = [](uint32_t peerId) {
+        std::vector<uint8_t> ack = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U, 0x00U, 0x00U, 0x00U, 0x00U };
+        SET_UINT32(peerId, ack.data(), 0U);
+        return ack;
+    };
+
+    // an older host (no p25Roaming, no p25HomeIdentity), with and without the peerClass key, and an older downstream FNE
+    CHECK(login(1001U, "{\"identity\": \"OLDSITE\"}") == baseAck(1001U));
+    CHECK(login(1002U, "{\"identity\": \"OLDSITE2\", \"peerClass\": 2, \"conventionalPeer\": true}") == baseAck(1002U));
+    CHECK(login(3001U, "{\"identity\": \"OLDFNE\", \"externalPeer\": true}") == baseAck(3001U));
+    CHECK(FNETestHooks::hasPeer(harness.traffic, 1001U));
+    CHECK(FNETestHooks::hasPeer(harness.traffic, 3001U));
+
+    // a current host without a P25 identity (conventional, DVRS, voice channel) learns that this FNE is capable
+    CHECK(login(1003U, "{\"identity\": \"CONVSITE\", \"peerClass\": 2, \"p25HomeIdentity\": true}") ==
+        std::vector<uint8_t>({ 0x00U, 0x00U, 0x03U, 0xEBU, 0x00U, 0x00U, 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU,
+            0x00U, 0x00U, 0x00U, 0x00U }));
+}
+
+TEST_CASE("FNE never sends P25 roaming traffic to an older host or FNE and repeats own-system traffic to them unchanged", "[fne][roaming][compat][traffic]")
+{
+    constexpr uint32_t SITE_PEER = 1001U;                                           // roaming-capable host
+    constexpr uint32_t OLD_HOST = 1002U;                                            // older host
+    constexpr uint32_t NEW_FNE = 3001U;                                             // FNE link to DEE00.911, negotiated
+    constexpr uint32_t OLD_FNE = 3002U;                                             // older downstream FNE
+    constexpr uint32_t TALKGROUP = 500U;
+    constexpr uint32_t HOME_UNIT = 2001U;
+    constexpr uint32_t ROAMER = 0x00235BU;
+
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+    FNETestHooks::addPeer(harness.traffic, SITE_PEER, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    FNETestHooks::addPeer(harness.traffic, OLD_HOST, network::NET_STAT_RUNNING, true);
+    FNETestHooks::addPeer(harness.traffic, NEW_FNE, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    FNETestHooks::addPeer(harness.traffic, OLD_FNE, network::NET_STAT_RUNNING, true).peerClass(network::PEER_CONN_CLASS_NEIGHBOR);
+    FNETestHooks::roamingLinkUp(harness.traffic, SITE_PEER, false, false, 0xDEE00U, 0x13BU);
+    FNETestHooks::roamingLinkUp(harness.traffic, NEW_FNE, false, true, 0xDEE00U, 0x911U);
+    harness.talkgroups.addEntry(TALKGROUP, 0U, true);
+    harness.radios.addEntry(HOME_UNIT, true, "home unit");
+
+    // P25 network LDU1 message in the base layout: 24-octet header, frame type in octet 180
+    auto ldu1 = [&](uint32_t srcId, uint32_t netId, uint32_t sysId, uint8_t controlByte) {
+        std::vector<uint8_t> message(204U, 0x00U);
+        ::memcpy(message.data(), "P25D", 4U);
+        SET_UINT24(srcId, message.data(), 5U);
+        SET_UINT24(TALKGROUP, message.data(), 8U);
+        SET_UINT16(sysId, message.data(), 11U);
+        message[14U] = controlByte;
+        SET_UINT24(netId, message.data(), 16U);
+        message[22U] = 0x05U;                                                       // DUID, LDU1
+        message[23U] = 0xB4U;
+        return message;
+    };
+
+    auto run = [&](const std::vector<uint8_t>& message, uint32_t peerId, uint32_t streamId) {
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::processP25Frame(harness.traffic, message, peerId, streamId);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        return writes;
+    };
+
+    auto to = [](const std::vector<FNETestHooks::PeerWrite>& writes, uint32_t peerId) -> const FNETestHooks::PeerWrite* {
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == peerId)
+                return &write;
+        }
+        return nullptr;
+    };
+
+    SECTION("Own_System_Group_Voice_Reaches_Older_Peers_Byte_For_Byte") {
+        const std::vector<uint8_t> message = ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, 0x00U);
+        const std::vector<FNETestHooks::PeerWrite> writes = run(message, SITE_PEER, 0x5001U);
+        for (uint32_t peerId : { OLD_HOST, OLD_FNE }) {
+            INFO("peer " << peerId);
+            const FNETestHooks::PeerWrite* write = to(writes, peerId);
+            REQUIRE(write != nullptr);
+            CHECK(write->function == network::NET_FUNC::PROTOCOL);
+            CHECK(write->data == message);
+        }
+
+        // the same call from the older host reaches the roaming-capable site unchanged as well
+        const std::vector<FNETestHooks::PeerWrite> back = run(message, OLD_HOST, 0x5002U);
+        const FNETestHooks::PeerWrite* site = to(back, SITE_PEER);
+        REQUIRE(site != nullptr);
+        CHECK(site->data == message);
+    }
+
+    SECTION("Older_Host_Unit_Registration_And_Grant_Request_Forms_Are_Handled_As_Before") {
+        // 3 byte unit registration announcement (base form, no protocol byte) from the older host, which already
+        //  holds a registration table
+        FNETestHooks::registerP25Unit(harness.traffic, OLD_HOST, 1234U);
+        FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata, network::NET_FUNC::ANNOUNCE,
+            network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG, OLD_HOST, { 0x00U, 0x07U, 0xD1U });
+        CHECK(FNETestHooks::findPeerUnitReg(harness.traffic, HOME_UNIT) == OLD_HOST);
+
+        // base GRANT_REQ (bytes 4-8 zero) from the roaming-capable site to the unit registered at the older host
+        constexpr uint32_t CALLER = 2002U;
+        harness.radios.addEntry(CALLER, true, "caller");
+        std::vector<uint32_t> writes;
+        FNETestHooks::capturePeerWrites(harness.traffic, writes);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REQ, network::NET_SUBFUNC::NOP, SITE_PEER,
+            grantRequest(CALLER, HOME_UNIT, 0U, 0U));
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        std::sort(writes.begin(), writes.end());
+        CHECK(writes == std::vector<uint32_t>({ SITE_PEER, OLD_HOST }));
+
+        // base GRANT_REL (bytes 4-8 zero) from the granting site releases it
+        REQUIRE(FNETestHooks::isGranted(harness.traffic, HOME_UNIT));
+        std::vector<uint8_t> rel(ROAM_GRANT_REQ_LEN, 0x00U);
+        SET_UINT24(CALLER, rel.data(), 11U);
+        SET_UINT24(HOME_UNIT, rel.data(), 15U);
+        rel[19U] = 0x80U;                                                           // unit-to-unit
+        rel[20U] = 2U;                                                              // DVM_STATE::STATE_P25
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REL, network::NET_SUBFUNC::NOP, SITE_PEER, rel);
+        CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, HOME_UNIT));
+    }
+
+    SECTION("Roamer_Group_Voice_Never_Reaches_Older_Peers") {
+        const std::vector<FNETestHooks::PeerWrite> writes = run(ldu1(ROAMER, 0xDEE00U, 0x911U, network::NET_CTRL_SRC_SUID),
+            SITE_PEER, 0x5003U);
+        REQUIRE(to(writes, NEW_FNE) != nullptr);
+        CHECK(to(writes, OLD_HOST) == nullptr);
+        CHECK(to(writes, OLD_FNE) == nullptr);
+    }
+
+    SECTION("Roaming_Function_And_SUID_Announcements_Never_Reach_Older_Peers") {
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+
+        const std::vector<uint8_t> dereg = { 0x01U, 0x04U, 0x12U, 0x34U, 0x56U, 0x78U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U,
+            0x0FU, 0x42U, 0x40U, 0x00U };
+        const std::vector<uint8_t> suid = { 0x0FU, 0x42U, 0x40U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
+        for (uint32_t peerId : { OLD_HOST, OLD_FNE }) {
+            INFO("peer " << peerId);
+            CHECK_FALSE(FNETestHooks::writePeerMessage(harness.traffic, peerId, network::NET_FUNC::ROAMING,
+                network::NET_SUBFUNC::ROAM_HOME_DEREG, dereg));
+            CHECK_FALSE(FNETestHooks::writePeerMessage(harness.traffic, peerId, network::NET_FUNC::ANNOUNCE,
+                network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, suid));
+        }
+        CHECK(writes.empty());
+
+        // own-system announcements and the negotiated links are unaffected
+        CHECK(FNETestHooks::writePeerMessage(harness.traffic, OLD_HOST, network::NET_FUNC::ANNOUNCE,
+            network::NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL, { 0x00U, 0x07U, 0xD1U, 0x00U, 0x01U, 0xF4U }));
+        CHECK(FNETestHooks::writePeerMessage(harness.traffic, SITE_PEER, network::NET_FUNC::ROAMING,
+            network::NET_SUBFUNC::ROAM_HOME_DEREG, dereg));
+        CHECK(writes.size() == 2U);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+    }
+}
+
+TEST_CASE("FNE sends a party named by home identity upstream only on a link that negotiated P25 roaming", "[fne][roaming][compat][upstream]")
+{
+    network::PeerNetwork upstream("127.0.0.1", 62041U, 0U, 888888U,
+        "test-password", true, false, true, true, true, true, true, true,
+        true, true, false, false);
+    auto accepts = [&](network::P25_ROAMING_CONTENT::ENUM content) {
+        return FNETestHooks::upstreamAcceptsP25Roaming(upstream, content);
+    };
+
+    // an older upstream FNE: 1 byte RPTC ACK payload, nothing negotiated; only own-system traffic and the 3 byte unit
+    //  registration form go up
+    FNETestHooks::setUpstreamP25Roaming(upstream, false, false);
+    CHECK(accepts(network::P25_ROAMING_CONTENT::NONE));
+    CHECK_FALSE(accepts(network::P25_ROAMING_CONTENT::PROTOCOL_TAG));
+    CHECK_FALSE(accepts(network::P25_ROAMING_CONTENT::HOME_IDENTITY));
+    CHECK_FALSE(accepts(network::P25_ROAMING_CONTENT::NEGOTIATED));
+
+    // a current upstream FNE that did not negotiate roaming with this one (for example of this system) would drop a
+    //  home identity itself; it is not sent
+    FNETestHooks::setUpstreamP25Roaming(upstream, false, true);
+    CHECK(accepts(network::P25_ROAMING_CONTENT::PROTOCOL_TAG));
+    CHECK_FALSE(accepts(network::P25_ROAMING_CONTENT::HOME_IDENTITY));
+    CHECK_FALSE(accepts(network::P25_ROAMING_CONTENT::NEGOTIATED));
+
+    // negotiated with another system
+    FNETestHooks::setUpstreamP25Roaming(upstream, true, true);
+    CHECK(accepts(network::P25_ROAMING_CONTENT::PROTOCOL_TAG));
+    CHECK(accepts(network::P25_ROAMING_CONTENT::HOME_IDENTITY));
+    CHECK(accepts(network::P25_ROAMING_CONTENT::NEGOTIATED));
 }

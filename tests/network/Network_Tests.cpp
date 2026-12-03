@@ -84,6 +84,16 @@ public:
      */
     void setP25RoamingActiveForTest(bool active) { m_p25RoamingActive = active; }
     /**
+     * @brief Forces the P25 roaming capability bit of the master's RPTC ACK for transport tests.
+     * @param capable True to mark the master P25 roaming capable.
+     */
+    void setMasterP25CapableForTest(bool capable) { m_masterP25Capable = capable; }
+    /**
+     * @brief Gets whether the master's RPTC ACK carried the P25 roaming capability bit.
+     * @returns bool True if the master answered P25 roaming capable.
+     */
+    bool getMasterP25CapableForTest() const { return m_masterP25Capable; }
+    /**
      * @brief Gets whether the negotiated roaming state shared between the receive and the clocking threads is atomic.
      * @returns bool True if the negotiated flag and the master WACN ID and System ID are std::atomic.
      */
@@ -270,9 +280,12 @@ static bool sendLoopbackFrame(FrameQueue& senderQueue, sockaddr_storage& destina
  * @param networkDestination sockaddr_storage containing the destination address for the network.
  * @param networkDestinationLen Length of the destination address.
  * @param peerId Peer ID for the network.
+ * @param[out] configJson If not null, receives the RPTC configuration JSON the network sent.
+ * @param[in] configAck If not null, the RPTC ACK payload to answer with (default: the 1 byte payload $80 of an older FNE).
  */
 static void completeHandshake(TestableNetwork& network, FrameQueue& masterReceiverQueue, FrameQueue& masterSenderQueue,
-    sockaddr_storage& networkDestination, uint32_t networkDestinationLen, uint32_t peerId)
+    sockaddr_storage& networkDestination, uint32_t networkDestinationLen, uint32_t peerId, std::string* configJson = nullptr,
+    const std::vector<uint8_t>* configAck = nullptr)
 {
     network.clock(11000U);
 
@@ -306,9 +319,13 @@ static void completeHandshake(TestableNetwork& network, FrameQueue& masterReceiv
     RTPFNEHeader configFne;
     REQUIRE(waitForFrameMessage(masterReceiverQueue, configPayload, configRtp, configFne));
     REQUIRE(configFne.getFunction() == NET_FUNC::RPTC);
+    if (configJson != nullptr && configPayload.size() > 8U) {
+        configJson->assign(configPayload.begin() + 8U, configPayload.end());
+    }
 
     std::array<uint8_t, 8U> configAckPayload = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U, 0x00U };
-    REQUIRE(sendLoopbackFrame(masterSenderQueue, networkDestination, networkDestinationLen, std::vector<uint8_t>(configAckPayload.begin(), configAckPayload.end()),
+    const std::vector<uint8_t> legacyAck(configAckPayload.begin(), configAckPayload.end());
+    REQUIRE(sendLoopbackFrame(masterSenderQueue, networkDestination, networkDestinationLen, configAck != nullptr ? *configAck : legacyAck,
         { NET_FUNC::ACK, NET_SUBFUNC::NOP }, configFne.getStreamId(), peerId, peerId, 0U));
 
     network.clock(1000U);
@@ -823,7 +840,25 @@ TEST_CASE("BaseNetwork emits announcement frames with the expected payloads whil
     REQUIRE(grpSrc == 0x123456U);
     REQUIRE(grpDst == 0x654321U);
 
-    // unit (de)registrations carry the registering protocol at offset 3 (Source ID, then protocol)
+    // toward a master that did not answer P25 roaming capable (an older FNE) a unit (de)registration keeps the
+    //  3 byte form of the base: the Source ID only
+    {
+        const std::string expected = { '\x11', '\x22', '\x33' };
+
+        REQUIRE(network.announceUnitRegistration(0x112233U, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25));
+        REQUIRE(waitForFrameMessage(metadataReceiverQueue, payload, rtpHeader, fneHeader));
+        REQUIRE(fneHeader.getSubFunction() == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG);
+        CHECK(payload == expected);
+
+        REQUIRE(network.announceUnitDeregistration(0x112233U, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25));
+        REQUIRE(waitForFrameMessage(metadataReceiverQueue, payload, rtpHeader, fneHeader));
+        REQUIRE(fneHeader.getSubFunction() == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG);
+        CHECK(payload == expected);
+    }
+
+    // toward a P25 roaming capable master unit (de)registrations carry the registering protocol at offset 3
+    //  (Source ID, then protocol)
+    network.setMasterP25CapableForTest(true);
     const std::vector<std::pair<NET_SUBFUNC::ENUM, uint8_t>> protocols = {
         { NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR, 0x00U },
         { NET_SUBFUNC::PROTOCOL_SUBFUNC_P25, 0x01U },
@@ -846,6 +881,7 @@ TEST_CASE("BaseNetwork emits announcement frames with the expected payloads whil
         REQUIRE(payload.size() == MSG_ANNC_UNIT_REG_PROTO);
         CHECK(payload == expected);
     }
+    network.setMasterP25CapableForTest(false);
 
     std::unordered_map<uint32_t, uint32_t> affs = { {0x111111U, 0x222222U}, {0x333333U, 0x444444U} };
     REQUIRE(network.announceAffiliationUpdate(affs));
@@ -1333,6 +1369,7 @@ TEST_CASE("Network grant requests carry the source WACN and System ID in bytes 4
     REQUIRE(network.open());
 
     completeHandshake(network, masterReceiverQueue, masterSenderQueue, networkDestination, networkDestinationLen, 9012U);
+    network.setMasterP25CapableForTest(true);
 
     // existing callers: bytes 0-10 stay zero
     REQUIRE(network.writeGrantReq(2U, 0x0F4240U, 0x000FA1U, 0U, false, 0x04U));
@@ -1433,7 +1470,10 @@ TEST_CASE("Network grant releases carry a roaming source's home WACN and System 
         CHECK(bytes[i] == own[i]);
     }
 
-    // a roamer homed in $BB800.$002 as Unit ID 1001: home system in bytes 4-6 and 7-8, home Unit ID in 11-13
+    // a roamer homed in $BB800.$002 as Unit ID 1001: home system in bytes 4-6 and 7-8, home Unit ID in 11-13 (only
+    //  toward a master that answered P25 roaming capable)
+    CHECK_FALSE(network.writeGrantRelease(2U, 1001U, 4001U, 0U, false, false, 0xBB800U, 0x002U));
+    network.setMasterP25CapableForTest(true);
     REQUIRE(network.writeGrantRelease(2U, 1001U, 4001U, 0U, false, false, 0xBB800U, 0x002U));
     REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::GRANT_REL, payload, fneHeader));
     REQUIRE(payload.size() == MSG_HDR_SIZE);
@@ -1454,6 +1494,264 @@ TEST_CASE("Network grant releases carry a roaming source's home WACN and System 
 
     // an out-of-range source system is never written
     CHECK_FALSE(network.writeGrantRelease(2U, 1001U, 4001U, 0U, false, false, 0x100000U, 0x002U));
+
+    masterReceiver.close();
+}
+
+// ---------------------------------------------------------------------------
+//  Mixed-Version (Older Master) Compatibility
+// ---------------------------------------------------------------------------
+
+TEST_CASE("BaseNetwork classifies the P25 roaming content of a message", "[network][roaming][compat]")
+{
+    // 24 byte P25 message header: control byte at 14, DUID at 22 (LDU1 $05, PDU $0C)
+    auto header = [](uint8_t controlByte, uint8_t duid) {
+        std::vector<uint8_t> message(MSG_HDR_SIZE, 0x00U);
+        ::memcpy(message.data(), "P25D", 4U);
+        message[14U] = controlByte;
+        message[22U] = duid;
+        return message;
+    };
+    auto classify = [](FrameQueue::OpcodePair opcode, const std::vector<uint8_t>& data) {
+        return BaseNetwork::p25RoamingContent(opcode, data.data(), (uint32_t)data.size());
+    };
+    const FrameQueue::OpcodePair p25 = { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 };
+    const FrameQueue::OpcodePair grantReq = { NET_FUNC::GRANT_REQ, NET_SUBFUNC::NOP };
+
+    // own-system traffic, as an older peer sends and expects it
+    CHECK(classify(p25, header(0x00U, 0x05U)) == P25_ROAMING_CONTENT::NONE);
+    CHECK(classify(p25, header(NET_CTRL_U2U | NET_CTRL_GRANT_ENCRYPT | NET_CTRL_ISP, 0x05U)) == P25_ROAMING_CONTENT::NONE);
+    CHECK(classify(p25, header(0x04U, 0x0CU)) == P25_ROAMING_CONTENT::NONE);                       // a PDU has no control byte
+    CHECK(classify({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR }, header(0x04U, 0x05U)) == P25_ROAMING_CONTENT::NONE);
+    CHECK(classify(p25, std::vector<uint8_t>(MSG_HDR_SIZE - 1U, 0x04U)) == P25_ROAMING_CONTENT::NONE);
+
+    // a party named by its home identity
+    CHECK(classify(p25, header(0x04U, 0x05U)) == P25_ROAMING_CONTENT::HOME_IDENTITY);
+    CHECK(classify(p25, header(0x03U, 0x07U)) == P25_ROAMING_CONTENT::HOME_IDENTITY);              // TSDU, U2U with a flagged destination
+    CHECK(classify(p25, header(0x04U, 0x0FU)) == P25_ROAMING_CONTENT::HOME_IDENTITY);              // TDULC
+
+    // GRANT_REQ in the base layout: zero bytes 0-10, Source 11-13, Destination 15-17, byte 19 slot / unit-to-unit
+    std::vector<uint8_t> grant(MSG_HDR_SIZE, 0x00U);
+    grant[13U] = 0x01U;
+    grant[17U] = 0x02U;
+    grant[19U] = 0x80U;
+    grant[20U] = 0x02U;
+    CHECK(classify(grantReq, grant) == P25_ROAMING_CONTENT::NONE);
+    grant[19U] = 0x82U;                                                                             // DMR slot 2, unit-to-unit
+    CHECK(classify(grantReq, grant) == P25_ROAMING_CONTENT::NONE);
+    grant[19U] = 0xC0U;                                                                             // destination party flag
+    CHECK(classify(grantReq, grant) == P25_ROAMING_CONTENT::HOME_IDENTITY);
+    grant[19U] = 0x80U;
+    grant[8U] = 0x11U;                                                                              // home System ID
+    CHECK(classify(grantReq, grant) == P25_ROAMING_CONTENT::HOME_IDENTITY);
+
+    // GRANT_REL in the same layout: bytes 4-8 name a roaming source's home system, byte 19 is slot / unit-to-unit only
+    const FrameQueue::OpcodePair grantRel = { NET_FUNC::GRANT_REL, NET_SUBFUNC::NOP };
+    CHECK(classify(grantRel, grant) == P25_ROAMING_CONTENT::HOME_IDENTITY);
+    grant[8U] = 0x00U;
+    CHECK(classify(grantRel, grant) == P25_ROAMING_CONTENT::NONE);
+    grant[19U] = 0xE2U;
+    CHECK(classify(grantRel, grant) == P25_ROAMING_CONTENT::NONE);
+    grant[19U] = 0x80U;
+
+    // the ROAMING function and the SUID announcements; the base announcements are not roaming content
+    CHECK(classify({ NET_FUNC::ROAMING, NET_SUBFUNC::ROAM_SERVING_REG }, grant) == P25_ROAMING_CONTENT::NEGOTIATED);
+    for (uint8_t subFunc : { 0x04U, 0x05U, 0x06U, 0x07U, 0x92U, 0x93U }) {
+        INFO("subFunc " << (uint32_t)subFunc);
+        CHECK(classify({ NET_FUNC::ANNOUNCE, (NET_SUBFUNC::ENUM)subFunc }, grant) == P25_ROAMING_CONTENT::NEGOTIATED);
+    }
+    for (uint8_t subFunc : { 0x00U, 0x01U, 0x02U, 0x03U, 0x90U, 0x91U, 0x9AU }) {
+        INFO("subFunc " << (uint32_t)subFunc);
+        CHECK(classify({ NET_FUNC::ANNOUNCE, (NET_SUBFUNC::ENUM)subFunc }, grant) == P25_ROAMING_CONTENT::NONE);
+    }
+}
+
+TEST_CASE("Network toward an older master sends the base wire forms and never P25 roaming content", "[network][loopback][roaming][compat]")
+{
+    const uint16_t masterPort = reserveLoopbackPort();
+    REQUIRE(masterPort != 0U);
+
+    const uint16_t localPort = reserveLoopbackPort();
+    REQUIRE(localPort != 0U);
+
+    Socket masterReceiver("127.0.0.1", masterPort);
+    REQUIRE(masterReceiver.open(AF_INET));
+
+    FrameQueue masterReceiverQueue(&masterReceiver, 0x6161U, false);
+    FrameQueue masterSenderQueue(&masterReceiver, 0x6262U, false);
+
+    sockaddr_storage networkDestination = {};
+    uint32_t networkDestinationLen = 0U;
+    REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
+
+    TestableNetwork network("127.0.0.1", masterPort, localPort, 9013U, "loopback-password", true, false, true, false, false, false, true, true, true, true, false, false);
+    network.enable(true);
+    REQUIRE(network.open());
+
+    // the older master answers the RPTC with the 1 byte payload $80
+    std::string configJson;
+    completeHandshake(network, masterReceiverQueue, masterSenderQueue, networkDestination, networkDestinationLen, 9013U, &configJson);
+    REQUIRE(network.getStatusForTest() == NET_STAT_RUNNING);
+
+    // the RPTC adds one boolean an older master ignores; with no P25 identity configured there is no p25Roaming object
+    json::value config;
+    REQUIRE(json::parse(config, configJson).empty());
+    REQUIRE(config.is<json::object>());
+    json::object configObject = config.get<json::object>();
+    REQUIRE(configObject["p25HomeIdentity"].is<bool>());
+    CHECK(configObject["p25HomeIdentity"].get<bool>());
+    CHECK(configObject.find("p25Roaming") == configObject.end());
+
+    CHECK_FALSE(network.getMasterP25CapableForTest());
+    CHECK_FALSE(network.isP25RoamingActive());
+
+    const p25::SiteData previous = p25::lc::LC::getSiteData();
+    p25::lc::LC::setSiteData(p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 0U, 1U, 1U, 0U, 0));
+
+    p25::data::LowSpeedData lsd;
+    std::vector<uint8_t> voice(p25::defines::P25_LDU_FRAME_LENGTH_BYTES, 0x00U);
+
+    // base header layout (BaseNetwork::createP25_MessageHdr at the base commit): tag 0-3, LCO 4, source 5-7,
+    //  destination 8-10, site System ID 11-12, control byte 14, MFId 15, site WACN ID 16-18, LSD 20-21, DUID 22,
+    //  frame length 23
+    auto expectHeader = [](uint8_t lco, uint32_t srcId, uint32_t dstId, uint8_t controlByte, uint8_t duid, uint8_t frameLength) {
+        std::vector<uint8_t> h = { 'P', '2', '5', 'D', lco, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U,
+            controlByte, 0x00U, 0x0BU, 0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, duid, frameLength };
+        h[5U] = (uint8_t)(srcId >> 16);
+        h[6U] = (uint8_t)(srcId >> 8);
+        h[7U] = (uint8_t)srcId;
+        h[8U] = (uint8_t)(dstId >> 16);
+        h[9U] = (uint8_t)(dstId >> 8);
+        h[10U] = (uint8_t)dstId;
+        return h;
+    };
+    auto readP25 = [&](std::string& payload) {
+        RTPFNEHeader fneHeader;
+        REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::PROTOCOL, payload, fneHeader));
+        REQUIRE(fneHeader.getSubFunction() == NET_SUBFUNC::PROTOCOL_SUBFUNC_P25);
+        REQUIRE(payload.size() >= MSG_HDR_SIZE);
+        return std::vector<uint8_t>(payload.begin(), payload.begin() + MSG_HDR_SIZE);
+    };
+
+    std::string payload;
+
+    // own-system group call: LDU1 (24 + 154 DFSI octets = $B2) and TDU ($18)
+    p25::lc::LC group;
+    group.setLCO(p25::defines::LCO::GROUP);
+    group.setSrcId(1001U);
+    group.setDstId(500U);
+    REQUIRE(network.writeP25LDU1(group, lsd, voice.data(), p25::defines::FrameType::DATA_UNIT, 0x00U));
+    CHECK(readP25(payload) == expectHeader(0x00U, 1001U, 500U, 0x00U, 0x05U, 0xB2U));
+    CHECK(payload.size() == P25_LDU1_PACKET_LENGTH + PACKET_PAD);
+    network.resetP25();
+    REQUIRE(network.writeP25TDU(group, lsd, 0x00U));
+    CHECK(readP25(payload) == expectHeader(0x00U, 1001U, 500U, 0x00U, 0x03U, 0x18U));
+    CHECK(payload.size() == MSG_HDR_SIZE + PACKET_PAD);
+    network.resetP25();
+
+    // own-system unit-to-unit call: LCO $03, unit-to-unit control bit
+    p25::lc::LC unit;
+    unit.setLCO(p25::defines::LCO::PRIVATE);
+    unit.setGroup(false);
+    unit.setSrcId(1001U);
+    unit.setDstId(1002U);
+    REQUIRE(network.writeP25LDU1(unit, lsd, voice.data(), p25::defines::FrameType::DATA_UNIT, NET_CTRL_U2U));
+    CHECK(readP25(payload) == expectHeader(0x03U, 1001U, 1002U, 0x01U, 0x05U, 0xB2U));
+    network.resetP25();
+
+    // a roaming party is never written toward the older master, in any form
+    p25::lc::LC roamer = group;
+    roamer.setSrcId(0x0F4240U);
+    roamer.setNetId(0xDEE00U);
+    roamer.setSysId(0x911U);
+    CHECK_FALSE(network.writeP25LDU1(roamer, lsd, voice.data(), p25::defines::FrameType::DATA_UNIT, NET_CTRL_SRC_SUID));
+    CHECK_FALSE(network.writeP25TDU(roamer, lsd, NET_CTRL_SRC_SUID));
+    CHECK_FALSE(network.writeP25LDU1(unit, lsd, voice.data(), p25::defines::FrameType::DATA_UNIT, NET_CTRL_U2U | NET_CTRL_DST_SUID));
+    CHECK_FALSE(network.writeGrantReq(2U, 0x0F4240U, 500U, 0U, false, 0x00U, 0xDEE00U, 0x911U));
+    CHECK_FALSE(network.writeGrantReq(2U, 1001U, 0x00235BU, 0U, true, 0x00U, 0xDEE00U, 0x911U,
+        roaming::ROAM_GRANT_REQ_DST | roaming::ROAM_GRANT_REQ_SRC_OWN));
+    const std::vector<uint8_t> reg = { 0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U,
+        0x0FU, 0x42U, 0x40U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, 0x01U };
+    CHECK_FALSE(network.writeRoaming(NET_SUBFUNC::ROAM_SERVING_REG, reg.data(), (uint32_t)reg.size()));
+    CHECK_FALSE(network.announceUnitRegistrationSUID(roaming::SUID{ 0xDEE00U, 0x911U, 0x0F4240U }));
+
+    // an own-system grant request still goes out in the base layout, and nothing roaming-specific went before it
+    REQUIRE(network.writeGrantReq(2U, 1001U, 500U, 0U, false, 0x00U));
+    bool granted = false;
+    for (uint32_t i = 0U; i < 8U && !granted; i++) {
+        RTPHeader rtpHeader;
+        RTPFNEHeader fneHeader;
+        REQUIRE(waitForFrameMessage(masterReceiverQueue, payload, rtpHeader, fneHeader));
+        CHECK(fneHeader.getFunction() != NET_FUNC::ROAMING);
+        CHECK(fneHeader.getFunction() != NET_FUNC::PROTOCOL);
+        if (fneHeader.getFunction() == NET_FUNC::GRANT_REQ) {
+            granted = true;
+            const std::vector<uint8_t> expected = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+                0x00U, 0x03U, 0xE9U, 0x00U, 0x00U, 0x01U, 0xF4U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U };
+            CHECK(std::vector<uint8_t>(payload.begin(), payload.end()) == expected);
+        }
+    }
+    CHECK(granted);
+
+    // the grant release of a roaming source is never written; an own-system release goes out in the base layout
+    CHECK_FALSE(network.writeGrantRelease(2U, 0x0F4240U, 500U, 0U, false, false, 0xDEE00U, 0x911U));
+    REQUIRE(network.writeGrantRelease(2U, 1001U, 500U, 0U, false, false));
+    {
+        RTPFNEHeader fneHeader;
+        REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::GRANT_REL, payload, fneHeader));
+        const std::vector<uint8_t> expected = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+            0x00U, 0x03U, 0xE9U, 0x00U, 0x00U, 0x01U, 0xF4U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U };
+        CHECK(std::vector<uint8_t>(payload.begin(), payload.end()) == expected);
+    }
+
+    // a current master that did not negotiate roaming with this host (a voice channel) accepts a party named by its
+    //  home identity, but never the ROAMING function
+    network.setMasterP25CapableForTest(true);
+    REQUIRE(network.writeP25LDU1(roamer, lsd, voice.data(), p25::defines::FrameType::DATA_UNIT, NET_CTRL_SRC_SUID));
+    const std::vector<uint8_t> flagged = readP25(payload);
+    CHECK(flagged[14U] == NET_CTRL_SRC_SUID);
+    CHECK(flagged[11U] == 0x09U);
+    CHECK(flagged[12U] == 0x11U);
+    network.resetP25();
+    CHECK_FALSE(network.writeRoaming(NET_SUBFUNC::ROAM_SERVING_REG, reg.data(), (uint32_t)reg.size()));
+
+    p25::lc::LC::setSiteData(previous);
+    masterReceiver.close();
+}
+
+TEST_CASE("Network learns the master's P25 roaming capability from the config ack without offering roaming", "[network][loopback][roaming][compat]")
+{
+    const uint16_t masterPort = reserveLoopbackPort();
+    REQUIRE(masterPort != 0U);
+
+    const uint16_t localPort = reserveLoopbackPort();
+    REQUIRE(localPort != 0U);
+
+    Socket masterReceiver("127.0.0.1", masterPort);
+    REQUIRE(masterReceiver.open(AF_INET));
+
+    FrameQueue masterReceiverQueue(&masterReceiver, 0x7171U, false);
+    FrameQueue masterSenderQueue(&masterReceiver, 0x7272U, false);
+
+    sockaddr_storage networkDestination = {};
+    uint32_t networkDestinationLen = 0U;
+    REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
+
+    TestableNetwork network("127.0.0.1", masterPort, localPort, 9014U, "loopback-password", true, false, true, false, false, false, true, true, true, true, false, false);
+    network.enable(true);
+    REQUIRE(network.open());
+
+    // payload bytes 6-11: flags $E0, WACN $DEE00, System ID $13B (RoamingConfig::buildConfigAck)
+    const std::vector<uint8_t> extendedAck = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x00U, 0x00U, 0x00U };
+    completeHandshake(network, masterReceiverQueue, masterSenderQueue, networkDestination, networkDestinationLen, 9014U, nullptr,
+        &extendedAck);
+    REQUIRE(network.getStatusForTest() == NET_STAT_RUNNING);
+
+    // the capability is known; roaming itself is not negotiated without an offer
+    CHECK(network.getMasterP25CapableForTest());
+    CHECK_FALSE(network.isP25RoamingActive());
+    CHECK(network.getMasterP25NetId() == 0U);
 
     masterReceiver.close();
 }

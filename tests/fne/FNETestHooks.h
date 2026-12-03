@@ -239,6 +239,31 @@ public:
      */
     static void enableReplicaPeer(network::PeerNetwork& peer);
     /**
+     * @brief Sets the upstream link state a P25 roaming gate test needs: running, and the RPTC ACK outcome.
+     * @param peer Peer network instance.
+     * @param negotiated Flag indicating P25 roaming was negotiated with the upstream master.
+     * @param capable Flag indicating the upstream master's RPTC ACK carried the P25 roaming capability bit.
+     */
+    static void setUpstreamP25Roaming(network::PeerNetwork& peer, bool negotiated, bool capable);
+    /**
+     * @brief Writes a message to a downstream peer through TrafficNetwork::writePeer().
+     * @param network The TrafficNetwork instance.
+     * @param peerId Destination peer ID.
+     * @param function Network function.
+     * @param subFunction Network sub-function.
+     * @param payload Message bytes.
+     * @returns bool True, if the message was written; otherwise, false.
+     */
+    static bool writePeerMessage(network::TrafficNetwork& network, uint32_t peerId, uint8_t function, uint8_t subFunction,
+        const std::vector<uint8_t>& payload);
+    /**
+     * @brief Tests whether an upstream link accepts a message carrying P25 roaming content.
+     * @param peer Peer network instance.
+     * @param content P25 roaming content.
+     * @returns bool True, if the upstream master accepts the content; otherwise, false.
+     */
+    static bool upstreamAcceptsP25Roaming(network::PeerNetwork& peer, network::P25_ROAMING_CONTENT::ENUM content);
+    /**
      * @brief Delivers a packed subscriber operation proxy response.
      * @param network Traffic network instance.
      * @param peer Upstream replica peer.
