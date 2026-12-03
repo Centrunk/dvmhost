@@ -483,9 +483,18 @@ SUID. Each FNE allocates its own segment ID toward the next hop.
 ### Checks and timers
 
 The calling serving checks that it holds the calling SU's registration; the calling home checks
-registration, that the called home is known, that the SU is known (RID ACL), and its u-ucall; the
-called home checks registration, u-ucall and the RID ACL of the called SU and decides direct call,
-duplex and protection. Failures return to the calling host as the matching `VCE_*` code.
+registration, radio inhibit, that the called home is known, that the SU is known (RID ACL), and its
+u-ucall; the called home checks registration, radio inhibit, u-ucall and the RID ACL of the called
+SU and decides direct call, duplex and protection. Failures return to the calling host as the
+matching `VCE_*` code.
+
+A home reads a unit whose RID ACL entry is present but disabled as radio inhibited
+(`VCE_CALLING_SU_INHIBITED`, `VCE_CALLED_SU_INHIBITED`); a missing entry stays an unknown unit. That
+entry is the only per-unit state the FNE keeps for this: the inhibit and uninhibit commands it sends
+are tracked only as short-lived operations. A home that finds its party inhibited while the setup
+waits for its answer cancels the setup and fails it with the inhibited code; once the call has been
+answered, it releases the call (reason "policy"). The media resource check never fails, and one
+unit profile from the configuration applies to every home unit.
 
 | Timer | Value | Behavior |
 | --- | --- | --- |
@@ -495,14 +504,47 @@ duplex and protection. Failures return to the calling host as the matching `VCE_
 | Idle | 40 s | At the other roles, restarted by voice. |
 
 Two setups between the same pair collide: emergency wins, then the higher priority, then the
-greater calling SUID; the loser receives `VCE_COLLIDING_CALL`. A party that registers elsewhere
-during a call ends the call (in-call roaming is not supported) and a setup marked as an in-call
-roaming segment is refused.
+greater calling SUID; the loser receives `VCE_COLLIDING_CALL`. In-call roaming segments never
+collide.
 
 Unit-to-unit voice that involves a roaming party is forwarded only along an established call,
 in the direction of the talking party; any other such voice is dropped with one warning per
 stream. Unit-to-unit grant requests and voice channel grants or answers that involve a roaming
 party are no longer routed directly to the unit's FNE link; they are left to call control.
+
+### In-call roaming
+
+When a party of an established call registers at a new serving RFSS (BACA-B 6.5.3 for the called
+SU, 6.5.4 for the calling SU), its home moves the call; the other party's side sees no message and
+keeps its segments:
+
+1. The home finds the party at the new location by its once-a-second location check, or earlier
+   when the previous serving FNE's release on the old segment arrives first. From the registration
+   on, it neither takes voice from nor sends voice toward the previous serving RFSS.
+2. It sends `ROAM_CALL_SETUP` toward the new serving RFSS with the in-call roaming flag (`0x08`), the
+   original call ID, origin and parties, the call's duplex and protection, and its initial
+   transmitter. The target role is called serving for the called SU and calling serving for the
+   calling SU; for the calling SU the setup travels from the called side toward the calling side.
+   Transit FNEs relay it and the serving FNE passes it to its host.
+3. The new serving host answers `ROAM_CALL_RESULT` success with RF available once it can grant, or
+   a failure. Progress is not expected and the home ignores it.
+4. On success the home sends `ROAM_CALL_CONFIRM` on the new segment (the host grants), then
+   releases the previous segment with reason "roamed" and carries voice on the new segment.
+5. A failure, a refusal or release by the new serving host, a link without unit call control, or
+   no answer within 32 s ends the call: the remaining hosts receive `ROAM_CALL_RELEASE` (reason
+   "roamed", or "no response" on the timeout) and a pending segment is cancelled. The home does not
+   retry.
+
+A previous serving FNE that loses the party releases its segment toward its host and toward the
+home with reason "roamed"; the home keeps the call. A party that moves while the call is still being
+set up ends the call (both hosts receive "roamed"). Not in BACA-B and so ending the call: a party no
+longer registered anywhere, and a second move before the first new segment is up. A new serving FNE
+that has not registered the party answers `VCE_SU_NOT_REG_BY_CALLED_SERV`, also for the calling SU.
+
+Differences from BACA-B: the home deregisters the previous serving RFSS when it accepts the new
+registration (unit mobility), before the new segment is up, rather than after tearing down the old
+segment; the previous serving FNE then tears its segment down itself. Hosts do not yet take in-call
+roaming segments (see "Host behavior"), so a move ends the call until they do.
 
 ### Host behavior
 
