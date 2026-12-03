@@ -244,7 +244,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
 
         // supplementary data with a roaming SU, a unit of another system or a group homed elsewhere runs through the
         //  FNE, and acknowledgements of supplementary data delivered from the FNE are answered to it
-        if (m_suppData->processRF(tsbk.get(), srcId, dstId)) {
+        if (m_p25->m_suppData->processRF(tsbk.get(), srcId, dstId)) {
             if (!m_p25->m_ccRunning) {
                 m_p25->writeRF_Nulls();
             }
@@ -307,7 +307,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 uint8_t groupStatus = network::roaming::RoamGroupStatus::REGISTERING;
                 network::roaming::GroupServiceProfile groupProfile;
                 if (m_p25->m_roamingGroupClient->acceptedGroup(srcId, dstId, groupSgid, groupStatus, groupProfile)) {
-                    m_groupCall->processRequest(srcId, dstId, groupSgid, serviceOptions);
+                    m_p25->m_groupCall->processRequest(srcId, dstId, groupSgid, serviceOptions);
                     break;
                 }
 
@@ -375,7 +375,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 // a call with a roaming SU or an SU of another system is set up with the FNE by unit call control;
                 //  calls between own units keep the path below
                 if (!isPlainUnitPair(caller, called)) {
-                    m_unitCall->processRequest(caller, called, serviceOptions);
+                    m_p25->m_unitCall->processRequest(caller, called, serviceOptions);
                     break;
                 }
 
@@ -432,7 +432,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 }
                 else if (dstId == 0U) {
                     // a calling unit with no address here is the one this unit was asked to answer
-                    callerKnown = m_unitCall->pendingCaller(srcId, caller);
+                    callerKnown = m_p25->m_unitCall->pendingCaller(srcId, caller);
                 }
                 else {
                     callerKnown = m_p25->airUnitParty(dstId, caller);
@@ -463,7 +463,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 }
 
                 // an answer to an availability check of a call set up by unit call control stays at this site
-                if (m_unitCall->processAnswer(answerer, caller, response)) {
+                if (m_p25->m_unitCall->processAnswer(answerer, caller, response)) {
                     break;
                 }
 
@@ -826,7 +826,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 // message-trunked call involving the requesting subscriber
                 if (service == TSBKO::IOSP_UU_VCH || service == TSBKO::IOSP_UU_ANS) {
                     // a call set up by unit call control is released toward the FNE first
-                    m_unitCall->processCancel(srcId);
+                    m_p25->m_unitCall->processCancel(srcId);
 
                     for (auto it = m_u2uAvailabilityTransactions.begin(); it != m_u2uAvailabilityTransactions.end(); ) {
                         if (it->callerId == srcId || it->calledId == srcId) {
@@ -1413,7 +1413,7 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                         uint8_t serviceOptions = (tsbk->getEmergency() ? 0x80U : 0x00U) +   // Emergency Flag
                             (tsbk->getEncrypted() ? 0x40U : 0x00U) +                        // Encrypted Flag
                             (tsbk->getPriority() & 0x07U);                                  // Priority
-                        m_groupCall->processGranted(srcId, control.getDstId(), serviceOptions);
+                        m_p25->m_groupCall->processGranted(srcId, control.getDstId(), serviceOptions);
                     }
 
                     if (!inbound || tsbk->getLCO() != TSBKO::ISP_EMERG_ALRM_REQ) {
@@ -2162,9 +2162,6 @@ ControlSignaling::ControlSignaling(Control* p25, bool dumpTSBKData, bool debug, 
     m_unitToUnitAvailCheck(true),
     m_telephoneInterconnect(false),
     m_telIntGrants(),
-    m_unitCall(nullptr),
-    m_groupCall(nullptr),
-    m_suppData(nullptr),
     m_convFallbackPacketDelay(0U),
     m_convFallback(false),
     m_adjSiteUpdateTimer(1000U),
@@ -2182,10 +2179,6 @@ ControlSignaling::ControlSignaling(Control* p25, bool dumpTSBKData, bool debug, 
 {
     m_rfMBF = new uint8_t[P25_PDU_FRAME_LENGTH_BYTES + 2U];
     ::memset(m_rfMBF, 0x00U, P25_PDU_FRAME_LENGTH_BYTES + 2U);
-
-    m_unitCall = new UnitCallControl(p25);
-    m_groupCall = new GroupCallControl(p25);
-    m_suppData = new SuppDataControl(p25);
 
     m_adjSiteTable.clear();
     m_adjSiteUpdateCnt.clear();
@@ -2208,32 +2201,12 @@ ControlSignaling::ControlSignaling(Control* p25, bool dumpTSBKData, bool debug, 
 ControlSignaling::~ControlSignaling()
 {
     delete[] m_rfMBF;
-    delete m_unitCall;
-    delete m_groupCall;
-    delete m_suppData;
 }
 
 /* Updates and expires pending unit-to-unit availability transactions. */
 
 void ControlSignaling::clock(uint32_t ms)
 {
-    // roaming Serving Registration timeouts, RetryTime, refresh and Forced-query timers
-    if (m_p25->m_allowRoaming) {
-        m_p25->m_roamingClient->clock(ms);
-    }
-
-    // group affiliation answers, refresh, re-report after the FNE link returns, and local affiliation checks
-    m_p25->m_roamingGroupClient->clock(ms);
-
-    // unit call control setup, answer, voice channel wait and confirm timers
-    m_unitCall->clock(ms);
-
-    // answer timers of group grant requests on groups homed in other systems
-    m_groupCall->clock(ms);
-
-    // supplementary data request, delivery and repeat timers
-    m_suppData->clock(ms);
-
     // update and expire pending unit-to-unit availability transactions based on the response timer
     for (auto it = m_u2uAvailabilityTransactions.begin(); it != m_u2uAvailabilityTransactions.end(); ) {
         it->responseTimer.clock(ms);
@@ -3499,7 +3472,7 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
 
                     // a grant for a group homed in another system names the group, which its voice crosses the network by
                     network::roaming::SGID grantGroup;
-                    if (m_groupCall->foreignGrant(dstId, grantGroup)) {
+                    if (m_p25->m_groupCall->foreignGrant(dstId, grantGroup)) {
                         req["roamGrpNetId"].set<uint32_t>(grantGroup.netId);
                         req["roamGrpSysId"].set<uint32_t>(grantGroup.sysId);
                         req["roamGrpId"].set<uint32_t>(grantGroup.groupId);
