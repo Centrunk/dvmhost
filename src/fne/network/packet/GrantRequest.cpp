@@ -62,19 +62,35 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
             uint32_t srcId = GET_UINT24(req->buffer, 11U);                  // Source Address
             uint32_t dstId = GET_UINT24(req->buffer, 15U);                  // Destination Address
 
-            uint8_t slot = req->buffer[19U];
+            // byte 19 carries the slot, the unit-to-unit flag and the party flags saying which party bytes 4-8 name
+            const uint8_t partyFlags = roaming::ROAM_GRANT_REQ_DST | roaming::ROAM_GRANT_REQ_SRC_OWN;
+            uint8_t slot = req->buffer[19U] & static_cast<uint8_t>(~partyFlags);
+            uint8_t roamFlags = req->buffer[19U] & partyFlags;
 
             bool unitToUnit = (req->buffer[19U] & 0x80U) == 0x80U;
 
             DVM_STATE state = (DVM_STATE)req->buffer[20U];                  // DVM Mode State
             uint8_t serviceOptions = req->buffer[21U];                     // Service Options
 
-            // TODO(P25-ROAM): unit-to-unit grant requests from a roaming source are not handled; remove when cross-system
-            //  unit-to-unit calls are supported.
-            if (!ownSystem && (state != STATE_P25 || unitToUnit)) {
+            // a P25 home identity serves only P25
+            if (!ownSystem && state != STATE_P25) {
                 LogWarning(LOG_MASTER, "PEER %u (%s) grant request for a roaming source ($%05X.$%03X.$%06X) is not supported for this service, dropped",
                     peerId, connection->identWithQualifier().c_str(), srcNetId, srcSysId, srcId);
                 return;
+            }
+
+            // the party flags only have a meaning beside a P25 home system in bytes 4-8; the destination flag names a
+            //  unit destination, and the own-source flag is only valid with it
+            const bool homeSystem = srcNetId != 0U || srcSysId != 0U;
+            if (roamFlags != 0U && (!homeSystem || state != STATE_P25 || roamFlags == roaming::ROAM_GRANT_REQ_SRC_OWN || !unitToUnit)) {
+                LogWarning(LOG_MASTER, "PEER %u (%s) malformed grant request party flags, flags = $%02X, srcId = %u, dstId = %u, dropped",
+                    peerId, connection->identWithQualifier().c_str(), roamFlags, srcId, dstId);
+                return;
+            }
+
+            // both parties of this system's own identity are plain units of this system
+            if (ownSystem) {
+                roamFlags = 0U;
             }
 
             switch (state) {
@@ -92,7 +108,7 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
                 if (network->m_p25Enabled) {
                     if (network->m_tagP25 != nullptr) {
                         network->m_tagP25->processGrantReq(srcId, dstId, unitToUnit, serviceOptions,
-                            peerId, req->rtpHeader.getSequence(), streamId, ownSystem ? 0U : srcNetId, ownSystem ? 0U : srcSysId);
+                            peerId, req->rtpHeader.getSequence(), streamId, ownSystem ? 0U : srcNetId, ownSystem ? 0U : srcSysId, roamFlags);
                     } else {
                         network->writePeerNAK(peerId, streamId, TAG_P25_DATA, NET_CONN_NAK_MODE_NOT_ENABLED);
                     }

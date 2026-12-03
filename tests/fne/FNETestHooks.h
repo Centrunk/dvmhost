@@ -579,6 +579,43 @@ public:
      * @param talkgroup Local talkgroup ID.
      */
     static void addSuidAffiliation(network::TrafficNetwork& network, uint32_t peerId, const network::roaming::SUID& suid, uint32_t talkgroup);
+    /**
+     * @brief Registers a foreign SU behind a peer and points its SUID route at that peer, as a SUID unit
+     *  registration announcement does.
+     * @param network The TrafficNetwork instance.
+     * @param peerId Peer ID serving the SU.
+     * @param suid Foreign SUID.
+     */
+    static void registerSuidUnit(network::TrafficNetwork& network, uint32_t peerId, const network::roaming::SUID& suid);
+    /**
+     * @brief Tests whether a destination holds a grant in the global (own-unit keyed) grant table.
+     * @param network The TrafficNetwork instance.
+     * @param dstId Destination ID.
+     * @return True if granted, false otherwise.
+     */
+    static bool isGranted(network::TrafficNetwork& network, uint32_t dstId);
+    /**
+     * @brief Names the parties of a P25 network message arriving from a link as the P25 call handler does.
+     * @param network The TrafficNetwork instance.
+     * @param[in,out] message P25 network message (at least the 24-byte header).
+     * @param unitDst Whether the destination is a unit.
+     * @param fromNetId WACN ID of the sending system.
+     * @param fromSysId System ID of the sending system.
+     * @return True if the parties could be named, false when two different foreign systems would be needed.
+     */
+    static bool nameP25PartiesFromLink(network::TrafficNetwork& network, std::vector<uint8_t>& message, bool unitDst,
+        uint32_t fromNetId, uint32_t fromSysId);
+    /**
+     * @brief Names the parties of a P25 network message leaving toward a link as the P25 call handler does.
+     * @param network The TrafficNetwork instance.
+     * @param[in,out] message P25 network message (at least the 24-byte header).
+     * @param peerId Peer ID of the link.
+     * @param upstream Whether the link is an upstream master.
+     * @param unitDst Whether the destination is a unit.
+     * @return True if the message may be sent, false when the far end could not name its parties.
+     */
+    static bool nameP25PartiesForLink(network::TrafficNetwork& network, std::vector<uint8_t>& message, uint32_t peerId,
+        bool upstream, bool unitDst);
 
     /**
      * @brief Passes an encoded KMM through the FNE OTAR message dispatcher.
