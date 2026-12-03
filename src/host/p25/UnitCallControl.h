@@ -61,10 +61,29 @@ namespace p25
      *  and channel reservations in, the affiliation table and lookups of the roaming client are made under it;
      *  neither calls into this class while holding its own lock. Lock order: this mutex is outermost and is never
      *  held together with the GroupCallControl or SuppDataControl mutex.
+     *
+     *  The class also holds the availability transactions of unit-to-unit calls between two own units named by
+     *  their addresses (the existing unit-to-unit path). They are not guarded by the mutex, exactly as when they
+     *  were held by ControlSignaling: processAvailabilityRequest(), processAvailabilityAnswer() for an answer from
+     *  RF and cancelU2UAvailabilityTransactions() run on the modem RF frame thread; processAvailabilityAnswer() for
+     *  an answer from the network, startU2UAvailabilityTransaction() and clockU2UAvailabilityTransactions() run on
+     *  the host main loop; resetU2UAvailabilityTransactions() runs wherever Control::reset() runs (the main loop or
+     *  the modem thread). handleSetup() and busyOutsideCall() read them under the mutex, which does not guard them.
+     *  None of these methods takes the mutex, so their air and network writes and grants run without it.
      * @ingroup host_p25
      */
     class HOST_SW_API UnitCallControl {
     public:
+        /**
+         * @brief Outcomes of an answer response applied to the availability transactions of own units.
+         */
+        enum class AvailabilityAnswer : uint8_t {
+            NO_TRANSACTION,                     //!< No pending transaction between the units.
+            EXPIRED,                            //!< The pending transaction had expired and was removed.
+            INVALID_RESPONSE,                   //!< The response code is not an answer; the transaction is kept.
+            HANDLED                             //!< The response was applied to the transaction.
+        };
+
         /**
          * @brief Initializes a new instance of the UnitCallControl class.
          * @param p25 Instance of the Control class.
@@ -129,6 +148,57 @@ namespace p25
          */
         size_t callCount() const;
 
+        /**
+         * @brief Processes a unit-to-unit voice service request from RF between two own units named by their
+         *  addresses: continues an active unit-to-unit call, or starts the availability transaction and either airs
+         *  the answer request or requests the grant at once.
+         * @param caller Requesting unit (its address is the RF source).
+         * @param called Target unit.
+         * @param serviceOptions Service options of the request (emergency $80, protected $40, priority $07).
+         * @param mfId Manufacturer ID of the request.
+         */
+        void processAvailabilityRequest(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions, uint8_t mfId);
+        /**
+         * @brief Applies a unit-to-unit answer response to the pending availability transaction between the units:
+         *  a proceed requests the grant, a deny airs a deny and a wait airs a queue response.
+         * @param answerer Answering unit.
+         * @param caller Calling unit the response names.
+         * @param response Answer response code (ResponseCode::ANS_*).
+         * @param noNet Flag indicating the deny or queue response must not be mirrored to the network.
+         * @param grantRecordedCaller Flag indicating the grant is addressed to the calling unit as recorded when the
+         *  transaction started (an answer from the network) rather than the calling unit the response names (an
+         *  answer from RF).
+         * @returns AvailabilityAnswer Outcome, for the caller's log and forwarding.
+         */
+        AvailabilityAnswer processAvailabilityAnswer(const UnitParty& answerer, const UnitParty& caller, uint8_t response, bool noNet,
+            bool grantRecordedCaller);
+        /**
+         * @brief Starts or replaces a pending U2U availability transaction.
+         * @param caller Original calling unit.
+         * @param called Original called unit.
+         * @param serviceOptions Requested Service Options.
+         * @param originatingSite Flag indicating this site received the original request.
+         * @param answerRequired Flag indicating an answer response is required to complete call setup.
+         * @param mfId Manufacturer ID of the original request.
+         */
+        void startU2UAvailabilityTransaction(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions,
+            bool originatingSite, bool answerRequired, uint8_t mfId);
+        /**
+         * @brief Removes every pending U2U availability transaction in which a unit takes part (a cancel service
+         *  request from that unit).
+         * @param srcId Address of the cancelling unit.
+         */
+        void cancelU2UAvailabilityTransactions(uint32_t srcId);
+        /**
+         * @brief Updates and expires pending unit-to-unit availability transactions.
+         * @param ms Elapsed milliseconds.
+         */
+        void clockU2UAvailabilityTransactions(uint32_t ms);
+        /**
+         * @brief Clears all pending unit-to-unit availability transactions.
+         */
+        void resetU2UAvailabilityTransactions();
+
     private:
         friend class ::HostTestHooks;
 
@@ -185,6 +255,58 @@ namespace p25
         /** @brief Guards m_calls and the counters; never held across an RF or network write, a grant on air or a
          *  grant release. */
         mutable std::mutex m_mutex;
+
+        /**
+         * @brief State of a pending unit-to-unit availability transaction.
+         */
+        enum class U2UAvailabilityState : uint8_t {
+            AWAITING,                           //!< Waiting for the called unit's initial response.
+            WAITING                             //!< Called unit responded WAIT; a later final response is allowed.
+        };
+
+        /**
+         * @brief Pending unit-to-unit availability-check transaction.
+         * @ingroup host_p25
+         */
+        struct U2UAvailabilityTransaction {
+            uint32_t callerId;                  //!< Original calling unit's address at this site (0 when it has none here).
+            uint32_t calledId;                  //!< Original called unit's address at this site (0 when it has none here).
+            UnitParty caller;                   //!< Original calling unit, with its home identity.
+            UnitParty called;                   //!< Original called unit, with its home identity.
+            uint8_t serviceOptions;             //!< Service Options from the original UU VCH request.
+            U2UAvailabilityState state;         //!< Current answer-processing state.
+            bool originatingSite;               //!< True when this site received the original UU VCH request.
+            bool answerRequired;                //!< True when the FNE explicitly transmitted a UU ANS REQ.
+            Timer responseTimer;                //!< Response lifetime timer.
+
+            /**
+             * @brief Initializes a pending availability-check transaction.
+             * @param callerParty Original calling unit.
+             * @param calledParty Original called unit.
+             * @param options Service Options from the request.
+             * @param originating Flag indicating this site owns the originating transaction.
+             * @param required Flag indicating an answer response is required to complete call setup.
+             * @param timeoutSeconds Response lifetime in seconds.
+             */
+            U2UAvailabilityTransaction(const UnitParty& callerParty, const UnitParty& calledParty, uint8_t options,
+                bool originating, bool required, uint32_t timeoutSeconds) :
+                callerId(callerParty.address),
+                calledId(calledParty.address),
+                caller(callerParty),
+                called(calledParty),
+                serviceOptions(options),
+                state(U2UAvailabilityState::AWAITING),
+                originatingSite(originating),
+                answerRequired(required),
+                responseTimer(1000U, timeoutSeconds)
+            {
+                responseTimer.start();
+            }
+        };
+
+        /** @brief Pending availability transactions of unit-to-unit calls between own units; not guarded by m_mutex
+         *  (see the class threading notes). */
+        std::vector<U2UAvailabilityTransaction> m_u2uAvailabilityTransactions;
 
         /**
          * @brief Tests whether unit call control is negotiated with the FNE.
@@ -358,6 +480,25 @@ namespace p25
          * @param rejectedSubFunc Rejected sub-function.
          */
         void handleRejected(ActionList& actions, uint32_t segmentId, uint8_t rejectedSubFunc);
+        /**
+         * @brief Finds the pending U2U availability transaction between two units, by their home identities.
+         * @param caller Calling unit.
+         * @param called Called unit.
+         * @returns std::vector<U2UAvailabilityTransaction>::iterator Matching transaction, or the end iterator.
+         */
+        std::vector<U2UAvailabilityTransaction>::iterator findU2UTransaction(const UnitParty& caller,
+            const UnitParty& called);
+        /**
+         * @brief Requests a unit-to-unit voice channel for two own units: grants locally when this site owns grant
+         *  decisions, otherwise asks the network by the units' addresses.
+         * @param src Source unit (first to talk).
+         * @param dst Destination unit.
+         * @param serviceOptions Service Options for the grant.
+         * @param confirmedUnitId Participant whose presence was confirmed by a correlated answer, or zero.
+         * @returns bool True if the grant was made or requested; otherwise, false.
+         */
+        bool requestU2UGrant(const UnitParty& src, const UnitParty& dst, uint8_t serviceOptions,
+            uint32_t confirmedUnitId);
 
         /**
          * @brief Maps a call result to the deny reason aired to the calling unit.

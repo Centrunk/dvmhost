@@ -202,55 +202,6 @@ namespace p25
             };
 
             /**
-             * @brief State of a pending unit-to-unit availability transaction.
-             */
-            enum class U2UAvailabilityState : uint8_t
-            {
-                AWAITING, //!< Waiting for the called unit's initial response.
-                WAITING   //!< Called unit responded WAIT; a later final response is allowed.
-            };
-
-            /**
-             * @brief Pending unit-to-unit availability-check transaction.
-             * @ingroup host_p25
-             */
-            struct U2UAvailabilityTransaction {
-                uint32_t callerId;               //!< Original calling unit's address at this site (0 when it has none here).
-                uint32_t calledId;               //!< Original called unit's address at this site (0 when it has none here).
-                UnitParty caller;       //!< Original calling unit, with its home identity.
-                UnitParty called;       //!< Original called unit, with its home identity.
-                uint8_t serviceOptions;          //!< Service Options from the original UU VCH request.
-                U2UAvailabilityState state;      //!< Current answer-processing state.
-                bool originatingSite;            //!< True when this site received the original UU VCH request.
-                bool answerRequired;             //!< True when the FNE explicitly transmitted a UU ANS REQ.
-                Timer responseTimer;             //!< Response lifetime timer.
-
-                /**
-                 * @brief Initializes a pending availability-check transaction.
-                 * @param callerParty Original calling unit.
-                 * @param calledParty Original called unit.
-                 * @param options Service Options from the request.
-                 * @param originating Flag indicating this site owns the originating transaction.
-                 * @param required Flag indicating an answer response is required to complete call setup.
-                 * @param timeoutSeconds Response lifetime in seconds.
-                 */
-                U2UAvailabilityTransaction(const UnitParty& callerParty, const UnitParty& calledParty, uint8_t options,
-                    bool originating, bool required, uint32_t timeoutSeconds) :
-                    callerId(callerParty.address),
-                    calledId(calledParty.address),
-                    caller(callerParty),
-                    called(calledParty),
-                    serviceOptions(options),
-                    state(U2UAvailabilityState::AWAITING),
-                    originatingSite(originating),
-                    answerRequired(required),
-                    responseTimer(1000U, timeoutSeconds)
-                {
-                    responseTimer.start();
-                }
-            };
-
-            /**
              * @brief Pending group-affiliation query transaction.
              * @ingroup host_p25
              */
@@ -303,7 +254,6 @@ namespace p25
             bool m_unitToUnitAvailCheck;
             bool m_telephoneInterconnect;
             std::unordered_set<uint32_t> m_telIntGrants;
-            std::vector<U2UAvailabilityTransaction> m_u2uAvailabilityTransactions;
             std::unordered_map<uint32_t, GroupAffQueryTransaction> m_groupAffQueryTransactions;
             std::unordered_map<uint64_t, MFIdTransaction> m_mfIdTransactions;
 
@@ -344,15 +294,10 @@ namespace p25
             virtual ~ControlSignaling();
 
             /**
-             * @brief Updates and expires pending unit-to-unit availability transactions.
+             * @brief Updates and expires pending group-affiliation query transactions and retained MFID state.
              * @param ms Elapsed milliseconds.
              */
             void clock(uint32_t ms);
-
-            /**
-             * @brief Clears all pending unit-to-unit availability transactions.
-             */
-            void resetU2UAvailabilityTransactions();
 
             /**
              * @brief Clears all pending group-affiliation query transactions.
@@ -677,36 +622,6 @@ namespace p25
              */
             void denialInhibit(uint32_t srcId);
 
-            /**
-             * @brief Starts or replaces a pending U2U availability transaction.
-             * @param caller Original calling unit.
-             * @param called Original called unit.
-             * @param serviceOptions Requested Service Options.
-             * @param originatingSite Flag indicating this site received the original request.
-             * @param answerRequired Flag indicating an answer response is required to complete call setup.
-             * @param mfId Manufacturer ID of the original request.
-             */
-            void startU2UAvailabilityTransaction(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions,
-                bool originatingSite, bool answerRequired, uint8_t mfId);
-            /**
-             * @brief Finds the pending U2U availability transaction between two units, by their home identities.
-             * @param caller Calling unit.
-             * @param called Called unit.
-             * @returns std::vector<U2UAvailabilityTransaction>::iterator Matching transaction, or the end iterator.
-             */
-            std::vector<U2UAvailabilityTransaction>::iterator findU2UTransaction(const UnitParty& caller,
-                const UnitParty& called);
-            /**
-             * @brief Requests a unit-to-unit voice channel for two own units: grants locally when this site owns grant
-             *  decisions, otherwise asks the network by the units' addresses.
-             * @param src Source unit (first to talk).
-             * @param dst Destination unit.
-             * @param serviceOptions Service Options for the grant.
-             * @param confirmedUnitId Participant whose presence was confirmed by a correlated answer, or zero.
-             * @returns bool True if the grant was made or requested; otherwise, false.
-             */
-            bool requestU2UGrant(const UnitParty& src, const UnitParty& dst, uint8_t serviceOptions,
-                uint32_t confirmedUnitId);
             /**
              * @brief Tests whether both units are own units named by their addresses, whose signaling crosses the
              *  network unchanged.

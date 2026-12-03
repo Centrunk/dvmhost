@@ -450,7 +450,7 @@ void Control::reset()
     }
 
     if (m_control != nullptr) {
-        m_control->resetU2UAvailabilityTransactions();
+        m_unitCall->resetU2UAvailabilityTransactions();
         m_control->resetGroupAffQueryTransactions();
     }
 
@@ -1238,6 +1238,7 @@ void Control::clock()
 
     // handle timeouts and hang timers
     clockRoaming(ms);
+    m_unitCall->clockU2UAvailabilityTransactions(ms);
     m_control->clock(ms);
     m_rfTimeoutTimer.clock(ms);
     m_netTimeoutTimer.clock(ms);

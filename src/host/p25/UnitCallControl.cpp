@@ -47,6 +47,8 @@ const uint8_t SVC_OPT_PROTECTED = 0x40U;
 const uint8_t SVC_OPT_EMERGENCY = 0x80U;
 /** @brief Service options priority field. */
 const uint8_t SVC_OPT_PRIORITY = 0x07U;
+/** @brief Lifetime of a pending availability transaction between own units, in seconds. */
+const uint32_t U2U_AVAILABILITY_TIMER_TIMEOUT = 15U;
 
 // ---------------------------------------------------------------------------
 //  Public Class Members
@@ -83,7 +85,8 @@ UnitCallControl::UnitCallControl(Control* p25) :
     m_nextId((uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count()),
     m_nextSerial(0U),
-    m_mutex()
+    m_mutex(),
+    m_u2uAvailabilityTransactions()
 {
     assert(p25 != nullptr);
 }
@@ -489,6 +492,178 @@ size_t UnitCallControl::callCount() const
     return m_calls.size();
 }
 
+/* Processes a unit-to-unit voice service request from RF between two own units named by their addresses. */
+
+void UnitCallControl::processAvailabilityRequest(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions, uint8_t mfId)
+{
+    const uint32_t srcId = caller.address;
+    const uint32_t calledId = called.address;
+
+    if (m_p25->m_affiliations->isU2UGranted(caller.address, called.address)) {
+        // control-channel continuation of an active message-trunked U2U call;
+        // address the existing assignment to the requesting SU and do not
+        // restart target availability checking
+        m_p25->m_control->clearMFId(srcId, calledId, TSBKO::IOSP_UU_VCH);
+        m_p25->m_control->clearMFId(calledId, srcId, TSBKO::IOSP_UU_VCH);
+        for (const UnitParty* first : { &caller, &called }) {
+            auto transactionIt = findU2UTransaction(*first, (first == &caller) ? called : caller);
+            if (transactionIt != m_u2uAvailabilityTransactions.end()) {
+                m_u2uAvailabilityTransactions.erase(transactionIt);
+            }
+        }
+
+        // TIA-102.AABD-B 4.2.1.2.2 and 7.3.6: the requesting SU
+        // is first to talk and therefore occupies the grant source field
+        requestU2UGrant(caller, called, serviceOptions, srcId);
+        return;
+    }
+
+    if (m_p25->m_control->m_unitToUnitAvailCheck) {
+        startU2UAvailabilityTransaction(caller, called, serviceOptions, true, true, mfId);
+        m_p25->m_control->writeRF_TSDU_UU_Ans_Req(caller, called, serviceOptions);
+    }
+    else {
+        // some SUs use manual-answer signaling even when the FNE grants an unchecked
+        // U2U request immediately; retain correlation state so a later PROCEED can
+        // reissue a grant that expired while the called unit was ringing
+        startU2UAvailabilityTransaction(caller, called, serviceOptions, true, false, mfId);
+        requestU2UGrant(caller, called, serviceOptions, 0U);
+    }
+}
+
+/* Applies a unit-to-unit answer response to the pending availability transaction between the units. */
+
+UnitCallControl::AvailabilityAnswer UnitCallControl::processAvailabilityAnswer(const UnitParty& answerer, const UnitParty& caller,
+    uint8_t response, bool noNet, bool grantRecordedCaller)
+{
+    // look up the pending unit-to-unit availability transaction for these two units
+    auto transactionIt = findU2UTransaction(caller, answerer);
+    if (transactionIt == m_u2uAvailabilityTransactions.end()) {
+        return AvailabilityAnswer::NO_TRANSACTION;
+    }
+
+    // retrieve the pending transaction for this unit-to-unit request
+    U2UAvailabilityTransaction& transaction = *transactionIt;
+    if (transaction.responseTimer.hasExpired()) {
+        m_p25->m_control->clearMFId(transaction.callerId, transaction.calledId, TSBKO::IOSP_UU_VCH);
+        m_u2uAvailabilityTransactions.erase(transactionIt);
+        return AvailabilityAnswer::EXPIRED;
+    }
+
+    const uint8_t previousMFId = m_p25->m_control->m_lastMFID;
+    m_p25->m_control->m_lastMFID = m_p25->m_control->transactionMFId(transaction.callerId, transaction.calledId,
+        TSBKO::IOSP_UU_VCH, previousMFId);
+
+    // handle the response for the unit-to-unit availability request
+    AvailabilityAnswer outcome = AvailabilityAnswer::HANDLED;
+    if (response == ResponseCode::ANS_PROCEED) {
+        // select the answering unit as first talker and address the grant
+        // to the original caller so both subscribers follow the assignment
+        requestU2UGrant(answerer, grantRecordedCaller ? transaction.caller : caller, transaction.serviceOptions, answerer.address);
+
+        m_p25->m_control->clearMFId(transaction.callerId, transaction.calledId, TSBKO::IOSP_UU_VCH);
+        m_u2uAvailabilityTransactions.erase(transactionIt);
+    }
+    else if (response == ResponseCode::ANS_DENY) {
+        // handle the denial response for the unit-to-unit availability request
+        m_p25->m_control->writeRF_TSDU_Deny(answerer.address, caller.address, ReasonCode::DENY_TGT_UNIT_REFUSED, TSBKO::IOSP_UU_ANS,
+            false, false, noNet);
+        m_p25->m_control->clearMFId(transaction.callerId, transaction.calledId, TSBKO::IOSP_UU_VCH);
+        m_u2uAvailabilityTransactions.erase(transactionIt);
+    }
+    else if (response == ResponseCode::ANS_WAIT) {
+        // handle the wait response for the unit-to-unit availability request
+        m_p25->m_control->writeRF_TSDU_Queue(answerer.address, caller.address, ReasonCode::QUE_TGT_UNIT_QUEUED, TSBKO::IOSP_UU_ANS,
+            false, false, noNet);
+        transaction.state = U2UAvailabilityState::WAITING;
+        transaction.responseTimer.start();
+    }
+    else {
+        outcome = AvailabilityAnswer::INVALID_RESPONSE;
+    }
+
+    m_p25->m_control->m_lastMFID = previousMFId;
+    return outcome;
+}
+
+/* Starts or replaces a pending U2U availability transaction. */
+
+void UnitCallControl::startU2UAvailabilityTransaction(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions,
+    bool originatingSite, bool answerRequired, uint8_t mfId)
+{
+    // remove any existing transactions involving either unit before starting a new one
+    for (auto it = m_u2uAvailabilityTransactions.begin(); it != m_u2uAvailabilityTransactions.end(); ) {
+        if (it->caller.suid == caller.suid || it->caller.suid == called.suid ||
+            it->called.suid == caller.suid || it->called.suid == called.suid) {
+            m_p25->m_control->clearMFId(it->callerId, it->calledId, TSBKO::IOSP_UU_VCH);
+            it = m_u2uAvailabilityTransactions.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    m_u2uAvailabilityTransactions.emplace_back(caller, called, serviceOptions, originatingSite, answerRequired,
+        U2U_AVAILABILITY_TIMER_TIMEOUT);
+
+    m_p25->m_control->storeMFId(caller.address, called.address, TSBKO::IOSP_UU_VCH, mfId, U2U_AVAILABILITY_TIMER_TIMEOUT);
+}
+
+/* Removes every pending U2U availability transaction in which a unit takes part. */
+
+void UnitCallControl::cancelU2UAvailabilityTransactions(uint32_t srcId)
+{
+    for (auto it = m_u2uAvailabilityTransactions.begin(); it != m_u2uAvailabilityTransactions.end(); ) {
+        if (it->callerId == srcId || it->calledId == srcId) {
+            m_p25->m_control->clearMFId(it->callerId, it->calledId, TSBKO::IOSP_UU_VCH);
+            it = m_u2uAvailabilityTransactions.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+}
+
+/* Updates and expires pending unit-to-unit availability transactions. */
+
+void UnitCallControl::clockU2UAvailabilityTransactions(uint32_t ms)
+{
+    // update and expire pending unit-to-unit availability transactions based on the response timer
+    for (auto it = m_u2uAvailabilityTransactions.begin(); it != m_u2uAvailabilityTransactions.end(); ) {
+        it->responseTimer.clock(ms);
+        if (it->responseTimer.isRunning() && it->responseTimer.hasExpired()) {
+            if (it->answerRequired) {
+                LogWarning(LOG_RF, P25_TSDU_STR ", unit-to-unit availability response expired, srcId = %u, dstId = %u", it->callerId, it->calledId);
+            }
+
+            // if the transaction requires an answer and originated from a site, send a deny response to the called ID;
+            //  a deny naming a roaming SU's WUID stays at this site
+            if (it->answerRequired && it->originatingSite) {
+                const uint8_t previousMFId = m_p25->m_control->m_lastMFID;
+                m_p25->m_control->m_lastMFID = m_p25->m_control->transactionMFId(it->callerId, it->calledId,
+                    TSBKO::IOSP_UU_VCH, previousMFId);
+                m_p25->m_control->writeRF_TSDU_Deny(it->calledId, it->callerId, ReasonCode::DENY_TGT_UNIT_REFUSED, TSBKO::IOSP_UU_VCH,
+                    false, false, !ControlSignaling::isPlainUnitPair(it->caller, it->called));
+                m_p25->m_control->m_lastMFID = previousMFId;
+            }
+
+            m_p25->m_control->clearMFId(it->callerId, it->calledId, TSBKO::IOSP_UU_VCH);
+            it = m_u2uAvailabilityTransactions.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+}
+
+/* Clears all pending unit-to-unit availability transactions. */
+
+void UnitCallControl::resetU2UAvailabilityTransactions()
+{
+    m_u2uAvailabilityTransactions.clear();
+    m_p25->m_control->clearMFIds(TSBKO::IOSP_UU_VCH);
+}
+
 // ---------------------------------------------------------------------------
 //  Private Class Members
 // ---------------------------------------------------------------------------
@@ -888,7 +1063,7 @@ void UnitCallControl::handleSetup(ActionList& actions, const CallMessage& msg)
         }
     }
 
-    for (const auto& transaction : m_p25->m_control->m_u2uAvailabilityTransactions) {
+    for (const auto& transaction : m_u2uAvailabilityTransactions) {
         if (transaction.callerId == called.address || transaction.calledId == called.address) {
             busy = true;
         }
@@ -1039,7 +1214,7 @@ bool UnitCallControl::busyOutsideCall(const CallMessage& msg, const UnitParty& p
         return true;
     }
 
-    for (const auto& transaction : m_p25->m_control->m_u2uAvailabilityTransactions) {
+    for (const auto& transaction : m_u2uAvailabilityTransactions) {
         if (transaction.callerId == party.address || transaction.calledId == party.address) {
             return true;
         }
@@ -1166,6 +1341,30 @@ void UnitCallControl::handleRejected(ActionList& actions, uint32_t segmentId, ui
     }
 
     erase(actions, it);
+}
+
+/* Finds the pending U2U availability transaction between two units, by their home identities. */
+
+std::vector<UnitCallControl::U2UAvailabilityTransaction>::iterator UnitCallControl::findU2UTransaction(const UnitParty& caller,
+    const UnitParty& called)
+{
+    return std::find_if(m_u2uAvailabilityTransactions.begin(), m_u2uAvailabilityTransactions.end(),
+        [&](const U2UAvailabilityTransaction& transaction) {
+            return transaction.caller.suid == caller.suid && transaction.called.suid == called.suid;
+        });
+}
+
+/* Requests a unit-to-unit voice channel for two own units. */
+
+bool UnitCallControl::requestU2UGrant(const UnitParty& src, const UnitParty& dst, uint8_t serviceOptions,
+    uint32_t confirmedUnitId)
+{
+    if (m_p25->isGrantAuthoritative()) {
+        return m_p25->m_control->writeRF_TSDU_Grant(src.address, dst.address, serviceOptions, false, false, false, 0U, false,
+            confirmedUnitId, &src, &dst);
+    }
+
+    return m_p25->m_network->writeGrantReq(modem::DVM_STATE::STATE_P25, src.address, dst.address, 0U, true, serviceOptions);
 }
 
 /* Maps a call result to the deny reason aired to the calling unit. */
