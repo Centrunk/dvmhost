@@ -14,7 +14,7 @@
 #include "common/network/P25Roaming.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/Log.h"
-#include "p25/packet/SuppDataControl.h"
+#include "p25/SuppDataControl.h"
 #include "p25/packet/ControlSignaling.h"
 #include "p25/lookups/P25AffiliationLookup.h"
 #include "p25/lookups/P25RoamingClient.h"

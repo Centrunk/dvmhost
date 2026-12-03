@@ -45,9 +45,9 @@ namespace p25
 
     namespace packet { class HOST_SW_API Voice; }
     namespace packet { class HOST_SW_API Data; }
-    namespace packet { class HOST_SW_API UnitCallControl; }
-    namespace packet { class HOST_SW_API GroupCallControl; }
-    namespace packet { class HOST_SW_API SuppDataControl; }
+    class HOST_SW_API UnitCallControl;
+    class HOST_SW_API GroupCallControl;
+    class HOST_SW_API SuppDataControl;
     namespace lookups { class HOST_SW_API P25AffiliationLookup; }
     class HOST_SW_API Control;
 
@@ -174,9 +174,9 @@ namespace p25
             friend class packet::Data;
             friend class p25::Control;
             friend class lookups::P25AffiliationLookup;
-            friend class packet::UnitCallControl;
-            friend class packet::GroupCallControl;
-            friend class packet::SuppDataControl;
+            friend class UnitCallControl;
+            friend class GroupCallControl;
+            friend class SuppDataControl;
 
             /**
              * @brief Manufacturer identity retained for an asynchronous control transaction.

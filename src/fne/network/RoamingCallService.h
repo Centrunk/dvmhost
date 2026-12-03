@@ -108,7 +108,7 @@ namespace network
      *    with direction TOWARD_CALLED.
      *  - A failed or unanswered new segment ends the call: the parties' hosts receive CALL_RELEASE (reason ROAMED, or
      *    NO_RESPONSE when the new serving RFSS never answered).
-     *  The host end (p25::packet::UnitCallControl) takes in-call roaming segments in both serving roles: it skips the
+     *  The host end (p25::UnitCallControl) takes in-call roaming segments in both serving roles: it skips the
      *  answer request and CALL_PROGRESS, does not count the moving call itself as busy, reserves a channel and answers
      *  as above, and grants on CALL_CONFIRM with the talker the initial transmitter names. In the calling serving role
      *  it keeps the record on the FNE-chosen segment ID apart from the segment IDs it chooses itself, releases with

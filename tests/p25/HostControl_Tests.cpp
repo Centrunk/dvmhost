@@ -55,9 +55,9 @@
 
 extern network::NetRPC* g_RPC;
 #include "host/p25/Control.h"
-#include "host/p25/packet/GroupCallControl.h"
-#include "host/p25/packet/SuppDataControl.h"
-#include "host/p25/packet/UnitCallControl.h"
+#include "host/p25/GroupCallControl.h"
+#include "host/p25/SuppDataControl.h"
+#include "host/p25/UnitCallControl.h"
 
 // ---------------------------------------------------------------------------
 //  Constants
@@ -7060,7 +7060,7 @@ TEST_CASE("P25 unit call control keeps its calls consistent while the RF thread 
     p25::UnitParty called;
     REQUIRE(HostTestHooks::p25AirUnitParty(*harness.m_control, roamer, caller));
     REQUIRE(HostTestHooks::p25AirUnitParty(*harness.m_control, 1001U, called));
-    p25::packet::UnitCallControl* unitCall = HostTestHooks::p25UnitCall(*harness.m_control);
+    p25::UnitCallControl* unitCall = HostTestHooks::p25UnitCall(*harness.m_control);
     const SUID own = { 0xBB800U, 0x001U, 1003U };
     const SUID far = { 0xBB800U, 0x003U, 3000U };
     const size_t setupsBefore = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size();
@@ -8291,7 +8291,7 @@ TEST_CASE("P25 group call control keeps its requests and grants consistent while
     acceptHomedElsewhere(harness, GroupServiceProfile());
     drainTSBKs(*harness.m_control);
 
-    p25::packet::GroupCallControl* groupCall = HostTestHooks::p25GroupCall(*harness.m_control);
+    p25::GroupCallControl* groupCall = HostTestHooks::p25GroupCall(*harness.m_control);
     const uint32_t ITERATIONS = 2000U;
     const uint32_t TALKERS = 32U;
 
@@ -9324,7 +9324,7 @@ TEST_CASE("P25 supplementary data control keeps its requests and deliveries cons
     const p25::SiteData previous = p25::lc::TSBK::getSiteData();
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
-    p25::packet::SuppDataControl* suppData = HostTestHooks::p25SuppData(*harness.m_control);
+    p25::SuppDataControl* suppData = HostTestHooks::p25SuppData(*harness.m_control);
     const SUID own = { 0xBB800U, 0x001U, 1001U };
     const SUID roamer = { 0xBB800U, 0x002U, 2001U };
     const size_t answersBefore = sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size();
