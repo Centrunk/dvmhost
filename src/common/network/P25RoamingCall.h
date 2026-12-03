@@ -39,12 +39,6 @@ namespace network
         /** @brief Last ROAMING sub-function reserved for SU-to-SU call control (0x40 - 0x4F). */
         const uint8_t ROAM_CALL_SUBFUNC_LAST = 0x4FU;
 
-        /** @brief Length of the fields every call control message carries after the ROAMING common header (call ID 4,
-         *  originating RFSS 6, calling SUID 8, called SUID 8) in bytes. */
-        const uint32_t ROAM_CALL_COMMON_LEN = 26U;
-        /** @brief Byte offset of the first sub-function specific field of a call control message. */
-        const uint32_t ROAM_CALL_BODY_OFFSET = ROAM_HEADER_LEN + ROAM_CALL_COMMON_LEN;
-
         /** @brief Total ROAM_CALL_SETUP length in bytes. */
         const uint32_t MSG_ROAM_CALL_SETUP_LEN = 37U;
         /** @brief Total ROAM_CALL_PROGRESS length in bytes. */
@@ -283,12 +277,6 @@ namespace network
              * @returns bool True if every field the sub-function carries is in range; otherwise, false.
              */
             static bool validate(const CallMessage& msg);
-            /**
-             * @brief Checks that a SUID names an assigned system and a nonzero Unit ID and fits its field widths.
-             * @param suid SUID to check.
-             * @returns bool True if valid; otherwise, false.
-             */
-            static bool validParty(const SUID& suid);
         };
     } // namespace roaming
 } // namespace network

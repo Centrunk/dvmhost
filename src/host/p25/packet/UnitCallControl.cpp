@@ -85,13 +85,6 @@ UnitCallControl::UnitCallControl(Control* p25) :
     assert(p25 != nullptr);
 }
 
-/* Tests whether a unit-to-unit call between two parties runs call control. */
-
-bool UnitCallControl::isCallControlled(const UnitParty& caller, const UnitParty& called)
-{
-    return caller.foreign || caller.wuid || called.foreign || called.wuid;
-}
-
 /* Processes a unit-to-unit voice service request from RF whose parties run call control. */
 
 void UnitCallControl::processRequest(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions)
@@ -787,7 +780,7 @@ void UnitCallControl::handleSetup(const CallMessage& msg)
     }
 
     // a calling unit with no address here is named by its full identity in the extended answer request
-    m_p25->m_control->writeRF_TSDU_UU_Ans_Req(it->caller, it->called, it->serviceOptions, true);
+    m_p25->m_control->writeRF_TSDU_UU_Ans_Req(it->caller, it->called, it->serviceOptions);
     it->state = State::AWAIT_ANSWER;
     it->timer.setTimeout(UNIT_CALL_ANSWER_TIMEOUT);
     it->timer.start();

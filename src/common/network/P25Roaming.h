@@ -788,24 +788,6 @@ namespace network
              */
             static bool readConfigNumber(const json::object& object, const char* key, bool required, uint32_t& value);
 
-        private:
-            /**
-             * @brief Writes one SUID announcement entry.
-             * @param withTalkgroup Flag indicating the GRP_AFFIL_SUID layout.
-             * @param entry Entry to write.
-             * @param[out] buffer Output buffer.
-             * @param offset Byte offset of the entry.
-             */
-            static void writeAnnouncementEntry(bool withTalkgroup, const SuidAnnouncement& entry, uint8_t* buffer, uint32_t offset);
-            /**
-             * @brief Reads and range-checks one SUID announcement entry.
-             * @param withTalkgroup Flag indicating the GRP_AFFIL_SUID layout.
-             * @param[in] buffer Input buffer (length already validated).
-             * @param offset Byte offset of the entry.
-             * @param[out] entry Decoded entry.
-             * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
-             */
-            static bool readAnnouncementEntry(bool withTalkgroup, const uint8_t* buffer, uint32_t offset, SuidAnnouncement& entry);
             /**
              * @brief Writes a SUID field group.
              * @param suid SUID to write.
@@ -851,6 +833,32 @@ namespace network
              * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
              */
             static bool readSGID(const uint8_t* buffer, uint32_t offset, SGID& sgid);
+            /**
+             * @brief Checks that a SUID names an assigned system and a nonzero Unit ID, as every party of a call or
+             *  of a supplementary data transaction does.
+             * @param suid SUID to check.
+             * @returns bool True if the SUID is a valid party; otherwise, false.
+             */
+            static bool validParty(const SUID& suid);
+
+        private:
+            /**
+             * @brief Writes one SUID announcement entry.
+             * @param withTalkgroup Flag indicating the GRP_AFFIL_SUID layout.
+             * @param entry Entry to write.
+             * @param[out] buffer Output buffer.
+             * @param offset Byte offset of the entry.
+             */
+            static void writeAnnouncementEntry(bool withTalkgroup, const SuidAnnouncement& entry, uint8_t* buffer, uint32_t offset);
+            /**
+             * @brief Reads and range-checks one SUID announcement entry.
+             * @param withTalkgroup Flag indicating the GRP_AFFIL_SUID layout.
+             * @param[in] buffer Input buffer (length already validated).
+             * @param offset Byte offset of the entry.
+             * @param[out] entry Decoded entry.
+             * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
+             */
+            static bool readAnnouncementEntry(bool withTalkgroup, const uint8_t* buffer, uint32_t offset, SuidAnnouncement& entry);
             /**
              * @brief Writes a group service profile field group (presence 2, then every attribute; an absent attribute
              *  is written as zero).

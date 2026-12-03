@@ -380,7 +380,7 @@ void buildUnitDeregRequest(uint32_t netId, uint32_t sysId, uint32_t unitId, uint
     edac::CRC::addCCITT162(raw, p25::defines::P25_TSBK_LENGTH_BYTES);
 }
 
-/**
+/** 
  * @brief Builds an independently encoded UU VCH request TSBK.
  * @param srcId The ID of the source.
  * @param dstId The ID of the destination.
@@ -4376,7 +4376,8 @@ TEST_CASE("P25 voice and data network guards suppress roaming WUIDs", "[p25][hos
 
         // the terminator sent when the call termination timer runs out names the roamer the same way
         uint32_t tduBefore = harness.network()->tduWriteCount();
-        HostTestHooks::p25ExpireCallTermination(*harness.m_control, wuid, 4001U);
+        HostTestHooks::p25ArmCallTermination(*harness.m_control, wuid, 4001U);
+        HostTestHooks::p25RunOutCallTermination(*harness.m_control);
         REQUIRE(harness.network()->tduWriteCount() == tduBefore + 1U);
         CHECK(harness.network()->lastTDULC().getSrcId() == 1001U);
         CHECK(harness.network()->lastTDULC().getNetId() == 0xBB800U);
@@ -4386,7 +4387,8 @@ TEST_CASE("P25 voice and data network guards suppress roaming WUIDs", "[p25][hos
 
         // and is not sent at all for a pool WUID no roamer holds
         tduBefore = harness.network()->tduWriteCount();
-        HostTestHooks::p25ExpireCallTermination(*harness.m_control, wuid + 1U, 4001U);
+        HostTestHooks::p25ArmCallTermination(*harness.m_control, wuid + 1U, 4001U);
+        HostTestHooks::p25RunOutCallTermination(*harness.m_control);
         CHECK(harness.network()->tduWriteCount() == tduBefore);
 
         // unit-to-unit voice from a roamer carries its home identity
@@ -5415,7 +5417,9 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         CHECK(tsbks[inhibit][1U] == p25::defines::MFG_STANDARD);
         CHECK(tsbks[inhibit][3U] == 0x7FU);
         CHECK(getUint24(tsbks[inhibit].data(), 7U) == 9000000U);
-        CHECK(HostTestHooks::p25RoamingClient(*harness.m_control)->isEmergencyOnly(roamer));
+        p25::lookups::P25RoamingClient::Profile held;
+        REQUIRE(HostTestHooks::p25RoamingClient(*harness.m_control)->roamerProfile(roamer, held));
+        CHECK(held.access == RoamAccess::EMERGENCY_ONLY);
         REQUIRE(harness.network()->announcedSuids().size() == announced + 1U);
         CHECK(harness.network()->announcedSuids().back() == roamer);
     }
@@ -5472,7 +5476,9 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
         REQUIRE(rsp != nullptr);
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::ACCEPT);
-        CHECK(HostTestHooks::p25RoamingClient(*harness.m_control)->isEmergencyOnly(roamer));
+        p25::lookups::P25RoamingClient::Profile held;
+        REQUIRE(HostTestHooks::p25RoamingClient(*harness.m_control)->roamerProfile(roamer, held));
+        CHECK(held.access == RoamAccess::EMERGENCY_ONLY);
     }
 
     SECTION("Home_Failure_Codes_Deny") {

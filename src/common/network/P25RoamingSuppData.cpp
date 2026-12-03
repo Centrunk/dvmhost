@@ -96,12 +96,8 @@ uint32_t RoamingSuppData::encode(const SuppDataMessage& msg, uint8_t* buffer, ui
     buffer[1U] = msg.hopCount;                                                      // Hop Count
     SET_UINT32(msg.txnId, buffer, 2U);                                              // Transaction ID
     SET_UINT32(msg.tagSeq, buffer, 6U);                                             // SD Tag Sequence
-    SET_UINT24(msg.tagRfss.netId, buffer, 10U);                                     // SD Tag RFSS WACN ID
-    SET_UINT16(msg.tagRfss.sysId, buffer, 13U);                                     // SD Tag RFSS System ID
-    buffer[15U] = msg.tagRfss.rfssId;                                               // SD Tag RFSS ID
-    SET_UINT24(msg.source.netId, buffer, 16U);                                      // Source WACN ID
-    SET_UINT16(msg.source.sysId, buffer, 19U);                                      // Source System ID
-    SET_UINT24(msg.source.unitId, buffer, 21U);                                     // Source Unit ID
+    Roaming::writeRfss(msg.tagRfss, buffer, 10U);                                   // SD Tag RFSS
+    Roaming::writeSUID(msg.source, buffer, 16U);                                    // Source SUID
     buffer[24U] = msg.groupDest ? ROAM_SD_DEST_GROUP : 0x00U;                       // Destination Flags
     if (msg.groupDest) {
         SET_UINT24(msg.destGroup.netId, buffer, 25U);                               // Destination WACN ID
@@ -109,18 +105,12 @@ uint32_t RoamingSuppData::encode(const SuppDataMessage& msg, uint8_t* buffer, ui
         SET_UINT16(msg.destGroup.groupId, buffer, 31U);                             // Destination Group ID (byte 30 zero)
     }
     else {
-        SET_UINT24(msg.destUnit.netId, buffer, 25U);                                // Destination WACN ID
-        SET_UINT16(msg.destUnit.sysId, buffer, 28U);                                // Destination System ID
-        SET_UINT24(msg.destUnit.unitId, buffer, 30U);                               // Destination Unit ID
+        Roaming::writeSUID(msg.destUnit, buffer, 25U);                              // Destination SUID
     }
-    SET_UINT24(msg.affGroup.netId, buffer, 33U);                                    // Affiliated Group WACN ID
-    SET_UINT16(msg.affGroup.sysId, buffer, 36U);                                    // Affiliated Group System ID
-    SET_UINT16(msg.affGroup.groupId, buffer, 38U);                                  // Affiliated Group ID
+    Roaming::writeSGID(msg.affGroup, buffer, 33U);                                  // Affiliated Group SGID
     buffer[40U] = msg.function;                                                     // Function
     buffer[41U] = (msg.subFunc == NET_SUBFUNC::ROAM_SD_REQ) ? msg.targetRole : msg.result; // Target Role / Result
-    SET_UINT24(msg.serving.netId, buffer, 42U);                                     // Destination Serving RFSS WACN ID
-    SET_UINT16(msg.serving.sysId, buffer, 45U);                                     // Destination Serving RFSS System ID
-    buffer[47U] = msg.serving.rfssId;                                               // Destination Serving RFSS ID
+    Roaming::writeRfss(msg.serving, buffer, 42U);                                   // Destination Serving RFSS
     buffer[SD_PARAM_LEN_OFFSET] = msg.paramLen;                                     // Parameter Length
     if (msg.paramLen > 0U) {
         ::memcpy(buffer + MSG_ROAM_SD_FIXED_LEN, msg.params, msg.paramLen);         // Parameters
@@ -158,12 +148,9 @@ RoamDecode::E RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, uint
     }
 
     out.tagSeq = GET_UINT32(data, 6U);
-    out.tagRfss.netId = GET_UINT24(data, 10U);
-    out.tagRfss.sysId = GET_UINT16(data, 13U);
-    out.tagRfss.rfssId = data[15U];
-    out.source.netId = GET_UINT24(data, 16U);
-    out.source.sysId = GET_UINT16(data, 19U);
-    out.source.unitId = GET_UINT24(data, 21U);
+    if (!Roaming::readRfss(data, 10U, out.tagRfss) || !Roaming::readSUID(data, 16U, out.source)) {
+        return RoamDecode::OUT_OF_RANGE;
+    }
 
     const uint8_t destFlags = data[24U];
     if ((destFlags & ~ROAM_SD_DEST_GROUP) != 0U) {
@@ -181,15 +168,14 @@ RoamDecode::E RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, uint
         out.destGroup.sysId = GET_UINT16(data, 28U);
         out.destGroup.groupId = GET_UINT16(data, 31U);
     }
-    else {
-        out.destUnit.netId = GET_UINT24(data, 25U);
-        out.destUnit.sysId = GET_UINT16(data, 28U);
-        out.destUnit.unitId = GET_UINT24(data, 30U);
+    else if (!Roaming::readSUID(data, 25U, out.destUnit)) {
+        return RoamDecode::OUT_OF_RANGE;
     }
 
-    out.affGroup.netId = GET_UINT24(data, 33U);
-    out.affGroup.sysId = GET_UINT16(data, 36U);
-    out.affGroup.groupId = GET_UINT16(data, 38U);
+    if (!Roaming::readSGID(data, 33U, out.affGroup)) {
+        return RoamDecode::OUT_OF_RANGE;
+    }
+
     out.function = data[40U];
     if (subFunc == NET_SUBFUNC::ROAM_SD_REQ) {
         out.targetRole = data[41U];
@@ -198,9 +184,10 @@ RoamDecode::E RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, uint
         out.result = data[41U];
     }
 
-    out.serving.netId = GET_UINT24(data, 42U);
-    out.serving.sysId = GET_UINT16(data, 45U);
-    out.serving.rfssId = data[47U];
+    if (!Roaming::readRfss(data, 42U, out.serving)) {
+        return RoamDecode::OUT_OF_RANGE;
+    }
+
     out.paramLen = paramLen;
     if (paramLen > 0U) {
         ::memcpy(out.params, data + MSG_ROAM_SD_FIXED_LEN, paramLen);
@@ -228,12 +215,8 @@ uint32_t RoamingSuppData::encodeInterest(const SuppDataInterestMessage& msg, uin
     buffer[0U] = msg.version;                                                       // Version
     buffer[1U] = msg.hopCount;                                                      // Hop Count
     SET_UINT32(msg.txnId, buffer, 2U);                                              // Transaction ID
-    SET_UINT24(msg.sgid.netId, buffer, 6U);                                         // Group WACN ID
-    SET_UINT16(msg.sgid.sysId, buffer, 9U);                                         // Group System ID
-    SET_UINT16(msg.sgid.groupId, buffer, 11U);                                      // Group ID
-    SET_UINT24(msg.serving.netId, buffer, 13U);                                     // Serving RFSS WACN ID
-    SET_UINT16(msg.serving.sysId, buffer, 16U);                                     // Serving RFSS System ID
-    buffer[18U] = msg.serving.rfssId;                                               // Serving RFSS ID
+    Roaming::writeSGID(msg.sgid, buffer, 6U);                                       // Group SGID
+    Roaming::writeRfss(msg.serving, buffer, 13U);                                   // Serving RFSS
 
     if (msg.subFunc == NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP) {
         buffer[19U] = msg.result;                                                   // Result
@@ -268,12 +251,9 @@ RoamDecode::E RoamingSuppData::decodeInterest(uint8_t subFunc, const uint8_t* da
         return RoamDecode::BAD_VERSION;
     }
 
-    out.sgid.netId = GET_UINT24(data, 6U);
-    out.sgid.sysId = GET_UINT16(data, 9U);
-    out.sgid.groupId = GET_UINT16(data, 11U);
-    out.serving.netId = GET_UINT24(data, 13U);
-    out.serving.sysId = GET_UINT16(data, 16U);
-    out.serving.rfssId = data[18U];
+    if (!Roaming::readSGID(data, 6U, out.sgid) || !Roaming::readRfss(data, 13U, out.serving)) {
+        return RoamDecode::OUT_OF_RANGE;
+    }
 
     if (subFunc == NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP) {
         out.result = data[19U];
@@ -452,12 +432,12 @@ const char* RoamingSuppData::functionName(uint8_t function)
 bool RoamingSuppData::validate(const SuppDataMessage& msg)
 {
     // every message names its calling serving RFSS, its source and its destination by assigned identities (BACD 1.3)
-    if (!SUID::validIdentity(msg.tagRfss.netId, msg.tagRfss.sysId) || !validParty(msg.source) || !isKnownFunction(msg.function) ||
+    if (!SUID::validIdentity(msg.tagRfss.netId, msg.tagRfss.sysId) || !Roaming::validParty(msg.source) || !isKnownFunction(msg.function) ||
         msg.paramLen > ROAM_SD_MAX_PARAMS) {
         return false;
     }
 
-    if (msg.groupDest ? !validGroup(msg.destGroup) : !validParty(msg.destUnit)) {
+    if (msg.groupDest ? !validGroup(msg.destGroup) : !Roaming::validParty(msg.destUnit)) {
         return false;
     }
 
@@ -511,13 +491,6 @@ bool RoamingSuppData::validateInterest(const SuppDataInterestMessage& msg)
     default:
         return false;
     }
-}
-
-/* Checks that a SUID names an assigned system and a nonzero Unit ID. */
-
-bool RoamingSuppData::validParty(const SUID& suid)
-{
-    return suid.valid() && suid.unitId != 0U && SUID::validIdentity(suid.netId, suid.sysId);
 }
 
 /* Checks that an SGID names an assigned system and a nonzero Group ID. */

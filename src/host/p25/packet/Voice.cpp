@@ -1578,11 +1578,7 @@ void Voice::writeNetwork(const uint8_t *data, defines::DUID::E duid, defines::Fr
         const uint32_t dstId = m_rfLC.getDstId();
         UnitNaming naming;
         if (!m_p25->rfUnitVoiceNaming(srcId, dstId, naming)) {
-            const UnitParty& permitSrc = m_p25->m_permittedSrcParty;
-            const UnitParty& permitDst = m_p25->m_permittedDstParty;
-            const bool plainUnits = !m_p25->isRoamingWuid(srcId) && !m_p25->isRoamingWuid(dstId) &&
-                !permitSrc.foreign && !permitSrc.wuid && !permitDst.foreign && !permitDst.wuid;
-            if (!plainUnits) {
+            if (!m_p25->isPlainUnitVoice(srcId, dstId)) {
                 if (duid == DUID::TDU || duid == DUID::TDULC) {
                     LogWarning(LOG_RF, P25_TDU_STR ", unit-to-unit voice not sent to the network, units cannot be named, srcId = %u, dstId = %u",
                         srcId, dstId);

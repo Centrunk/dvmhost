@@ -538,13 +538,6 @@ public:
      */
     static void p25WriteVoiceNetwork(p25::Control& control, const p25::lc::LC& lc);
     /**
-     * @brief Runs the RF voice call termination timer out for a finished call and clocks the controller.
-     * @param control P25 controller.
-     * @param srcId Source address of the finished RF call.
-     * @param dstId Destination address of the finished RF call.
-     */
-    static void p25ExpireCallTermination(p25::Control& control, uint32_t srcId, uint32_t dstId);
-    /**
      * @brief Arms the RF voice call termination timer for a finished call as the RF terminator does.
      * @param control P25 controller.
      * @param srcId On-air source address of the finished RF call.
