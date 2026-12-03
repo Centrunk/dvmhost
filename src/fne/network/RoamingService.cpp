@@ -450,6 +450,26 @@ size_t RoamingService::pendingCount() const
 
 /* Checks a WACN ID and System ID against this system. */
 
+bool RoamingService::foreignSystem(const RoamingLink& link, uint32_t& netId, uint32_t& sysId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_links.find(link.key());
+    if (it == m_links.end() || !it->second.capable || !it->second.fne) {
+        return false;
+    }
+
+    if (isOwnSystem(it->second.netId, it->second.sysId)) {
+        return false;
+    }
+
+    netId = it->second.netId;
+    sysId = it->second.sysId;
+    return true;
+}
+
+/* Tests whether a WACN ID and System ID name this system. */
+
 bool RoamingService::isOwnSystem(uint32_t netId, uint32_t sysId) const
 {
     return m_netId != 0U && m_sysId != 0U && netId == m_netId && sysId == m_sysId;

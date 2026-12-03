@@ -195,7 +195,7 @@ without user action.
 ## Current limitations
 
 Roaming SUs are authorized by their home system. Group voice is carried to the network under the
-SU's home identity (see "Group voice"); group calls are not yet routed between systems, and
+SU's home identity (see "Group voice"), within this system and across FNE links to other systems;
 unit-to-unit mobility across systems is not yet supported:
 
 - Group affiliation, location registration, and de-registration are processed locally. A roamer
@@ -285,6 +285,24 @@ flag the header is unchanged.
   and otherwise as source address 0: a foreign Unit ID is never placed in an on-air address field.
 - Peers that do not know the flag (older hosts, bridges, consoles) read the home Unit ID as an
   ordinary source ID.
+
+### Between systems
+
+Group traffic crosses an FNE link by the existing talkgroup rules (including per-peer talkgroup
+rewrites, which is how a group is numbered differently in each system). On an FNE link that
+negotiated P25 roaming with a different system identity, the FNE keeps every source named by its
+home identity:
+
+- Traffic leaving for the other system: a unit of this system is flagged with this system's WACN
+  ID and System ID; a source that is already flagged is passed unchanged.
+- Traffic arriving from the other system: an unflagged source is taken to be a unit of that
+  system and is flagged with the link's identity; a source flagged with this system's identity is
+  one of this system's own units roaming there, and is unflagged and treated as a home unit
+  (the RID ACL applies).
+
+Trunking signaling (TSDU) is not translated. Group calls are not set up through a group home
+system and a serving system does not register a group with its home; which systems carry a group
+is decided by the talkgroup rules on each FNE.
 
 ## Behavior changes regardless of `allowRoaming`
 

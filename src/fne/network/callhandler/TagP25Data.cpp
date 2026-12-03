@@ -123,6 +123,26 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         return m_packetData->processFrame(data, len, peerId, pktSeq, streamId, fromUpstream);
     }
 
+    // traffic arriving from another system names its source by home identity: an unflagged source is a unit of
+    //  that system, and a source flagged with this system's identity is one of our own units roaming there
+    uint32_t linkNetId = 0U, linkSysId = 0U;
+    if (duid != DUID::TSDU && isForeignSystemLink(peerId, fromUpstream, linkNetId, linkSysId)) {
+        const bool flagged = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
+        if (!flagged && srcId != 0U && srcId < WUID_FNE) {
+            netId = linkNetId;
+            sysId = linkSysId;
+            controlByte |= NET_CTRL_SRC_SUID;
+
+            SET_UINT16(sysId, buffer, 11U);
+            buffer[14U] = controlByte;
+            SET_UINT24(netId, buffer, 16U);
+        }
+        else if (flagged && netId == m_network->m_roamingConfig.netId() && sysId == m_network->m_roamingConfig.sysId()) {
+            controlByte &= ~NET_CTRL_SRC_SUID;
+            buffer[14U] = controlByte;
+        }
+    }
+
     // a roaming source is named by its home WACN ID, System ID and Unit ID; only a site that negotiated P25
     //  roaming (or the voice channel of one) may present it, and never for this system's own units
     const bool roamingSrc = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
@@ -862,6 +882,10 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                     // perform TGID route rewrites if configured
                     routeRewrite(outboundPeerBuffer, peer.first, duid, dstId);
 
+                    // name a unit of this system by its home identity when the traffic leaves for another system
+                    if (duid != DUID::TSDU)
+                        markSourceForForeignLink(outboundPeerBuffer, peer.first, false);
+
                     // check if this traffic is routed through the telephone interconnect gateway
                     if (telInt && isTelIntGateway(ssrc)) {
                         uint32_t sitePeerId = conn->ccPeerId() > 0U ? conn->ccPeerId() : peer.first;
@@ -937,6 +961,10 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 
                     // perform TGID route rewrites if configured
                     routeRewrite(outboundPeerBuffer, dstPeerId, duid, dstId);
+
+                    // name a unit of this system by its home identity when the traffic leaves for another system
+                    if (duid != DUID::TSDU)
+                        markSourceForForeignLink(outboundPeerBuffer, dstPeerId, true);
 
                     // process TSDUs going to neighbor FNE peers
                     if (processTSDUToNeighbor(outboundPeerBuffer, peerId, dstPeerId, duid)) {
@@ -1868,12 +1896,6 @@ bool TagP25Data::isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint3
         return false;
     }
 
-    // TODO(P25-ROAM): roaming sources are accepted from this system's own sites only; remove when group calls are
-    //  routed between systems.
-    if (fromUpstream) {
-        return false;
-    }
-
     roaming::SUID suid;
     suid.netId = netId;
     suid.sysId = sysId;
@@ -1885,6 +1907,12 @@ bool TagP25Data::isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint3
     // a unit of this system is never a roaming source
     if (netId == config.netId() && sysId == config.sysId()) {
         return false;
+    }
+
+    // an upstream master is accepted when it is another system that negotiated P25 roaming
+    if (fromUpstream) {
+        uint32_t linkNetId = 0U, linkSysId = 0U;
+        return isForeignSystemLink(peerId, true, linkNetId, linkSysId);
     }
 
     TrafficNetwork::PeerConnectionPtr connection = m_network->findPeer(peerId);
@@ -1903,6 +1931,47 @@ bool TagP25Data::isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint3
     }
 
     return false;
+}
+
+/* Helper to determine if a link reaches another P25 system over an FNE link that negotiated P25 roaming. */
+
+bool TagP25Data::isForeignSystemLink(uint32_t peerId, bool upstream, uint32_t& netId, uint32_t& sysId) const
+{
+    if (!m_network->m_roamingConfig.enabled()) {
+        return false;
+    }
+
+    RoamingLink link;
+    link.peerId = peerId;
+    link.upstream = upstream;
+    return m_network->m_roaming->foreignSystem(link, netId, sysId);
+}
+
+/* Helper to name the source of traffic leaving for another system by its home identity. */
+
+void TagP25Data::markSourceForForeignLink(uint8_t* buffer, uint32_t peerId, bool upstream) const
+{
+    if ((buffer[14U] & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID) {
+        return;
+    }
+
+    uint32_t linkNetId = 0U, linkSysId = 0U;
+    if (!isForeignSystemLink(peerId, upstream, linkNetId, linkSysId)) {
+        return;
+    }
+
+    // system sources (the FNE and special addresses) have no home identity
+    const uint32_t srcId = GET_UINT24(buffer, 5U);
+    if (srcId == 0U || srcId >= WUID_FNE) {
+        return;
+    }
+
+    const uint32_t netId = m_network->m_roamingConfig.netId();
+    const uint32_t sysId = m_network->m_roamingConfig.sysId();
+
+    SET_UINT16(sysId, buffer, 11U);
+    buffer[14U] |= NET_CTRL_SRC_SUID;
+    SET_UINT24(netId, buffer, 16U);
 }
 
 /* Helper to determine if the peer is permitted for traffic. */

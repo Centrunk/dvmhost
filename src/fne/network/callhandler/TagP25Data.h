@@ -388,6 +388,24 @@ namespace network
              * @returns bool True, if the roaming source is accepted from the peer, otherwise false.
              */
             bool isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t srcId, bool fromUpstream) const;
+            /**
+             * @brief Helper to determine if a link reaches another P25 system over an FNE link that negotiated P25 roaming.
+             * @param peerId Peer ID of the link.
+             * @param upstream Flag indicating the link is an upstream master.
+             * @param[out] netId WACN ID of the other system.
+             * @param[out] sysId System ID of the other system.
+             * @returns bool True, if the link reaches another system, otherwise false.
+             */
+            bool isForeignSystemLink(uint32_t peerId, bool upstream, uint32_t& netId, uint32_t& sysId) const;
+            /**
+             * @brief Helper to name the source of traffic leaving for another system by its home identity.
+             *  A unit of this system is flagged with this system's WACN ID and System ID; a source that is already
+             *  named by its home identity is left alone.
+             * @param buffer P25 network message (at least 24 octets).
+             * @param peerId Peer ID of the destination link.
+             * @param upstream Flag indicating the destination link is an upstream master.
+             */
+            void markSourceForForeignLink(uint8_t* buffer, uint32_t peerId, bool upstream) const;
 
             /**
              * @brief Helper to determine if the peer is permitted for traffic.
