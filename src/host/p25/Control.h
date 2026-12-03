@@ -712,7 +712,7 @@ namespace p25
          * @param groupId Group ID within its home system.
          * @param[out] wgid Working talkgroup: the Group ID itself for a group homed in this system, otherwise
          *  the roamingGroupMap entry.
-         * @returns bool True if the group is homed here or mapped; otherwise, false.
+         * @returns bool True if the group is homed here or mapped (the map applies only with allowRoaming); otherwise, false.
          */
         bool resolveRoamingGroup(uint32_t netId, uint32_t sysId, uint32_t groupId, uint32_t& wgid) const;
 
@@ -814,9 +814,15 @@ namespace p25
          * @brief Finds the group homed in another system the roamingGroupMap assigns to a local talkgroup.
          * @param wgid Local talkgroup.
          * @param[out] sgid Group homed in another system.
-         * @returns bool True if the map holds an entry for the talkgroup; otherwise, false.
+         * @returns bool True if allowRoaming is set and the map holds an entry for the talkgroup; otherwise, false.
          */
         bool mappedRoamingGroup(uint32_t wgid, network::roaming::SGID& sgid) const;
+        /**
+         * @brief Gives the group client the groups this site holds without an affiliated unit: on a host with
+         *  allowRoaming and neither a control channel nor a control channel to take permits from (conventional, DVRS),
+         *  every roamingGroupMap group, so the FNE registers it and carries its inbound voice here; otherwise none.
+         */
+        void updateRoamingGroupInterest();
         /**
          * @brief Finds the group homed in another system that group voice from RF on a local talkgroup belongs to:
          *  the voice channel permit's group, a grant group call control made for the group, the talker's accepted

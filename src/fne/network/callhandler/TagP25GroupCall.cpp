@@ -114,7 +114,7 @@ namespace {
 
 /* Tells a host that its talker may not transmit on a group under roaming group call control. */
 
-void TagP25Data::writeGroupFloorDenied(uint32_t peerId, const SGID& sgid, const SUID& talker)
+void TagP25Data::writeGroupFloorDenied(uint32_t peerId, const SGID& sgid, const SUID& talker, uint8_t reason)
 {
     uint32_t srcId = 0U, netId = 0U, sysId = 0U;
     uint8_t flags = 0U;
@@ -136,9 +136,31 @@ void TagP25Data::writeGroupFloorDenied(uint32_t peerId, const SGID& sgid, const 
         return;
     }
 
-    LogInfoEx(LOG_P25, "P25 ROAMING GROUP CALL, grant denial to PEER %u, srcId = %u, dstId = %u", peerId, srcId, sgid.groupId);
+    // the group home's deny reason lets the host air a matching deny code; the base denial of a group of this system
+    //  is left as it was
+    if ((flags & NET_CTRL_DST_SUID) != 0U) {
+        message[13U] = reason;
+    }
+
+    LogInfoEx(LOG_P25, "P25 ROAMING GROUP CALL, grant denial to PEER %u, srcId = %u, dstId = %u, reason = %u", peerId, srcId, sgid.groupId,
+        reason);
+    const uint32_t streamId = m_network->createStreamId();
     m_network->writePeer(peerId, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength,
-        RTP_END_OF_CALL_SEQ, m_network->createStreamId());
+        RTP_END_OF_CALL_SEQ, streamId);
+
+    // the talker may be on a voice channel of the site, which stops it on RF; a voice channel that does not carry the
+    //  talker on the group ignores the denial. A group of this system is named as a plain talkgroup, which a voice
+    //  channel would take as a call end, so only a group homed elsewhere goes to them
+    if ((flags & NET_CTRL_DST_SUID) == 0U) {
+        return;
+    }
+
+    for (const auto& peer : m_network->peersSnapshot()) {
+        if (peer.second != nullptr && peer.first != peerId && peer.second->ccPeerId() == peerId) {
+            m_network->writePeer(peer.first, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(),
+                messageLength, RTP_END_OF_CALL_SEQ, streamId);
+        }
+    }
 }
 
 /* Answers a host's grant request on a group homed in another system with a group voice grant. */
@@ -305,11 +327,12 @@ void TagP25Data::writeRoamingGroupVoice(const uint8_t* buffer, uint32_t len, uin
 
 /* Tells a host that its talker may not transmit (or must stop) on a group. */
 
-void TrafficNetwork::RoamingGroupCallAdapter::groupFloorDenied(uint32_t peerId, const SGID& sgid, const SUID& talker, bool grantRequest)
+void TrafficNetwork::RoamingGroupCallAdapter::groupFloorDenied(uint32_t peerId, const SGID& sgid, const SUID& talker, bool grantRequest,
+    uint8_t reason)
 {
     (void)grantRequest;
     if (m_network->m_tagP25 != nullptr) {
-        m_network->m_tagP25->writeGroupFloorDenied(peerId, sgid, talker);
+        m_network->m_tagP25->writeGroupFloorDenied(peerId, sgid, talker, reason);
     }
 }
 

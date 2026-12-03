@@ -217,12 +217,16 @@ namespace network
             void write_TSDU_U_Reg_Cmd(uint32_t peerId, uint32_t dstId);
             /**
              * @brief Helper to tell a host that its talker may not transmit on a group under roaming group call control,
-             *  by a grant denial (TDU with the grant demand and grant denial control flags) naming the group and talker.
+             *  by a grant denial (TDU with the grant demand and grant denial control flags) naming the group and talker. A
+             *  denial on a group homed in another system also goes to the host's voice channels.
              * @param peerId Host peer ID (a control channel host).
              * @param sgid Group.
              * @param talker Talker.
+             * @param reason Group home's deny reason (GroupPttDeny::E), or 0 when the denial has none; carried in the
+             *  reserved message header byte 13 on a group homed in another system only.
              */
-            void writeGroupFloorDenied(uint32_t peerId, const network::roaming::SGID& sgid, const network::roaming::SUID& talker);
+            void writeGroupFloorDenied(uint32_t peerId, const network::roaming::SGID& sgid, const network::roaming::SUID& talker,
+                uint8_t reason);
             /**
              * @brief Helper to answer a host's grant request on a group homed in another system with a group voice grant.
              * @param peerId Host peer ID (a control channel host).

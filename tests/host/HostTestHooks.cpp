@@ -641,6 +641,13 @@ bool HostTestHooks::p25SetRoamingGroupMap(p25::Control& control, yaml::Node& nod
     return p25::Control::parseRoamingGroupMap(node, control.m_roamingGroupMap);
 }
 
+/* Applies the groups a host with no control channel holds without affiliated units. */
+
+void HostTestHooks::p25UpdateRoamingGroupInterest(p25::Control& control)
+{
+    control.updateRoamingGroupInterest();
+}
+
 /* Resolves a group named by its home identity to this site's working talkgroup. */
 
 bool HostTestHooks::p25ResolveRoamingGroup(p25::Control& control, uint32_t netId, uint32_t sysId, uint32_t groupId, uint32_t& wgid)

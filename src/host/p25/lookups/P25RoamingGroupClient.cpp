@@ -36,6 +36,8 @@ P25RoamingGroupClient::P25RoamingGroupClient(uint32_t timeoutMs) :
     m_reconcileMs(GROUP_RECONCILE_MS),
     m_groups(),
     m_units(),
+    m_interest(),
+    m_interestRefreshMs(0U),
     m_random(),
     m_provider(nullptr),
     m_sender(nullptr),
@@ -342,6 +344,15 @@ void P25RoamingGroupClient::processMessage(uint8_t subFunc, const uint8_t* data,
     deliver(outcomes, lost);
 }
 
+/* Sets the groups homed in other systems this site holds without an affiliated unit. */
+
+void P25RoamingGroupClient::setInterest(const std::vector<SGID>& groups)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_interest = groups;
+    m_interestRefreshMs = 0U;
+}
+
 /* Updates timers by the passed number of milliseconds. */
 
 void P25RoamingGroupClient::clock(uint32_t ms)
@@ -390,6 +401,20 @@ void P25RoamingGroupClient::clock(uint32_t ms)
             unit.refreshMs = (unit.refreshMs > ms) ? (unit.refreshMs - ms) : 0U;
             if (unit.refreshMs == 0U && linkCapable) {
                 unit.refreshMs = ROAM_HOST_GRP_REFRESH_MS;
+                queueReport(actions, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, unit);
+            }
+        }
+
+        // groups held without an affiliated unit are reported as soon as the link can carry them, then refreshed
+        m_interestRefreshMs = (m_interestRefreshMs > ms) ? (m_interestRefreshMs - ms) : 0U;
+        if (linkCapable && !m_interest.empty() && (linkRestored || m_interestRefreshMs == 0U)) {
+            m_interestRefreshMs = ROAM_HOST_GRP_REFRESH_MS;
+            for (const SGID& sgid : m_interest) {
+                Unit unit;
+                unit.sgid = sgid;
+                unit.suid.netId = sgid.netId;
+                unit.suid.sysId = sgid.sysId;
+                unit.suid.unitId = sgid.groupId;
                 queueReport(actions, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, unit);
             }
         }

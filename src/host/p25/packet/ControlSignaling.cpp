@@ -941,12 +941,13 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 // names a group of this site's WACN by its home System ID (TIA-102.AABC-D 6.1.9.1), so a registered
                 // roamer's abbreviated request carrying another System ID names a group homed in another system of this
                 // WACN. A group homed in another system is served on the local talkgroup the operator mapped it to.
+                // Without allowRoaming the request is handled as it always was, on the same-numbered local talkgroup.
                 const bool extended = dynamic_cast<MBT_IOSP_GRP_AFF*>(tsbk.get()) != nullptr;
                 const uint32_t reqNetId = extended ? tsbk->getNetId() : m_p25->m_siteData.netId();
                 const uint32_t reqSysId = tsbk->getSysId();
                 uint32_t grpNetId = 0U, grpSysId = 0U;
                 const uint32_t groupId = dstId;
-                if ((extended || (m_p25->m_wuidLookup->isPoolWuid(srcId) && groupId != 0U)) &&
+                if (m_p25->m_allowRoaming && (extended || (m_p25->m_wuidLookup->isPoolWuid(srcId) && groupId != 0U)) &&
                     (reqNetId != m_p25->m_siteData.netId() || reqSysId != m_p25->m_siteData.sysId())) {
                     uint32_t wgid = 0U;
                     if (m_p25->resolveRoamingGroup(reqNetId, reqSysId, groupId, wgid)) {

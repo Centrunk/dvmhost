@@ -1855,6 +1855,45 @@ TEST_CASE("FNE hands a group grant request naming a group of another system to r
     }
 }
 
+TEST_CASE("FNE sends a floor denial on a group homed elsewhere to the site's voice channels as well", "[fne][roaming][grant][grpcall]")
+{
+    constexpr uint32_t VC_A = 1101U;
+    constexpr uint32_t VC_A_OLD = 1102U;
+    constexpr uint32_t VC_B = 1201U;
+
+    RoamingFNEHarness harness;
+    setUpUnitToUnit(harness);
+
+    // site A has a current voice channel and one that predates home identities; site B has a current one
+    network::FNEPeerConnection& vcA = FNETestHooks::addPeer(harness.traffic, VC_A, network::NET_STAT_RUNNING, true);
+    vcA.ccPeerId(U2U_SITE_A);
+    vcA.p25HomeIdentity(true);
+    FNETestHooks::addPeer(harness.traffic, VC_A_OLD, network::NET_STAT_RUNNING, true).ccPeerId(U2U_SITE_A);
+    network::FNEPeerConnection& vcB = FNETestHooks::addPeer(harness.traffic, VC_B, network::NET_STAT_RUNNING, true);
+    vcB.ccPeerId(U2U_SITE_B);
+    vcB.p25HomeIdentity(true);
+
+    // own unit 2002 at site A asks for group $0FA1 of $DEE00.$911, which this FNE has not registered: denied
+    std::vector<FNETestHooks::PeerWrite> captured;
+    FNETestHooks::capturePeerWriteData(harness.traffic, captured);
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REQ, network::NET_SUBFUNC::NOP, U2U_SITE_A,
+        partyGrantRequest(U2U_OWN_2, 0x0FA1U, 0xDEE00U, 0x911U, ROAM_GRANT_REQ_DST | ROAM_GRANT_REQ_SRC_OWN));
+    FNETestHooks::clearPeerWriteCapture(harness.traffic);
+    const std::vector<FNETestHooks::PeerWrite> writes = p25Writes(captured);
+
+    // the same TDU reaches the control channel and its current voice channel; the older voice channel and the other
+    //  site receive nothing
+    const std::vector<uint8_t> expected = { 0x50U, 0x32U, 0x35U, 0x44U, 0x00U, 0x00U, 0x07U, 0xD2U, 0x00U, 0x0FU, 0xA1U, 0x09U,
+        0x11U, 0x00U, 0xC2U, 0x00U, 0x0DU, 0xEEU, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x18U };
+    REQUIRE(writes.size() == 2U);
+    CHECK(writes[0U].peerId == U2U_SITE_A);
+    CHECK(writes[1U].peerId == VC_A);
+    for (const FNETestHooks::PeerWrite& write : writes) {
+        REQUIRE(write.data.size() >= 24U);
+        CHECK(std::vector<uint8_t>(write.data.begin(), write.data.begin() + 24U) == expected);
+    }
+}
+
 TEST_CASE("FNE carries a host's group grant request to the group home on an inbound FNE link and the granted voice to the other host", "[fne][roaming][grant][grpcall][hostgroup]")
 {
     constexpr uint32_t SITE_A = 1001U;
@@ -1975,6 +2014,20 @@ TEST_CASE("FNE carries a host's group grant request to the group home on an inbo
     CHECK(voiceDstId == GROUP);
     CHECK(headerSysIdOf(toB->data) == 0x911U);
     CHECK(std::none_of(voice.begin(), voice.end(), [&](const FNETestHooks::PeerWrite& w) { return w.peerId == SITE_A; }));
+
+    // the group home takes the floor back; site A's denial carries the home's reason (PREEMPTED) in header byte 13
+    GroupCallMessage preempt = ptt;
+    preempt.subFunc = NET_SUBFUNC::ROAM_GRP_PTT_DENY;
+    preempt.reason = GroupPttDeny::PREEMPTED;
+    writes.clear();
+    fromHome(preempt);
+    const std::vector<FNETestHooks::PeerWrite> denials = p25Writes(writes);
+    REQUIRE(denials.size() == 1U);
+    CHECK(denials[0U].peerId == SITE_A);
+    REQUIRE(denials[0U].data.size() >= 24U);
+    const std::vector<uint8_t> expected = { 0x50U, 0x32U, 0x35U, 0x44U, 0x00U, 0x00U, 0x12U, 0x34U, 0x00U, 0x0FU, 0xA1U, 0x09U,
+        0x11U, 0x05U, 0xC2U, 0x00U, 0x0DU, 0xEEU, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0x18U };
+    CHECK(std::vector<uint8_t>(denials[0U].data.begin(), denials[0U].data.begin() + 24U) == expected);
 }
 
 TEST_CASE("FNE drops unit-to-unit voice and blocks with a roaming party that belong to no roaming call", "[fne][roaming][traffic][u2u]")
@@ -2433,6 +2486,14 @@ TEST_CASE("FNE as group home carries a group with a foreign serving only on its 
         const FNETestHooks::PeerWrite* plain = voiceTo(writes, PLAIN_PEER);
         REQUIRE(plain != nullptr);
         CHECK((plain->data[14U] & (network::NET_CTRL_DST_SUID | network::NET_CTRL_SRC_SUID)) == 0x00U);
+
+        // a second talker at the older host finds the floor busy; its denial is the base form, header byte 13 still 0
+        const std::vector<FNETestHooks::PeerWrite> denials = p25Writes(run(ldu1(HOME_UNIT), PLAIN_PEER, 0x4003U));
+        REQUIRE(denials.size() == 1U);
+        CHECK(denials[0U].peerId == PLAIN_PEER);
+        CHECK(denials[0U].data[22U] == p25::defines::DUID::TDU);
+        CHECK(denials[0U].data[13U] == 0x00U);
+        CHECK(denials[0U].data[14U] == (network::NET_CTRL_GRANT_DEMAND | network::NET_CTRL_GRANT_DENIAL));
 
         // voice from the other system on a stream no PTT message announced is not carried anywhere
         writes = run(ldu1(0x00235BU), NEIGHBOR_PEER, 0x4002U);
