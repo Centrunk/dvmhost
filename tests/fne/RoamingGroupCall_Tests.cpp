@@ -894,32 +894,6 @@ TEST_CASE("Serving FNE abandons the floor request when the group home is unreach
     }
 }
 
-TEST_CASE("Serving FNE waits after PTT_WAIT and asks again", "[fne][roaming][grpcall][floor]")
-{
-    Star star;
-    star.join(star.s1);
-    REQUIRE(star.s1.calls.grantRequest(TALKER_PEER, SG, star.s1.unit(0x7D1U), 0U, star.net.now));
-    star.net.pump();
-    REQUIRE(star.s1.grants.size() == 1U);
-    star.net.clock(ROAM_GRP_PTT_LOSS_TIMEOUT_MS + 5000U);
-
-    // the group home holds the next request back
-    star.net.setCut(star.home, star.homeToS1, true);
-    REQUIRE(star.s1.calls.grantRequest(TALKER_PEER, SG, star.s1.unit(0x7D2U), 0U, star.net.now));
-    star.net.pump();
-    GroupCallMessage wait = last(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, star.s1Up);
-    wait.subFunc = NET_SUBFUNC::ROAM_GRP_PTT_WAIT;
-    wait.serving = RfssIdentity{ WACN, SYS_S1, 0x00U };
-    inject(star.net, star.s1, star.s1Up, wait);
-
-    const size_t before = count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST);
-    star.net.clock(ROAM_GRP_PTT_WAIT_TIMEOUT_MS - 100U);
-    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST) == before);
-    CHECK(star.s1.denials.empty());
-    star.net.clock(200U);
-    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST) == before + 1U);
-}
-
 TEST_CASE("Transit FNE relays group call control and the granted voice", "[fne][roaming][grpcall][transit]")
 {
     Net net;

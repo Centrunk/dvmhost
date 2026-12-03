@@ -310,12 +310,6 @@ namespace network
         uint64_t m_lastWatchMs;
 
         /**
-         * @brief Gets a printable link kind.
-         * @param link Link.
-         * @returns const char* "UPSTREAM" or "PEER".
-         */
-        static const char* linkName(const RoamingLink& link);
-        /**
          * @brief Makes the role bit of a role.
          * @param role Role (CallRole::E).
          * @returns uint8_t Role bit.
@@ -334,11 +328,6 @@ namespace network
          */
         static bool collisionWins(uint8_t flagsA, uint8_t priorityA, const roaming::SUID& callingA, uint8_t flagsB, uint8_t priorityB,
             const roaming::SUID& callingB);
-        /**
-         * @brief Runs deferred actions.
-         * @param actions Deferred action list.
-         */
-        static void runActions(ActionList& actions);
         /**
          * @brief Builds a message naming a call (call ID, origin and parties) with the default hop count.
          * @param call Call record.

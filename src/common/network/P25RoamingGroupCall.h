@@ -53,8 +53,6 @@ namespace network
         const uint32_t MSG_ROAM_GRP_PTT_DENY_LEN = 36U;
         /** @brief Total ROAM_GRP_PTT_END length in bytes. */
         const uint32_t MSG_ROAM_GRP_PTT_END_LEN = 35U;
-        /** @brief Total ROAM_GRP_PTT_WAIT length in bytes. */
-        const uint32_t MSG_ROAM_GRP_PTT_WAIT_LEN = 35U;
         /** @brief Total ROAM_GRP_CALL_RELEASE length in bytes. */
         const uint32_t MSG_ROAM_GRP_CALL_RELEASE_LEN = 25U;
         /** @brief Largest group call message in bytes. */
@@ -88,12 +86,9 @@ namespace network
         const uint32_t ROAM_GRP_CALL_IDLE_TIMEOUT_MS = 40000U;
         /** @brief Trequest: repeat interval of an unanswered PTT_REQUEST, in milliseconds (BACA 7.8.2.1, Annex B). */
         const uint32_t ROAM_GRP_PTT_REQUEST_INTERVAL_MS = 500U;
-        /** @brief RequestTimeout: time without a grant, deny or wait after the first PTT_REQUEST, in milliseconds
+        /** @brief RequestTimeout: time without a grant or deny after the first PTT_REQUEST, in milliseconds
          *  (BACA 7.10.1, Annex B); DVM policy treats expiry as a deny. */
         const uint32_t ROAM_GRP_PTT_REQUEST_TIMEOUT_MS = 1000U;
-        /** @brief WaitTimeout: time after a PTT_WAIT before the request is repeated, in milliseconds (BACA 7.9.5,
-         *  7.10.2, Annex B). */
-        const uint32_t ROAM_GRP_PTT_WAIT_TIMEOUT_MS = 5000U;
         /** @brief Time without voice after which a granted or announced talk spurt counts as ended, in milliseconds
          *  (DVM; replaces TEndLoss and TFirstPacketTime, which assume per-packet RTP timing). */
         const uint32_t ROAM_GRP_PTT_LOSS_TIMEOUT_MS = 1000U;

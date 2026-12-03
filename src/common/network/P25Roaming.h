@@ -95,7 +95,7 @@ namespace network
          *  (three refresh intervals). */
         const uint32_t ROAM_HOST_GRP_EXPIRY_MS = 180000U;
 
-        /** @brief Length of UNIT_REG_SUID, UNIT_DEREG_SUID and GRP_UNAFFIL_SUID announcements in bytes. */
+        /** @brief Length of UNIT_REG_SUID and UNIT_DEREG_SUID announcements in bytes. */
         const uint32_t MSG_ANNC_UNIT_REG_SUID_LEN = 8U;
         /** @brief Length of a GRP_AFFIL_SUID announcement in bytes. */
         const uint32_t MSG_ANNC_GRP_AFFIL_SUID_LEN = 11U;

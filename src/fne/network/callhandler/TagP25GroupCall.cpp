@@ -170,7 +170,7 @@ void TagP25Data::writeGroupFloorGranted(uint32_t peerId, const SGID& sgid, const
     uint32_t srcId = 0U, netId = 0U, sysId = 0U;
     uint8_t flags = 0U;
     groupHeaderView(m_network->m_roamingConfig.netId(), m_network->m_roamingConfig.sysId(), sgid, talker, false, srcId, flags, netId, sysId);
-    write_TSDU_Grant(peerId, srcId, sgid.groupId, serviceOptions, true, true, netId, sysId, flags, false);
+    write_TSDU_Grant(peerId, srcId, sgid.groupId, serviceOptions, true, true, netId, sysId, flags);
 }
 
 // ---------------------------------------------------------------------------

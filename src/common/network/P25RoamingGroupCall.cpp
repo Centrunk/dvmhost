@@ -70,8 +70,6 @@ uint32_t RoamingGroupCall::messageLength(uint8_t subFunc)
         return MSG_ROAM_GRP_PTT_DENY_LEN;
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
         return MSG_ROAM_GRP_PTT_END_LEN;
-    case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
-        return MSG_ROAM_GRP_PTT_WAIT_LEN;
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE:
         return MSG_ROAM_GRP_CALL_RELEASE_LEN;
     default:
@@ -117,7 +115,6 @@ uint32_t RoamingGroupCall::encode(const GroupCallMessage& msg, uint8_t* buffer, 
     case NET_SUBFUNC::ROAM_GRP_PTT_START:
     case NET_SUBFUNC::ROAM_GRP_PTT_DENY:
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
-    case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
     {
         Roaming::writeSUID(msg.talker, buffer, 23U);                                // Talker SUID
         SET_UINT32(msg.streamId, buffer, 31U);                                      // Stream ID
@@ -188,7 +185,6 @@ RoamDecode::E RoamingGroupCall::decode(uint8_t subFunc, const uint8_t* data, uin
     case NET_SUBFUNC::ROAM_GRP_PTT_START:
     case NET_SUBFUNC::ROAM_GRP_PTT_DENY:
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
-    case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
         if (!Roaming::readSUID(data, 23U, out.talker)) {
             return RoamDecode::OUT_OF_RANGE;
         }
@@ -265,7 +261,6 @@ bool RoamingGroupCall::validate(const GroupCallMessage& msg)
     case NET_SUBFUNC::ROAM_GRP_PTT_REQUEST:
         return Roaming::validParty(msg.talker) && msg.streamId != 0U && (msg.serviceOptions & ~GRP_SVC_DEFINED) == 0U;
     case NET_SUBFUNC::ROAM_GRP_PTT_GRANT:
-    case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
         return Roaming::validParty(msg.talker) && msg.streamId != 0U;
     case NET_SUBFUNC::ROAM_GRP_PTT_DENY:
         return Roaming::validParty(msg.talker) && msg.streamId != 0U && msg.reason >= GroupPttDeny::BUSY &&

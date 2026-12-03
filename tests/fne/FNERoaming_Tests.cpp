@@ -900,9 +900,6 @@ TEST_CASE("FNE SUID registration table tracks foreign units per peer", "[fne][ro
 
     // a deregistration from another peer is ignored
     CHECK_FALSE(table.deregisterUnit(a, 2002U));
-    REQUIRE(table.unaffiliate(a, 2001U));
-    REQUIRE(table.find(a, entry));
-    CHECK(entry.talkgroup == 0U);
     REQUIRE(table.deregisterUnit(a, 2001U));
     CHECK_FALSE(table.find(a, entry));
 
@@ -959,10 +956,6 @@ TEST_CASE("FNE accepts SUID announcements only from roaming-capable peers", "[fn
     announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affilBytes);
     REQUIRE(FNETestHooks::findSuidRegistration(harness.traffic, roamer, entry));
     CHECK(entry.talkgroup == 4001U);
-
-    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_GRP_UNAFFIL_SUID, unitBytes);
-    REQUIRE(FNETestHooks::findSuidRegistration(harness.traffic, roamer, entry));
-    CHECK(entry.talkgroup == 0U);
 
     announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID, unitBytes);
     CHECK_FALSE(FNETestHooks::findSuidRegistration(harness.traffic, roamer, entry));

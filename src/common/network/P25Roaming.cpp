@@ -579,7 +579,6 @@ uint32_t Roaming::announcementLength(uint8_t subFunc)
     switch (subFunc) {
     case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID:
     case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID:
-    case NET_SUBFUNC::ANNC_SUBFUNC_GRP_UNAFFIL_SUID:
         return MSG_ANNC_UNIT_REG_SUID_LEN;
     case NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID:
         return MSG_ANNC_GRP_AFFIL_SUID_LEN;
