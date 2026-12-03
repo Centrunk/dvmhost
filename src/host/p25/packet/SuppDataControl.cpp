@@ -509,7 +509,14 @@ bool SuppDataControl::processGroupRequest(lc::TSBK* tsbk, uint32_t srcId, uint32
     msg.groupDest = true;
     msg.source = source.suid;
     msg.destGroup = dest;
-    sendRequest(msg, lco, source, UnitParty(), groupId);
+    if (sendRequest(msg, lco, source, UnitParty(), groupId) && m_p25->m_network != nullptr) {
+        // this system's own peers (consoles, other sites) see the alarm as a local one, by the trunking block naming a
+        //  roamer by its home identity; the FNE keeps that block off other systems' links
+        uint8_t buffer[P25_TSDU_FRAME_LENGTH_BYTES];
+        m_p25->m_control->writeNet_TSDU_From_RF(tsbk, buffer);
+        m_p25->m_control->writeNetworkRF(tsbk, buffer, true);
+    }
+
     return true;
 }
 
