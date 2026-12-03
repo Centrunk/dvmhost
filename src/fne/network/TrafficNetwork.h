@@ -666,6 +666,10 @@ namespace network
         Timer m_roamingRevalidateTimer;
         std::unordered_map<uint32_t, bool> m_upstreamRoamingState;
         std::mutex m_upstreamRoamingMutex;
+        /** @brief Time (ms since the epoch) of the last warning per peer for P25 roaming traffic not sent to it. */
+        mutable std::unordered_map<uint32_t, uint64_t> m_roamingDropWarnTime;
+        /** @brief Lock for m_roamingDropWarnTime (writePeerQueue() runs on several threads). */
+        mutable std::mutex m_roamingDropWarnMutex;
         SubscriberOperationStore m_subscriberOperations;
         std::unordered_map<uint32_t, SubscriberOperationProxyPending> m_subscriberOperationProxyPending;
         std::mutex m_subscriberOperationProxyMutex;
@@ -1152,6 +1156,20 @@ namespace network
          * @brief Raises or drops RoamingService upstream links when an upstream PeerNetwork's negotiated state changes.
          */
         void updateUpstreamRoamingLinks();
+        /**
+         * @brief Helper to determine if a downstream peer accepts a message carrying P25 roaming content. The ROAMING
+         *  function and SUID announcements need P25 roaming negotiated on the connection; a party named by its home
+         *  identity also reaches a host that said it understands home identities (p25HomeIdentity), and a SysView or
+         *  console peer as before. An older host or FNE never receives either; the first refusal per peer in each
+         *  warning interval is logged.
+         * @param connection Peer connection.
+         * @param opcode Opcode.
+         * @param[in] data Message buffer.
+         * @param length Length of the message buffer in bytes.
+         * @returns bool True, if the message may be written to the peer; otherwise, false.
+         */
+        bool peerAcceptsP25Roaming(const PeerConnectionPtr& connection, FrameQueue::OpcodePair opcode, const uint8_t* data,
+            uint32_t length) const;
         /**
          * @brief Helper to determine if the peer is local to this master.
          * @param peerId Peer ID.

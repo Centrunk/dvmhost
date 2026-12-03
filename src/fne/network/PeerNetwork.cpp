@@ -774,6 +774,17 @@ bool PeerNetwork::writeConfig()
     return writeMaster({ NET_FUNC::RPTC, NET_SUBFUNC::NOP }, (uint8_t*)buffer, json.length() + 8U, pktSeq(), m_loginStreamId);
 }
 
+/* Tests whether the upstream master accepts a message carrying P25 roaming content. */
+
+bool PeerNetwork::masterAcceptsP25Roaming(P25_ROAMING_CONTENT::ENUM content) const
+{
+    if (content == P25_ROAMING_CONTENT::HOME_IDENTITY) {
+        return isP25RoamingActive();
+    }
+
+    return Network::masterAcceptsP25Roaming(content);
+}
+
 // ---------------------------------------------------------------------------
 //  Private Class Members
 // ---------------------------------------------------------------------------

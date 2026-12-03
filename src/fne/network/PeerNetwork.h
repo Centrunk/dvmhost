@@ -398,6 +398,14 @@ namespace network
          * @returns bool True, if configuration was sent, otherwise false.
          */
         bool writeConfig() override;
+        /**
+         * @brief Tests whether the upstream master accepts a message carrying P25 roaming content. A party named by its
+         *  home identity crosses an FNE link only when P25 roaming is negotiated on it; an upstream FNE that did not
+         *  negotiate it (an older FNE, or one of this system) would read the home Unit ID as one of its own units.
+         * @param content P25 roaming content of the message.
+         * @returns bool True, if the upstream master accepts the content; otherwise, false.
+         */
+        bool masterAcceptsP25Roaming(P25_ROAMING_CONTENT::ENUM content) const override;
 
     private:
         uint32_t m_masterPeerId;
