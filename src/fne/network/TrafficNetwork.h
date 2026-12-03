@@ -613,8 +613,10 @@ namespace network
              * @param sgid Group.
              * @param talker Talker.
              * @param grantRequest Flag indicating the floor request came from a grant request rather than voice.
+             * @param reason Group home's deny reason (GroupPttDeny::E), or 0 when the denial has none.
              */
-            void groupFloorDenied(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, bool grantRequest) override;
+            void groupFloorDenied(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, bool grantRequest,
+                uint8_t reason) override;
             /**
              * @brief Tells a host that the grant request of its talker on a group was granted, by a group voice grant.
              * @param peerId Host peer ID.
