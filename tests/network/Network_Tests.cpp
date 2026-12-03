@@ -1354,5 +1354,32 @@ TEST_CASE("Network grant requests carry the source WACN and System ID in bytes 4
     // an out-of-range source system is never written
     CHECK_FALSE(network.writeGrantReq(2U, 0x0F4240U, 0x000FA1U, 0U, false, 0x04U, 0x100000U, 0x911U));
 
+    // a unit-to-unit request from a unit of this system to a unit of another system flags both facts in byte 19
+    REQUIRE(network.writeGrantReq(2U, 1001U, 0x00235BU, 0U, true, 0x04U, 0xDEE00U, 0x911U,
+        roaming::ROAM_GRANT_REQ_DST | roaming::ROAM_GRANT_REQ_SRC_OWN));
+    REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::GRANT_REQ, payload, fneHeader));
+    REQUIRE(payload.size() == MSG_HDR_SIZE);
+    bytes = reinterpret_cast<const uint8_t*>(payload.data());
+    CHECK(bytes[4U] == 0x0DU);
+    CHECK(bytes[5U] == 0xEEU);
+    CHECK(bytes[6U] == 0x00U);
+    CHECK(bytes[7U] == 0x09U);
+    CHECK(bytes[8U] == 0x11U);
+    CHECK(bytes[15U] == 0x00U);
+    CHECK(bytes[16U] == 0x23U);
+    CHECK(bytes[17U] == 0x5BU);
+    CHECK(bytes[19U] == 0xE0U);
+
+    // both parties units of the other system
+    REQUIRE(network.writeGrantReq(2U, 9051U, 0x00235BU, 0U, true, 0x04U, 0xDEE00U, 0x911U, roaming::ROAM_GRANT_REQ_DST));
+    REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::GRANT_REQ, payload, fneHeader));
+    bytes = reinterpret_cast<const uint8_t*>(payload.data());
+    CHECK(bytes[19U] == 0xC0U);
+
+    // party flags without a system, an own-system source without a flagged destination, and unknown flag bits
+    CHECK_FALSE(network.writeGrantReq(2U, 1001U, 1002U, 0U, true, 0x04U, 0U, 0U, roaming::ROAM_GRANT_REQ_DST));
+    CHECK_FALSE(network.writeGrantReq(2U, 1001U, 1002U, 0U, true, 0x04U, 0xDEE00U, 0x911U, roaming::ROAM_GRANT_REQ_SRC_OWN));
+    CHECK_FALSE(network.writeGrantReq(2U, 1001U, 1002U, 0U, true, 0x04U, 0xDEE00U, 0x911U, 0x10U));
+
     masterReceiver.close();
 }

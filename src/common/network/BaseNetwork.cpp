@@ -105,9 +105,16 @@ BaseNetwork::~BaseNetwork()
 /* Writes grant request to the network. */
 
 bool BaseNetwork::writeGrantReq(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
-    const uint8_t slot, const bool unitToUnit, const uint8_t serviceOptions, const uint32_t srcNetId, const uint32_t srcSysId)
+    const uint8_t slot, const bool unitToUnit, const uint8_t serviceOptions, const uint32_t srcNetId, const uint32_t srcSysId,
+    const uint8_t roamFlags)
 {
     if (m_status != NET_STAT_RUNNING && m_status != NET_STAT_MST_RUNNING)
+        return false;
+
+    // the party flags only have a meaning beside a system in bytes 4-8, and leave the slot number intact
+    const uint8_t partyFlags = roaming::ROAM_GRANT_REQ_DST | roaming::ROAM_GRANT_REQ_SRC_OWN;
+    if ((roamFlags & ~partyFlags) != 0U || (roamFlags != 0U && srcNetId == 0U && srcSysId == 0U) ||
+        (roamFlags == roaming::ROAM_GRANT_REQ_SRC_OWN) || (slot & (partyFlags | 0x80U)) != 0U)
         return false;
 
     uint8_t buffer[MSG_HDR_SIZE];
@@ -124,6 +131,8 @@ bool BaseNetwork::writeGrantReq(const uint8_t mode, const uint32_t srcId, const 
 
     if (unitToUnit)
         buffer[19U] |= 0x80U;
+
+    buffer[19U] |= roamFlags;                                                       // Home Identity Party Flags
 
     buffer[20U] = mode;                                                             // DVM Mode State
     buffer[21U] = serviceOptions;                                                   // Service Options
@@ -1439,8 +1448,9 @@ void BaseNetwork::createP25_MessageHdr(uint8_t* buffer, p25::defines::DUID::E du
     uint32_t dstId = control.getDstId();                                            // Target Address
     SET_UINT24(dstId, buffer, 8U);
 
-    // a roaming source is named by its home system rather than by this site's
-    const bool srcSuid = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
+    // a source or unit destination named by its home identity puts that home system here rather than this site's;
+    //  when both are flagged they are units of the one system
+    const bool srcSuid = (controlByte & (NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID)) != 0U;
 
     uint16_t sysId = srcSuid ? (uint16_t)(control.getSysId() & 0xFFFU) : control.getSiteData().sysId(); // System ID
     SET_UINT16(sysId, buffer, 11U);
