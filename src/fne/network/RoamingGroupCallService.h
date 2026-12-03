@@ -120,8 +120,10 @@ namespace network
          * @param sgid Group.
          * @param talker Talker.
          * @param grantRequest Flag indicating the floor request came from a grant request rather than voice.
+         * @param reason Group home's deny reason (GroupPttDeny::E), or 0 when the denial has none.
          */
-        virtual void groupFloorDenied(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, bool grantRequest) = 0;
+        virtual void groupFloorDenied(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, bool grantRequest,
+            uint8_t reason) = 0;
         /**
          * @brief Tells a host that the grant request of its talker on a group was granted.
          * @param peerId Host peer ID.
@@ -452,8 +454,10 @@ namespace network
          * @param sgid Group.
          * @param talker Talker.
          * @param grantRequest Flag indicating the request came from a grant request.
+         * @param reason Group home's deny reason (GroupPttDeny::E), or 0 when the denial has none.
          */
-        void queueDenied(ActionList& actions, uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, bool grantRequest) const;
+        void queueDenied(ActionList& actions, uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, bool grantRequest,
+            uint8_t reason = 0U) const;
         /**
          * @brief Builds a message naming a home segment.
          * @param call Call.
@@ -575,8 +579,9 @@ namespace network
          * @param seg Segment.
          * @param deny Flag indicating the host is told it may not transmit.
          * @param nowMs Current time in milliseconds.
+         * @param reason Group home's deny reason (GroupPttDeny::E) told to the host, or 0 when the denial has none.
          */
-        void servingEndRequest(ActionList& actions, ServingSegment& seg, bool deny, uint64_t nowMs);
+        void servingEndRequest(ActionList& actions, ServingSegment& seg, bool deny, uint64_t nowMs, uint8_t reason = 0U);
         /**
          * @brief Starts a local floor request at the serving FNE, setting up the segment first when none exists.
          * @param actions Deferred actions.

@@ -92,8 +92,9 @@ namespace p25
              *  request and stops the talker's transmission when this host carries it.
              * @param srcId Talker as aired at this site.
              * @param wgid Local talkgroup the group is served on.
+             * @param reason Group home's deny reason (network::roaming::GroupPttDeny::E), or 0 when the denial has none.
              */
-            void processDenied(uint32_t srcId, uint32_t wgid);
+            void processDenied(uint32_t srcId, uint32_t wgid, uint8_t reason);
             /**
              * @brief Grants a voice channel to a talk spurt of a group homed in another system the FNE delivers to a
              *  dedicated control channel host.

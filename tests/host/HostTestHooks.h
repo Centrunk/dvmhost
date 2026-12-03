@@ -418,6 +418,11 @@ public:
      */
     static bool p25SetRoamingGroupMap(p25::Control& control, yaml::Node& node, bool strict);
     /**
+     * @brief Applies the groups a host with no control channel holds without affiliated units, as setOptions does.
+     * @param control P25 controller.
+     */
+    static void p25UpdateRoamingGroupInterest(p25::Control& control);
+    /**
      * @brief Resolves a group named by its home identity to this site's working talkgroup.
      * @param control P25 controller.
      * @param netId Group home WACN ID.

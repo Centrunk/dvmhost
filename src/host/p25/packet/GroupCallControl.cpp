@@ -10,6 +10,7 @@
 #include "Defines.h"
 #include "common/p25/P25Defines.h"
 #include "common/network/P25Roaming.h"
+#include "common/network/P25RoamingGroupCall.h"
 #include "common/Log.h"
 #include "p25/packet/GroupCallControl.h"
 #include "p25/packet/ControlSignaling.h"
@@ -137,20 +138,36 @@ bool GroupCallControl::processGranted(uint32_t srcId, uint32_t wgid, uint8_t ser
 
 /* Processes a grant denial from the FNE for a group homed in another system. */
 
-void GroupCallControl::processDenied(uint32_t srcId, uint32_t wgid)
+void GroupCallControl::processDenied(uint32_t srcId, uint32_t wgid, uint8_t reason)
 {
     auto it = findRequest(srcId, wgid);
     if (it != m_requests.end()) {
         m_requests.erase(it);
     }
 
-    LogWarning(LOG_NET, P25_TDU_STR ", group grant denial from the FNE, srcId = %u, dstId = %u", srcId, wgid);
+    LogWarning(LOG_NET, P25_TDU_STR ", group grant denial from the FNE, reason = %u, srcId = %u, dstId = %u", reason, srcId, wgid);
 
     // this host's talker on the group stops, as for any traffic the network rejects in call
     m_p25->rejectRFTalker(srcId, wgid);
 
+    // the closest deny code for the group home's reason; a busy floor, a preemption or no reason is a collision
+    uint8_t airReason = ReasonCode::DENY_PTT_COLLIDE;
+    switch (reason) {
+    case GroupPttDeny::PROTECTION:
+        airReason = ReasonCode::DENY_PROTECT_OPTION_NOT_VALID;
+        break;
+    case GroupPttDeny::NOT_ALLOWED:
+        airReason = ReasonCode::DENY_TGT_GROUP_NOT_AUTH;
+        break;
+    case GroupPttDeny::NO_SEGMENT:
+        airReason = ReasonCode::DENY_NO_NET_RSRC_AVAIL;
+        break;
+    default:
+        break;
+    }
+
     if (m_p25->m_enableControl) {
-        deny(srcId, wgid, ReasonCode::DENY_PTT_COLLIDE);
+        deny(srcId, wgid, airReason);
     }
 }
 

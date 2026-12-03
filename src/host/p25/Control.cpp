@@ -673,6 +673,9 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
 
     m_controlChData = controlChData;
 
+    // a host with no control channel holds its mapped groups for inbound voice without affiliated units
+    updateRoamingGroupInterest();
+
     bool disableGrpAffTimeout = p25Protocol["disableGrpAffTimeout"].as<bool>(false);
     m_affiliations->setDisableGrpAffTimeout(disableGrpAffTimeout);
     // set the grant release callback
@@ -2290,7 +2293,8 @@ void Control::processNetwork()
         case DUID::TDULC:
             // a grant denial for a group homed in another system ends the talker's request and stops the talker here
             if (m_netDstGroup && duid == DUID::TDU && grantDemand && grantDenial) {
-                m_control->m_groupCall->processDenied(srcId, dstId);
+                // header byte 13 carries the group home's deny reason (0 when there is none)
+                m_control->m_groupCall->processDenied(srcId, dstId, buffer[13U]);
                 return;
             }
 
@@ -3467,6 +3471,11 @@ bool Control::resolveRoamingGroup(uint32_t netId, uint32_t sysId, uint32_t group
         return true;
     }
 
+    // the map is roaming configuration; without allowRoaming it is not used
+    if (!m_allowRoaming) {
+        return false;
+    }
+
     auto it = m_roamingGroupMap.find(roamingGroupKey(netId, sysId, groupId));
     if (it == m_roamingGroupMap.end()) {
         return false;
@@ -3823,6 +3832,11 @@ bool Control::roamingGroupHeld(const network::roaming::SGID& sgid, uint32_t& wgi
 
 bool Control::mappedRoamingGroup(uint32_t wgid, network::roaming::SGID& sgid) const
 {
+    // the map is roaming configuration; without allowRoaming a local talkgroup keeps its plain name
+    if (!m_allowRoaming) {
+        return false;
+    }
+
     for (const auto& entry : m_roamingGroupMap) {
         if (entry.second != wgid) {
             continue;
@@ -3836,6 +3850,27 @@ bool Control::mappedRoamingGroup(uint32_t wgid, network::roaming::SGID& sgid) co
     }
 
     return false;
+}
+
+/* Gives the group client the groups this site holds without an affiliated unit. */
+
+void Control::updateRoamingGroupInterest()
+{
+    std::vector<network::roaming::SGID> groups;
+
+    // a voice channel learns its group from the permit, and a control channel from affiliations
+    if (m_allowRoaming && !m_enableControl && m_controlChData.address().empty()) {
+        for (const auto& entry : m_roamingGroupMap) {
+            // unpack roamingGroupKey()
+            network::roaming::SGID sgid;
+            sgid.netId = (uint32_t)((entry.first >> 28) & 0xFFFFFU);
+            sgid.sysId = (uint32_t)((entry.first >> 16) & 0xFFFU);
+            sgid.groupId = (uint32_t)(entry.first & 0xFFFFU);
+            groups.push_back(sgid);
+        }
+    }
+
+    m_roamingGroupClient->setInterest(groups);
 }
 
 /* Finds the group homed in another system that group voice from RF on a local talkgroup belongs to. */

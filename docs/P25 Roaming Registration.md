@@ -26,8 +26,8 @@ a locally significant Working Unit ID (WUID):
 | `roamingWuidStart` | `0` | First WUID of the roaming pool (decimal, inclusive). |
 | `roamingWuidEnd` | `0` | Last WUID of the roaming pool (decimal, inclusive). |
 | `roamingAllowUnverified` | `false` | When the home system cannot be reached (timeout, no route, an FNE link without P25 roaming, a lost FNE link, or no network), admit the SU with REG_FAIL and a local WUID instead of REG_DENY. |
-| `roamingGroupMap` | `[]` | Groups homed in other systems that are served on a local talkgroup: a list of `WACN.SYSID.GROUPID=TGID` entries (group home WACN ID, System ID and Group ID in hexadecimal; local talkgroup in decimal, 1 - 65534). An invalid list is ignored whole. |
-| `roamingStrictGroups` | `false` | Refuse an extended Group Affiliation Request for a group that is neither homed in this system nor in `roamingGroupMap`. When `false` such a request affiliates the same-numbered local talkgroup. |
+| `roamingGroupMap` | `[]` | Groups homed in other systems that are served on a local talkgroup: a list of `WACN.SYSID.GROUPID=TGID` entries (group home WACN ID, System ID and Group ID in hexadecimal; local talkgroup in decimal, 1 - 65534). An invalid list is ignored whole. Used only with `allowRoaming`. |
+| `roamingStrictGroups` | `false` | Refuse an extended Group Affiliation Request for a group that is neither homed in this system nor in `roamingGroupMap`. When `false` such a request affiliates the same-numbered local talkgroup. Used only with `allowRoaming`. |
 | `roamingHomeTimeout` | `5000` | Milliseconds to wait for the home system's Serving Registration response (an engineering choice; the standards define no SU wait time). `0` is replaced by the default with a warning. |
 
 The pool must satisfy `0 < roamingWuidStart <= roamingWuidEnd` and lie below the reserved
@@ -271,6 +271,10 @@ assigns the working talkgroup as follows (TIA-102.AABD-B 6.7), for any requestin
    carries the local talkgroup as the Group Address.
 3. Any other group is refused (extended format, `AFF_REFUSED`) when `roamingStrictGroups` is
    enabled. Otherwise it is served on the same-numbered local talkgroup.
+
+Without `allowRoaming` none of this applies: an extended request is answered as it always was, in
+the abbreviated format on the same-numbered local talkgroup, and `roamingGroupMap` neither renames
+group voice nor maps inbound traffic.
 
 The local talkgroup is then subject to the same talkgroup rules as any other affiliation. Working
 talkgroups are not assigned from a pool. A group of cases 2 and 3 is accepted only once the FNE
@@ -739,7 +743,10 @@ invalid identity or reserved service option bits is dropped.
   talker is denied. A wait holds the request for up to 5 s before it is sent again.
 - Voice is forwarded only after the grant. A deny, a home that cannot be reached, or a setup that
   is not answered in 5 s denies the talker through the grant denial path (TDU with
-  `GRANT_DEMAND | GRANT_DENIAL`); there is no local-only fallback.
+  `GRANT_DEMAND | GRANT_DENIAL`); there is no local-only fallback. The denial goes to the talker's
+  host and, for a group homed elsewhere, to every voice channel that host announced. Header byte 13
+  (reserved, never read by older hosts) carries the group home's `ROAM_GRP_PTT_DENY` reason (1 busy,
+  2 protection, 3 not allowed, 4 no segment, 5 preempted), or 0 for any other denial.
 - `VCE_SG_NOT_REG` or `VCE_SG_UNKNOWN` makes the FNE treat the group as unregistered and send a
   new serving registration.
 - PTT starts and voice from the home are delivered to this FNE's host peers that reported the
@@ -764,7 +771,7 @@ stream.
 | Path | Destination fields | Source fields |
 | --- | --- | --- |
 | Own group to own site | Local talkgroup, unflagged | Talker unflagged when a unit of this system; flagged `NET_CTRL_SRC_SUID` with its home identity otherwise |
-| Any group on an FNE link, or a group homed elsewhere | `NET_CTRL_DST_SUID` (`0x08`): talkgroup is the Group ID, header System ID and WACN ID are the group's home | Flagged with the talker's home identity when it is a unit of the group's system; an own unit unflagged; toward a site, a third-system talker is sent as source 0 |
+| Any group on an FNE link, or a group homed elsewhere | `NET_CTRL_DST_SUID` (`0x02`): talkgroup is the Group ID, header System ID and WACN ID are the group's home | Flagged with the talker's home identity when it is a unit of the group's system; an own unit unflagged; toward a site, a third-system talker is sent as source 0 |
 
 Hosts still send and receive group voice for a group of this system as the local talkgroup, with a
 roaming talker flagged `NET_CTRL_SRC_SUID`; that path is unchanged. A group homed in another system
@@ -831,7 +838,10 @@ Denials:
 | A pool WUID with no roaming SU asks | `DENY_REQ_UNIT_NOT_VALID` (`$10`) | |
 | More than 64 requests waiting | `DENY_NO_NET_RSRC_AVAIL` (`$53`) | Closest available |
 | No answer from the FNE in 12 s | `DENY_CALL_TIMEOUT` (`$50`) | Longer than the FNE's own setup and wait bounds |
-| Grant denial from the FNE | `DENY_PTT_COLLIDE` (`$67`) | Closest available; the existing network-denied code. The denial carries no reason |
+| Grant denial from the FNE, group home reason busy, preempted or none | `DENY_PTT_COLLIDE` (`$67`) | Closest available; the existing network-denied code |
+| Grant denial from the FNE, group home reason protection (g-sec) | `DENY_PROTECT_OPTION_NOT_VALID` (`$F1`) | |
+| Grant denial from the FNE, group home reason not allowed (g-access, g-ecap) | `DENY_TGT_GROUP_NOT_AUTH` (`$31`) | |
+| Grant denial from the FNE, group home reason no segment | `DENY_NO_NET_RSRC_AVAIL` (`$53`) | |
 | FNE grant but no voice channel | `DENY_NO_RF_RSRC_AVAIL` (`$54`) | The floor held at the group home ends unused |
 
 Network voice and grants naming such a group (`NET_CTRL_DST_SUID`, group LCO):
@@ -853,25 +863,41 @@ from a roaming SU of a third system, or a pool WUID with no roaming SU, is not s
 header nor the grant request can name it.
 
 A grant denial from the FNE ends the talker's pending request and, when this host carries the
-talker on RF, stops its network audio as an in-call traffic reject does. A control channel host
-also airs the deny.
+talker on RF, stops it as an in-call traffic reject does. The FNE sends the denial to the control
+channel host and its voice channels; a voice channel holding the group's permit stops its RF talker
+when the denial names it and ignores it otherwise, and airs nothing. A control channel host also
+airs the deny.
 
 Conventional and DVRS hosts (no control) do not learn group registrations. On such a host a
 talkgroup with a `roamingGroupMap` entry is sent, and its grant demand TDU named, by the mapped
 group with `NET_CTRL_DST_SUID`; never as the local talkgroup. The FNE drops the grant demand (a
 terminator with no floor request) and starts the floor request from the voice; it admits the voice
 only when a serving registration for the group exists at that FNE and denies it otherwise. The
-host honours the grant denial by stopping the talker's network audio; nothing is aired. Such a host
-receives the group's voice only if it is itself a registered member host, which it never is. A
-talkgroup without a map entry is this system's own group, unchanged.
+host honours the grant denial by stopping the talker's network audio; nothing is aired. A talkgroup
+without a map entry is this system's own group, unchanged.
+
+With `allowRoaming` such a host holds every mapped group without an affiliated unit: it sends
+`ROAM_HOST_GRP_AFFIL` for each group once the link negotiated P25 roaming, every 60 s after that,
+and again as soon as a dropped link returns, naming the group itself as the unit (SUID bytes 13 - 20:
+the group's WACN ID and System ID, Group ID as Unit ID, so each group is its own report). The FNE
+registers the group with its group home like any unit's report and carries the group's voice to the
+host while the registration holds. The host does not use the answer: a group the home refuses is
+never registered and no voice arrives. A group taken out of the map lapses at the FNE's 180 s report
+expiry, and all of the host's groups go with its link.
 
 Limitations:
 
-- A grant denial reaches only the control channel host (the FNE knows a site by it). A talker on a
-  separate voice channel is not stopped on RF by it; the FNE drops its voice.
-- The denial carries no reason, so the on-air reason is always `$67`.
-- A failed voice channel grant after the FNE's grant is not reported to the FNE; the floor ends by
-  the FNE's own timers.
+- A voice channel knows a roaming SU only from its permit, so it stops a roaming SU talker only when
+  the permit named that SU. A voice channel older than home identities never receives the denial;
+  the FNE drops its voice.
+- On a group of the home's own system, a denial or preemption at the group home reaches only the
+  control channel host of the talker's site; the FNE drops the voice of a talker on a voice channel.
+- Only the group home's floor decision carries a reason; a denial the serving FNE makes itself
+  (unregistered group, profile check, unreachable home, timeouts) carries none and airs `$67`.
+- A failed voice channel grant after the FNE's grant is not reported to the FNE: no existing release
+  message reaches the FNE's group call control. The floor ends when no voice follows within 5 s.
+- A conventional or DVRS host with control signaling enabled learns groups homed elsewhere only from
+  units' extended affiliations; it does not report its mapped groups without them.
 - No queued response is aired while the request waits.
 - Behind an older FNE nothing of this reaches the network: a control channel host has no
   negotiated P25 roaming and denies the request `$53`, and voice from a voice channel or

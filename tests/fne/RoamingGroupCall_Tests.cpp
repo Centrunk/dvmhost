@@ -60,6 +60,7 @@ namespace {
         uint32_t peerId = 0U;                   //!< Host peer.
         SUID talker;                            //!< Talker.
         bool grantRequest = false;              //!< Flag indicating the request came from a grant request.
+        uint8_t reason = 0U;                    //!< Group home's deny reason (GroupPttDeny::E), or 0.
     };
 
     // ---------------------------------------------------------------------------
@@ -141,11 +142,12 @@ namespace {
          * @param sgid Group.
          * @param talker Talker.
          * @param grantRequest Grant request flag.
+         * @param reason Deny reason.
          */
-        void groupFloorDenied(uint32_t peerId, const SGID& sgid, const SUID& talker, bool grantRequest) override
+        void groupFloorDenied(uint32_t peerId, const SGID& sgid, const SUID& talker, bool grantRequest, uint8_t reason) override
         {
             (void)sgid;
-            denials.push_back(FloorAnswer{ peerId, talker, grantRequest });
+            denials.push_back(FloorAnswer{ peerId, talker, grantRequest, reason });
         }
         /**
          * @brief Records a grant.
@@ -664,6 +666,7 @@ TEST_CASE("Group home arbitrates the floor between servings", "[fne][roaming][gr
         CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS2).reason == GroupPttDeny::BUSY);
         REQUIRE(star.s2.denials.size() == 1U);
         CHECK(star.s2.denials[0U].peerId == TALKER_PEER);
+        CHECK(star.s2.denials[0U].reason == GroupPttDeny::BUSY);
 
         // the denied stream does not ask again
         voice(star.net, star.s2, RoamingLink{ TALKER_PEER, false }, false, 0x6200U, star.s2.unit(0x7D1U), 0x07U);
@@ -682,6 +685,7 @@ TEST_CASE("Group home arbitrates the floor between servings", "[fne][roaming][gr
         CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS2) == 1U);
         CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS1).reason == GroupPttDeny::PREEMPTED);
         REQUIRE(star.s1.denials.size() == 1U);
+        CHECK(star.s1.denials[0U].reason == GroupPttDeny::PREEMPTED);
         CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS1).streamId == 0x6200U);
         CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS3).streamId == 0x5100U);
 
@@ -726,7 +730,8 @@ TEST_CASE("Group home arbitrates the floor between servings", "[fne][roaming][gr
         star.join(star.s1);
         voice(star.net, star.s1, RoamingLink{ TALKER_PEER, false }, false, 0x6100U, star.s1.unit(0x7D1U), ROAM_GRP_SVC_PROTECTED);
         CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP) == 0U);
-        CHECK(star.s1.denials.size() == 1U);
+        REQUIRE(star.s1.denials.size() == 1U);
+        CHECK(star.s1.denials[0U].reason == 0U);                                    // refused here, not by the group home
     }
 }
 
@@ -822,6 +827,7 @@ TEST_CASE("Group home's own sites take part in the call as talker and as listene
         GroupVoiceRoute::DROP);
     REQUIRE(star.home.denials.size() == 1U);
     CHECK(star.home.denials[0U].peerId == HOME_SITE + 1U);
+    CHECK(star.home.denials[0U].reason == GroupPttDeny::BUSY);
 
     // the home site ends; a serving talker is then heard at the home's sites
     voice(star.net, star.home, RoamingLink{ HOME_SITE, false }, false, 0x7100U, star.home.unit(0x0BB8U), 0U, true);

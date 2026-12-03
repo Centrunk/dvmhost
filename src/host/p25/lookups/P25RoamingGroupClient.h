@@ -161,6 +161,14 @@ namespace p25
              */
             void processMessage(uint8_t subFunc, const uint8_t* data, uint32_t length);
             /**
+             * @brief Sets the groups homed in other systems this site holds without an affiliated unit (a host with no
+             *  control channel). Each is reported under its own identity (the group's WACN ID and System ID, Group ID as
+             *  Unit ID), refreshed and reported again after the FNE link returns like an accepted unit; a group taken
+             *  out lapses at the FNE's report expiry. Answers for these groups are not used.
+             * @param groups Groups homed in other systems.
+             */
+            void setInterest(const std::vector<network::roaming::SGID>& groups);
+            /**
              * @brief Updates timers by the passed number of milliseconds.
              * @param ms Elapsed time in milliseconds.
              */
@@ -206,6 +214,8 @@ namespace p25
             uint32_t m_reconcileMs;                     //!< Time until the next local affiliation check.
             std::map<uint64_t, Group> m_groups;         //!< Keyed by packed SGID.
             std::map<uint32_t, Unit> m_units;           //!< Keyed by WUID.
+            std::vector<network::roaming::SGID> m_interest; //!< Groups held without an affiliated unit.
+            uint32_t m_interestRefreshMs;               //!< Time until the next report of the held groups.
             std::mt19937 m_random;
             std::function<bool(network::roaming::RfssIdentity&)> m_provider;
             std::function<bool(uint8_t, const uint8_t*, uint32_t)> m_sender;
