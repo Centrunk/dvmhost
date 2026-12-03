@@ -145,6 +145,13 @@ namespace p25
              * @returns bool True if another group homed elsewhere holds the talkgroup; otherwise, false.
              */
             bool servesOtherGroup(uint32_t wgid, const network::roaming::SGID& sgid) const;
+            /**
+             * @brief Finds the local talkgroup on which units of this site hold a group homed in another system.
+             * @param sgid Group homed in another system.
+             * @param[out] wgid Local talkgroup serving the group.
+             * @returns bool True if at least one unit's affiliation to the group is accepted here; otherwise, false.
+             */
+            bool heldGroup(const network::roaming::SGID& sgid, uint32_t& wgid) const;
 
             /**
              * @brief Processes a ROAM_HOST_GRP_AFFIL_RSP, ROAM_HOST_GRP_STATUS or ROAM_GEN_RSP from the FNE.

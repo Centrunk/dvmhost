@@ -24,6 +24,7 @@
 #include "p25/packet/Voice.h"
 #include "p25/packet/ControlSignaling.h"
 #include "p25/packet/UnitCallControl.h"
+#include "p25/packet/GroupCallControl.h"
 #include "p25/lookups/P25AffiliationLookup.h"
 #include "HostMain.h"
 #include "Host.h"
@@ -288,6 +289,15 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 uint8_t serviceOptions = (tsbk->getEmergency() ? 0x80U : 0x00U) +       // Emergency Flag
                     (tsbk->getEncrypted() ? 0x40U : 0x00U) +                            // Encrypted Flag
                     (tsbk->getPriority() & 0x07U);                                      // Priority
+
+                // a group homed in another system is granted only when the FNE grants it the floor, never locally
+                network::roaming::SGID groupSgid;
+                uint8_t groupStatus = network::roaming::RoamGroupStatus::REGISTERING;
+                network::roaming::GroupServiceProfile groupProfile;
+                if (m_p25->m_roamingGroupClient->acceptedGroup(srcId, dstId, groupSgid, groupStatus, groupProfile)) {
+                    m_groupCall->processRequest(srcId, dstId, groupSgid, serviceOptions);
+                    break;
+                }
 
                 if (m_p25->isGrantAuthoritative()) {
                     writeRF_TSDU_Grant(srcId, dstId, serviceOptions, true);
@@ -1382,6 +1392,18 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                     return true;
                 }
 
+                // a group homed in another system is named by its home identity; a group voice grant answers a request
+                //  of this site, and nothing else naming such a group is aired
+                if (m_p25->m_netDstGroup) {
+                    if (m_p25->m_enableControl && tsbk->getLCO() == TSBKO::IOSP_GRP_VCH) {
+                        uint8_t serviceOptions = (tsbk->getEmergency() ? 0x80U : 0x00U) +   // Emergency Flag
+                            (tsbk->getEncrypted() ? 0x40U : 0x00U) +                        // Encrypted Flag
+                            (tsbk->getPriority() & 0x07U);                                  // Priority
+                        m_groupCall->processGranted(srcId, control.getDstId(), serviceOptions);
+                    }
+                    return true;
+                }
+
                 // a unit destination named by its home identity is not served by network trunking blocks
                 if (m_p25->m_netDstRoaming) {
                     LogWarning(LOG_NET, P25_TSDU_STR ", %s, service to roaming unit $%05X.$%03X.%u not supported, not aired",
@@ -2133,6 +2155,7 @@ ControlSignaling::ControlSignaling(Control* p25, bool dumpTSBKData, bool debug, 
     m_telephoneInterconnect(false),
     m_telIntGrants(),
     m_unitCall(nullptr),
+    m_groupCall(nullptr),
     m_convFallbackPacketDelay(0U),
     m_convFallback(false),
     m_adjSiteUpdateTimer(1000U),
@@ -2152,6 +2175,7 @@ ControlSignaling::ControlSignaling(Control* p25, bool dumpTSBKData, bool debug, 
     ::memset(m_rfMBF, 0x00U, P25_PDU_FRAME_LENGTH_BYTES + 2U);
 
     m_unitCall = new UnitCallControl(p25);
+    m_groupCall = new GroupCallControl(p25);
 
     m_adjSiteTable.clear();
     m_adjSiteUpdateCnt.clear();
@@ -2175,6 +2199,7 @@ ControlSignaling::~ControlSignaling()
 {
     delete[] m_rfMBF;
     delete m_unitCall;
+    delete m_groupCall;
 }
 
 /* Updates and expires pending unit-to-unit availability transactions. */
@@ -2191,6 +2216,9 @@ void ControlSignaling::clock(uint32_t ms)
 
     // unit call control setup, answer, voice channel wait and confirm timers
     m_unitCall->clock(ms);
+
+    // answer timers of group grant requests on groups homed in other systems
+    m_groupCall->clock(ms);
 
     // update and expire pending unit-to-unit availability transactions based on the response timer
     for (auto it = m_u2uAvailabilityTransactions.begin(); it != m_u2uAvailabilityTransactions.end(); ) {
@@ -3458,6 +3486,14 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
                             req["roamSysId"].set<uint32_t>(suid.sysId);
                             req["roamUnitId"].set<uint32_t>(suid.unitId);
                         }
+                    }
+
+                    // a grant for a group homed in another system names the group, which its voice crosses the network by
+                    network::roaming::SGID grantGroup;
+                    if (m_groupCall->foreignGrant(dstId, grantGroup)) {
+                        req["roamGrpNetId"].set<uint32_t>(grantGroup.netId);
+                        req["roamGrpSysId"].set<uint32_t>(grantGroup.sysId);
+                        req["roamGrpId"].set<uint32_t>(grantGroup.groupId);
                     }
 
                     // send blocking RPC request
@@ -5060,6 +5096,10 @@ void ControlSignaling::writeRF_TSDU_Auth_Dmd(uint32_t srcId)
 
 bool ControlSignaling::writeNet_TSDU_Call_Term(uint32_t srcId, uint32_t dstId)
 {
+    // a talkgroup serving a group homed in another system is not this system's talkgroup on the network
+    network::roaming::SGID sgid;
+    const bool foreignGroup = m_p25->foreignGroupOf(srcId, dstId, sgid);
+
     // is the specified channel granted?
     if (m_p25->m_affiliations->isGranted(dstId)) {
         m_p25->m_affiliations->releaseGrant(dstId, false);
@@ -5071,7 +5111,7 @@ bool ControlSignaling::writeNet_TSDU_Call_Term(uint32_t srcId, uint32_t dstId)
     osp->setDstId(dstId);
     osp->setSrcId(srcId);
 
-    writeRF_TSDU_SBF(osp.get(), false);
+    writeRF_TSDU_SBF(osp.get(), foreignGroup);
     return true;
 }
 

@@ -413,8 +413,24 @@ bool Voice::process(uint8_t* data, uint32_t len)
                     if (!group)
                         controlByte |= network::NET_CTRL_U2U;                               // Unit-to-unit Flag
 
-                    LogInfoEx(LOG_RF, P25_HDU_STR " remote grant demand, srcId = %u, dstId = %u", srcId, dstId);
-                    m_p25->m_network->writeP25TDU(lc, m_rfLSD, controlByte);
+                    // a group homed in another system is named by its home identity; a talker that cannot be named on
+                    //  it sends no grant demand
+                    lc::LC demandLC = lc;
+                    UnitNaming naming;
+                    bool foreignGroup = false;
+                    const bool named = !group || m_p25->rfGroupVoiceNaming(srcId, dstId, naming, foreignGroup);
+                    if (foreignGroup && named) {
+                        demandLC.setSrcId(naming.srcId);
+                        demandLC.setDstId(naming.dstId);
+                        demandLC.setNetId(naming.netId);
+                        demandLC.setSysId(naming.sysId);
+                        controlByte |= naming.controlFlags;
+                    }
+
+                    if (named) {
+                        LogInfoEx(LOG_RF, P25_HDU_STR " remote grant demand, srcId = %u, dstId = %u", srcId, dstId);
+                        m_p25->m_network->writeP25TDU(demandLC, m_rfLSD, controlByte);
+                    }
                 }
             }
 
@@ -1523,7 +1539,25 @@ void Voice::writeNetwork(const uint8_t *data, defines::DUID::E duid, defines::Fr
 
     lc::LC netLC = m_rfLC;
     uint8_t controlByte = 0U;
-    if (m_rfLC.getGroup()) {
+    UnitNaming groupNaming;
+    bool foreignGroup = false;
+    if (m_rfLC.getGroup() && !m_p25->rfGroupVoiceNaming(m_rfLC.getSrcId(), m_rfLC.getDstId(), groupNaming, foreignGroup)) {
+        if (duid == DUID::TDU || duid == DUID::TDULC) {
+            LogWarning(LOG_RF, P25_TDU_STR ", group voice not sent to the network, talker cannot be named on the group homed elsewhere, srcId = %u, dstId = %u",
+                m_rfLC.getSrcId(), m_rfLC.getDstId());
+        }
+        return;
+    }
+
+    if (foreignGroup) {
+        // a group homed in another system is named by its home identity, never as this system's talkgroup
+        netLC.setSrcId(groupNaming.srcId);
+        netLC.setDstId(groupNaming.dstId);
+        netLC.setNetId(groupNaming.netId);
+        netLC.setSysId(groupNaming.sysId);
+        controlByte = groupNaming.controlFlags;
+    }
+    else if (m_rfLC.getGroup()) {
         // the network knows a roaming SU by its home identity; a pool WUID never leaves the site
         network::roaming::SUID roamSuid;
         const bool roamingSrc = m_p25->roamingSource(m_rfLC.getSrcId(), roamSuid);
