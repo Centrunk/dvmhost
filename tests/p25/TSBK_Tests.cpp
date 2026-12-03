@@ -485,6 +485,145 @@ TEST_CASE("TSBK", "[p25][tsbk]") {
         CHECK(raw[8U] == 0x83U);
     }
 
+    SECTION("Alternate_MBT_Unit_To_Unit_Voice_Request_Known_Bytes") {
+        // extended Unit-to-Unit Voice Service Request (TIA-102.AABC-D 4.1.2.2) written out by hand:
+        //  header 3 - 5 Source Address; 8 service options (E, P, priority 5); 9 reserved
+        //  data 0 reserved; 1 - 3 (b7 - b4) target WACN ID $DEE05; 3 (b3 - b0) - 4 target System ID $911;
+        //  5 - 7 Target ID $00235B; 8 - 11 packet CRC (not checked by the decoder)
+        const uint8_t request[] = { 0x00U, 0xDEU, 0xE0U, 0x59U, 0x11U, 0x00U, 0x23U, 0x5BU };
+
+        data::DataHeader header;
+        header.setFormat(PDUFormatType::AMBT);
+        header.setSAP(PDUSAP::TRUNK_CTRL);
+        header.setMFId(MFG_STANDARD);
+        header.setOutbound(false);
+        header.setLLId(9990001U);
+        header.setBlocksToFollow(1U);
+        header.setAMBTOpcode(TSBKO::IOSP_UU_VCH);
+        header.setAMBTField8(0xC5U);
+        header.setAMBTField9(0x00U);
+
+        uint8_t raw[P25_PDU_UNCONFIRMED_LENGTH_BYTES] = { 0U };
+        ::memcpy(raw, request, sizeof(request));
+
+        data::DataBlock blocks[1U];
+        blocks[0U].setFormat(header);
+        blocks[0U].setData(raw);
+
+        std::unique_ptr<AMBT> decoded = TSBKFactory::createAMBT(header, blocks);
+        REQUIRE(decoded != nullptr);
+        MBT_IOSP_UU_VCH* uu = dynamic_cast<MBT_IOSP_UU_VCH*>(decoded.get());
+        REQUIRE(uu != nullptr);
+        CHECK(uu->getLCO() == TSBKO::IOSP_UU_VCH);
+        CHECK(uu->getSrcId() == 9990001U);
+        CHECK(uu->getNetId() == 0xDEE05U);
+        CHECK(uu->getSysId() == 0x911U);
+        CHECK(uu->getDstId() == 0x00235BU);
+        CHECK(uu->getEmergency());
+        CHECK(uu->getEncrypted());
+        CHECK(uu->getPriority() == 5U);
+
+        // a set reserved octet must not bleed into the target WACN ID
+        raw[0U] = 0xFFU;
+        data::DataBlock garbled[1U];
+        garbled[0U].setFormat(header);
+        garbled[0U].setData(raw);
+
+        std::unique_ptr<AMBT> decodedGarbled = TSBKFactory::createAMBT(header, garbled);
+        REQUIRE(decodedGarbled != nullptr);
+        CHECK(decodedGarbled->getNetId() == 0xDEE05U);
+        CHECK(decodedGarbled->getSysId() == 0x911U);
+        CHECK(decodedGarbled->getDstId() == 0x00235BU);
+
+        // a header that announces no data block is refused
+        header.setBlocksToFollow(0U);
+        CHECK(TSBKFactory::createAMBT(header, blocks) == nullptr);
+    }
+
+    SECTION("Alternate_MBT_Unit_To_Unit_Answer_Response_Known_Bytes") {
+        // extended Unit-to-Unit Voice Service Answer Response (TIA-102.AABC-D 4.1.3.2) written out by hand;
+        //  "Source" is the called unit and "Target" the calling unit:
+        //  header 3 - 5 Source Address (called unit); 8 service options (P, priority 6); 9 Answer Response (deny)
+        //  data 0 reserved; 1 - 3 (b7 - b4) calling WACN ID $DEE05; 3 (b3 - b0) - 4 calling System ID $911;
+        //  5 - 7 calling Unit ID $00235B
+        const uint8_t response[] = { 0x00U, 0xDEU, 0xE0U, 0x59U, 0x11U, 0x00U, 0x23U, 0x5BU };
+
+        data::DataHeader header;
+        header.setFormat(PDUFormatType::AMBT);
+        header.setSAP(PDUSAP::TRUNK_CTRL);
+        header.setMFId(MFG_STANDARD);
+        header.setOutbound(false);
+        header.setLLId(9990001U);
+        header.setBlocksToFollow(1U);
+        header.setAMBTOpcode(TSBKO::IOSP_UU_ANS);
+        header.setAMBTField8(0x46U);
+        header.setAMBTField9(ResponseCode::ANS_DENY);
+
+        uint8_t raw[P25_PDU_UNCONFIRMED_LENGTH_BYTES] = { 0U };
+        ::memcpy(raw, response, sizeof(response));
+
+        data::DataBlock blocks[1U];
+        blocks[0U].setFormat(header);
+        blocks[0U].setData(raw);
+
+        std::unique_ptr<AMBT> decoded = TSBKFactory::createAMBT(header, blocks);
+        REQUIRE(decoded != nullptr);
+        MBT_IOSP_UU_ANS* ans = dynamic_cast<MBT_IOSP_UU_ANS*>(decoded.get());
+        REQUIRE(ans != nullptr);
+        CHECK(ans->getLCO() == TSBKO::IOSP_UU_ANS);
+        CHECK(ans->getSrcId() == 9990001U);
+        CHECK(ans->getNetId() == 0xDEE05U);
+        CHECK(ans->getSysId() == 0x911U);
+        CHECK(ans->getDstId() == 0x00235BU);
+        CHECK(ans->getResponse() == ResponseCode::ANS_DENY);
+        CHECK_FALSE(ans->getEmergency());
+        CHECK(ans->getEncrypted());
+        CHECK(ans->getPriority() == 6U);
+    }
+
+    SECTION("Alternate_MBT_Unit_To_Unit_Answer_Request_Known_Bytes") {
+        // extended Unit-to-Unit Answer Request (TIA-102.AABC-D 4.2.4.2) written out by hand:
+        //  header 0 AN %0, IO %1, format %10111; 1 %11, SAP $3D; 2 MFID; 3 - 5 Target Address (called unit
+        //  9990001); 6 %1, one block to follow; 7 opcode %000101; 8 service options (E, priority 4); 9 reserved
+        //  data 0 reserved; 1 - 3 (b7 - b4) calling WACN ID $DEE05; 3 (b3 - b0) - 4 calling System ID $911;
+        //  5 - 7 calling Source ID $00235B; 8 - 11 packet CRC
+        const uint8_t expectedHeader[] = { 0x37U, 0xFDU, 0x00U, 0x98U, 0x6FU, 0x71U, 0x81U, 0x05U, 0x84U, 0x00U };
+        const uint8_t expectedData[] = { 0x00U, 0xDEU, 0xE0U, 0x59U, 0x11U, 0x00U, 0x23U, 0x5BU };
+
+        MBT_IOSP_UU_ANS request;
+        request.setMFId(MFG_STANDARD);
+        request.setDstId(9990001U);
+        request.setSourceIdentity(0xDEE05U, 0x911U, 0x00235BU);
+        request.setEmergency(true);
+        request.setEncrypted(false);
+        request.setPriority(4U);
+
+        data::DataHeader header;
+        uint8_t raw[2U * P25_PDU_UNCONFIRMED_LENGTH_BYTES];
+        ::memset(raw, 0xAAU, sizeof(raw));
+        request.encodeMBT(header, raw);
+
+        CHECK(header.getFormat() == PDUFormatType::AMBT);
+        CHECK(header.getOutbound());
+        CHECK(header.getSAP() == PDUSAP::TRUNK_CTRL);
+        CHECK(header.getBlocksToFollow() == 1U);
+        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_ANS);
+        CHECK(header.getLLId() == 9990001U);
+        CHECK(header.getAMBTField8() == 0x84U);
+        CHECK(header.getAMBTField9() == 0x00U);
+
+        uint8_t headerBytes[P25_PDU_HEADER_LENGTH_BYTES] = { 0U };
+        header.encode(headerBytes, true);
+        CHECK(::memcmp(headerBytes, expectedHeader, sizeof(expectedHeader)) == 0);
+
+        CHECK(::memcmp(raw, expectedData, sizeof(expectedData)) == 0);
+        CHECK(edac::CRC::checkCRC32(raw, P25_PDU_UNCONFIRMED_LENGTH_BYTES));
+
+        // the encoder writes a single block; the octets after it are untouched
+        for (uint32_t i = P25_PDU_UNCONFIRMED_LENGTH_BYTES; i < sizeof(raw); i++)
+            CHECK(raw[i] == 0xAAU);
+    }
+
     SECTION("RawTSBK_Encode_Decode_NoTrellis") {
         g_logDisplayLevel = 1U;
 
