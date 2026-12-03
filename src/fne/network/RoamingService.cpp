@@ -820,6 +820,32 @@ std::vector<RoamingService::HostGroupReport> RoamingService::hostGroupReports() 
     return reports;
 }
 
+/* Treats a group homed elsewhere as unregistered and registers it again. */
+
+bool RoamingService::groupReregister(const SGID& sgid, uint64_t nowMs)
+{
+    ActionList actions;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_groupServing.find(sgid.pack());
+        if (it == m_groupServing.end()) {
+            return false;
+        }
+
+        // the group home no longer counts this FNE as registered; an open registration already asks again
+        if (it->second.txnId == 0U) {
+            it->second.state = GroupRegState::REGISTERING;
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, group home refused a call as unregistered, registering again, sgid = $%05X.$%03X.$%04X",
+                sgid.netId, sgid.sysId, sgid.groupId);
+            groupSendRegistration(actions, it->second, nowMs);
+            groupPushChanges(actions);
+        }
+    }
+
+    runActions(actions);
+    return true;
+}
+
 /* Gets the serving RFSSs registered for a group homed here. */
 
 std::vector<RoamingService::GroupHomeRecord> RoamingService::groupServingLinks(const SGID& sgid) const

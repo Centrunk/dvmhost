@@ -50,6 +50,8 @@ void TrafficNetwork::PacketHandler::roaming(TrafficNetwork* network, NetPacketRe
     const uint32_t length = static_cast<uint32_t>(req->length);
     if (roaming::RoamingCall::isCallMessage(subFunc, req->buffer, length))
         network->m_roamingCall->process(link, subFunc, req->buffer, length, now);
+    else if (roaming::RoamingGroupCall::isGroupCallMessage(subFunc, req->buffer, length))
+        network->m_roamingGroupCall->process(link, subFunc, req->buffer, length, now);
     else
         network->m_roaming->process(link, subFunc, req->buffer, length, now);
 }
