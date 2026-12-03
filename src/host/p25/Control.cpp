@@ -1238,6 +1238,7 @@ void Control::clock()
             // message-trunked U2U and telephone interconnect permits are held
             // for the whole call and only cleared by the control channel
             if (!m_authoritative && m_permittedDstId != 0U && !m_permittedTelInt && !m_permittedU2U) {
+                std::lock_guard<std::mutex> lock(m_permitLock);
                 m_permittedDstId = 0U;
             }
 
@@ -1628,41 +1629,66 @@ void Control::permittedTG(uint32_t dstId, bool dataPermit, bool telInt, uint32_t
         return;
     }
 
-    if (m_verbose) {
-        if (dstId == 0U)
-            LogInfoEx(LOG_P25, "non-authoritative TG unpermit");
-        else
-            LogInfoEx(LOG_P25, "non-authoritative TG permit, srcId = %u, dstId = %u, u2u = %u, telInt = %u",
-                srcId, dstId, unitToUnit, telInt);
+    applyPermit(dstId, dataPermit, telInt, srcId, unitToUnit, nullptr);
+}
+
+/* Applies a permit from the control channel as one unit. */
+
+void Control::applyPermit(uint32_t dstId, bool dataPermit, bool telInt, uint32_t srcId, bool unitToUnit,
+    const std::function<void(PermitRecord&)>& complete)
+{
+    if (!m_authoritative) {
+        if (m_verbose) {
+            if (dstId == 0U)
+                LogInfoEx(LOG_P25, "non-authoritative TG unpermit");
+            else
+                LogInfoEx(LOG_P25, "non-authoritative TG permit, srcId = %u, dstId = %u, u2u = %u, telInt = %u",
+                    srcId, dstId, unitToUnit, telInt);
+        }
+
+        // if this a unpermit ensure we write TDUs
+        if (m_permittedDstId != 0U && dstId == 0U) {
+            for (uint8_t i = 0; i < 2; i++)
+                writeRF_TDU(true);
+
+            m_networkWatchdog.stop();
+            m_voice->resetNet();
+            m_data->resetReceivedBlocks();
+            m_netState = RS_NET_IDLE;
+        }
     }
 
-    // if this a unpermit ensure we write TDUs
-    if (m_permittedDstId != 0U && dstId == 0U) {
-        for (uint8_t i = 0; i < 2; i++)
-            writeRF_TDU(true);
+    // the permit is built on a copy and stored as one unit, so that the RF thread and the main loop never pair part
+    //  of this permit with part of the previous one
+    PermitRecord permit = permitRecord();
+    if (!m_authoritative) {
+        permit.dstId = dstId;
+        permit.srcId = (dstId != 0U && unitToUnit) ? srcId : 0U;
 
-        m_networkWatchdog.stop();
-        m_voice->resetNet();
-        m_data->resetReceivedBlocks();
-        m_netState = RS_NET_IDLE;
+        // every permit names its own roaming source
+        permit.roamWuid = 0U;
+        permit.roamSuid = network::roaming::SUID();
+        permit.group = network::roaming::SGID();
+        permit.unitToUnit = (dstId != 0U) && unitToUnit;
+        permit.telInt = (dstId != 0U) && telInt;
+
+        // both parties of a unit-to-unit permit are own units named by their addresses until the permit says otherwise
+        permit.srcParty = UnitParty();
+        permit.dstParty = UnitParty();
+        if (permit.unitToUnit) {
+            permit.srcParty = ownUnitParty(permit.srcId);
+            permit.dstParty = ownUnitParty(dstId);
+        }
     }
 
-    m_permittedDstId = dstId;
-    m_permittedSrcId = (dstId != 0U && unitToUnit) ? srcId : 0U;
+    if (complete) {
+        complete(permit);
+    }
 
-    // every permit names its own roaming source
-    m_permittedRoamWuid = 0U;
-    m_permittedRoamSuid = network::roaming::SUID();
-    m_permittedGroup = network::roaming::SGID();
-    m_permittedU2U = (dstId != 0U) && unitToUnit;
-    m_permittedTelInt = (dstId != 0U) && telInt;
+    storePermitRecord(permit);
 
-    // both parties of a unit-to-unit permit are own units named by their addresses until the permit says otherwise
-    m_permittedSrcParty = UnitParty();
-    m_permittedDstParty = UnitParty();
-    if (m_permittedU2U) {
-        m_permittedSrcParty = ownUnitParty(m_permittedSrcId);
-        m_permittedDstParty = ownUnitParty(dstId);
+    if (m_authoritative) {
+        return;
     }
 
     // is this a data permit?
@@ -1686,15 +1712,65 @@ void Control::permittedTG(uint32_t dstId, bool dataPermit, bool telInt, uint32_t
 
 void Control::permittedRoamingSource(uint32_t wuid, const network::roaming::SUID& suid, uint32_t poolStart, uint32_t poolEnd)
 {
-    m_roamPoolHintStart = poolStart;
-    m_roamPoolHintEnd = poolEnd;
+    PermitRecord permit = permitRecord();
+    permittedRoamingSource(permit, wuid, suid, poolStart, poolEnd);
+    storePermitRecord(permit);
+}
+
+/* Takes a consistent copy of the voice-channel permit. */
+
+Control::PermitRecord Control::permitRecord() const
+{
+    std::lock_guard<std::mutex> lock(m_permitLock);
+
+    PermitRecord permit;
+    permit.dstId = m_permittedDstId;
+    permit.srcId = m_permittedSrcId;
+    permit.unitToUnit = m_permittedU2U;
+    permit.telInt = m_permittedTelInt;
+    permit.roamWuid = m_permittedRoamWuid;
+    permit.roamSuid = m_permittedRoamSuid;
+    permit.srcParty = m_permittedSrcParty;
+    permit.dstParty = m_permittedDstParty;
+    permit.group = m_permittedGroup;
+    permit.poolStart = m_roamPoolHintStart;
+    permit.poolEnd = m_roamPoolHintEnd;
+    return permit;
+}
+
+/* Stores a complete voice-channel permit as one unit. */
+
+void Control::storePermitRecord(const PermitRecord& permit)
+{
+    std::lock_guard<std::mutex> lock(m_permitLock);
+
+    m_permittedDstId = permit.dstId;
+    m_permittedSrcId = permit.srcId;
+    m_permittedU2U = permit.unitToUnit;
+    m_permittedTelInt = permit.telInt;
+    m_permittedRoamWuid = permit.roamWuid;
+    m_permittedRoamSuid = permit.roamSuid;
+    m_permittedSrcParty = permit.srcParty;
+    m_permittedDstParty = permit.dstParty;
+    m_permittedGroup = permit.group;
+    m_roamPoolHintStart = permit.poolStart;
+    m_roamPoolHintEnd = permit.poolEnd;
+}
+
+/* Records the roaming SU that is the source of the permitted call in a permit copy. */
+
+void Control::permittedRoamingSource(PermitRecord& permit, uint32_t wuid, const network::roaming::SUID& suid, uint32_t poolStart,
+    uint32_t poolEnd) const
+{
+    permit.poolStart = poolStart;
+    permit.poolEnd = poolEnd;
 
     if (wuid == 0U || !suid.valid()) {
         return;
     }
 
-    m_permittedRoamWuid = wuid;
-    m_permittedRoamSuid = suid;
+    permit.roamWuid = wuid;
+    permit.roamSuid = suid;
 
     if (m_verbose) {
         LogInfoEx(LOG_P25, "non-authoritative TG permit, roaming source, netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u",
@@ -1714,14 +1790,15 @@ bool Control::roamingSource(uint32_t wuid, network::roaming::SUID& suid) const
         return true;
     }
 
-    if (m_permittedRoamWuid != 0U && wuid == m_permittedRoamWuid) {
-        suid = m_permittedRoamSuid;
+    const PermitRecord permit = permitRecord();
+    if (permit.roamWuid != 0U && wuid == permit.roamWuid) {
+        suid = permit.roamSuid;
         return true;
     }
 
     // either party of a permitted unit-to-unit call may be a roaming SU registered at this site
-    if (m_permittedU2U && wuid != 0U) {
-        for (const UnitParty* party : { &m_permittedSrcParty, &m_permittedDstParty }) {
+    if (permit.unitToUnit && wuid != 0U) {
+        for (const UnitParty* party : { &permit.srcParty, &permit.dstParty }) {
             if (party->wuid && party->address == wuid) {
                 suid = party->suid;
                 return true;
@@ -1736,11 +1813,18 @@ bool Control::roamingSource(uint32_t wuid, network::roaming::SUID& suid) const
 
 bool Control::isRoamingWuid(uint32_t wuid) const
 {
+    return isRoamingWuid(wuid, permitRecord());
+}
+
+/* Tests whether an on-air address lies in the site's roaming WUID pool, using the pool of a permit copy. */
+
+bool Control::isRoamingWuid(uint32_t wuid, const PermitRecord& permit) const
+{
     if (m_wuidLookup->isPoolWuid(wuid)) {
         return true;
     }
 
-    return m_roamPoolHintStart != 0U && wuid >= m_roamPoolHintStart && wuid <= m_roamPoolHintEnd;
+    return permit.poolStart != 0U && wuid >= permit.poolStart && wuid <= permit.poolEnd;
 }
 
 /* Converts the home identity of a network source to the source address this site shows on air. */
@@ -1753,12 +1837,13 @@ uint32_t Control::networkSourceToAir(const network::roaming::SUID& suid) const
         return wuid;
     }
 
-    if (m_permittedRoamWuid != 0U && suid == m_permittedRoamSuid) {
-        return m_permittedRoamWuid;
+    const PermitRecord permit = permitRecord();
+    if (permit.roamWuid != 0U && suid == permit.roamSuid) {
+        return permit.roamWuid;
     }
 
-    if (m_permittedU2U) {
-        for (const UnitParty* party : { &m_permittedSrcParty, &m_permittedDstParty }) {
+    if (permit.unitToUnit) {
+        for (const UnitParty* party : { &permit.srcParty, &permit.dstParty }) {
             if (party->wuid && party->suid == suid) {
                 return party->address;
             }
@@ -1777,7 +1862,8 @@ bool Control::isPermitted(uint32_t srcId, uint32_t dstId, bool group) const
         return true;
     }
 
-    if (m_permittedU2U) {
+    const PermitRecord permit = permitRecord();
+    if (permit.unitToUnit) {
         if (group) {
             return false;
         }
@@ -1787,11 +1873,11 @@ bool Control::isPermitted(uint32_t srcId, uint32_t dstId, bool group) const
             return id == party.address || (party.address == 0U && id == party.suid.unitId);
         };
 
-        return (names(m_permittedSrcParty, srcId) && names(m_permittedDstParty, dstId)) ||
-            (names(m_permittedDstParty, srcId) && names(m_permittedSrcParty, dstId));
+        return (names(permit.srcParty, srcId) && names(permit.dstParty, dstId)) ||
+            (names(permit.dstParty, srcId) && names(permit.srcParty, dstId));
     }
 
-    return dstId == m_permittedDstId;
+    return dstId == permit.dstId;
 }
 
 /* Determines whether this control channel currently owns grant decisions. */
@@ -2153,13 +2239,16 @@ void Control::processNetwork()
 
     // on a voice channel, an unflagged destination of a permitted unit-to-unit call may be a unit of another system:
     //  when the talker of yet another system is flagged, the FNE names the listener by its bare home Unit ID
-    if (!m_authoritative && m_permittedU2U && !m_netDstRoaming && m_netSourceRoaming) {
-        for (const UnitParty* party : { &m_permittedSrcParty, &m_permittedDstParty }) {
-            if (party->foreign && party->address != 0U && party->suid.unitId == dstId) {
-                m_netDstRoaming = true;
-                m_netDstSuid = party->suid;
-                dstId = party->address;
-                break;
+    if (!m_authoritative && !m_netDstRoaming && m_netSourceRoaming) {
+        const PermitRecord permit = permitRecord();
+        if (permit.unitToUnit) {
+            for (const UnitParty* party : { &permit.srcParty, &permit.dstParty }) {
+                if (party->foreign && party->address != 0U && party->suid.unitId == dstId) {
+                    m_netDstRoaming = true;
+                    m_netDstSuid = party->suid;
+                    dstId = party->address;
+                    break;
+                }
             }
         }
     }
@@ -2934,26 +3023,30 @@ void Control::RPC_permittedTG(json::object& req, json::object& reply)
         }
     }
 
-    permittedTG(dstId, dataPermit, telInt, srcId, unitToUnit);
-    m_permittedGroup = group;
+    // the group, the roaming source and the parties complete the permit on its copy, which is stored as one unit
+    applyPermit(dstId, dataPermit, telInt, srcId, unitToUnit, [&](PermitRecord& permit) {
+        permit.group = group;
 
-    // the control channel names the roaming source of the call and its WUID pool
-    if (req["roamPoolStart"].is<int>() && req["roamPoolEnd"].is<int>()) {
-        network::roaming::SUID suid;
-        uint32_t wuid = 0U;
-        if (req["roamWuid"].is<int>() && req["roamNetId"].is<int>() && req["roamSysId"].is<int>() && req["roamUnitId"].is<int>()) {
-            wuid = req["roamWuid"].get<uint32_t>();
-            suid.netId = req["roamNetId"].get<uint32_t>();
-            suid.sysId = req["roamSysId"].get<uint32_t>();
-            suid.unitId = req["roamUnitId"].get<uint32_t>();
+        // the control channel names the roaming source of the call and its WUID pool
+        if (req["roamPoolStart"].is<int>() && req["roamPoolEnd"].is<int>()) {
+            network::roaming::SUID suid;
+            uint32_t wuid = 0U;
+            if (req["roamWuid"].is<int>() && req["roamNetId"].is<int>() && req["roamSysId"].is<int>() && req["roamUnitId"].is<int>()) {
+                wuid = req["roamWuid"].get<uint32_t>();
+                suid.netId = req["roamNetId"].get<uint32_t>();
+                suid.sysId = req["roamSysId"].get<uint32_t>();
+                suid.unitId = req["roamUnitId"].get<uint32_t>();
+            }
+
+            permittedRoamingSource(permit, wuid, suid, req["roamPoolStart"].get<uint32_t>(), req["roamPoolEnd"].get<uint32_t>());
         }
 
-        permittedRoamingSource(wuid, suid, req["roamPoolStart"].get<uint32_t>(), req["roamPoolEnd"].get<uint32_t>());
-    }
+        // a unit-to-unit permit describes each party that is not an own unit named by its address: a roaming SU here
+        //  by its WUID and home identity, a foreign SU elsewhere by its home identity alone
+        if (!permit.unitToUnit) {
+            return;
+        }
 
-    // a unit-to-unit permit describes each party that is not an own unit named by its address: a roaming SU here
-    //  by its WUID and home identity, a foreign SU elsewhere by its home identity alone
-    if (m_permittedU2U) {
         const auto readParty = [&](const char* wuidKey, const char* netKey, const char* sysKey, const char* unitKey, UnitParty& party) {
             // the roaming source fields above were already read as uint32_t, which retypes them; test them that way
             if (!req[netKey].is<uint32_t>() || !req[sysKey].is<uint32_t>() || !req[unitKey].is<uint32_t>()) {
@@ -2975,12 +3068,12 @@ void Control::RPC_permittedTG(json::object& req, json::object& reply)
             party.wuid = party.address != 0U;
         };
 
-        UnitParty src = m_permittedSrcParty;
-        UnitParty dst = m_permittedDstParty;
+        UnitParty src = permit.srcParty;
+        UnitParty dst = permit.dstParty;
         readParty("roamWuid", "roamNetId", "roamSysId", "roamUnitId", src);
         readParty("roamDstWuid", "roamDstNetId", "roamDstSysId", "roamDstUnitId", dst);
-        permittedUnitParties(src, dst);
-    }
+        permittedUnitParties(permit, src, dst);
+    });
 }
 
 /* (RPC Handler) Active TGID list from the authoritative CC host. */
@@ -3757,14 +3850,14 @@ void Control::unitNaming(const UnitParty& src, const UnitParty& dst, UnitNaming&
 
 /* Records both parties of the unit-to-unit call permitted on a non-authoritative host. */
 
-void Control::permittedUnitParties(const UnitParty& src, const UnitParty& dst)
+void Control::permittedUnitParties(PermitRecord& permit, const UnitParty& src, const UnitParty& dst) const
 {
-    if (!m_permittedU2U) {
+    if (!permit.unitToUnit) {
         return;
     }
 
-    m_permittedSrcParty = src;
-    m_permittedDstParty = dst;
+    permit.srcParty = src;
+    permit.dstParty = dst;
 
     if (m_verbose && (src.foreign || src.wuid || dst.foreign || dst.wuid)) {
         LogInfoEx(LOG_P25, "non-authoritative TG permit, unit-to-unit parties, src = $%05X.$%03X.%u (address %u), dst = $%05X.$%03X.%u (address %u)",
@@ -3776,13 +3869,14 @@ void Control::permittedUnitParties(const UnitParty& src, const UnitParty& dst)
 
 bool Control::isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, bool srcSuid, uint32_t netId, uint32_t sysId) const
 {
-    if (!m_permittedU2U) {
-        return dstId == m_permittedDstId;
+    const PermitRecord permit = permitRecord();
+    if (!permit.unitToUnit) {
+        return dstId == permit.dstId;
     }
 
     // either party of the call may be the destination, by its home Unit ID; a flagged destination must also name
     //  its home system, and an unflagged one may be a foreign listener when the talker of another system is flagged
-    for (const UnitParty* party : { &m_permittedSrcParty, &m_permittedDstParty }) {
+    for (const UnitParty* party : { &permit.srcParty, &permit.dstParty }) {
         if (dstId == 0U || party->suid.unitId != dstId) {
             continue;
         }
@@ -3815,8 +3909,9 @@ bool Control::roamingGroupHeld(const network::roaming::SGID& sgid, uint32_t& wgi
         return false;
     }
 
-    if (m_permittedDstId != 0U && m_permittedGroup.groupId != 0U && m_permittedGroup == sgid) {
-        wgid = m_permittedDstId;
+    const PermitRecord permit = permitRecord();
+    if (permit.dstId != 0U && permit.group.groupId != 0U && permit.group == sgid) {
+        wgid = permit.dstId;
         return true;
     }
 
@@ -3888,8 +3983,9 @@ bool Control::foreignGroupOf(uint32_t srcId, uint32_t dstId, network::roaming::S
     }
 
     // a voice channel knows the group from its permit
-    if (m_permittedDstId == dstId && m_permittedGroup.groupId != 0U) {
-        sgid = m_permittedGroup;
+    const PermitRecord permit = permitRecord();
+    if (permit.dstId == dstId && permit.group.groupId != 0U) {
+        sgid = permit.group;
         return true;
     }
 
@@ -3959,14 +4055,15 @@ bool Control::rfUnitVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& nami
 {
     UnitParty src;
     UnitParty dst;
-    if (!m_authoritative && m_permittedU2U) {
-        if (srcId != 0U && srcId == m_permittedSrcParty.address) {
-            src = m_permittedSrcParty;
-            dst = m_permittedDstParty;
+    const PermitRecord permit = permitRecord();
+    if (!m_authoritative && permit.unitToUnit) {
+        if (srcId != 0U && srcId == permit.srcParty.address) {
+            src = permit.srcParty;
+            dst = permit.dstParty;
         }
-        else if (srcId != 0U && srcId == m_permittedDstParty.address) {
-            src = m_permittedDstParty;
-            dst = m_permittedSrcParty;
+        else if (srcId != 0U && srcId == permit.dstParty.address) {
+            src = permit.dstParty;
+            dst = permit.srcParty;
         }
         else {
             return false;
@@ -3984,8 +4081,9 @@ bool Control::rfUnitVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& nami
 
 bool Control::isPlainUnitVoice(uint32_t srcId, uint32_t dstId) const
 {
-    return !isRoamingWuid(srcId) && !isRoamingWuid(dstId) && !m_permittedSrcParty.foreign && !m_permittedSrcParty.wuid &&
-        !m_permittedDstParty.foreign && !m_permittedDstParty.wuid;
+    const PermitRecord permit = permitRecord();
+    return !isRoamingWuid(srcId, permit) && !isRoamingWuid(dstId, permit) && !permit.srcParty.foreign && !permit.srcParty.wuid &&
+        !permit.dstParty.foreign && !permit.dstParty.wuid;
 }
 
 /* Helper to process a unit de-registration from the affiliation table. */

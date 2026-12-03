@@ -280,12 +280,6 @@ namespace p25
             void answerDelivery(ActionList& actions, Delivery& delivery, uint8_t result, const uint8_t* params = nullptr,
                 uint8_t paramLen = 0U);
             /**
-             * @brief Answers an SD_REQ that is refused before a delivery record exists.
-             * @param msg Decoded SD_REQ.
-             * @param result Result code (network::roaming::SuppDataResult::E).
-             */
-            void refuseDelivery(const network::roaming::SuppDataMessage& msg, uint8_t result);
-            /**
              * @brief Matches an inbound response TSBK to a delivery waiting for the destination SU's acknowledgement
              *  (caller holds m_mutex).
              * @param[in,out] actions Deferred actions.
