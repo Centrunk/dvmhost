@@ -488,23 +488,6 @@ namespace network
          */
         std::vector<GroupHomeRecord> groupServingLinks(const roaming::SGID& sgid) const;
         /**
-         * @brief Checks whether a serving RFSS behind a link is registered for a group homed here.
-         * @param sgid Group homed in this system.
-         * @param link Link toward the serving RFSS.
-         * @returns bool True if a registered serving RFSS of the group sits behind the link; otherwise, false.
-         */
-        bool isGroupServingLink(const roaming::SGID& sgid, const RoamingLink& link) const;
-        /**
-         * @brief Sends a group Home Query to a serving RFSS registered for a group homed here (BACA 5.5.3). A
-         *  MME_SG_UNKNOWN answer removes the serving RFSS's record.
-         * @param sgid Group homed in this system.
-         * @param serving Registered serving RFSS.
-         * @param queryType RoamQueryType::NORMAL_HOME, FORCED or CONFIRMED.
-         * @param nowMs Current time in milliseconds.
-         * @returns bool True if sent; false if no such record exists or the query type does not apply to a group.
-         */
-        bool groupHomeQuery(const roaming::SGID& sgid, const roaming::RfssIdentity& serving, uint8_t queryType, uint64_t nowMs);
-        /**
          * @brief Deregisters a serving RFSS from a group homed here by local policy (Non-Roamed Home Deregistration;
          *  BACA 5.5.5(3)).
          * @param sgid Group homed in this system.
@@ -808,11 +791,11 @@ namespace network
          */
         void forwardGroupTowardServing(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
         /**
-         * @brief Sends a group Home Query or Home Deregistration originated here and opens its transaction (caller holds
-         *  m_mutex).
+         * @brief Sends a group request originated here to a registered serving RFSS (the Home Deregistration) and opens
+         *  its transaction (caller holds m_mutex).
          * @param actions Action list.
          * @param rec Group home record of the addressed serving RFSS.
-         * @param subFunc ROAM_GRP_QUERY or ROAM_GRP_HOME_DEREG.
+         * @param subFunc ROAM_GRP_HOME_DEREG.
          * @param value Query type or qualifier.
          * @param nowMs Current time in milliseconds.
          */

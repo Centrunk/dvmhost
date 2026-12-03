@@ -13,6 +13,7 @@
 #include "common/network/P25Roaming.h"
 #include "common/network/RTPFNEHeader.h"
 
+#include <algorithm>
 #include <map>
 #include <vector>
 
@@ -330,9 +331,7 @@ TEST_CASE("Group home answers a group Serving Registration with the known-answer
     CHECK(links[0U].serving == SERVING_13B);
     CHECK(links[0U].link == FNE_A);
     CHECK(links[0U].expiresAtMs == 1000U + 18000000U);
-    CHECK(pair.home.isGroupServingLink(SG, FNE_A));
-    CHECK_FALSE(pair.home.isGroupServingLink(SG, FNE_B));
-    CHECK_FALSE(pair.home.isGroupServingLink(SG_AGROUP, FNE_A));
+    CHECK(pair.home.groupServingLinks(SG_AGROUP).empty());
 
     // a group request from a host link is never processed
     pair.homeHost.sent.clear();
@@ -532,24 +531,20 @@ TEST_CASE("Group Home Query variants are answered from the serving FNE's affilia
 
     SECTION("Normal and Confirmed queries answer SUCCESS while interest lasts")
     {
-        REQUIRE(pair.home.groupHomeQuery(SG, SERVING_13B, RoamQueryType::NORMAL_HOME, 1000U));
-        CHECK(lastSent(pair.homeHost, FNE_A, NET_SUBFUNC::ROAM_GRP_QUERY).queryType == RoamQueryType::NORMAL_HOME);
-        pair.toServing(1000U);
-        CHECK(lastSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_QUERY_RSP).result == RoamResult::SUCCESS);
+        deliver(pair.serving, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_QUERY, SG, SERVING_13B, 0x0400U, RoamQueryType::NORMAL_HOME), 1000U);
+        const RoamingMessage rsp = lastSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_QUERY_RSP);
+        CHECK(rsp.result == RoamResult::SUCCESS);
+        CHECK(rsp.txnId == 0x0400U);
+        CHECK(rsp.sgid == SG);
         CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 0U);
-        pair.toHome(1000U);
-        CHECK(pair.home.groupServingLinks(SG).size() == 1U);
-        CHECK(pair.home.pendingCount() == 0U);
 
-        REQUIRE(pair.home.groupHomeQuery(SG, SERVING_13B, RoamQueryType::CONFIRMED, 2000U));
-        pair.toServing(2000U);
+        deliver(pair.serving, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_QUERY, SG, SERVING_13B, 0x0402U, RoamQueryType::CONFIRMED), 2000U);
         CHECK(lastSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_QUERY_RSP).result == RoamResult::SUCCESS);
     }
 
     SECTION("a Forced query answers SUCCESS and re-registers")
     {
-        REQUIRE(pair.home.groupHomeQuery(SG, SERVING_13B, RoamQueryType::FORCED, 1000U));
-        pair.toServing(1000U);
+        deliver(pair.serving, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_QUERY, SG, SERVING_13B, 0x0400U, RoamQueryType::FORCED), 1000U);
         CHECK(lastSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_QUERY_RSP).result == RoamResult::SUCCESS);
         CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
         pair.toHome(1000U);
@@ -560,25 +555,18 @@ TEST_CASE("Group Home Query variants are answered from the serving FNE's affilia
         CHECK(rec.expiresAtMs == 1000U + 18000000U);
     }
 
-    SECTION("a serving FNE without interest answers MME_SG_UNKNOWN and the group home drops its record")
+    SECTION("a serving FNE without interest answers MME_SG_UNKNOWN")
     {
         // the Serving Deregistration is lost on the way
         REQUIRE(pair.serving.groupDeaffiliation(SG, 101U, 0x001234U, 1000U));
         pair.servingHost.sent.clear();
 
-        REQUIRE(pair.home.groupHomeQuery(SG, SERVING_13B, RoamQueryType::NORMAL_HOME, 2000U));
-        pair.toServing(2000U);
+        deliver(pair.serving, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_QUERY, SG, SERVING_13B, 0x0400U, RoamQueryType::NORMAL_HOME), 2000U);
         CHECK(lastSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_QUERY_RSP).result == RoamResult::MME_SG_UNKNOWN);
-        pair.toHome(2000U);
-        CHECK(pair.home.groupServingLinks(SG).empty());
     }
 
     SECTION("a Serving query never applies to a group")
     {
-        CHECK_FALSE(pair.home.groupHomeQuery(SG, SERVING_13B, RoamQueryType::SERVING, 1000U));
-        CHECK_FALSE(pair.home.groupHomeQuery(SG, SERVING_222, RoamQueryType::NORMAL_HOME, 1000U));
-        CHECK(pair.homeHost.sent.empty());
-
         deliver(pair.serving, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_QUERY, SG, SERVING_13B, 0x0401U, RoamQueryType::SERVING), 1000U);
         CHECK(lastSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_QUERY_RSP).result == RoamResult::GEN_PROC_UNSUPPORTED);
     }
@@ -674,8 +662,7 @@ TEST_CASE("Serving FNE registers the announcement group its group's profile name
         back.present = ROAM_GSP_AGROUP;
         back.announcementGroup = SG;
         pair.homeHost.groups[SG_AGROUP.groupId] = back;
-        REQUIRE(pair.home.groupHomeQuery(SG_AGROUP, SERVING_13B, RoamQueryType::FORCED, 1000U));
-        pair.toServing(1000U);
+        deliver(pair.serving, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_QUERY, SG_AGROUP, SERVING_13B, 0x0400U, RoamQueryType::FORCED), 1000U);
         pair.toHome(1000U);
         pair.toServing(1000U);
         RoamingService::GroupServingRecord sg;
@@ -694,8 +681,7 @@ TEST_CASE("Serving FNE registers the announcement group its group's profile name
         own.present = ROAM_GSP_AGROUP;
         own.announcementGroup = SGID{ 0xDEE00U, 0x13BU, 0x0001U };
         pair.homeHost.groups[SG.groupId] = own;
-        REQUIRE(pair.home.groupHomeQuery(SG, SERVING_13B, RoamQueryType::FORCED, 1000U));
-        pair.toServing(1000U);
+        deliver(pair.serving, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_QUERY, SG, SERVING_13B, 0x0400U, RoamQueryType::FORCED), 1000U);
         pair.toHome(1000U);
         pair.toServing(1000U);
 
@@ -813,16 +799,20 @@ TEST_CASE("Transit FNE relays group mobility and routes the group home's request
     REQUIRE(transit.groupTransitRecords().size() == 1U);
     CHECK(transit.groupTransitRecords()[0U].serving == SERVING_13B);
     CHECK(transit.groupTransitRecords()[0U].link == FNE_A);
-    CHECK(home.isGroupServingLink(SG, FNE_B));
+    const std::vector<RoamingService::GroupHomeRecord> links = home.groupServingLinks(SG);
+    CHECK(std::any_of(links.begin(), links.end(), [](const RoamingService::GroupHomeRecord& rec) { return rec.link == FNE_B; }));
     CHECK(transit.groupServingRecords().empty());                                       // transit holds no interest
 
-    // Home Query through the transit FNE
-    REQUIRE(home.groupHomeQuery(SG, SERVING_13B, RoamQueryType::NORMAL_HOME, 1000U));
-    down(1000U);
-    up(1000U);
+    // a group home's Home Query is routed through the transit FNE to the serving RFSS, and its answer back
+    deliver(transit, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_QUERY, SG, SERVING_13B, 0x0600U, RoamQueryType::NORMAL_HOME), 1000U);
+    REQUIRE(pump(transitHost, FNE_A, serving, UPSTREAM, 1000U) == 1U);
+    REQUIRE(pump(servingHost, UPSTREAM, transit, FNE_A, 1000U) == 1U);
     CHECK(transit.pendingCount() == 0U);
-    CHECK(home.pendingCount() == 0U);
-    CHECK(home.groupServingLinks(SG).size() == 1U);
+    const RoamingMessage queryRsp = lastSent(transitHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_QUERY_RSP);
+    CHECK(queryRsp.txnId == 0x0600U);
+    CHECK(queryRsp.result == RoamResult::SUCCESS);
+    CHECK(transit.groupTransitRecords().size() == 1U);
+    transitHost.sent.clear();
 
     // a request for a serving RFSS the transit FNE never relayed is answered MME_SG_UNKNOWN
     deliver(transit, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_QUERY, SG, SERVING_222, 0x0601U), 1000U);
