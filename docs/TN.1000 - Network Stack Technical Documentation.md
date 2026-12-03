@@ -3482,7 +3482,11 @@ by the grant handlers are:
 The source RID is at offset 11 and destination ID at offset 15. Protocol and control
 bits in the surrounding header determine the mode and whether the operation is a
 group or unit-to-unit request. `GRANT_REL` may use `NET_GRANT_RELEASE_FAILED` to
-report that the local RF-side grant could not be committed.
+report that the local RF-side grant could not be committed. For a P25 group grant
+made for a roaming source, `GRANT_REL` carries the source's home Unit ID at offset
+11 and its home WACN ID and System ID in bytes 4-6 and 7-8, laid out as in
+`GRANT_REQ`; zero there means the receiver's own system, and older receivers
+ignore those bytes.
 
 #### In-call control
 

@@ -257,10 +257,13 @@ namespace network
          * @param slot DMR or P25 Phase 2 slot number, or zero when not applicable.
          * @param unitToUnit Flag indicating an individual-call grant.
          * @param failed Flag indicating local RF grant commit failed.
+         * @param srcNetId Home WACN ID of a source named by its home identity (0 = own system).
+         * @param srcSysId Home System ID of a source named by its home identity (0 = own system).
          * @return True if the release was written; otherwise false.
          */
-        bool writeGrantRelease(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
-            const uint8_t slot, const bool unitToUnit, const bool failed = false);
+        virtual bool writeGrantRelease(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
+            const uint8_t slot, const bool unitToUnit, const bool failed = false,
+            const uint32_t srcNetId = 0U, const uint32_t srcSysId = 0U);
 
         /**
          * @brief Determines whether the connected FNE can currently own grant decisions.

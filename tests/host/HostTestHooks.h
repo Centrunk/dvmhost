@@ -540,6 +540,33 @@ public:
      */
     static void p25ExpireCallTermination(p25::Control& control, uint32_t srcId, uint32_t dstId);
     /**
+     * @brief Arms the RF voice call termination timer for a finished call as the RF terminator does.
+     * @param control P25 controller.
+     * @param srcId On-air source address of the finished RF call.
+     * @param dstId Destination address of the finished RF call.
+     */
+    static void p25ArmCallTermination(p25::Control& control, uint32_t srcId, uint32_t dstId);
+    /**
+     * @brief Runs an armed RF voice call termination timer out and clocks the controller.
+     * @param control P25 controller.
+     */
+    static void p25RunOutCallTermination(p25::Control& control);
+    /**
+     * @brief Writes a received RF TDULC to the air and the network.
+     * @param control P25 controller.
+     * @param lc Terminator link control as received.
+     */
+    static void p25WriteRFTDULC(p25::Control& control, p25::lc::TDULC* lc);
+    /**
+     * @brief Releases a network-made grant toward the network as the grant release callback installed by
+     *  setOptions() (which the harness does not call) does.
+     * @param control P25 controller.
+     * @param srcId On-air source address of the grant.
+     * @param dstId Destination address of the grant.
+     * @param unitToUnit Flag indicating an individual-call grant.
+     */
+    static void p25WriteNetworkGrantRelease(p25::Control& control, uint32_t srcId, uint32_t dstId, bool unitToUnit);
+    /**
      * @brief Writes the RF terminator of a call to the air and the network using the given link control.
      * @param control P25 controller.
      * @param lc Link control to place in the RF voice state.

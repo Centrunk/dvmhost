@@ -1393,3 +1393,67 @@ TEST_CASE("Network grant requests carry the source WACN and System ID in bytes 4
 
     masterReceiver.close();
 }
+
+TEST_CASE("Network grant releases carry a roaming source's home WACN and System ID in bytes 4-8", "[network][loopback][roaming]")
+{
+    const uint16_t masterPort = reserveLoopbackPort();
+    REQUIRE(masterPort != 0U);
+
+    const uint16_t localPort = reserveLoopbackPort();
+    REQUIRE(localPort != 0U);
+
+    Socket masterReceiver("127.0.0.1", masterPort);
+    REQUIRE(masterReceiver.open(AF_INET));
+
+    FrameQueue masterReceiverQueue(&masterReceiver, 0x5151U, false);
+    FrameQueue masterSenderQueue(&masterReceiver, 0x5252U, false);
+
+    sockaddr_storage networkDestination = {};
+    uint32_t networkDestinationLen = 0U;
+    REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
+
+    TestableNetwork network("127.0.0.1", masterPort, localPort, 9013U, "loopback-password", true, false, true, false, false, false, true, true, true, true, false, false);
+    network.enable(true);
+    REQUIRE(network.open());
+
+    completeHandshake(network, masterReceiverQueue, masterSenderQueue, networkDestination, networkDestinationLen, 9013U);
+
+    // an own source keeps the message older peers parse: bytes 0-10 zero
+    REQUIRE(network.writeGrantRelease(2U, 1001U, 4001U, 0U, false));
+    std::string payload;
+    RTPFNEHeader fneHeader;
+    REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::GRANT_REL, payload, fneHeader));
+    REQUIRE(payload.size() == MSG_HDR_SIZE);
+    const uint8_t own[MSG_HDR_SIZE] = {
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0x03U, 0xE9U, 0x00U, 0x00U, 0x0FU, 0xA1U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U };
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(payload.data());
+    for (uint32_t i = 0U; i < MSG_HDR_SIZE; i++) {
+        INFO("byte " << i);
+        CHECK(bytes[i] == own[i]);
+    }
+
+    // a roamer homed in $BB800.$002 as Unit ID 1001: home system in bytes 4-6 and 7-8, home Unit ID in 11-13
+    REQUIRE(network.writeGrantRelease(2U, 1001U, 4001U, 0U, false, false, 0xBB800U, 0x002U));
+    REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::GRANT_REL, payload, fneHeader));
+    REQUIRE(payload.size() == MSG_HDR_SIZE);
+    const uint8_t roamer[MSG_HDR_SIZE] = {
+        0x00U, 0x00U, 0x00U, 0x00U, 0x0BU, 0xB8U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U,
+        0x03U, 0xE9U, 0x00U, 0x00U, 0x0FU, 0xA1U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U };
+    bytes = reinterpret_cast<const uint8_t*>(payload.data());
+    for (uint32_t i = 0U; i < MSG_HDR_SIZE; i++) {
+        INFO("byte " << i);
+        CHECK(bytes[i] == roamer[i]);
+    }
+
+    // the failed flag stays in byte 21
+    REQUIRE(network.writeGrantRelease(2U, 1001U, 4001U, 0U, false, true, 0xBB800U, 0x002U));
+    REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::GRANT_REL, payload, fneHeader));
+    bytes = reinterpret_cast<const uint8_t*>(payload.data());
+    CHECK(bytes[21U] == NET_GRANT_RELEASE_FAILED);
+
+    // an out-of-range source system is never written
+    CHECK_FALSE(network.writeGrantRelease(2U, 1001U, 4001U, 0U, false, false, 0x100000U, 0x002U));
+
+    masterReceiver.close();
+}

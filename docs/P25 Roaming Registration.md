@@ -328,8 +328,9 @@ not applied to a roaming SU; the talkgroup rules are.
 On the network the SU is named by its home identity, never by its WUID. The P25 message header
 control byte carries `NET_CTRL_SRC_SUID` (`0x04`); when it is set the header System ID (octets
 11 - 12) and WACN ID (octets 16 - 18) are those of the source's home system and the source
-(octets 5 - 7) is its home Unit ID. A grant request names the source the same way. Without the
-flag the header is unchanged.
+(octets 5 - 7) is its home Unit ID. A grant request names the source the same way, and so does
+the grant release for a group grant the network made for it. Without the flag the header is
+unchanged.
 
 - The control channel passes the WUID mapping of the call's source to the voice channel with the
   permit, along with the pool range; a voice channel refuses any other pool WUID.

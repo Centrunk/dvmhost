@@ -456,6 +456,9 @@ namespace p25
 
         uint32_t m_rfCallTermSrcId;
         uint32_t m_rfCallTermDstId;
+        network::roaming::SUID m_rfCallTermSrcSuid;
+        bool m_rfCallTermSrcRoaming;
+        bool m_rfCallTermSrcUnnamed;
         Timer m_rfVoiceCallTermTimeout;
 
         StopWatch m_interval;
@@ -539,6 +542,16 @@ namespace p25
         void processInCallCtrl(network::NET_ICC::ENUM command, uint32_t dstId);
 
         /**
+         * @brief Helper to release a grant the network made, naming its source as the network granted it.
+         *  A roaming source of a group grant is named by its home identity; a pool WUID with no known identity is
+         *  never sent.
+         * @param srcId On-air source address of the grant.
+         * @param dstId Destination address of the grant.
+         * @param slot Slot number, or zero when not applicable.
+         * @param unitToUnit Flag indicating an individual-call grant.
+         */
+        void writeNetworkGrantRelease(uint32_t srcId, uint32_t dstId, uint8_t slot, bool unitToUnit);
+        /**
          * @brief Helper to send a REST API request to the CC to release a channel grant at the end of a call.
          * @param dstId Destination ID.
          */
@@ -576,6 +589,14 @@ namespace p25
          * @param imm Flag indicating the TDU should be written to the immediate queue.
          */
         void writeRF_TDU(bool noNetwork, bool imm = false);
+        /**
+         * @brief Arms the RF voice call termination timer for a finished call.
+         *  The home identity of a roaming source is captured here, so the network terminator sent when the timer
+         *  runs out names the roamer even if the permit that named it was withdrawn meanwhile.
+         * @param srcId On-air source address of the finished call.
+         * @param dstId Destination address of the finished call.
+         */
+        void startCallTermination(uint32_t srcId, uint32_t dstId);
 
         /** @name Traffic Permit Control */
         /**
