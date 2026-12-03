@@ -9841,3 +9841,79 @@ TEST_CASE("P25 emergency alarm from an own unit on a group homed elsewhere is sh
 
     p25::lc::TSBK::setSiteData(previous);
 }
+
+TEST_CASE("P25 host without control treats an emergency alarm shown for a mapped group homed elsewhere as one on its mapped talkgroup",
+    "[p25][host][roaming][sd][emergency][conventional]")
+{
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    harness.network()->activateForTest();
+    HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+    REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U, false));
+    yaml::Node root;
+    REQUIRE(yaml::Parse(root, std::string("roamingGroupMap:\n  - BB800.002.01F4=600\n")));
+    REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
+    harness.network()->setMasterP25CapableForTest(true);
+
+    // the inbound block an FNE writes to its host peers for an alarm; returns what the host airs
+    auto deliver = [](P25HostHarness& host, uint32_t srcId, uint16_t groupId, uint32_t netId, uint32_t sysId, uint8_t flags) {
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        buildEmergencyAlarmRequest(srcId, groupId, 0x00U, 0x01U, raw);
+        p25::lc::LC lc;
+        lc.setLCO(TSBKO::ISP_EMERG_ALRM_REQ);
+        lc.setSrcId(srcId);
+        lc.setDstId(groupId);
+        lc.setNetId(netId);
+        lc.setSysId(sysId);
+        host.network()->queueTSDU(lc, raw, flags | network::NET_CTRL_ISP);
+        HostTestHooks::p25ProcessNetworkQueue(*host.m_control);
+        return drainTSBKs(*host.m_control);
+    };
+
+    // an own unit's alarm on local talkgroup 600, as aired for it today
+    uint8_t expected[P25_TSBK_LENGTH_BYTES];
+    buildEmergencyAlarmRequest(1001U, 600U, 0x00U, 0x01U, expected);
+    const std::vector<uint8_t> local(expected, expected + P25_TSBK_LENGTH_BYTES);
+
+    SECTION("Own_Unit_On_The_Mapped_Group_Is_Aired_As_On_The_Local_Talkgroup") {
+        const std::vector<std::vector<uint8_t>> own = deliver(harness, 1001U, 600U, 0U, 0U, 0U);
+        REQUIRE(own.size() == 1U);
+        CHECK(own[0U] == local);
+
+        const std::vector<std::vector<uint8_t>> mapped = deliver(harness, 1001U, 0x01F4U, 0xBB800U, 0x002U,
+            network::NET_CTRL_DST_SUID);
+        REQUIRE(mapped.size() == 1U);
+        CHECK(mapped[0U] == local);
+    }
+
+    SECTION("Roamer_Is_Not_Aired_On_The_Mapped_Group_As_On_The_Local_Talkgroup") {
+        // a roamer has no address at this site, so its alarm is never placed on air
+        CHECK(deliver(harness, 2001U, 600U, 0xBB800U, 0x002U, network::NET_CTRL_SRC_SUID).empty());
+        CHECK(deliver(harness, 2001U, 0x01F4U, 0xBB800U, 0x002U, network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID).empty());
+    }
+
+    SECTION("Unmapped_Group_Or_Source_Without_Address_Is_Not_Aired") {
+        // on a strict site an unmapped group is not shown as the same-numbered local talkgroup
+        CHECK(deliver(harness, 1001U, 700U, 0xBB800U, 0x002U, network::NET_CTRL_DST_SUID).empty());
+
+        // a source of a third system is Unit ID 0
+        CHECK(deliver(harness, 0U, 0x01F4U, 0xBB800U, 0x002U, network::NET_CTRL_DST_SUID).empty());
+    }
+
+    SECTION("Control_Channel_Does_Not_Air_It") {
+        P25HostHarness cc(true, true, 0U, 1U, false, false, true);
+        prepareGroupMobility(cc);
+        cc.network()->setMasterP25CapableForTest(true);
+        acceptHomedElsewhere(cc, network::roaming::GroupServiceProfile());
+        drainTSBKs(*cc.m_control);
+        const uint32_t tsduBefore = cc.network()->tsduWriteCount();
+
+        CHECK(deliver(cc, 1001U, 0x01F4U, 0xBB800U, 0x002U, network::NET_CTRL_DST_SUID).empty());
+        CHECK(deliver(cc, 2001U, 0x01F4U, 0xBB800U, 0x002U, network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID).empty());
+        CHECK(cc.network()->tsduWriteCount() == tsduBefore);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}

@@ -1051,8 +1051,14 @@ local alarm has always produced. Supplementary data only carries it between syst
 - A control channel host that receives the block logs it and does not air it, as for any inbound
   network alarm.
 - A conventional or DVRS host holding a group of another system by its group report is among the
-  host peers at a serving FNE. It does not air a block naming that group by its home identity: it
-  logs that service to a roaming unit is not supported. Consoles still receive the block from the FNE.
+  host peers at a serving FNE. It handles a block naming that group by its home identity as an
+  alarm on the talkgroup the `roamingGroupMap` assigns to the group, as it handles an alarm of this
+  system on that talkgroup: it logs it and airs the block with that talkgroup when the source is an
+  own unit. A roamer, or a source of a third system (Unit ID 0), has no address at the site; it is
+  logged as source 0 and not aired. A group without a map entry is ignored. Consoles still receive
+  the block from the FNE.
+- No host acts on the cancellation block, as for a cancellation of this system from the network;
+  it is not aired.
 - Older peers: a block that names a roamer is flagged, so an older host, bridge or patch peer never
   receives it. Such a peer sees nothing of a roamer's alarm; it never sees the roamer as an own unit
   with the same number. It does receive an own unit's alarm, as before. Console and SysView peers

@@ -1406,7 +1406,8 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                 }
 
                 // a group homed in another system is named by its home identity; a group voice grant answers a request
-                //  of this site, and nothing else naming such a group is aired
+                //  of this site, an emergency alarm is handled as one on the talkgroup the group is served on here, and
+                //  nothing else naming such a group is aired
                 if (m_p25->m_netDstGroup) {
                     if (m_p25->m_enableControl && tsbk->getLCO() == TSBKO::IOSP_GRP_VCH) {
                         uint8_t serviceOptions = (tsbk->getEmergency() ? 0x80U : 0x00U) +   // Emergency Flag
@@ -1414,7 +1415,13 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                             (tsbk->getPriority() & 0x07U);                                  // Priority
                         m_groupCall->processGranted(srcId, control.getDstId(), serviceOptions);
                     }
-                    return true;
+
+                    if (!inbound || tsbk->getLCO() != TSBKO::ISP_EMERG_ALRM_REQ) {
+                        return true;
+                    }
+
+                    dstId = control.getDstId();
+                    tsbk->setDstId(dstId);
                 }
 
                 // a unit destination named by its home identity is not served by network trunking blocks
@@ -1688,8 +1695,9 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                                 return true; // do not repeat an inbound request on a trunking control channel
                             }
 
-                            // the block names a roaming SU by its home Unit ID, which is never placed on air
-                            if (m_p25->m_netSourceRoaming) {
+                            // the block names a roaming SU by its home Unit ID, which is never placed on air; on a group
+                            //  homed elsewhere a source of a third system is Unit ID 0
+                            if (m_p25->m_netSourceRoaming || (m_p25->m_netDstGroup && srcId == 0U)) {
                                 return true;
                             }
                         }
