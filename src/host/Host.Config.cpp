@@ -1039,6 +1039,11 @@ bool Host::createNetwork()
         m_network->setLookups(m_ridLookup, m_tidLookup);
         m_network->setRadioAliasLookups(m_ridAliasLookup);
         m_network->setPeerConnectedCallback([this, updateLookup]() {
+            // the FNE forgets which voice channels a control channel vouches for when either one logs in again;
+            // a control channel repeats its announcement and a voice channel registers with its control channel
+            // again, which makes the control channel announce it
+            g_fireCCVCNotification = true;
+
             yaml::Node radioAlias = m_conf["protocols"]["p25"]["radioAlias"];
             if (updateLookup && radioAlias["enable"].as<bool>(false))
                 m_network->writeRadioAliasSyncRequest();
