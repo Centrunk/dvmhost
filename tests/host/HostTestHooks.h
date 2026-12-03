@@ -700,6 +700,39 @@ public:
      */
     static bool p25GroupCallGrantReleased(p25::Control& control, uint32_t wgid);
     /**
+     * @brief Gets P25 unit call control, to drive its public entry points directly.
+     * @param control P25 control instance.
+     * @returns p25::packet::UnitCallControl* Unit call control (owned by the control signaling).
+     */
+    static p25::packet::UnitCallControl* p25UnitCall(p25::Control& control);
+    /**
+     * @brief Gets P25 group call control, to drive its public entry points directly.
+     * @param control P25 control instance.
+     * @returns p25::packet::GroupCallControl* Group call control (owned by the control signaling).
+     */
+    static p25::packet::GroupCallControl* p25GroupCall(p25::Control& control);
+    /**
+     * @brief Gets P25 supplementary data control, to drive its public entry points directly.
+     * @param control P25 control instance.
+     * @returns p25::packet::SuppDataControl* Supplementary data control (owned by the control signaling).
+     */
+    static p25::packet::SuppDataControl* p25SuppData(p25::Control& control);
+    /**
+     * @brief Gets the number of deliveries P25 supplementary data control holds (waiting for the destination
+     *  unit's acknowledgement, or answered and lingering).
+     * @param control P25 control instance.
+     * @returns size_t Number of delivery records.
+     */
+    static size_t p25SuppDataDeliveryCount(const p25::Control& control);
+    /**
+     * @brief Names a unit by its on-air address at this site, as P25 control does for RF requests.
+     * @param control P25 control instance.
+     * @param address Address on air.
+     * @param[out] party Unit party.
+     * @returns bool True if the address names a unit here; otherwise, false.
+     */
+    static bool p25AirUnitParty(const p25::Control& control, uint32_t address, p25::UnitParty& party);
+    /**
      * @brief Gets the group homed in another system the current P25 voice channel permit names.
      * @param control P25 control instance.
      * @returns network::roaming::SGID Group; Group ID 0 when the permit names none.

@@ -93,7 +93,8 @@ SuppDataControl::SuppDataControl(Control* p25) :
     m_deliveries(),
     m_ownTags(),
     m_nextTxnId(0U),
-    m_nextTagSeq(0U)
+    m_nextTagSeq(0U),
+    m_mutex()
 {
     assert(p25 != nullptr);
 
@@ -119,7 +120,17 @@ bool SuppDataControl::processRF(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId)
     case TSBKO::IOSP_ACK_RSP:
     case TSBKO::ISP_STS_Q_RSP:
     case TSBKO::IOSP_EXT_FNCT:
-        return processAcknowledgement(tsbk);
+    {
+        ActionList actions;
+        bool handled = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            handled = processAcknowledgement(actions, tsbk);
+        }
+
+        runActions(actions);
+        return handled;
+    }
 
     case TSBKO::IOSP_CALL_ALRT:
     case TSBKO::IOSP_MSG_UPDT:
@@ -163,17 +174,27 @@ void SuppDataControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
             return;
         }
 
-        auto it = std::find_if(m_requests.begin(), m_requests.end(), [&](const Request& req) { return req.txnId == gen.txnId; });
-        if (gen.rejectedSubFunc != NET_SUBFUNC::ROAM_SD_REQ || it == m_requests.end()) {
+        Request rejected;
+        bool found = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            auto it = std::find_if(m_requests.begin(), m_requests.end(), [&](const Request& req) { return req.txnId == gen.txnId; });
+            found = gen.rejectedSubFunc == NET_SUBFUNC::ROAM_SD_REQ && it != m_requests.end();
+            if (found) {
+                rejected = *it;
+                m_requests.erase(it);
+            }
+        }
+
+        if (!found) {
             LogWarning(LOG_NET, "P25 ROAMING SD, general response rejecting subFunc = $%02X, txnId = %08X, ignored", gen.rejectedSubFunc,
                 gen.txnId);
             return;
         }
 
-        LogWarning(LOG_NET, "P25 ROAMING SD, request rejected by the FNE, %s, txnId = %08X", RoamingSuppData::functionName(it->function),
-            it->txnId);
-        airResult(*it, SuppDataResult::SDE_REQUEST_UNKNOWN);
-        m_requests.erase(it);
+        LogWarning(LOG_NET, "P25 ROAMING SD, request rejected by the FNE, %s, txnId = %08X", RoamingSuppData::functionName(rejected.function),
+            rejected.txnId);
+        airResult(rejected, SuppDataResult::SDE_REQUEST_UNKNOWN);
         return;
     }
 
@@ -206,58 +227,76 @@ void SuppDataControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
 
 void SuppDataControl::clock(uint32_t ms)
 {
-    // the FNE answers every request; no answer means the link failed under it
-    for (auto it = m_requests.begin(); it != m_requests.end(); ) {
-        it->elapsedMs += ms;
-        if (it->elapsedMs < SD_REQUEST_TIMEOUT_MS) {
+    ActionList actions;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        // the FNE answers every request; no answer means the link failed under it
+        for (auto it = m_requests.begin(); it != m_requests.end(); ) {
+            it->elapsedMs += ms;
+            if (it->elapsedMs < SD_REQUEST_TIMEOUT_MS) {
+                ++it;
+                continue;
+            }
+
+            LogWarning(LOG_NET, "P25 ROAMING SD, no response from the FNE, %s, txnId = %08X, srcId = %u", RoamingSuppData::functionName(it->function),
+                it->txnId, it->source.address);
+            const Request req = *it;
+            actions.push_back([this, req]() { airResult(req, SuppDataResult::SDE_DOWNSTREAM_TIMEOUT); });
+            it = m_requests.erase(it);
+        }
+
+        for (auto it = m_deliveries.begin(); it != m_deliveries.end(); ) {
+            it->elapsedMs += ms;
+            if (it->answered) {
+                it = (it->elapsedMs >= SD_DELIVERY_LINGER_MS) ? m_deliveries.erase(it) : std::next(it);
+                continue;
+            }
+
+            // the destination SU did not answer (BACD 5.4.4 local timeout)
+            if (it->elapsedMs >= SD_DELIVERY_TIMEOUT_MS) {
+                LogWarning(LOG_RF, "P25 ROAMING SD, no acknowledgement from the destination unit, %s, dstId = %u",
+                    RoamingSuppData::functionName(it->req.function), it->dstAddress);
+                answerDelivery(actions, *it, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+                ++it;
+                continue;
+            }
+
+            it->repeatMs += ms;
+            if (it->repeatMs >= SD_DELIVERY_REPEAT_MS) {
+                it->repeatMs = 0U;
+                const Delivery delivery = *it;
+                actions.push_back([this, delivery]() { airDelivery(delivery); });
+            }
+
             ++it;
-            continue;
         }
 
-        LogWarning(LOG_NET, "P25 ROAMING SD, no response from the FNE, %s, txnId = %08X, srcId = %u", RoamingSuppData::functionName(it->function),
-            it->txnId, it->source.address);
-        airResult(*it, SuppDataResult::SDE_DOWNSTREAM_TIMEOUT);
-        it = m_requests.erase(it);
+        for (auto it = m_ownTags.begin(); it != m_ownTags.end(); ) {
+            it->elapsedMs += ms;
+            it = (it->elapsedMs >= SD_OWN_TAG_MS) ? m_ownTags.erase(it) : std::next(it);
+        }
     }
 
-    for (auto it = m_deliveries.begin(); it != m_deliveries.end(); ) {
-        it->elapsedMs += ms;
-        if (it->answered) {
-            it = (it->elapsedMs >= SD_DELIVERY_LINGER_MS) ? m_deliveries.erase(it) : std::next(it);
-            continue;
-        }
-
-        // the destination SU did not answer (BACD 5.4.4 local timeout)
-        if (it->elapsedMs >= SD_DELIVERY_TIMEOUT_MS) {
-            LogWarning(LOG_RF, "P25 ROAMING SD, no acknowledgement from the destination unit, %s, dstId = %u",
-                RoamingSuppData::functionName(it->req.function), it->dstAddress);
-            answerDelivery(*it, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
-            ++it;
-            continue;
-        }
-
-        it->repeatMs += ms;
-        if (it->repeatMs >= SD_DELIVERY_REPEAT_MS) {
-            it->repeatMs = 0U;
-            airDelivery(*it);
-        }
-
-        ++it;
-    }
-
-    for (auto it = m_ownTags.begin(); it != m_ownTags.end(); ) {
-        it->elapsedMs += ms;
-        it = (it->elapsedMs >= SD_OWN_TAG_MS) ? m_ownTags.erase(it) : std::next(it);
-    }
+    runActions(actions);
 }
 
 /* Forgets every request and delivery without signaling. */
 
 void SuppDataControl::reset()
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     m_requests.clear();
     m_deliveries.clear();
     m_ownTags.clear();
+}
+
+/* Gets the number of requests waiting for the FNE's response. */
+
+size_t SuppDataControl::requestCount() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_requests.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -300,6 +339,13 @@ bool SuppDataControl::send(const SuppDataMessage& msg)
     }
 
     return m_p25->m_network->writeRoaming((NET_SUBFUNC::ENUM)msg.subFunc, buffer, len);
+}
+
+/* Queues an SD_REQ or SD_RSP to be sent once the mutex is released. */
+
+void SuppDataControl::queueSend(ActionList& actions, const SuppDataMessage& msg)
+{
+    actions.push_back([this, msg]() { send(msg); });
 }
 
 /* Handles a unit-addressed supplementary data request from RF. */
@@ -422,14 +468,6 @@ bool SuppDataControl::processUnitRequest(lc::TSBK* tsbk, uint32_t srcId, uint32_
     }
     default:
         return false;
-    }
-
-    // a request the SU repeats while it is pending is acknowledged again, not sent again
-    for (const Request& req : m_requests) {
-        if (!req.group && req.function == msg.function && req.source.suid == source.suid && req.dest.suid == dest.suid) {
-            m_p25->m_control->writeRF_TSDU_ACK_FNE(srcId, lco, false, true);
-            return true;
-        }
     }
 
     msg.groupDest = false;
@@ -600,18 +638,67 @@ bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitP
 {
     RfssIdentity serving;
     m_p25->roamingContext(serving);
+    const SGID affGroup = affiliatedGroup(source.address);
 
-    msg.subFunc = NET_SUBFUNC::ROAM_SD_REQ;
-    msg.hopCount = ROAM_DEFAULT_HOP_COUNT;
-    msg.txnId = allocate(m_nextTxnId);
-    msg.tagSeq = allocate(m_nextTagSeq);
-    msg.tagRfss = serving;
-    msg.affGroup = affiliatedGroup(source.address);
-    msg.targetRole = SuppDataRole::CALLING_SERVING;
-    msg.result = 0U;
-    msg.serving = RfssIdentity();
+    bool repeated = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        // a unit request the SU repeats while it is pending is acknowledged again, not sent again
+        if (!msg.groupDest) {
+            repeated = std::any_of(m_requests.begin(), m_requests.end(), [&](const Request& req) {
+                return !req.group && req.function == msg.function && req.source.suid == source.suid && req.dest.suid == dest.suid;
+            });
+        }
+
+        if (!repeated) {
+            msg.subFunc = NET_SUBFUNC::ROAM_SD_REQ;
+            msg.hopCount = ROAM_DEFAULT_HOP_COUNT;
+            msg.txnId = allocate(m_nextTxnId);
+            msg.tagSeq = allocate(m_nextTagSeq);
+            msg.tagRfss = serving;
+            msg.affGroup = affGroup;
+            msg.targetRole = SuppDataRole::CALLING_SERVING;
+            msg.result = 0U;
+            msg.serving = RfssIdentity();
+
+            // the request is recorded before it is sent, so the FNE's answer always finds it on the main loop
+            Request req;
+            req.txnId = msg.txnId;
+            req.tagSeq = msg.tagSeq;
+            req.function = msg.function;
+            req.lco = lco;
+            req.group = msg.groupDest;
+            req.groupId = groupId;
+            req.source = source;
+            req.dest = dest;
+            m_requests.push_back(req);
+
+            if (msg.groupDest) {
+                OwnTag tag;
+                tag.tagSeq = msg.tagSeq;
+                tag.elapsedMs = 0U;
+                m_ownTags.push_back(tag);
+            }
+        }
+    }
+
+    if (repeated) {
+        m_p25->m_control->writeRF_TSDU_ACK_FNE(source.address, lco, false, true);
+        return true;
+    }
 
     if (!send(msg)) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            const uint32_t txnId = msg.txnId;
+            const uint32_t tagSeq = msg.tagSeq;
+            m_requests.erase(std::remove_if(m_requests.begin(), m_requests.end(), [txnId](const Request& req) { return req.txnId == txnId; }),
+                m_requests.end());
+            m_ownTags.erase(std::remove_if(m_ownTags.begin(), m_ownTags.end(), [tagSeq](const OwnTag& tag) { return tag.tagSeq == tagSeq; }),
+                m_ownTags.end());
+        }
+
         LogWarning(LOG_RF, "P25 ROAMING SD, %s not sent, no FNE link, srcId = %u", RoamingSuppData::functionName(msg.function), source.address);
         deny(source.address, groupId, ReasonCode::DENY_NO_NET_RSRC_AVAIL, lco);
         return false;
@@ -621,24 +708,6 @@ bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitP
         RoamingSuppData::functionName(msg.function), msg.txnId, msg.tagSeq, source.suid.netId, source.suid.sysId, source.suid.unitId,
         source.address, msg.groupDest ? "group" : "dst", msg.groupDest ? msg.destGroup.netId : msg.destUnit.netId,
         msg.groupDest ? msg.destGroup.sysId : msg.destUnit.sysId, msg.groupDest ? msg.destGroup.groupId : msg.destUnit.unitId);
-
-    Request req;
-    req.txnId = msg.txnId;
-    req.tagSeq = msg.tagSeq;
-    req.function = msg.function;
-    req.lco = lco;
-    req.group = msg.groupDest;
-    req.groupId = groupId;
-    req.source = source;
-    req.dest = dest;
-    m_requests.push_back(req);
-
-    if (msg.groupDest) {
-        OwnTag tag;
-        tag.tagSeq = msg.tagSeq;
-        tag.elapsedMs = 0U;
-        m_ownTags.push_back(tag);
-    }
 
     // the FNE is working on the request (TIA-102.AABD-B 10.x RFSS response, ACK_RSP_FNE sourced by the FNE); the
     //  emergency functions are acknowledged here as on a local alarm
@@ -696,100 +765,113 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
         return;
     }
 
-    // a request repeated on the hop is answered again once answered, and otherwise ignored
-    for (Delivery& delivery : m_deliveries) {
-        if (delivery.req.txnId == msg.txnId && delivery.req.tagSeq == msg.tagSeq && delivery.req.tagRfss == msg.tagRfss) {
-            if (delivery.answered) {
-                send(delivery.answer);
-            }
-            return;
-        }
-    }
-
-    LogInfoEx(LOG_NET, "P25 ROAMING SD, delivery, %s, txnId = %08X, tag = $%05X.$%03X.%u/%08X, src = $%05X.$%03X.%u, %s = $%05X.$%03X.$%06X",
-        RoamingSuppData::functionName(msg.function), msg.txnId, msg.tagRfss.netId, msg.tagRfss.sysId, msg.tagRfss.rfssId, msg.tagSeq,
-        msg.source.netId, msg.source.sysId, msg.source.unitId, msg.groupDest ? "group" : "dst",
-        msg.groupDest ? msg.destGroup.netId : msg.destUnit.netId, msg.groupDest ? msg.destGroup.sysId : msg.destUnit.sysId,
-        msg.groupDest ? msg.destGroup.groupId : msg.destUnit.unitId);
-
-    m_deliveries.push_back(Delivery());
-    Delivery& delivery = m_deliveries.back();
-    delivery.req = msg;
-
-    if (msg.groupDest) {
-        // this host's own group request coming back is not repeated
-        RfssIdentity serving;
-        m_p25->roamingContext(serving);
-        const bool own = msg.tagRfss == serving &&
-            std::any_of(m_ownTags.begin(), m_ownTags.end(), [&](const OwnTag& tag) { return tag.tagSeq == msg.tagSeq; });
-        if (own) {
-            LogInfoEx(LOG_NET, "P25 ROAMING SD, own %s returned, not repeated, tag = %08X", RoamingSuppData::functionName(msg.function), msg.tagSeq);
-            answerDelivery(delivery, SuppDataResult::SUCCESS);
-            return;
-        }
-
-        // group supplementary data is never routed to mobile SUs (BACD 2.1.1 item 2), and a control channel does not
-        //  air a network emergency alarm; the site takes the request and nothing is aired
-        uint32_t wgid = 0U;
-        if (!m_p25->resolveRoamingGroup(msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId, wgid)) {
-            LogWarning(LOG_NET, "P25 ROAMING SD, %s for a group with no talkgroup here, group = $%05X.$%03X.$%04X",
-                RoamingSuppData::functionName(msg.function), msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId);
-            answerDelivery(delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
-            return;
-        }
-
-        if (msg.function == SuppDataFunction::EMERG_ALARM) {
-            ::ActivityLogEx(LOG_P25, false, "emergency alarm from %u ($%05X.$%03X) for TG %u", msg.source.unitId, msg.source.netId,
-                msg.source.sysId, wgid);
-        }
-
-        answerDelivery(delivery, SuppDataResult::SUCCESS);
-        return;
-    }
-
-    // the destination SU must be registered at this site
+    // what the delivery needs from outside this class is looked up before the mutex is taken: the group's talkgroup
+    //  here, or the destination's registration and the source's address here
+    RfssIdentity serving;
+    uint32_t wgid = 0U;
+    bool groupHere = false;
     UnitParty dest;
-    if (!m_p25->m_enableControl || !m_p25->homeUnitParty(msg.destUnit, dest) || dest.address == 0U ||
-        !m_p25->m_affiliations->isUnitReg(dest.address)) {
-        LogInfoEx(LOG_NET, "P25 ROAMING SD, destination unit not registered here, dst = $%05X.$%03X.%u", msg.destUnit.netId, msg.destUnit.sysId,
-            msg.destUnit.unitId);
-        answerDelivery(delivery, SuppDataResult::SDE_SU_NR_AT_SERVING);
-        return;
-    }
-
+    bool destHere = false;
     uint8_t ackLco = 0U;
     uint32_t ackValue = 0U;
-    if (!expectedAck(msg.function, ackLco, ackValue)) {
-        LogWarning(LOG_NET, "P25 ROAMING SD, %s not delivered by this host, dstId = %u", RoamingSuppData::functionName(msg.function),
-            dest.address);
-        answerDelivery(delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
-        return;
-    }
-
-    // the source is named by its address here: its WUID when it roams here, its Unit ID when it is an own unit; a
-    //  system-directed extended function names the FNE when the source has no address here
-    UnitParty source;
+    bool delivered = false;
     uint32_t srcAddress = 0U;
-    if (m_p25->homeUnitParty(msg.source, source)) {
-        srcAddress = source.address;
+    if (msg.groupDest) {
+        m_p25->roamingContext(serving);
+        groupHere = m_p25->resolveRoamingGroup(msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId, wgid);
     }
+    else {
+        // the destination SU must be registered at this site
+        destHere = m_p25->m_enableControl && m_p25->homeUnitParty(msg.destUnit, dest) && dest.address != 0U &&
+            m_p25->m_affiliations->isUnitReg(dest.address);
+        delivered = expectedAck(msg.function, ackLco, ackValue);
 
-    if (srcAddress == 0U) {
-        if (ackLco == TSBKO::IOSP_EXT_FNCT) {
+        // the source is named by its address here: its WUID when it roams here, its Unit ID when it is an own unit; a
+        //  system-directed extended function names the FNE when the source has no address here
+        UnitParty source;
+        if (m_p25->homeUnitParty(msg.source, source)) {
+            srcAddress = source.address;
+        }
+
+        if (srcAddress == 0U && ackLco == TSBKO::IOSP_EXT_FNCT) {
             srcAddress = WUID_FNE;
         }
+    }
+
+    ActionList actions;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        // a request repeated on the hop is answered again once answered, and otherwise ignored
+        auto repeat = std::find_if(m_deliveries.begin(), m_deliveries.end(), [&](const Delivery& delivery) {
+            return delivery.req.txnId == msg.txnId && delivery.req.tagSeq == msg.tagSeq && delivery.req.tagRfss == msg.tagRfss;
+        });
+        if (repeat != m_deliveries.end()) {
+            if (repeat->answered) {
+                queueSend(actions, repeat->answer);
+            }
+        }
         else {
-            // the extended (SUID-addressed) outbound forms are not encoded by this host
-            LogWarning(LOG_NET, "P25 ROAMING SD, %s source has no address here, not delivered, dstId = %u",
-                RoamingSuppData::functionName(msg.function), dest.address);
-            answerDelivery(delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
-            return;
+            LogInfoEx(LOG_NET, "P25 ROAMING SD, delivery, %s, txnId = %08X, tag = $%05X.$%03X.%u/%08X, src = $%05X.$%03X.%u, %s = $%05X.$%03X.$%06X",
+                RoamingSuppData::functionName(msg.function), msg.txnId, msg.tagRfss.netId, msg.tagRfss.sysId, msg.tagRfss.rfssId, msg.tagSeq,
+                msg.source.netId, msg.source.sysId, msg.source.unitId, msg.groupDest ? "group" : "dst",
+                msg.groupDest ? msg.destGroup.netId : msg.destUnit.netId, msg.groupDest ? msg.destGroup.sysId : msg.destUnit.sysId,
+                msg.groupDest ? msg.destGroup.groupId : msg.destUnit.unitId);
+
+            m_deliveries.push_back(Delivery());
+            Delivery& delivery = m_deliveries.back();
+            delivery.req = msg;
+
+            if (msg.groupDest) {
+                // this host's own group request coming back is not repeated
+                const bool own = msg.tagRfss == serving &&
+                    std::any_of(m_ownTags.begin(), m_ownTags.end(), [&](const OwnTag& tag) { return tag.tagSeq == msg.tagSeq; });
+                if (own) {
+                    LogInfoEx(LOG_NET, "P25 ROAMING SD, own %s returned, not repeated, tag = %08X", RoamingSuppData::functionName(msg.function), msg.tagSeq);
+                    answerDelivery(actions, delivery, SuppDataResult::SUCCESS);
+                }
+                // group supplementary data is never routed to mobile SUs (BACD 2.1.1 item 2), and a control channel does
+                //  not air a network emergency alarm; the site takes the request and nothing is aired
+                else if (!groupHere) {
+                    LogWarning(LOG_NET, "P25 ROAMING SD, %s for a group with no talkgroup here, group = $%05X.$%03X.$%04X",
+                        RoamingSuppData::functionName(msg.function), msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId);
+                    answerDelivery(actions, delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+                }
+                else {
+                    if (msg.function == SuppDataFunction::EMERG_ALARM) {
+                        ::ActivityLogEx(LOG_P25, false, "emergency alarm from %u ($%05X.$%03X) for TG %u", msg.source.unitId, msg.source.netId,
+                            msg.source.sysId, wgid);
+                    }
+
+                    answerDelivery(actions, delivery, SuppDataResult::SUCCESS);
+                }
+            }
+            else if (!destHere) {
+                LogInfoEx(LOG_NET, "P25 ROAMING SD, destination unit not registered here, dst = $%05X.$%03X.%u", msg.destUnit.netId, msg.destUnit.sysId,
+                    msg.destUnit.unitId);
+                answerDelivery(actions, delivery, SuppDataResult::SDE_SU_NR_AT_SERVING);
+            }
+            else if (!delivered) {
+                LogWarning(LOG_NET, "P25 ROAMING SD, %s not delivered by this host, dstId = %u", RoamingSuppData::functionName(msg.function),
+                    dest.address);
+                answerDelivery(actions, delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+            }
+            else if (srcAddress == 0U) {
+                // the extended (SUID-addressed) outbound forms are not encoded by this host
+                LogWarning(LOG_NET, "P25 ROAMING SD, %s source has no address here, not delivered, dstId = %u",
+                    RoamingSuppData::functionName(msg.function), dest.address);
+                answerDelivery(actions, delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+            }
+            else {
+                delivery.srcAddress = srcAddress;
+                delivery.dstAddress = dest.address;
+                const Delivery aired = delivery;
+                actions.push_back([this, aired]() { airDelivery(aired); });
+            }
         }
     }
 
-    delivery.srcAddress = srcAddress;
-    delivery.dstAddress = dest.address;
-    airDelivery(delivery);
+    runActions(actions);
 }
 
 /* Airs the OSP of a delivery to the destination SU. */
@@ -849,7 +931,7 @@ bool SuppDataControl::airDelivery(const Delivery& delivery)
 
 /* Answers a delivery with SD_RSP and keeps it to answer a repeated request. */
 
-void SuppDataControl::answerDelivery(Delivery& delivery, uint8_t result, const uint8_t* params, uint8_t paramLen)
+void SuppDataControl::answerDelivery(ActionList& actions, Delivery& delivery, uint8_t result, const uint8_t* params, uint8_t paramLen)
 {
     SuppDataMessage rsp = delivery.req;
     rsp.subFunc = NET_SUBFUNC::ROAM_SD_RSP;
@@ -866,7 +948,7 @@ void SuppDataControl::answerDelivery(Delivery& delivery, uint8_t result, const u
     LogInfoEx(LOG_NET, "P25 ROAMING SD, delivery answered, %s, txnId = %08X, result = $%02X", RoamingSuppData::functionName(rsp.function),
         rsp.txnId, result);
 
-    send(rsp);
+    queueSend(actions, rsp);
     delivery.answered = true;
     delivery.answer = rsp;
     delivery.elapsedMs = 0U;
@@ -874,7 +956,7 @@ void SuppDataControl::answerDelivery(Delivery& delivery, uint8_t result, const u
 
 /* Matches an inbound response TSBK to a delivery waiting for the destination SU's acknowledgement. */
 
-bool SuppDataControl::processAcknowledgement(lc::TSBK* tsbk)
+bool SuppDataControl::processAcknowledgement(ActionList& actions, lc::TSBK* tsbk)
 {
     for (Delivery& delivery : m_deliveries) {
         uint8_t ackLco = 0U;
@@ -891,7 +973,7 @@ bool SuppDataControl::processAcknowledgement(lc::TSBK* tsbk)
                 continue;
             }
 
-            answerDelivery(delivery, SuppDataResult::SUCCESS);
+            answerDelivery(actions, delivery, SuppDataResult::SUCCESS);
             return true;
 
         case TSBKO::ISP_STS_Q_RSP:
@@ -904,7 +986,7 @@ bool SuppDataControl::processAcknowledgement(lc::TSBK* tsbk)
             // user status and unit status, the s-qry response parameters (BACD 3.9.6 Table 9)
             const uint16_t status = rsp->getStatus();
             const uint8_t params[2U] = { (uint8_t)(status >> 8), (uint8_t)(status & 0xFFU) };
-            answerDelivery(delivery, SuppDataResult::SUCCESS, params, 2U);
+            answerDelivery(actions, delivery, SuppDataResult::SUCCESS, params, 2U);
             return true;
         }
 
@@ -918,7 +1000,7 @@ bool SuppDataControl::processAcknowledgement(lc::TSBK* tsbk)
 
             LogInfoEx(LOG_RF, "P25 ROAMING SD, %s acknowledged, dstId = %u", RoamingSuppData::functionName(delivery.req.function),
                 delivery.dstAddress);
-            answerDelivery(delivery, SuppDataResult::SUCCESS);
+            answerDelivery(actions, delivery, SuppDataResult::SUCCESS);
             return true;
         }
 
@@ -934,25 +1016,32 @@ bool SuppDataControl::processAcknowledgement(lc::TSBK* tsbk)
 
 void SuppDataControl::handleResponse(const SuppDataMessage& msg)
 {
-    auto it = std::find_if(m_requests.begin(), m_requests.end(), [&](const Request& req) { return req.txnId == msg.txnId; });
-    if (it == m_requests.end()) {
-        LogWarning(LOG_NET, "P25 ROAMING SD, response matches no request, txnId = %08X, result = $%02X, dropped", msg.txnId, msg.result);
-        return;
+    Request req;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = std::find_if(m_requests.begin(), m_requests.end(), [&](const Request& pending) { return pending.txnId == msg.txnId; });
+        if (it == m_requests.end()) {
+            LogWarning(LOG_NET, "P25 ROAMING SD, response matches no request, txnId = %08X, result = $%02X, dropped", msg.txnId, msg.result);
+            return;
+        }
+
+        if (msg.tagSeq != it->tagSeq || msg.function != it->function) {
+            LogWarning(LOG_NET, "P25 ROAMING SD, response does not match its request, txnId = %08X, dropped", msg.txnId);
+            return;
+        }
+
+        req = *it;
+        m_requests.erase(it);
     }
 
-    if (msg.tagSeq != it->tagSeq || msg.function != it->function) {
-        LogWarning(LOG_NET, "P25 ROAMING SD, response does not match its request, txnId = %08X, dropped", msg.txnId);
-        return;
-    }
-
-    airResult(*it, msg.result);
-    m_requests.erase(it);
+    airResult(req, msg.result);
 }
 
 /* Handles an SD_SRSP for a delivery. */
 
 void SuppDataControl::handleSecondary(const SuppDataMessage& msg)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     auto it = std::find_if(m_deliveries.begin(), m_deliveries.end(), [&](const Delivery& delivery) {
         return delivery.req.txnId == msg.txnId && delivery.req.tagSeq == msg.tagSeq;
     });

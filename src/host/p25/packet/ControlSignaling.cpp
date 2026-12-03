@@ -2057,13 +2057,13 @@ bool ControlSignaling::processRoamingTarget(lc::TSBK* tsbk, uint32_t srcId, uint
 
     const uint8_t lco = tsbk->getLCO();
     switch (lco) {
-    // unit-addressed requests other than unit-to-unit voice; the target has no network identity until roaming
-    //  identity translation exists for them (unit-to-unit voice names its units in its own cases)
+    // unit-addressed requests other than unit-to-unit voice that supplementary data control did not take (it sends
+    //  those it serves to the FNE first); unit-to-unit voice names its units in its own cases
     case TSBKO::IOSP_CALL_ALRT:
     case TSBKO::IOSP_MSG_UPDT:
     case TSBKO::IOSP_STS_UPDT:
     case TSBKO::IOSP_RAD_MON:
-        LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, target is a roaming unit, service not supported (requires roaming translation), srcId = %u, dstId = %u",
+        LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, target is a roaming unit, service not supported (not served through the FNE), srcId = %u, dstId = %u",
             tsbk->toString(true).c_str(), srcId, dstId);
         writeRF_TSDU_Deny(srcId, dstId, ReasonCode::DENY_SYS_UNSUPPORTED_SVC, lco, false, false, true);
         return false;
@@ -2072,7 +2072,7 @@ bool ControlSignaling::processRoamingTarget(lc::TSBK* tsbk, uint32_t srcId, uint
     case TSBKO::IOSP_ACK_RSP:
     case TSBKO::ISP_STS_Q_RSP:
     case TSBKO::IOSP_EXT_FNCT:
-        LogWarning(LOG_RF, P25_TSDU_STR ", %s, response addressed to a roaming unit not forwarded (requires roaming translation), srcId = %u, dstId = %u",
+        LogWarning(LOG_RF, P25_TSDU_STR ", %s, response addressed to a roaming unit not forwarded (matches no delivery from the FNE), srcId = %u, dstId = %u",
             tsbk->toString(true).c_str(), srcId, dstId);
         return false;
 

@@ -46,14 +46,18 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
+#include <mutex>
 #include <thread>
 #include <vector>
 
 extern network::NetRPC* g_RPC;
 #include "host/p25/Control.h"
 #include "host/p25/packet/GroupCallControl.h"
+#include "host/p25/packet/SuppDataControl.h"
+#include "host/p25/packet/UnitCallControl.h"
 
 // ---------------------------------------------------------------------------
 //  Constants
@@ -1393,6 +1397,9 @@ public:
         RoamingWrite write;
         write.subFunc = subFunc;
         write.data.assign(data, data + length);
+
+        // the concurrency tests write from the RF thread and the main loop at once
+        std::lock_guard<std::mutex> lock(m_roamingWritesMutex);
         m_roamingWrites.push_back(write);
         return true;
     }
@@ -1435,6 +1442,7 @@ private:
     std::vector<GrantReleaseWrite> m_grantReleases;
     uint32_t m_pduWriteCount;
     std::vector<RoamingWrite> m_roamingWrites;
+    std::mutex m_roamingWritesMutex;
     std::vector<network::roaming::SUID> m_announcedSuids;
     std::vector<SuidAnnouncementWrite> m_suidAnnouncements;
     std::vector<TSDUWrite> m_tsduWrites;
@@ -7036,6 +7044,72 @@ static json::object unitToUnitPermit(uint32_t dstId, uint32_t srcId)
     return req;
 }
 
+TEST_CASE("P25 unit call control keeps its calls consistent while the RF thread and the main loop run at once",
+    "[p25][host][roaming][u2u][unitcall][concurrency]")
+{
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareUnitCall(harness);
+    const uint32_t roamer = registerRoamerOf(harness, 0x002U, 1002U);
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1003U) == 1003U);
+    drainTSBKs(*harness.m_control);
+
+    p25::UnitParty caller;
+    p25::UnitParty called;
+    REQUIRE(HostTestHooks::p25AirUnitParty(*harness.m_control, roamer, caller));
+    REQUIRE(HostTestHooks::p25AirUnitParty(*harness.m_control, 1001U, called));
+    p25::packet::UnitCallControl* unitCall = HostTestHooks::p25UnitCall(*harness.m_control);
+    const SUID own = { 0xBB800U, 0x001U, 1003U };
+    const SUID far = { 0xBB800U, 0x003U, 3000U };
+    const size_t setupsBefore = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size();
+    const size_t releasesBefore = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).size();
+    const size_t resultsBefore = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size();
+    const uint32_t ITERATIONS = 2000U;
+
+    std::atomic<bool> start(false);
+
+    // the modem RF thread: the roamer asks for a call with own unit 1001 and cancels it
+    std::thread rf([&]() {
+        while (!start.load()) {
+            std::this_thread::yield();
+        }
+
+        for (uint32_t i = 0U; i < ITERATIONS; i++) {
+            unitCall->processRequest(caller, called, 0x00U);
+            unitCall->processCancel(roamer);
+        }
+    });
+
+    // the main loop: the FNE sets up a direct call to own unit 1003 and releases it, and the clock runs
+    start.store(true);
+    for (uint32_t i = 0U; i < ITERATIONS; i++) {
+        const CallMessage setup = calledServingSetup(far, own, true, 0x00010000U + i);
+        injectCall(harness, setup);
+        CallMessage release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        release.direction = CallReleaseDir::TOWARD_CALLED;
+        release.reason = CallReleaseReason::NORMAL;
+        injectCall(harness, release);
+        unitCall->clock(1U);
+        drainTSBKs(*harness.m_control);
+    }
+
+    rf.join();
+
+    // every call is gone with its voice channel; each request was set up and cancelled once, and each setup from the
+    //  FNE was answered once with a voice channel held
+    CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    CHECK_FALSE(HostTestHooks::p25IsGranted(*harness.m_control, 1003U));
+    CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() - setupsBefore == ITERATIONS);
+    CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).size() - releasesBefore == ITERATIONS);
+    const std::vector<CallMessage> results = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+    REQUIRE(results.size() - resultsBefore == ITERATIONS);
+    CHECK(std::all_of(results.begin() + resultsBefore, results.end(), [](const CallMessage& msg) { return msg.result == CallResult::SUCCESS; }));
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
 TEST_CASE("P25 unit call control voice names each party by its home identity on the voice channel", "[p25][host][roaming][u2u][voice]")
 {
     using network::roaming::SUID;
@@ -8135,6 +8209,69 @@ TEST_CASE("P25 control channel host asks the FNE for group voice on a group home
     p25::lc::TSBK::setSiteData(previous);
 }
 
+TEST_CASE("P25 group call control keeps its requests and grants consistent while the RF thread and the main loop run at once",
+    "[p25][host][roaming][group][grpcall][concurrency]")
+{
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+    REQUIRE(harness.m_chLookup.initializeRFCh(1U));
+    acceptHomedElsewhere(harness, GroupServiceProfile());
+    drainTSBKs(*harness.m_control);
+
+    p25::packet::GroupCallControl* groupCall = HostTestHooks::p25GroupCall(*harness.m_control);
+    const uint32_t ITERATIONS = 2000U;
+    const uint32_t TALKERS = 32U;
+
+    std::atomic<bool> start(false);
+    std::atomic<bool> stop(false);
+
+    // the modem RF thread, until the main loop is done: units ask for group voice on talkgroup 600, and grants look
+    //  the group up
+    std::thread rf([&]() {
+        SGID sgid;
+        while (!start.load()) {
+            std::this_thread::yield();
+        }
+
+        for (uint32_t i = 0U; !stop.load(); i++) {
+            groupCall->processRequest(2000U + (i % TALKERS), 600U, GROUP_HOMED_ELSEWHERE, 0x00U);
+            groupCall->foreignGrant(600U, sgid);
+        }
+    });
+
+    // the main loop: the FNE grants one talker and denies another, each grant is released, and the clock runs
+    uint32_t granted = 0U;
+    start.store(true);
+    for (uint32_t i = 0U; i < ITERATIONS; i++) {
+        if (groupCall->processGranted(2000U + (i % TALKERS), 600U, 0x00U)) {
+            granted++;
+            CHECK(HostTestHooks::p25GroupCallGrantReleased(*harness.m_control, 600U));
+            HostTestHooks::p25ReleaseGrant(*harness.m_control, 600U);
+        }
+
+        groupCall->processDenied(2000U + ((i + TALKERS / 2U) % TALKERS), 600U, 0U);
+        groupCall->clock(1U);
+        drainTSBKs(*harness.m_control);
+    }
+
+    stop.store(true);
+    rf.join();
+    CHECK(granted > 0U);
+
+    // a request still waiting fails on the answer timer; nothing is left granted or waiting
+    groupCall->clock(p25::packet::GROUP_CALL_ANSWER_TIMEOUT_MS);
+    CHECK(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 0U);
+    SGID sgid;
+    CHECK_FALSE(groupCall->foreignGrant(600U, sgid));
+    CHECK_FALSE(HostTestHooks::p25IsGranted(*harness.m_control, 600U));
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
 TEST_CASE("P25 control channel host airs a group homed elsewhere on its local talkgroup only while units here hold it", "[p25][host][roaming][group][grpcall]")
 {
     using namespace network::roaming;
@@ -9105,6 +9242,79 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
         CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
         CHECK(drainTSBKs(*harness.m_control).empty());
     }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 supplementary data control keeps its requests and deliveries consistent while the RF thread and the main loop run at once",
+    "[p25][host][roaming][sd][concurrency]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+    p25::packet::SuppDataControl* suppData = HostTestHooks::p25SuppData(*harness.m_control);
+    const SUID own = { 0xBB800U, 0x001U, 1001U };
+    const SUID roamer = { 0xBB800U, 0x002U, 2001U };
+    const size_t answersBefore = sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size();
+    const uint32_t ITERATIONS = 2000U;
+
+    std::atomic<bool> start(false);
+    std::atomic<bool> stop(false);
+
+    // the modem RF thread, until the main loop is done: the roamer's call alert to own unit 1001 (acknowledged again
+    //  while pending), and unit 1001's acknowledgement of a call alert delivered to it
+    std::thread rf([&]() {
+        p25::lc::tsbk::IOSP_CALL_ALRT request;
+        request.setSrcId(9000000U);
+        request.setDstId(1001U);
+        p25::lc::tsbk::IOSP_ACK_RSP ack;
+        ack.setAIV(true);
+        ack.setService(TSBKO::IOSP_CALL_ALRT);
+        ack.setSrcId(1001U);
+        ack.setDstId(9000000U);
+        while (!start.load()) {
+            std::this_thread::yield();
+        }
+
+        while (!stop.load()) {
+            suppData->processRF(&request, 9000000U, 1001U);
+            suppData->processRF(&ack, 1001U, 9000000U);
+        }
+    });
+
+    // the main loop: the FNE delivers a call alert from the roamer to unit 1001, and the clock runs (requests time out,
+    //  deliveries are aired again, time out and linger)
+    start.store(true);
+    for (uint32_t i = 0U; i < ITERATIONS; i++) {
+        SuppDataMessage msg = sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own, 0x00100000U + i);
+        msg.tagSeq = 0x00200000U + i;
+        injectSd(harness, msg);
+        suppData->clock(50U);
+        drainTSBKs(*harness.m_control);
+    }
+
+    stop.store(true);
+    rf.join();
+
+    // the clock fails what is still waiting, then forgets it
+    suppData->clock(ROAM_SD_GUARD_MS * 10U);
+    suppData->clock(ROAM_SD_GUARD_MS * 10U);
+    CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
+    CHECK(HostTestHooks::p25SuppDataDeliveryCount(*harness.m_control) == 0U);
+
+    // each delivery was answered exactly once, by the unit's acknowledgement or by the local timeout
+    const std::vector<SuppDataMessage> answers = sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+    REQUIRE(answers.size() - answersBefore == ITERATIONS);
+    std::vector<uint32_t> txnIds;
+    for (auto it = answers.begin() + answersBefore; it != answers.end(); ++it) {
+        txnIds.push_back(it->txnId);
+    }
+
+    std::sort(txnIds.begin(), txnIds.end());
+    CHECK(std::adjacent_find(txnIds.begin(), txnIds.end()) == txnIds.end());
 
     p25::lc::TSBK::setSiteData(previous);
 }
