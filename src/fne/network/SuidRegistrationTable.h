@@ -68,13 +68,15 @@ namespace network
          */
         bool deregisterUnit(const roaming::SUID& suid, uint32_t peerId);
         /**
-         * @brief Records a foreign SU's group affiliation behind a peer.
+         * @brief Records a foreign SU's group affiliation behind a peer (moving it from any other peer, which ends
+         *  its registration there).
          * @param suid Foreign SUID.
          * @param peerId Announcing peer ID.
          * @param talkgroup Local talkgroup ID.
+         * @param[out] previousPeerId Peer the SU was moved from (0 when it was not behind another peer).
          * @returns bool True if stored; false for peer 0 or an out-of-range SUID.
          */
-        bool affiliate(const roaming::SUID& suid, uint32_t peerId, uint32_t talkgroup);
+        bool affiliate(const roaming::SUID& suid, uint32_t peerId, uint32_t talkgroup, uint32_t& previousPeerId);
         /**
          * @brief Replaces a peer's foreign registrations with a complete snapshot.
          * @param peerId Announcing peer ID.
@@ -83,11 +85,13 @@ namespace network
          */
         std::vector<roaming::SUID> replacePeerRegistrations(uint32_t peerId, const std::vector<roaming::SUID>& regs);
         /**
-         * @brief Replaces a peer's foreign affiliations with a complete snapshot.
+         * @brief Replaces a peer's foreign affiliations with a complete snapshot (moving each listed SU from any other
+         *  peer, which ends its registration there).
          * @param peerId Announcing peer ID.
          * @param affs Complete list of foreign SUIDs and talkgroups behind the peer.
+         * @returns std::vector<Entry> Entries the snapshot moved from another peer, as they were before the move.
          */
-        void replacePeerAffiliations(uint32_t peerId, const std::vector<roaming::SuidAnnouncement>& affs);
+        std::vector<Entry> replacePeerAffiliations(uint32_t peerId, const std::vector<roaming::SuidAnnouncement>& affs);
         /**
          * @brief Removes every foreign SU behind a peer.
          * @param peerId Peer ID.

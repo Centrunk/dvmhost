@@ -1367,8 +1367,9 @@ uint32_t FNETestHooks::findSuidRoute(TrafficNetwork& network, const roaming::SUI
 
 void FNETestHooks::addSuidAffiliation(TrafficNetwork& network, uint32_t peerId, const roaming::SUID& suid, uint32_t talkgroup)
 {
+    uint32_t previousPeerId = 0U;
     network.m_suidRegistrations.registerUnit(suid, peerId);
-    network.m_suidRegistrations.affiliate(suid, peerId, talkgroup);
+    network.m_suidRegistrations.affiliate(suid, peerId, talkgroup, previousPeerId);
 }
 
 /* Registers a foreign SU behind a peer and points its SUID route at that peer. */

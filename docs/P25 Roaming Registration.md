@@ -108,8 +108,10 @@ the roaming log.
    ACL (unit present and enabled), records where the SU is served, and answers with `expires`, access
    and the radio inhibit flag. The DVM home FNE always answers access full and not inhibited; the host
    honors the other access and inhibit values if a home returns them. The home then deregisters the
-   previous serving system (Roamed) and any P25 registration on its own sites. A DMR or NXDN
-   radio with the same unit number, an untagged registration and a traffic-learned route stay in place.
+   previous serving system (Roamed) and any P25 registration on its own sites. A P25 registration stays
+   with the host the unit registered through: the unit's calls through a voice channel of that site or
+   through another site's host neither move it nor untag it. A DMR or NXDN radio with the same unit
+   number, an untagged registration and a traffic-learned route stay in place.
 4. The site answers on air. Every message driven by the home's outcome uses the standard MFID.
    - Success with access full or emergency only: REG_ACCEPT with a WUID. Inhibited radios are then
      inhibited by WUID. Any other access value is treated as no access, and a response with an
@@ -174,7 +176,9 @@ The FNE REST API lists the home location table (`GET /p25/roaming/locations`) an
 (`GET /p25/roaming/served`) and starts a Forced query (`PUT /p25/roaming/query`, body `netId`,
 `sysId` and `unitId` as integers). Errors are reported as a JSON status 400 inside an HTTP 200
 response, as for every FNE REST endpoint. A roamer is identified on the network only by its SUID; its
-registration and group affiliations are announced with the SUID announcement messages.
+registration and group affiliations are announced with the SUID announcement messages. An
+affiliation announced by another host takes the roamer over from the host it was registered behind:
+that registration and its route end until the new host announces the registration.
 
 ## Admission order
 
@@ -1266,6 +1270,10 @@ The sections above describe each limitation in context. In summary:
   its voice is not sent, and a third-system talker arriving from the network is aired as source 0.
 - A failed voice channel grant after the FNE's group grant is not reported to the FNE; the floor at the
   group home ends when no voice follows within 5 s.
+- The FNE holds a group grant by talkgroup and the talker's Unit ID, not its home system. A grant
+  release is accepted only from the host holding the grant, but it is matched on the Unit ID alone:
+  a release naming a roaming source also ends that host's grant on the talkgroup for an own unit
+  with the same Unit ID, and the reverse.
 - A conventional or DVRS host with control signaling enabled does not report its mapped groups; it
   learns groups homed elsewhere only from units' extended affiliations. A conventional or DVRS host
   needs `allowRoaming` with a valid WUID pool to hold its mapped groups, although it assigns no WUID.

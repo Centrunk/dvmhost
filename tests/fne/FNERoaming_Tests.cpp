@@ -1135,6 +1135,63 @@ TEST_CASE("FNE accepts SUID announcements only from roaming-capable peers", "[fn
     CHECK_FALSE(table.registerUnit(SUID{ 0x100000U, 0x911U, 1U }, 2001U));
 }
 
+TEST_CASE("FNE drops a foreign SU's route behind its old peer when another peer's affiliation takes the SU over", "[fne][roaming][suid][announce]")
+{
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+    FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    FNETestHooks::addPeer(harness.traffic, 2003U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+
+    const SUID roamer = { 0xDEE00U, 0x911U, 0x0F4240U };
+    const std::vector<uint8_t> unitBytes = { 0x0FU, 0x42U, 0x40U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
+    const std::vector<uint8_t> affilBytes = { 0x0FU, 0x42U, 0x40U, 0x00U, 0x0FU, 0xA1U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
+    std::vector<uint8_t> affs = { 0x00U, 0x00U, 0x00U, 0x01U };
+    affs.insert(affs.end(), affilBytes.begin(), affilBytes.end());
+    auto announce = [&](uint32_t peerId, network::NET_SUBFUNC::ENUM subFunc, const std::vector<uint8_t>& payload) {
+        FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata, network::NET_FUNC::ANNOUNCE, subFunc, peerId, payload);
+    };
+    SuidRegistrationTable::Entry entry;
+
+    // an affiliation (single or snapshot) from another peer takes the SU over: the registration behind the old peer
+    //  and its route end, so no route is left that the old peer's deregistration or teardown could no longer remove
+    auto takeOver = [&](network::NET_SUBFUNC::ENUM subFunc, const std::vector<uint8_t>& payload) {
+        announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes);
+        REQUIRE(FNETestHooks::findSuidRoute(harness.traffic, roamer) == 2001U);
+
+        announce(2003U, subFunc, payload);
+        REQUIRE(FNETestHooks::findSuidRegistration(harness.traffic, roamer, entry));
+        CHECK(entry.peerId == 2003U);
+        CHECK_FALSE(entry.registered);
+        CHECK(entry.talkgroup == 4001U);
+        CHECK(FNETestHooks::findSuidRoute(harness.traffic, roamer) == 0U);
+
+        announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID, unitBytes);
+        CHECK(FNETestHooks::findSuidRoute(harness.traffic, roamer) == 0U);
+
+        // the new peer's registration routes to it as before
+        announce(2003U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes);
+        CHECK(FNETestHooks::findSuidRoute(harness.traffic, roamer) == 2003U);
+        announce(2003U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID, unitBytes);
+        CHECK(FNETestHooks::findSuidRoute(harness.traffic, roamer) == 0U);
+    };
+
+    SECTION("Single_Affiliation") {
+        takeOver(network::NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affilBytes);
+    }
+
+    SECTION("Affiliation_Snapshot") {
+        takeOver(network::NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID, affs);
+    }
+
+    // an affiliation from the peer the SU is registered behind keeps the registration and its route
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes);
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affilBytes);
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID, affs);
+    REQUIRE(FNETestHooks::findSuidRegistration(harness.traffic, roamer, entry));
+    CHECK(entry.registered);
+    CHECK(FNETestHooks::findSuidRoute(harness.traffic, roamer) == 2001U);
+}
+
 TEST_CASE("FNE dispatches ROAMING frames to the mobility service on negotiated links", "[fne][roaming][dispatch]")
 {
     RoamingFNEHarness harness;
@@ -1448,6 +1505,55 @@ TEST_CASE("FNE does not treat a traffic-learned unit route as a home-site regist
         CHECK(write.subFunction != network::NET_SUBFUNC::ROAM_HOME_DEREG);
     }
     CHECK(harness.traffic.roaming()->homeRecords().size() == 1U);
+}
+
+TEST_CASE("FNE keeps a P25 registration through traffic on other peers so the home site registration is released on roaming", "[fne][roaming][dispatch][route]")
+{
+    constexpr uint32_t CC_PEER = 501U;
+    constexpr uint32_t VC_PEER = 502U;                                              // voice channel of CC_PEER's site
+    constexpr uint32_t OTHER_PEER = 503U;                                           // another site
+    constexpr uint32_t HOME_UNIT = 0x0F4240U;
+    constexpr uint32_t OTHER_UNIT = 2222U;
+
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));                 // this FNE is the home of $911
+    harness.radios.addEntry(HOME_UNIT, true, "home unit");
+    FNETestHooks::configurePrivateCallRouting(harness.traffic, true, "reject", true, 300000U);
+
+    const RoamingLink fne13B = { 2001U, false };
+    FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    harness.traffic.roaming()->linkUp(fne13B, true, true, 0xDEE00U, 0x13BU);
+
+    FNETestHooks::addPeer(harness.traffic, CC_PEER, network::NET_STAT_RUNNING, true);
+    FNETestHooks::addPeer(harness.traffic, VC_PEER, network::NET_STAT_RUNNING, true).ccPeerId(CC_PEER);
+    FNETestHooks::addPeer(harness.traffic, OTHER_PEER, network::NET_STAT_RUNNING, true);
+    // every peer holds a registration table, as after login
+    FNETestHooks::registerP25Unit(harness.traffic, VC_PEER, 1234U);
+    FNETestHooks::registerP25Unit(harness.traffic, OTHER_PEER, 1235U);
+    FNETestHooks::registerP25Unit(harness.traffic, CC_PEER, HOME_UNIT);
+
+    // the unit's calls go through the site's voice channel, its control channel, and another site's peer: none of
+    //  them replaces the P25 registration it holds on the control channel
+    FNETestHooks::learnUnitRoute(harness.traffic, VC_PEER, HOME_UNIT, VC_PEER);
+    CHECK(FNETestHooks::findUnitRoute(harness.traffic, HOME_UNIT) == CC_PEER);
+    FNETestHooks::learnUnitRoute(harness.traffic, CC_PEER, HOME_UNIT, CC_PEER);
+    CHECK(FNETestHooks::findUnitRoute(harness.traffic, HOME_UNIT) == CC_PEER);
+    FNETestHooks::learnUnitRoute(harness.traffic, OTHER_PEER, HOME_UNIT, OTHER_PEER);
+    CHECK(FNETestHooks::findUnitRoute(harness.traffic, HOME_UNIT) == CC_PEER);
+    CHECK_FALSE(FNETestHooks::peerAffiliations(harness.traffic, VC_PEER)->isUnitReg(HOME_UNIT));
+
+    // a route that is not a P25 registration still follows the traffic as before
+    FNETestHooks::learnUnitRoute(harness.traffic, OTHER_PEER, OTHER_UNIT, OTHER_PEER);
+    FNETestHooks::learnUnitRoute(harness.traffic, VC_PEER, OTHER_UNIT, VC_PEER);
+    CHECK(FNETestHooks::findUnitRoute(harness.traffic, OTHER_UNIT) == VC_PEER);
+
+    // the unit roams to another system: its home site registration is found and released
+    const std::vector<uint8_t> reg = { 0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U,
+        0x0FU, 0x42U, 0x40U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, 0x01U };
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_SERVING_REG, 2001U, reg);
+    REQUIRE(harness.traffic.roaming()->homeRecords().size() == 1U);
+    CHECK_FALSE(FNETestHooks::peerAffiliations(harness.traffic, CC_PEER)->isUnitReg(HOME_UNIT));
+    CHECK(FNETestHooks::findUnitRoute(harness.traffic, HOME_UNIT) == 0U);
 }
 
 TEST_CASE("FNE releases a roamed home unit only on a P25-tagged unit registration from a host", "[fne][roaming][dispatch][announce]")
