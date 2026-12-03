@@ -425,6 +425,17 @@ namespace network
              */
             bool isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t unitId, bool fromUpstream) const;
             /**
+             * @brief Helper to determine if a roaming SU is registered through this FNE behind the downstream link a
+             *  message arrived on: its home accepted a Serving Registration this FNE relayed from that link. A voice
+             *  channel peer is resolved to the control channel peer of its site.
+             * @param peerId Peer ID the message arrived from.
+             * @param netId Home WACN ID of the SU.
+             * @param sysId Home System ID of the SU.
+             * @param unitId Home Unit ID of the SU.
+             * @returns bool True, if the SU is served behind the link, otherwise false.
+             */
+            bool isRoamerRegisteredBehind(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t unitId) const;
+            /**
              * @brief Helper to determine if a link reaches another P25 system over an FNE link that negotiated P25 roaming.
              * @param peerId Peer ID of the link.
              * @param upstream Flag indicating the link is an upstream master.

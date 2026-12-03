@@ -25,7 +25,7 @@ a locally significant Working Unit ID (WUID):
 | `roamingSysIds` | `[]` | Home System IDs (hex strings) permitted to roam here; empty permits any System ID in this WACN. |
 | `roamingWuidStart` | `0` | First WUID of the roaming pool (decimal, inclusive). |
 | `roamingWuidEnd` | `0` | Last WUID of the roaming pool (decimal, inclusive). |
-| `roamingAllowUnverified` | `false` | When the home system cannot be reached (timeout, no route, an FNE link without P25 roaming, a lost FNE link, or no network), admit the SU with REG_FAIL and a local WUID instead of REG_DENY. |
+| `roamingAllowUnverified` | `false` | When the home system cannot be reached (timeout, no route, an FNE link without P25 roaming, a lost FNE link, or no network), admit the SU with REG_FAIL and a local WUID instead of REG_DENY. The FNE holds no registration for such an SU, so it grants it no channel and carries none of its voice (see "Group voice"). |
 | `roamingGroupMap` | `[]` | Groups homed in other systems that are served on a local talkgroup: a list of `WACN.SYSID.GROUPID=TGID` entries (group home WACN ID, System ID and Group ID in hexadecimal; local talkgroup in decimal, 1 - 65534). An invalid list is ignored whole. Used only with `allowRoaming`. |
 | `roamingStrictGroups` | `false` | Refuse an extended Group Affiliation Request for a group that is neither homed in this system nor in `roamingGroupMap`. When `false` such a request affiliates the same-numbered local talkgroup. Used only with `allowRoaming`. |
 | `roamingHomeTimeout` | `5000` | Milliseconds to wait for the home system's Serving Registration response (an engineering choice; the standards define no SU wait time). `0` is replaced by the default with a warning. |
@@ -333,7 +333,10 @@ registered again.
 A registered roaming SU may request a group voice channel. A roamer its home system authorized is
 served within the returned service profile: an inhibited SU or one without access is denied with
 `DENY_REQ_UNIT_NOT_AUTH`, and an emergency-only SU is served only for emergency calls. A roamer
-admitted unverified (`roamingAllowUnverified`) has no profile and is served. The local RID ACL is
+admitted unverified (`roamingAllowUnverified`) has no profile and is not refused by the site, but its
+home never accepted a registration through the FNE, so the FNE denies its grant requests and drops its
+voice: it is served only by a site that grants on its own, and only on that site. Admitting it on the
+network would mean trusting the site's word for an identity no home vouched for. The local RID ACL is
 not applied to a roaming SU; the talkgroup rules are.
 
 On the network the SU is named by its home identity, never by its WUID. The P25 message header
@@ -347,6 +350,11 @@ unchanged.
   permit, along with the pool range; a voice channel refuses any other pool WUID.
 - The FNE accepts a flagged source only when P25 roaming is enabled, from a site that negotiated
   P25 roaming (or a voice channel that site announced), and never for a unit of its own system.
+  From a site, a grant request or voice naming a roaming source is admitted only while the FNE holds
+  the SU's served-roamer record for that site: its home accepted a Serving Registration the FNE
+  relayed from that site's control channel host (a voice channel counts as its control channel's
+  site). A grant request from a downstream FNE link needs the record for that link. Voice arriving
+  over an FNE link to another system is that system's to admit and is not checked against the record.
   The RID ACL is not applied; a talkgroup with a RID admission list admits no roaming source.
   The source never becomes a bare Unit ID route.
 - A site shows a flagged network source on air as that SU's WUID when it is registered there,
