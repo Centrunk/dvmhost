@@ -2085,11 +2085,13 @@ void Control::processNetwork()
     }
 
     // a group named by its home identity (a group homed in another system) is aired on the talkgroup this site serves
-    //  it on, and only while this site serves it; group voice and its grant and denial blocks carry the group LCO
+    //  it on, and only while this site serves it; group voice and its grant and denial blocks carry the group LCO, and
+    //  the inbound emergency alarm block the FNE shows from another system always names a group
     m_netDstGroup = false;
     m_netDstGroupSgid = network::roaming::SGID();
+    const bool groupLco = lco == LCO::GROUP || (duid == DUID::TSDU && inbound && lco == TSBKO::ISP_EMERG_ALRM_REQ);
     const bool dstSuidGroup = (buffer[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID && !unitToUnit &&
-        lco == LCO::GROUP && (duid != DUID::TSDU || MFId == MFG_STANDARD);
+        groupLco && (duid != DUID::TSDU || MFId == MFG_STANDARD);
     if (dstSuidGroup) {
         network::roaming::SGID sgid;
         sgid.netId = netId;
