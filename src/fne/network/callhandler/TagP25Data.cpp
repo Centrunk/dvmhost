@@ -1150,6 +1150,38 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
     //  and the source is a unit of that same system unless it is flagged as one of our own; a party named by its
     //  home identity is authorized by its home system
     const bool homeSystem = netId != 0U || sysId != 0U;
+
+    // a group request with the destination flag names a group of the system in the system fields; its call is set up
+    //  through the group home by roaming group call control, which answers the host with a grant or a grant denial
+    if (homeSystem && !unitToUnit && (roamFlags & roaming::ROAM_GRANT_REQ_DST) != 0U) {
+        roaming::SGID sgid;
+        sgid.netId = netId;
+        sgid.sysId = sysId;
+        sgid.groupId = dstId;
+
+        roaming::SUID talker;
+        talker.netId = ((roamFlags & roaming::ROAM_GRANT_REQ_SRC_OWN) != 0U) ? m_network->m_roamingConfig.netId() : netId;
+        talker.sysId = ((roamFlags & roaming::ROAM_GRANT_REQ_SRC_OWN) != 0U) ? m_network->m_roamingConfig.sysId() : sysId;
+        talker.unitId = srcId;
+        if (dstId == 0U || dstId > roaming::ROAM_MAX_GROUP_ID || !talker.valid() || talker.unitId == 0U) {
+            LogWarning(LOG_P25, "PEER %u group grant request for $%05X.$%03X.%u, srcId = %u, out of range, dropped", peerId, netId, sysId,
+                dstId, srcId);
+            return false;
+        }
+
+        // group call control knows a site by its control channel host
+        uint32_t ccPeerId = peerId;
+        TrafficNetwork::PeerConnectionPtr connection = m_network->findPeer(peerId);
+        if (connection != nullptr && connection->ccPeerId() > 0U)
+            ccPeerId = connection->ccPeerId();
+
+        const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        // the P25 service options octet keeps emergency, protected and priority where group call control expects them
+        const uint8_t groupOptions = serviceOptions & (roaming::ROAM_GRP_SVC_EMERGENCY | roaming::ROAM_GRP_SVC_PROTECTED |
+            roaming::ROAM_GRP_SVC_PRIORITY_MASK);
+        return m_network->m_roamingGroupCall->grantRequest(ccPeerId, sgid, talker, groupOptions, now);
+    }
+
     const bool roamingDst = homeSystem && unitToUnit && (roamFlags & roaming::ROAM_GRANT_REQ_DST) != 0U;
     const bool roamingSrc = homeSystem && !(roamingDst && (roamFlags & roaming::ROAM_GRANT_REQ_SRC_OWN) != 0U);
 

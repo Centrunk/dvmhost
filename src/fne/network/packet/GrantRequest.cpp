@@ -80,9 +80,10 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
             }
 
             // the party flags only have a meaning beside a P25 home system in bytes 4-8; the destination flag names a
-            //  unit destination, and the own-source flag is only valid with it
+            //  unit destination (unit-to-unit) or a group of that system (group), and the own-source flag is only
+            //  valid with it
             const bool homeSystem = srcNetId != 0U || srcSysId != 0U;
-            if (roamFlags != 0U && (!homeSystem || state != STATE_P25 || roamFlags == roaming::ROAM_GRANT_REQ_SRC_OWN || !unitToUnit)) {
+            if (roamFlags != 0U && (!homeSystem || state != STATE_P25 || roamFlags == roaming::ROAM_GRANT_REQ_SRC_OWN)) {
                 LogWarning(LOG_MASTER, "PEER %u (%s) malformed grant request party flags, flags = $%02X, srcId = %u, dstId = %u, dropped",
                     peerId, connection->identWithQualifier().c_str(), roamFlags, srcId, dstId);
                 return;
