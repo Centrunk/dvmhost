@@ -671,6 +671,68 @@ TEST_CASE("TSBK", "[p25][tsbk]") {
         TSBK::setSiteData(previousSiteData);
     }
 
+    SECTION("Alternate_MBT_Unit_To_Unit_Voice_Channel_Grant_Foreign_Identities_Known_Bytes") {
+        const SiteData previousSiteData = TSBK::getSiteData();
+        TSBK::setSiteData(SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+
+        // a source with no address here ("No unit" Source Address) named by $DEE05.$911.$00235B, and a target
+        //  holding WUID 9000000 ($895440) here named by its home identity $BB800.$002.1001:
+        //  header 3 - 5 Source Address 0; 8 service options (E, priority 2); 9 target WACN ID b19 - b12
+        //  data 0 - 3 source WACN ID and System ID; 4 - 6 Source ID; 7 - 9 Target Address (WUID); 10 - 11 Channel (T);
+        //  12 - 13 Channel (R); 14 - 16 target WACN ID b11 - b0 and System ID; 17 - 19 Target ID
+        const uint8_t expectedHeader[] = { 0x37U, 0xFDU, 0x00U, 0x00U, 0x00U, 0x00U, 0x82U, 0x04U, 0x82U, 0xBBU };
+        const uint8_t expectedData[] = { 0xDEU, 0xE0U, 0x59U, 0x11U, 0x00U, 0x23U, 0x5BU, 0x89U, 0x54U, 0x40U, 0x10U, 0x05U,
+            0x10U, 0x06U, 0x80U, 0x00U, 0x02U, 0x00U, 0x03U, 0xE9U };
+
+        MBT_OSP_UU_VCH_GRANT grant;
+        grant.setMFId(MFG_STANDARD);
+        grant.setSrcId(0U);
+        grant.setSrcIdentity(0xDEE05U, 0x911U, 0x00235BU);
+        grant.setDstId(9000000U);
+        grant.setDstIdentity(0xBB800U, 0x002U, 1001U);
+        grant.setGrpVchId(1U);
+        grant.setGrpVchNo(0x005U);
+        grant.setRxGrpVchId(1U);
+        grant.setRxGrpVchNo(0x006U);
+        grant.setForceChannelId(true);
+        grant.setEmergency(true);
+        grant.setPriority(2U);
+
+        data::DataHeader header;
+        uint8_t raw[3U * P25_PDU_UNCONFIRMED_LENGTH_BYTES];
+        ::memset(raw, 0xAAU, sizeof(raw));
+        grant.encodeMBT(header, raw);
+
+        uint8_t headerBytes[P25_PDU_HEADER_LENGTH_BYTES] = { 0U };
+        header.encode(headerBytes, true);
+        CHECK(::memcmp(headerBytes, expectedHeader, sizeof(expectedHeader)) == 0);
+        CHECK(::memcmp(raw, expectedData, sizeof(expectedData)) == 0);
+        CHECK(edac::CRC::checkCRC32(raw, 2U * P25_PDU_UNCONFIRMED_LENGTH_BYTES));
+
+        // a source of this system with a target that has no address here: the source keeps this site's identity
+        MBT_OSP_UU_VCH_GRANT outbound;
+        outbound.setSrcId(1001U);
+        outbound.setDstId(0U);
+        outbound.setDstIdentity(0xDEE05U, 0x911U, 0x00235BU);
+        outbound.setGrpVchId(1U);
+        outbound.setGrpVchNo(0x005U);
+        outbound.setRxGrpVchId(1U);
+        outbound.setRxGrpVchNo(0x006U);
+        outbound.setForceChannelId(true);
+
+        data::DataHeader outboundHeader;
+        ::memset(raw, 0xAAU, sizeof(raw));
+        outbound.encodeMBT(outboundHeader, raw);
+
+        const uint8_t expectedOutbound[] = { 0xBBU, 0x80U, 0x00U, 0x01U, 0x00U, 0x03U, 0xE9U, 0x00U, 0x00U, 0x00U, 0x10U, 0x05U,
+            0x10U, 0x06U, 0xE0U, 0x59U, 0x11U, 0x00U, 0x23U, 0x5BU };
+        CHECK(outboundHeader.getLLId() == 1001U);
+        CHECK(outboundHeader.getAMBTField9() == 0xDEU);
+        CHECK(::memcmp(raw, expectedOutbound, sizeof(expectedOutbound)) == 0);
+
+        TSBK::setSiteData(previousSiteData);
+    }
+
     SECTION("RawTSBK_Encode_Decode_NoTrellis") {
         g_logDisplayLevel = 1U;
 

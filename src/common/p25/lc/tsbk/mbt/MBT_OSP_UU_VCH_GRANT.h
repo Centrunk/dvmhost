@@ -60,6 +60,25 @@ namespace p25
                  */
                 std::string toString(bool isp = false) override;
 
+                /**
+                 * @brief Names the source SU by a full identity other than this site's system and Source Address.
+                 *  The header Source Address remains the source SU's address at this site: its WUID, or 0 ("No unit")
+                 *  when it has none here. Without this call the grant names this site's system and the Source Address.
+                 * @param netId Source SU's home WACN ID.
+                 * @param sysId Source SU's home System ID.
+                 * @param unitId Source SU's home Unit ID (Source ID).
+                 */
+                void setSrcIdentity(uint32_t netId, uint32_t sysId, uint32_t unitId);
+                /**
+                 * @brief Names the target SU by a full identity other than this site's system and Target Address.
+                 *  The Target Address remains the target SU's address at this site: its WUID, or 0 ("No unit") when
+                 *  it has none here. Without this call the grant names this site's system and the Target Address.
+                 * @param netId Target SU's home WACN ID.
+                 * @param sysId Target SU's home System ID.
+                 * @param unitId Target SU's home Unit ID (Target ID).
+                 */
+                void setDstIdentity(uint32_t netId, uint32_t sysId, uint32_t unitId);
+
             public:
                 /**
                  * @brief Flag forcing the use of the group voice channel ID regardless of value.
@@ -76,6 +95,16 @@ namespace p25
                  */
                 DECLARE_PROTECTED_PROPERTY(uint32_t, rxGrpVchNo, RxGrpVchNo);
                 /** @} */
+
+            private:
+                bool m_srcIdentity;                     //!< Flag indicating the source SU is named by m_srcNetId, m_srcSysId and m_srcUnitId.
+                uint32_t m_srcNetId;                    //!< Source SU's home WACN ID.
+                uint32_t m_srcSysId;                    //!< Source SU's home System ID.
+                uint32_t m_srcUnitId;                   //!< Source SU's home Unit ID.
+                bool m_dstIdentity;                     //!< Flag indicating the target SU is named by m_dstNetId, m_dstSysId and m_dstUnitId.
+                uint32_t m_dstNetId;                    //!< Target SU's home WACN ID.
+                uint32_t m_dstSysId;                    //!< Target SU's home System ID.
+                uint32_t m_dstUnitId;                   //!< Target SU's home Unit ID.
             };
         } // namespace tsbk
     } // namespace lc
