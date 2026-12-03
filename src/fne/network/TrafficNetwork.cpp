@@ -243,12 +243,12 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_globalAff = new fne_lookups::AffiliationLookup("GlobalAffiliations", nullptr, false);
 
     m_roamingHost = new RoamingHostAdapter(this);
-    m_roaming = new RoamingService(m_roamingHost);
-    m_roamingCall = new RoamingCallService(m_roaming, m_roamingHost);
+    m_roaming = new P25RoamingService(m_roamingHost);
+    m_roamingCall = new P25RoamingCallService(m_roaming, m_roamingHost);
     m_roamingGroupHost = new RoamingGroupCallAdapter(this);
-    m_roamingGroupCall = new RoamingGroupCallService(m_roaming, m_roamingHost, m_roamingGroupHost);
+    m_roamingGroupCall = new P25RoamingGroupCallService(m_roaming, m_roamingHost, m_roamingGroupHost);
     m_roamingSuppDataHost = new RoamingSuppDataAdapter(this);
-    m_roamingSuppData = new RoamingSuppDataService(m_roaming, m_roamingHost, m_roamingSuppDataHost);
+    m_roamingSuppData = new P25RoamingSuppDataService(m_roaming, m_roamingHost, m_roamingSuppDataHost);
     m_roamingRevalidateTimer.start();
     m_roamingClockTimer.start();
 
@@ -294,7 +294,7 @@ TrafficNetwork::~TrafficNetwork()
 
 /* Sets this FNE's P25 system identity and roaming parameters. */
 
-void TrafficNetwork::setP25RoamingConfig(const RoamingConfig& config)
+void TrafficNetwork::setP25RoamingConfig(const P25RoamingConfig& config)
 {
     m_roamingConfig = config;
 
@@ -2283,7 +2283,7 @@ void TrafficNetwork::erasePeer(uint32_t peerId)
     }
 
     // pending roaming transactions over this link complete as FAILED
-    RoamingLink roamingLink;
+    P25RoamingLink roamingLink;
     roamingLink.peerId = peerId;
     roamingLink.upstream = false;
     roamingLinkDown(roamingLink);
@@ -2294,7 +2294,7 @@ void TrafficNetwork::erasePeer(uint32_t peerId)
 
 /* Ends every roaming transaction, call and request using a link that went down. */
 
-void TrafficNetwork::roamingLinkDown(const RoamingLink& link)
+void TrafficNetwork::roamingLinkDown(const P25RoamingLink& link)
 {
     m_roaming->linkDown(link);
     m_roamingCall->linkDown(link);
@@ -2304,7 +2304,7 @@ void TrafficNetwork::roamingLinkDown(const RoamingLink& link)
 
 /* Hands a ROAMING message received on a link to the roaming service that owns its sub-function. */
 
-void TrafficNetwork::dispatchRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t now)
+void TrafficNetwork::dispatchRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t now)
 {
     if (roaming::RoamingSuppData::isSuppDataMessage(subFunc, data, length))
         m_roamingSuppData->process(link, subFunc, data, length, now);
@@ -2316,7 +2316,7 @@ void TrafficNetwork::dispatchRoaming(const RoamingLink& link, uint8_t subFunc, c
         m_roaming->process(link, subFunc, data, length, now);
 }
 
-/* Raises or drops RoamingService upstream links when an upstream PeerNetwork's negotiated state changes. */
+/* Raises or drops P25RoamingService upstream links when an upstream PeerNetwork's negotiated state changes. */
 
 void TrafficNetwork::updateUpstreamRoamingLinks()
 {
@@ -2335,7 +2335,7 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
 
         m_upstreamRoamingState[entry.first] = active;
 
-        RoamingLink link;
+        P25RoamingLink link;
         link.peerId = entry.first;
         link.upstream = true;
         if (active) {
@@ -2354,7 +2354,7 @@ void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, co
     // the link may have negotiated since the last clock pass
     updateUpstreamRoamingLinks();
 
-    RoamingLink link;
+    P25RoamingLink link;
     link.peerId = peerId;
     link.upstream = true;
     const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -2363,7 +2363,7 @@ void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, co
 
 /* Sends an encoded ROAMING message on a downstream peer or upstream link. */
 
-bool TrafficNetwork::RoamingHostAdapter::sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
+bool TrafficNetwork::RoamingHostAdapter::sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
 {
     if (link.upstream) {
         auto it = m_network->m_host->m_peerNetworks.find(link.peerId);
@@ -2423,7 +2423,7 @@ void TrafficNetwork::RoamingHostAdapter::removeLocalUnitRegistration(uint32_t pe
 
 /* Points the SUID route at a link. */
 
-void TrafficNetwork::RoamingHostAdapter::setUnitRoute(const roaming::SUID& suid, const RoamingLink& link)
+void TrafficNetwork::RoamingHostAdapter::setUnitRoute(const roaming::SUID& suid, const P25RoamingLink& link)
 {
     // an upstream link's ID is a PeerNetwork key, not a downstream peer ID; the unit route table only holds
     //  downstream peers, so upstream routing is not recorded here.
@@ -2444,7 +2444,7 @@ void TrafficNetwork::RoamingHostAdapter::setUnitRoute(const roaming::SUID& suid,
 
 /* Removes the SUID route when it uses the link. */
 
-void TrafficNetwork::RoamingHostAdapter::eraseUnitRoute(const roaming::SUID& suid, const RoamingLink& link)
+void TrafficNetwork::RoamingHostAdapter::eraseUnitRoute(const roaming::SUID& suid, const P25RoamingLink& link)
 {
     // upstream routes are never recorded (see setUnitRoute)
     if (link.upstream) {

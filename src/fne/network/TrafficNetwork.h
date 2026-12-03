@@ -47,12 +47,12 @@
 #include "fne/network/SpanningTree.h"
 #include "fne/network/SubscriberOperationStore.h"
 #include "fne/network/UnitRouteRegistry.h"
-#include "fne/network/RoamingConfig.h"
+#include "fne/network/P25RoamingConfig.h"
 #include "fne/lookups/ForeignAffiliationLookup.h"
-#include "fne/network/RoamingService.h"
-#include "fne/network/RoamingCallService.h"
-#include "fne/network/RoamingGroupCallService.h"
-#include "fne/network/RoamingSuppDataService.h"
+#include "fne/network/P25RoamingService.h"
+#include "fne/network/P25RoamingCallService.h"
+#include "fne/network/P25RoamingGroupCallService.h"
+#include "fne/network/P25RoamingSuppDataService.h"
 #include "fne/network/HAParameters.h"
 #include "fne/PatchStatusRegistry.h"
 #include "fne/CryptoContainer.h"
@@ -396,27 +396,27 @@ namespace network
          * @brief Sets this FNE's P25 system identity and roaming parameters. Call before open().
          * @param config Loaded roaming configuration.
          */
-        void setP25RoamingConfig(const RoamingConfig& config);
+        void setP25RoamingConfig(const P25RoamingConfig& config);
         /**
          * @brief Gets this FNE's P25 system identity and roaming parameters.
-         * @returns const RoamingConfig& Roaming configuration.
+         * @returns const P25RoamingConfig& Roaming configuration.
          */
-        const RoamingConfig& p25RoamingConfig() const { return m_roamingConfig; }
+        const P25RoamingConfig& p25RoamingConfig() const { return m_roamingConfig; }
         /**
          * @brief Gets the P25 roaming mobility service.
-         * @returns RoamingService* Roaming service (never nullptr).
+         * @returns P25RoamingService* Roaming service (never nullptr).
          */
-        RoamingService* roaming() const { return m_roaming; }
+        P25RoamingService* roaming() const { return m_roaming; }
         /**
          * @brief Gets the P25 roaming unit-to-unit call control service.
-         * @returns RoamingCallService* Call control service (never nullptr).
+         * @returns P25RoamingCallService* Call control service (never nullptr).
          */
-        RoamingCallService* roamingCall() const { return m_roamingCall; }
+        P25RoamingCallService* roamingCall() const { return m_roamingCall; }
         /**
          * @brief Gets the P25 roaming group call control service.
-         * @returns RoamingGroupCallService* Group call control service (never nullptr).
+         * @returns P25RoamingGroupCallService* Group call control service (never nullptr).
          */
-        RoamingGroupCallService* roamingGroupCall() const { return m_roamingGroupCall; }
+        P25RoamingGroupCallService* roamingGroupCall() const { return m_roamingGroupCall; }
         /**
          * @brief Processes a ROAMING message received from an upstream master (PeerNetwork callback).
          * @param peerId Upstream link's own peer ID (the HostFNE peer network key).
@@ -505,14 +505,14 @@ namespace network
         mutable std::mutex m_peerAffiliationsMutex;
         mutable std::mutex m_affiliationUpdateMutex;
         UnitRouteRegistry m_unitRouteRegistry;
-        RoamingConfig m_roamingConfig;
+        P25RoamingConfig m_roamingConfig;
         fne_lookups::ForeignAffiliationLookup m_foreignAffiliations;
 
         /**
-         * @brief Connects the RoamingService to this network's peers, upstream links, routes and RID ACL.
+         * @brief Connects the P25RoamingService to this network's peers, upstream links, routes and RID ACL.
          * @ingroup fne_network
          */
-        class RoamingHostAdapter : public RoamingServiceHost {
+        class RoamingHostAdapter : public P25RoamingServiceHost {
         public:
             /**
              * @brief Initializes a new instance of the RoamingHostAdapter class.
@@ -528,7 +528,7 @@ namespace network
              * @param length Message length in bytes.
              * @returns bool True if sent; otherwise, false.
              */
-            bool sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override;
+            bool sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override;
             /**
              * @brief Checks the RID ACL: the unit must be present and enabled.
              * @param unitId Home Unit ID.
@@ -553,13 +553,13 @@ namespace network
              * @param suid Subscriber SUID.
              * @param link Next-hop link.
              */
-            void setUnitRoute(const roaming::SUID& suid, const RoamingLink& link) override;
+            void setUnitRoute(const roaming::SUID& suid, const P25RoamingLink& link) override;
             /**
              * @brief Removes the SUID route when it uses the link.
              * @param suid Subscriber SUID.
              * @param link Next-hop link.
              */
-            void eraseUnitRoute(const roaming::SUID& suid, const RoamingLink& link) override;
+            void eraseUnitRoute(const roaming::SUID& suid, const P25RoamingLink& link) override;
             /**
              * @brief Looks up a group of this system in the talkgroup rules: an active rule homes the group here. Only
              *  the encryption strapping maps to a group service attribute (g-sec); every other attribute is left absent
@@ -587,14 +587,14 @@ namespace network
             TrafficNetwork* m_network;
         };
         RoamingHostAdapter* m_roamingHost;
-        RoamingService* m_roaming;
-        RoamingCallService* m_roamingCall;
+        P25RoamingService* m_roaming;
+        P25RoamingCallService* m_roamingCall;
 
         /**
-         * @brief Answers a host's group floor request for the RoamingGroupCallService through the P25 call handler.
+         * @brief Answers a host's group floor request for the P25RoamingGroupCallService through the P25 call handler.
          * @ingroup fne_network
          */
-        class RoamingGroupCallAdapter : public RoamingGroupCallHost {
+        class RoamingGroupCallAdapter : public P25RoamingGroupCallHost {
         public:
             /**
              * @brief Initializes a new instance of the RoamingGroupCallAdapter class.
@@ -623,13 +623,13 @@ namespace network
             TrafficNetwork* m_network;
         };
         RoamingGroupCallAdapter* m_roamingGroupHost;
-        RoamingGroupCallService* m_roamingGroupCall;
+        P25RoamingGroupCallService* m_roamingGroupCall;
 
         /**
-         * @brief Reads this FNE's peer affiliations for the RoamingSuppDataService.
+         * @brief Reads this FNE's peer affiliations for the P25RoamingSuppDataService.
          * @ingroup fne_network
          */
-        class RoamingSuppDataAdapter : public RoamingSuppDataHost {
+        class RoamingSuppDataAdapter : public P25RoamingSuppDataHost {
         public:
             /**
              * @brief Initializes a new instance of the RoamingSuppDataAdapter class.
@@ -664,7 +664,7 @@ namespace network
             TrafficNetwork* m_network;
         };
         RoamingSuppDataAdapter* m_roamingSuppDataHost;
-        RoamingSuppDataService* m_roamingSuppData;
+        P25RoamingSuppDataService* m_roamingSuppData;
         Timer m_roamingRevalidateTimer;
         Timer m_roamingClockTimer;
         std::unordered_map<uint32_t, bool> m_upstreamRoamingState;
@@ -1151,7 +1151,7 @@ namespace network
          * @brief Ends every roaming transaction, call and request using a link that went down.
          * @param link Link that went down.
          */
-        void roamingLinkDown(const RoamingLink& link);
+        void roamingLinkDown(const P25RoamingLink& link);
         /**
          * @brief Hands a ROAMING message received on a link to the roaming service that owns its sub-function.
          * @param link Link the message arrived on.
@@ -1160,9 +1160,9 @@ namespace network
          * @param length Message length in bytes.
          * @param now Current time in milliseconds.
          */
-        void dispatchRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t now);
+        void dispatchRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t now);
         /**
-         * @brief Raises or drops RoamingService upstream links when an upstream PeerNetwork's negotiated state changes.
+         * @brief Raises or drops P25RoamingService upstream links when an upstream PeerNetwork's negotiated state changes.
          */
         void updateUpstreamRoamingLinks();
         /**

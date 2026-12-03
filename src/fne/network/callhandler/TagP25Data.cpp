@@ -859,7 +859,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         if (sdLocalOnly && roamingDst) {
             const uint32_t dstNetId = GET_UINT24(buffer, 16U);
             const uint32_t dstSysId = GET_UINT16(buffer, 11U);
-            RoamingLink sdLink;
+            P25RoamingLink sdLink;
             uint32_t sdNetId = 0U, sdSysId = 0U;
             if (!findForeignUnitLink(dstNetId, dstSysId, dstId, sdLink) || isForeignSystemLink(sdLink.peerId, sdLink.upstream, sdNetId, sdSysId)) {
                 LogWarning(LOG_P25, "PEER %u supplementary data block $%02X with a roaming party is carried between systems only by roaming supplementary data, not routed, srcId = %u, dstId = %u",
@@ -2213,7 +2213,7 @@ bool TagP25Data::isTelIntPeerPermitted(uint32_t srcPeerId, uint32_t dstPeerId, c
 
 bool TagP25Data::isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t unitId, bool fromUpstream) const
 {
-    const RoamingConfig& config = m_network->m_roamingConfig;
+    const P25RoamingConfig& config = m_network->m_roamingConfig;
     if (!config.enabled()) {
         return false;
     }
@@ -2272,7 +2272,7 @@ bool TagP25Data::isRoamerRegisteredBehind(uint32_t peerId, uint32_t netId, uint3
     suid.sysId = sysId;
     suid.unitId = unitId;
 
-    RoamingService::ServingRecord record;
+    P25RoamingService::ServingRecord record;
     return m_network->m_roaming->servingRecord(suid, record) && !record.link.upstream && record.link.peerId == sitePeerId;
 }
 
@@ -2284,7 +2284,7 @@ bool TagP25Data::isForeignSystemLink(uint32_t peerId, bool upstream, uint32_t& n
         return false;
     }
 
-    RoamingLink link;
+    P25RoamingLink link;
     link.peerId = peerId;
     link.upstream = upstream;
     return m_network->m_roaming->foreignSystem(link, netId, sysId);
@@ -2476,7 +2476,7 @@ bool TagP25Data::isOwnUnitOnForeignGroup(uint32_t peerId, uint32_t unitId) const
     suid.netId = m_network->m_roamingConfig.netId();
     suid.sysId = m_network->m_roamingConfig.sysId();
     suid.unitId = unitId;
-    RoamingService::HostGroupReport report;
+    P25RoamingService::HostGroupReport report;
     return m_network->m_roaming->hostGroupReport(peerId, suid, report);
 }
 
@@ -2493,13 +2493,13 @@ bool TagP25Data::isOwnUnitAway(uint32_t dstId) const
     suid.sysId = m_network->m_roamingConfig.sysId();
     suid.unitId = dstId;
 
-    RoamingService::HomeRecord rec;
+    P25RoamingService::HomeRecord rec;
     return m_network->m_roaming->homeRecord(suid, rec);
 }
 
 /* Helper to find the next hop toward a unit named by its home identity. */
 
-bool TagP25Data::findForeignUnitLink(uint32_t netId, uint32_t sysId, uint32_t unitId, RoamingLink& link) const
+bool TagP25Data::findForeignUnitLink(uint32_t netId, uint32_t sysId, uint32_t unitId, P25RoamingLink& link) const
 {
     if (!m_network->m_roamingConfig.enabled()) {
         return false;
@@ -2547,7 +2547,7 @@ bool TagP25Data::routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_
     const uint32_t netId = GET_UINT24(buffer, 16U);
     const bool logged = (duid == DUID::LDU1 || duid == DUID::TSDU);
 
-    RoamingLink link;
+    P25RoamingLink link;
     if (!findForeignUnitLink(netId, sysId, dstId, link)) {
         if (logged) {
             LogWarning(LOG_P25, "PEER %u no route toward foreign destination $%05X.$%03X.$%06X, dropped, srcId = %u",
@@ -2631,7 +2631,7 @@ bool TagP25Data::routeRoamingCallVoice(const uint8_t* buffer, uint32_t len, uint
     const uint32_t netId = GET_UINT24(buffer, 16U);
 
     // a voice channel carries the calls of its site, which call control knows by the control channel host
-    RoamingLink ingress;
+    P25RoamingLink ingress;
     ingress.peerId = peerId;
     ingress.upstream = fromUpstream;
     if (!fromUpstream) {
@@ -3062,7 +3062,7 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
             //  by a bare Unit ID route or flooding
             bool routeAvailable = false;
             if (roamingDst) {
-                RoamingLink link;
+                P25RoamingLink link;
                 routeAvailable = findForeignUnitLink(control.getNetId(), control.getSysId(), control.getDstId(), link) &&
                     (link.upstream || m_network->isUnitToUnitPeerAllowed(link.peerId));
                 if (!routeAvailable && duid == DUID::LDU1) {

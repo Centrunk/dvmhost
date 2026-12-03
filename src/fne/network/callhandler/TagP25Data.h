@@ -515,7 +515,7 @@ namespace network
              * @param[out] link Next-hop link; written only on success.
              * @returns bool True, if a next hop exists, otherwise false.
              */
-            bool findForeignUnitLink(uint32_t netId, uint32_t sysId, uint32_t unitId, RoamingLink& link) const;
+            bool findForeignUnitLink(uint32_t netId, uint32_t sysId, uint32_t unitId, P25RoamingLink& link) const;
             /**
              * @brief Helper to compute the call state key of a destination.
              * @param control Instance of p25::lc::LC; for a destination named by home identity its WACN ID and

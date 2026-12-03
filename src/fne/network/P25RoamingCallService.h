@@ -8,18 +8,18 @@
  *
  */
 /**
- * @file RoamingCallService.h
+ * @file P25RoamingCallService.h
  * @ingroup fne_network
- * @file RoamingCallService.cpp
+ * @file P25RoamingCallService.cpp
  * @ingroup fne_network
  */
-#if !defined(__ROAMING_CALL_SERVICE_H__)
-#define __ROAMING_CALL_SERVICE_H__
+#if !defined(__FNE_P25_ROAMING_CALL_SERVICE_H__)
+#define __FNE_P25_ROAMING_CALL_SERVICE_H__
 
 #include "fne/Defines.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingCall.h"
-#include "fne/network/RoamingService.h"
+#include "fne/network/P25RoamingService.h"
 
 #include <cstdint>
 #include <functional>
@@ -57,7 +57,7 @@ namespace network
      * @ingroup fne_network
      */
     struct HOST_SW_API CallVoiceHop {
-        RoamingLink link;                               //!< Link the frame is sent on.
+        P25RoamingLink link;                               //!< Link the frame is sent on.
         bool linkIsFne = false;                         //!< Flag indicating the far end of the link is an FNE.
         roaming::SUID talker;                           //!< Talking party, by home identity.
         roaming::SUID listener;                         //!< Listening party, by home identity.
@@ -73,7 +73,7 @@ namespace network
      *
      *  The call runs Calling Serving -> Calling Home -> Called Home -> Called Serving. Each FNE takes the roles its
      *  identity and its registrations give it, collapses adjacent local roles, and forwards transit hops along
-     *  RoamingService::systemLink(). Each hop of the chain is a segment; the sender of a segment's CALL_SETUP chooses
+     *  P25RoamingService::systemLink(). Each hop of the chain is a segment; the sender of a segment's CALL_SETUP chooses
      *  its segment ID (carried in the header transaction ID field), and every later message on that segment carries it.
      *
      *  Host contract (host <-> its FNE, links that negotiated unit call control):
@@ -118,25 +118,25 @@ namespace network
      *  established call; deny $27 during setup).
      * @ingroup fne_network
      */
-    class HOST_SW_API RoamingCallService {
+    class HOST_SW_API P25RoamingCallService {
     public:
         /**
-         * @brief Initializes a new instance of the RoamingCallService class.
+         * @brief Initializes a new instance of the P25RoamingCallService class.
          * @param roaming Unit mobility service whose links and registrations locate the parties (not owned).
          * @param host Network and lookup adapter (not owned; must outlive the service).
          */
-        RoamingCallService(RoamingService* roaming, RoamingServiceHost* host);
+        P25RoamingCallService(P25RoamingService* roaming, P25RoamingServiceHost* host);
         /**
          * @brief Copy construction is disabled; the service owns a mutex and live call state.
          * @param other Service that would be copied.
          */
-        RoamingCallService(const RoamingCallService& other) = delete;
+        P25RoamingCallService(const P25RoamingCallService& other) = delete;
         /**
          * @brief Copy assignment is disabled; the service owns a mutex and live call state.
          * @param other Service that would be copied.
-         * @returns RoamingCallService& This instance.
+         * @returns P25RoamingCallService& This instance.
          */
-        RoamingCallService& operator=(const RoamingCallService& other) = delete;
+        P25RoamingCallService& operator=(const P25RoamingCallService& other) = delete;
 
         /**
          * @brief Processes one call control message (a CALL_* sub-function, or a general response rejecting one).
@@ -146,12 +146,12 @@ namespace network
          * @param length Message length in bytes.
          * @param nowMs Current time in milliseconds.
          */
-        void process(const RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs);
+        void process(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs);
         /**
          * @brief Releases every call using a link that went down, toward the call's other hop.
          * @param link Link.
          */
-        void linkDown(const RoamingLink& link);
+        void linkDown(const P25RoamingLink& link);
         /**
          * @brief Runs the setup, confirm, hang and idle timers and the in-call roaming setup timer, and checks where the
          *  parties of each call are: a home sets up an in-call roaming segment for a party that moved, and fails or
@@ -175,7 +175,7 @@ namespace network
          * @param[out] hop Next hop; written only for CallVoiceRoute::FORWARD.
          * @returns CallVoiceRoute::E Route decision.
          */
-        CallVoiceRoute::E routeVoice(const RoamingLink& ingress, uint32_t srcId, uint32_t dstId, bool srcSuid, bool dstSuid,
+        CallVoiceRoute::E routeVoice(const P25RoamingLink& ingress, uint32_t srcId, uint32_t dstId, bool srcSuid, bool dstSuid,
             uint32_t netId, uint32_t sysId, uint32_t streamId, uint64_t nowMs, CallVoiceHop& hop);
         /**
          * @brief Gets the number of call records at this FNE (one per segment pair it handles).
@@ -216,7 +216,7 @@ namespace network
          */
         struct Location {
             uint8_t kind = LOC_NONE;                    //!< Location kind (LocationKind).
-            uint64_t linkKey = 0U;                      //!< RoamingLink::key() of the host or link holding the registration.
+            uint64_t linkKey = 0U;                      //!< P25RoamingLink::key() of the host or link holding the registration.
             roaming::RfssIdentity serving;              //!< Serving RFSS identity of a home or served-roamer record.
 
             /**
@@ -255,7 +255,7 @@ namespace network
          * @ingroup fne_network
          */
         struct Hop {
-            RoamingLink link;                           //!< Link.
+            P25RoamingLink link;                           //!< Link.
             uint32_t segmentId = 0U;                    //!< Segment ID on the link.
             bool sent = false;                          //!< Flag indicating this FNE sent the segment's CALL_SETUP and so
                                                         //!<  chose its segment ID; otherwise the far end did.
@@ -292,11 +292,11 @@ namespace network
                                                         //!<  milliseconds.
         };
 
-        /** @brief Segment key: (RoamingLink::key(), segment ID). */
+        /** @brief Segment key: (P25RoamingLink::key(), segment ID). */
         typedef std::pair<uint64_t, uint32_t> SegmentKey;
 
-        RoamingService* m_roaming;
-        RoamingServiceHost* m_host;
+        P25RoamingService* m_roaming;
+        P25RoamingServiceHost* m_host;
 
         mutable std::mutex m_mutex;
         std::map<uint64_t, Call> m_calls;
@@ -335,10 +335,10 @@ namespace network
         static roaming::CallMessage messageFor(const Call& call, uint8_t subFunc);
         /**
          * @brief Rebuilds a link from its map key.
-         * @param key RoamingLink::key() value.
-         * @returns RoamingLink Link.
+         * @param key P25RoamingLink::key() value.
+         * @returns P25RoamingLink Link.
          */
-        static RoamingLink linkOfKey(uint64_t key);
+        static P25RoamingLink linkOfKey(uint64_t key);
         /**
          * @brief Checks that a message names a call record's call (call ID, origin and parties).
          * @param call Call record.
@@ -353,7 +353,7 @@ namespace network
          * @param segmentId Segment ID.
          * @returns bool True if the hop uses that link and segment ID; otherwise, false.
          */
-        static bool isHop(const Hop& hop, const RoamingLink& link, uint32_t segmentId);
+        static bool isHop(const Hop& hop, const P25RoamingLink& link, uint32_t segmentId);
         /**
          * @brief Gets the hop a record's CALL_SETUP arrived on (the far end chose its segment ID).
          * @param call Call record that has not sent CALL_SETUP on both hops.
@@ -376,7 +376,7 @@ namespace network
          */
         PartyView viewParty(const roaming::SUID& suid, uint32_t netId, uint32_t sysId) const;
         /**
-         * @brief Finds where a party is registered (RoamingService lookups only; safe under m_mutex).
+         * @brief Finds where a party is registered (P25RoamingService lookups only; safe under m_mutex).
          * @param suid Party.
          * @param view Host-side lookups for the party.
          * @returns Location Location.
@@ -388,7 +388,7 @@ namespace network
          * @param link Link.
          * @returns uint32_t Segment ID (never 0).
          */
-        uint32_t allocateSegment(const RoamingLink& link);
+        uint32_t allocateSegment(const P25RoamingLink& link);
         /**
          * @brief Stores a call record and indexes its hops (caller holds m_mutex).
          * @param call Call record.
@@ -421,7 +421,7 @@ namespace network
         /**
          * @brief Checks whether one party of a call has left the serving RFSS the call uses at this FNE: a pending or
          *  detached segment on its side, or, where this FNE is the party's home, a home location that no longer
-         *  matches (RoamingService lookups only; caller holds m_mutex).
+         *  matches (P25RoamingService lookups only; caller holds m_mutex).
          * @param call Call record.
          * @param calling Flag selecting the calling SU; otherwise, the called SU.
          * @returns bool True if the party's side carries no voice; otherwise, false.
@@ -458,7 +458,7 @@ namespace network
          * @param link Destination link.
          * @param msg Message.
          */
-        void queueSend(ActionList& actions, const RoamingLink& link, const roaming::CallMessage& msg) const;
+        void queueSend(ActionList& actions, const P25RoamingLink& link, const roaming::CallMessage& msg) const;
         /**
          * @brief Queues a CALL_RESULT failure toward the calling side of a segment.
          * @param actions Deferred action list.
@@ -467,7 +467,7 @@ namespace network
          * @param request Message naming the call.
          * @param result Failure code (CallResult::E).
          */
-        void queueFailure(ActionList& actions, const RoamingLink& link, uint32_t segmentId, const roaming::CallMessage& request,
+        void queueFailure(ActionList& actions, const P25RoamingLink& link, uint32_t segmentId, const roaming::CallMessage& request,
             uint8_t result) const;
         /**
          * @brief Queues a CALL_RELEASE on a hop of a call.
@@ -504,7 +504,7 @@ namespace network
          * @param called Host-side lookups for the called SU.
          * @param nowMs Current time in milliseconds.
          */
-        void handleSetup(ActionList& actions, const RoamingLink& ingress, bool ingressFne, const roaming::CallMessage& msg,
+        void handleSetup(ActionList& actions, const P25RoamingLink& ingress, bool ingressFne, const roaming::CallMessage& msg,
             const PartyView& calling, const PartyView& called, uint64_t nowMs);
         /**
          * @brief Applies the collision rule to an arriving CALL_SETUP (caller holds m_mutex).
@@ -513,7 +513,7 @@ namespace network
          * @param msg Message.
          * @returns bool True if the arriving setup may proceed; false if it lost and was answered VCE_COLLIDING_CALL.
          */
-        bool resolveCollision(ActionList& actions, const RoamingLink& ingress, const roaming::CallMessage& msg);
+        bool resolveCollision(ActionList& actions, const P25RoamingLink& ingress, const roaming::CallMessage& msg);
         /**
          * @brief Handles an in-call roaming CALL_SETUP asking for the calling serving role, which arrives from the
          *  called side (caller holds m_mutex).
@@ -524,7 +524,7 @@ namespace network
          * @param hops Hop count left for forwarding.
          * @param nowMs Current time in milliseconds.
          */
-        void handleRoamingCallingSetup(ActionList& actions, const RoamingLink& ingress, const roaming::CallMessage& msg,
+        void handleRoamingCallingSetup(ActionList& actions, const P25RoamingLink& ingress, const roaming::CallMessage& msg,
             const PartyView& calling, uint8_t hops, uint64_t nowMs);
         /**
          * @brief Sends a call's CALL_SETUP on a link, records the hop it was sent on and stores the record (caller holds
@@ -538,7 +538,7 @@ namespace network
          *  for the calling SU); otherwise, toward the called side.
          * @param nowMs Current time in milliseconds.
          */
-        void forwardSetup(ActionList& actions, Call& call, const RoamingLink& egress, uint8_t targetRole, uint8_t hopCount,
+        void forwardSetup(ActionList& actions, Call& call, const P25RoamingLink& egress, uint8_t targetRole, uint8_t hopCount,
             bool towardCalling, uint64_t nowMs);
         /**
          * @brief Handles a CALL_PROGRESS (caller holds m_mutex).
@@ -547,7 +547,7 @@ namespace network
          * @param msg Message.
          * @param nowMs Current time in milliseconds.
          */
-        void handleProgress(ActionList& actions, const RoamingLink& ingress, const roaming::CallMessage& msg, uint64_t nowMs);
+        void handleProgress(ActionList& actions, const P25RoamingLink& ingress, const roaming::CallMessage& msg, uint64_t nowMs);
         /**
          * @brief Handles a CALL_RESULT (caller holds m_mutex).
          * @param actions Deferred action list.
@@ -555,7 +555,7 @@ namespace network
          * @param msg Message.
          * @param nowMs Current time in milliseconds.
          */
-        void handleResult(ActionList& actions, const RoamingLink& ingress, const roaming::CallMessage& msg, uint64_t nowMs);
+        void handleResult(ActionList& actions, const P25RoamingLink& ingress, const roaming::CallMessage& msg, uint64_t nowMs);
         /**
          * @brief Handles a CALL_CONFIRM (caller holds m_mutex).
          * @param actions Deferred action list.
@@ -563,7 +563,7 @@ namespace network
          * @param msg Message.
          * @param nowMs Current time in milliseconds.
          */
-        void handleConfirm(ActionList& actions, const RoamingLink& ingress, const roaming::CallMessage& msg, uint64_t nowMs);
+        void handleConfirm(ActionList& actions, const P25RoamingLink& ingress, const roaming::CallMessage& msg, uint64_t nowMs);
         /**
          * @brief Handles a CALL_RELEASE (caller holds m_mutex).
          * @param actions Deferred action list.
@@ -573,7 +573,7 @@ namespace network
          * @param called Host-side lookups for the called SU.
          * @param nowMs Current time in milliseconds.
          */
-        void handleRelease(ActionList& actions, const RoamingLink& ingress, const roaming::CallMessage& msg, const PartyView& calling,
+        void handleRelease(ActionList& actions, const P25RoamingLink& ingress, const roaming::CallMessage& msg, const PartyView& calling,
             const PartyView& called, uint64_t nowMs);
         /**
          * @brief Finds the record and hop a CALL_RELEASE arrived on: the previous hop for TOWARD_CALLED, the next hop for
@@ -584,7 +584,7 @@ namespace network
          * @param[out] position Hop position (HopPosition); written only on success.
          * @returns bool True if a matching record exists; otherwise, false.
          */
-        bool findReleased(const RoamingLink& ingress, const roaming::CallMessage& msg, uint64_t& id, uint8_t& position) const;
+        bool findReleased(const P25RoamingLink& ingress, const roaming::CallMessage& msg, uint64_t& id, uint8_t& position) const;
         /**
          * @brief Handles a general response rejecting a CALL_SETUP this FNE sent (caller holds m_mutex).
          * @param actions Deferred action list.
@@ -592,7 +592,7 @@ namespace network
          * @param segmentId Segment ID (header transaction ID).
          * @param rejectedSubFunc Rejected sub-function.
          */
-        void handleRejected(ActionList& actions, const RoamingLink& ingress, uint32_t segmentId, uint8_t rejectedSubFunc);
+        void handleRejected(ActionList& actions, const P25RoamingLink& ingress, uint32_t segmentId, uint8_t rejectedSubFunc);
         /**
          * @brief Finds a record by segment and checks the message names the same call (caller holds m_mutex).
          * @param index Segment index (m_byIn or m_byOut).
@@ -601,9 +601,9 @@ namespace network
          * @param[out] id Record ID; written only on success.
          * @returns bool True if a matching record exists; otherwise, false.
          */
-        bool findCall(const std::map<SegmentKey, uint64_t>& index, const RoamingLink& ingress, const roaming::CallMessage& msg,
+        bool findCall(const std::map<SegmentKey, uint64_t>& index, const P25RoamingLink& ingress, const roaming::CallMessage& msg,
             uint64_t& id) const;
     };
 } // namespace network
 
-#endif // __ROAMING_CALL_SERVICE_H__
+#endif // __FNE_P25_ROAMING_CALL_SERVICE_H__

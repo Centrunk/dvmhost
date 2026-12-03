@@ -7,7 +7,7 @@
  *  Copyright (C) 2026 David Andrzejewski
  *
  */
-#include "fne/network/RoamingService.h"
+#include "fne/network/P25RoamingService.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/Log.h"
 
@@ -21,9 +21,9 @@ using namespace network::roaming;
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
-/* Initializes a new instance of the RoamingService class. */
+/* Initializes a new instance of the P25RoamingService class. */
 
-RoamingService::RoamingService(RoamingServiceHost* host) :
+P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_host(host),
     m_mutex(),
     m_netId(0U),
@@ -55,7 +55,7 @@ RoamingService::RoamingService(RoamingServiceHost* host) :
 
 /* Sets this FNE's system identity. */
 
-void RoamingService::setIdentity(uint32_t netId, uint32_t sysId, uint32_t expires)
+void P25RoamingService::setIdentity(uint32_t netId, uint32_t sysId, uint32_t expires)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_netId = netId;
@@ -65,7 +65,7 @@ void RoamingService::setIdentity(uint32_t netId, uint32_t sysId, uint32_t expire
 
 /* Gets whether the service has a system identity. */
 
-bool RoamingService::enabled() const
+bool P25RoamingService::enabled() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_netId != 0U && m_sysId != 0U;
@@ -73,7 +73,7 @@ bool RoamingService::enabled() const
 
 /* Records a link that completed login. */
 
-void RoamingService::linkUp(const RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall)
+void P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall)
 {
     if (!link.valid()) {
         return;
@@ -140,7 +140,7 @@ void RoamingService::linkUp(const RoamingLink& link, bool capable, bool fne, uin
 
 /* Removes a link. */
 
-void RoamingService::linkDown(const RoamingLink& link)
+void P25RoamingService::linkDown(const P25RoamingLink& link)
 {
     ActionList actions;
     {
@@ -164,7 +164,7 @@ void RoamingService::linkDown(const RoamingLink& link)
 
 /* Removes a known link's routing, transactions and records. */
 
-void RoamingService::linkDownLocked(ActionList& actions, const RoamingLink& link)
+void P25RoamingService::linkDownLocked(ActionList& actions, const P25RoamingLink& link)
 {
     for (auto it = m_systems.begin(); it != m_systems.end();) {
         if (it->second == link) {
@@ -231,7 +231,7 @@ void RoamingService::linkDownLocked(ActionList& actions, const RoamingLink& link
 
 /* Gets whether a link negotiated P25 roaming. */
 
-bool RoamingService::isLinkCapable(const RoamingLink& link) const
+bool P25RoamingService::isLinkCapable(const P25RoamingLink& link) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return linkCapableLocked(link);
@@ -239,7 +239,7 @@ bool RoamingService::isLinkCapable(const RoamingLink& link) const
 
 /* Gets whether a link negotiated P25 roaming with unit call control. */
 
-bool RoamingService::linkCallControl(const RoamingLink& link, bool& fne) const
+bool P25RoamingService::linkCallControl(const P25RoamingLink& link, bool& fne) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_links.find(link.key());
@@ -253,7 +253,7 @@ bool RoamingService::linkCallControl(const RoamingLink& link, bool& fne) const
 
 /* Gets this FNE's system identity. */
 
-bool RoamingService::identity(uint32_t& netId, uint32_t& sysId) const
+bool P25RoamingService::identity(uint32_t& netId, uint32_t& sysId) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_netId == 0U || m_sysId == 0U) {
@@ -267,7 +267,7 @@ bool RoamingService::identity(uint32_t& netId, uint32_t& sysId) const
 
 /* Gets the home location record of a home SU served elsewhere. */
 
-bool RoamingService::homeRecord(const SUID& suid, HomeRecord& record) const
+bool P25RoamingService::homeRecord(const SUID& suid, HomeRecord& record) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_home.find(suid.pack());
@@ -281,7 +281,7 @@ bool RoamingService::homeRecord(const SUID& suid, HomeRecord& record) const
 
 /* Gets the served-roamer record of a roamer registered behind this FNE. */
 
-bool RoamingService::servingRecord(const SUID& suid, ServingRecord& record) const
+bool P25RoamingService::servingRecord(const SUID& suid, ServingRecord& record) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_serving.find(suid.pack());
@@ -295,7 +295,7 @@ bool RoamingService::servingRecord(const SUID& suid, ServingRecord& record) cons
 
 /* Processes one ROAMING message received on a link. */
 
-void RoamingService::process(const RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs)
+void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs)
 {
     if (data == nullptr || length == 0U) {
         LogWarning(LOG_MASTER, "P25 ROAMING, %s %u malformed message, subFunc = $%02X, dropped", linkName(ingress), ingress.peerId, subFunc);
@@ -414,7 +414,7 @@ void RoamingService::process(const RoamingLink& ingress, uint8_t subFunc, const 
 
 /* Expires forwarded transactions and home, group home and transit records, and runs the group serving timers. */
 
-void RoamingService::clock(uint64_t nowMs)
+void P25RoamingService::clock(uint64_t nowMs)
 {
     ActionList actions;
     {
@@ -450,7 +450,7 @@ void RoamingService::clock(uint64_t nowMs)
                 const HomeRecord rec = it->second;
                 LogInfoEx(LOG_MASTER, "P25 ROAMING, home registration expired, suid = $%05X.$%03X.$%06X", rec.suid.netId, rec.suid.sysId,
                     rec.suid.unitId);
-                RoamingServiceHost* host = m_host;
+                P25RoamingServiceHost* host = m_host;
                 actions.push_back([host, rec]() { host->eraseUnitRoute(rec.suid, rec.link); });
                 it = m_home.erase(it);
             }
@@ -506,7 +506,7 @@ void RoamingService::clock(uint64_t nowMs)
 /* Sends Non-Roamed Home Deregistration for home records whose unit is no longer authorized, and for group home records
    whose group left the group directory or whose serving system is no longer allowed. */
 
-void RoamingService::revalidateHomeRecords(uint64_t nowMs)
+void P25RoamingService::revalidateHomeRecords(uint64_t nowMs)
 {
     // RID ACL and talkgroup lookups take their own locks, so they are evaluated outside the service lock
     std::vector<uint64_t> revoked;
@@ -562,7 +562,7 @@ void RoamingService::revalidateHomeRecords(uint64_t nowMs)
             LogWarning(LOG_MASTER, "P25 ROAMING, home unit no longer authorized, Non-Roamed Home Deregistration, suid = $%05X.$%03X.$%06X",
                 rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
             sendHomeDereg(actions, rec.link, rec.suid, RoamQualifier::NON_ROAMED, nowMs);
-            RoamingServiceHost* host = m_host;
+            P25RoamingServiceHost* host = m_host;
             actions.push_back([host, rec]() { host->eraseUnitRoute(rec.suid, rec.link); });
         }
     }
@@ -572,7 +572,7 @@ void RoamingService::revalidateHomeRecords(uint64_t nowMs)
 
 /* Handles a home SU registering on one of this system's own sites. */
 
-void RoamingService::localRegistration(uint32_t unitId, uint64_t nowMs)
+void P25RoamingService::localRegistration(uint32_t unitId, uint64_t nowMs)
 {
     if (unitId > ROAM_MAX_UNIT_ID) {
         return;
@@ -599,7 +599,7 @@ void RoamingService::localRegistration(uint32_t unitId, uint64_t nowMs)
         LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit registered on a home site, Roamed Home Deregistration to $%05X.$%03X RFSS $%02X, suid = $%05X.$%03X.$%06X",
             rec.serving.netId, rec.serving.sysId, rec.serving.rfssId, rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
         sendHomeDereg(actions, rec.link, rec.suid, RoamQualifier::ROAMED, nowMs);
-        RoamingServiceHost* host = m_host;
+        P25RoamingServiceHost* host = m_host;
         actions.push_back([host, rec]() { host->eraseUnitRoute(rec.suid, rec.link); });
     }
 
@@ -608,7 +608,7 @@ void RoamingService::localRegistration(uint32_t unitId, uint64_t nowMs)
 
 /* Sends a Forced query to the serving RFSS of a home SU. */
 
-bool RoamingService::forcedQuery(const SUID& suid, uint64_t nowMs)
+bool P25RoamingService::forcedQuery(const SUID& suid, uint64_t nowMs)
 {
     if (!suid.valid()) {
         return false;
@@ -622,7 +622,7 @@ bool RoamingService::forcedQuery(const SUID& suid, uint64_t nowMs)
             return false;
         }
 
-        const RoamingLink link = it->second.link;
+        const P25RoamingLink link = it->second.link;
         RoamingMessage query;
         query.subFunc = NET_SUBFUNC::ROAM_QUERY;
         query.txnId = nextTxnId(link);
@@ -647,7 +647,7 @@ bool RoamingService::forcedQuery(const SUID& suid, uint64_t nowMs)
 
 /* Gets a copy of the home location table. */
 
-std::vector<RoamingService::HomeRecord> RoamingService::homeRecords() const
+std::vector<P25RoamingService::HomeRecord> P25RoamingService::homeRecords() const
 {
     std::vector<HomeRecord> records;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -660,7 +660,7 @@ std::vector<RoamingService::HomeRecord> RoamingService::homeRecords() const
 
 /* Gets a copy of the served-roamer table. */
 
-std::vector<RoamingService::ServingRecord> RoamingService::servingRecords() const
+std::vector<P25RoamingService::ServingRecord> P25RoamingService::servingRecords() const
 {
     std::vector<ServingRecord> records;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -673,7 +673,7 @@ std::vector<RoamingService::ServingRecord> RoamingService::servingRecords() cons
 
 /* Gets the number of open transactions. */
 
-size_t RoamingService::pendingCount() const
+size_t P25RoamingService::pendingCount() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_pending.size();
@@ -681,7 +681,7 @@ size_t RoamingService::pendingCount() const
 
 /* Gets the link toward another P25 system. */
 
-bool RoamingService::systemLink(uint32_t netId, uint32_t sysId, RoamingLink& link) const
+bool P25RoamingService::systemLink(uint32_t netId, uint32_t sysId, P25RoamingLink& link) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return systemLinkLocked(netId, sysId, link);
@@ -689,7 +689,7 @@ bool RoamingService::systemLink(uint32_t netId, uint32_t sysId, RoamingLink& lin
 
 /* Gets the link toward another P25 system (caller holds m_mutex). */
 
-bool RoamingService::systemLinkLocked(uint32_t netId, uint32_t sysId, RoamingLink& link) const
+bool P25RoamingService::systemLinkLocked(uint32_t netId, uint32_t sysId, P25RoamingLink& link) const
 {
     if (m_netId == 0U || m_sysId == 0U || isOwnSystem(netId, sysId) || !SUID::validIdentity(netId, sysId)) {
         return false;
@@ -712,11 +712,11 @@ bool RoamingService::systemLinkLocked(uint32_t netId, uint32_t sysId, RoamingLin
 
 /* Sets the other systems allowed to register this system's talkgroups. */
 
-void RoamingService::setGroupSystems(const std::vector<RoamingGroupSystem>& systems)
+void P25RoamingService::setGroupSystems(const std::vector<P25RoamingGroupSystem>& systems)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_groupSystems.clear();
-    for (const RoamingGroupSystem& system : systems) {
+    for (const P25RoamingGroupSystem& system : systems) {
         std::set<uint32_t>& groups = m_groupSystems[SUID::systemKey(system.netId, system.sysId)];
         groups.insert(system.talkgroups.begin(), system.talkgroups.end());
     }
@@ -724,7 +724,7 @@ void RoamingService::setGroupSystems(const std::vector<RoamingGroupSystem>& syst
 
 /* Records the affiliation of a unit to a group homed in another system. */
 
-bool RoamingService::groupAffiliation(const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
+bool P25RoamingService::groupAffiliation(const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
 {
     ActionList actions;
     bool recorded = false;
@@ -740,7 +740,7 @@ bool RoamingService::groupAffiliation(const SGID& sgid, uint32_t peerId, uint32_
 
 /* Removes the affiliation of a unit to a group homed in another system. */
 
-bool RoamingService::groupDeaffiliation(const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
+bool P25RoamingService::groupDeaffiliation(const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
 {
     ActionList actions;
     bool held = false;
@@ -756,7 +756,7 @@ bool RoamingService::groupDeaffiliation(const SGID& sgid, uint32_t peerId, uint3
 
 /* Gets this FNE's registration state and group service profile for a group homed in another system. */
 
-bool RoamingService::groupRegistration(const SGID& sgid, GroupServingRecord& record) const
+bool P25RoamingService::groupRegistration(const SGID& sgid, GroupServingRecord& record) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_groupServing.find(sgid.pack());
@@ -770,7 +770,7 @@ bool RoamingService::groupRegistration(const SGID& sgid, GroupServingRecord& rec
 
 /* Gets a copy of the group serving table. */
 
-std::vector<RoamingService::GroupServingRecord> RoamingService::groupServingRecords() const
+std::vector<P25RoamingService::GroupServingRecord> P25RoamingService::groupServingRecords() const
 {
     std::vector<GroupServingRecord> records;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -783,7 +783,7 @@ std::vector<RoamingService::GroupServingRecord> RoamingService::groupServingReco
 
 /* Gets the groups homed in another system that are registered and have members at this FNE's peers. */
 
-std::vector<SGID> RoamingService::registeredGroupsWithMembers() const
+std::vector<SGID> P25RoamingService::registeredGroupsWithMembers() const
 {
     std::vector<SGID> groups;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -797,7 +797,7 @@ std::vector<SGID> RoamingService::registeredGroupsWithMembers() const
 
 /* Gets a copy of the group home table. */
 
-std::vector<RoamingService::GroupHomeRecord> RoamingService::groupHomeRecords() const
+std::vector<P25RoamingService::GroupHomeRecord> P25RoamingService::groupHomeRecords() const
 {
     std::vector<GroupHomeRecord> records;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -810,7 +810,7 @@ std::vector<RoamingService::GroupHomeRecord> RoamingService::groupHomeRecords() 
 
 /* Gets a copy of the group transit table. */
 
-std::vector<RoamingService::GroupTransitRecord> RoamingService::groupTransitRecords() const
+std::vector<P25RoamingService::GroupTransitRecord> P25RoamingService::groupTransitRecords() const
 {
     std::vector<GroupTransitRecord> records;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -823,7 +823,7 @@ std::vector<RoamingService::GroupTransitRecord> RoamingService::groupTransitReco
 
 /* Gets a copy of the group affiliation reports held from site hosts. */
 
-std::vector<RoamingService::HostGroupReport> RoamingService::hostGroupReports() const
+std::vector<P25RoamingService::HostGroupReport> P25RoamingService::hostGroupReports() const
 {
     std::vector<HostGroupReport> reports;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -836,7 +836,7 @@ std::vector<RoamingService::HostGroupReport> RoamingService::hostGroupReports() 
 
 /* Gets the group affiliation report a site host holds for one unit. */
 
-bool RoamingService::hostGroupReport(uint32_t peerId, const SUID& suid, HostGroupReport& report) const
+bool P25RoamingService::hostGroupReport(uint32_t peerId, const SUID& suid, HostGroupReport& report) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_hostGroupReports.find(std::make_pair(peerId, suid.pack()));
@@ -850,7 +850,7 @@ bool RoamingService::hostGroupReport(uint32_t peerId, const SUID& suid, HostGrou
 
 /* Treats a group homed elsewhere as unregistered and registers it again. */
 
-bool RoamingService::groupReregister(const SGID& sgid, uint64_t nowMs)
+bool P25RoamingService::groupReregister(const SGID& sgid, uint64_t nowMs)
 {
     ActionList actions;
     {
@@ -876,7 +876,7 @@ bool RoamingService::groupReregister(const SGID& sgid, uint64_t nowMs)
 
 /* Gets the serving RFSSs registered for a group homed here. */
 
-std::vector<RoamingService::GroupHomeRecord> RoamingService::groupServingLinks(const SGID& sgid) const
+std::vector<P25RoamingService::GroupHomeRecord> P25RoamingService::groupServingLinks(const SGID& sgid) const
 {
     std::vector<GroupHomeRecord> records;
     const uint64_t key = sgid.pack();
@@ -889,7 +889,7 @@ std::vector<RoamingService::GroupHomeRecord> RoamingService::groupServingLinks(c
 
 /* Deregisters a serving RFSS from a group homed here by local policy. */
 
-bool RoamingService::groupHomeDeregistration(const SGID& sgid, const RfssIdentity& serving, uint64_t nowMs)
+bool P25RoamingService::groupHomeDeregistration(const SGID& sgid, const RfssIdentity& serving, uint64_t nowMs)
 {
     ActionList actions;
     {
@@ -914,7 +914,7 @@ bool RoamingService::groupHomeDeregistration(const SGID& sgid, const RfssIdentit
 
 /* Checks a WACN ID and System ID against this system. */
 
-bool RoamingService::foreignSystem(const RoamingLink& link, uint32_t& netId, uint32_t& sysId) const
+bool P25RoamingService::foreignSystem(const P25RoamingLink& link, uint32_t& netId, uint32_t& sysId) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -934,14 +934,14 @@ bool RoamingService::foreignSystem(const RoamingLink& link, uint32_t& netId, uin
 
 /* Tests whether a WACN ID and System ID name this system. */
 
-bool RoamingService::isOwnSystem(uint32_t netId, uint32_t sysId) const
+bool P25RoamingService::isOwnSystem(uint32_t netId, uint32_t sysId) const
 {
     return m_netId != 0U && m_sysId != 0U && netId == m_netId && sysId == m_sysId;
 }
 
 /* Checks whether a link's far end is an FNE. */
 
-bool RoamingService::linkIsFne(const RoamingLink& link) const
+bool P25RoamingService::linkIsFne(const P25RoamingLink& link) const
 {
     auto it = m_links.find(link.key());
     return it != m_links.end() && it->second.fne;
@@ -949,7 +949,7 @@ bool RoamingService::linkIsFne(const RoamingLink& link) const
 
 /* Checks whether a link negotiated roaming. */
 
-bool RoamingService::linkCapableLocked(const RoamingLink& link) const
+bool P25RoamingService::linkCapableLocked(const P25RoamingLink& link) const
 {
     auto it = m_links.find(link.key());
     return it != m_links.end() && it->second.capable;
@@ -957,7 +957,7 @@ bool RoamingService::linkCapableLocked(const RoamingLink& link) const
 
 /* Checks whether a link negotiated unit call control. */
 
-bool RoamingService::linkUnitCallLocked(const RoamingLink& link) const
+bool P25RoamingService::linkUnitCallLocked(const P25RoamingLink& link) const
 {
     auto it = m_links.find(link.key());
     return it != m_links.end() && it->second.capable && it->second.unitCall;
@@ -965,9 +965,9 @@ bool RoamingService::linkUnitCallLocked(const RoamingLink& link) const
 
 /* Chooses a new upstream default among capable upstream links. */
 
-void RoamingService::selectUpstreamDefault()
+void P25RoamingService::selectUpstreamDefault()
 {
-    m_upstreamDefault = RoamingLink();
+    m_upstreamDefault = P25RoamingLink();
     for (const auto& entry : m_links) {
         if (entry.second.capable && entry.second.link.upstream &&
             (!m_upstreamDefault.valid() || entry.second.link.peerId < m_upstreamDefault.peerId)) {
@@ -978,7 +978,7 @@ void RoamingService::selectUpstreamDefault()
 
 /* Generates a transaction ID for a request originated here. */
 
-uint32_t RoamingService::nextTxnId(const RoamingLink& link)
+uint32_t P25RoamingService::nextTxnId(const P25RoamingLink& link)
 {
     // a forwarded transaction toward the same link must never be overwritten
     std::uniform_int_distribution<uint32_t> dist(1U, 0xFFFFFFFFU);
@@ -992,7 +992,7 @@ uint32_t RoamingService::nextTxnId(const RoamingLink& link)
 
 /* Encodes a message and queues its send. */
 
-void RoamingService::queueSend(ActionList& actions, const RoamingLink& link, const RoamingMessage& msg) const
+void P25RoamingService::queueSend(ActionList& actions, const P25RoamingLink& link, const RoamingMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
     const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
@@ -1006,7 +1006,7 @@ void RoamingService::queueSend(ActionList& actions, const RoamingLink& link, con
 
 /* Queues the response to a request with a result. */
 
-void RoamingService::queueReply(ActionList& actions, const RoamingLink& link, const RoamingMessage& request, uint8_t result) const
+void P25RoamingService::queueReply(ActionList& actions, const P25RoamingLink& link, const RoamingMessage& request, uint8_t result) const
 {
     RoamingMessage rsp;
     rsp.subFunc = (uint8_t)(request.subFunc + 1U);
@@ -1029,7 +1029,7 @@ void RoamingService::queueReply(ActionList& actions, const RoamingLink& link, co
 
 /* Builds the home's success response to a Serving Registration. */
 
-RoamingMessage RoamingService::successResponse(const RoamingMessage& request, const RoamingLink& ingress, const UnitProfile& profile) const
+RoamingMessage P25RoamingService::successResponse(const RoamingMessage& request, const P25RoamingLink& ingress, const UnitProfile& profile) const
 {
     RoamingMessage rsp;
     rsp.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
@@ -1049,7 +1049,7 @@ RoamingMessage RoamingService::successResponse(const RoamingMessage& request, co
 
 /* Dispatches a decoded request. */
 
-void RoamingService::handleRequest(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
+void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
     bool authorized, uint32_t localPeer, bool groupHomed, const GroupServiceProfile& groupProfile, const UnitProfile& unitProfile)
 {
     // a group request from another FNE naming this system as its serving RFSS is a loop or a forgery
@@ -1139,7 +1139,7 @@ void RoamingService::handleRequest(ActionList& actions, const RoamingLink& ingre
 
 /* Home handling of a Serving Registration. */
 
-void RoamingService::handleHomeServingReg(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
+void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
     bool authorized, uint32_t localPeer, const UnitProfile& profile)
 {
     const uint64_t key = msg.suid.pack();
@@ -1200,26 +1200,26 @@ void RoamingService::handleHomeServingReg(ActionList& actions, const RoamingLink
 
     // internal silent Roamed deregistration of the home's own site
     if (localPeer != 0U) {
-        RoamingLink site;
+        P25RoamingLink site;
         site.peerId = localPeer;
         site.upstream = false;
         if (linkCapableLocked(site)) {
             sendHomeDereg(actions, site, msg.suid, RoamQualifier::ROAMED, nowMs);
         }
 
-        RoamingServiceHost* host = m_host;
+        P25RoamingServiceHost* host = m_host;
         const uint32_t unitId = msg.suid.unitId;
         actions.push_back([host, localPeer, unitId]() { host->removeLocalUnitRegistration(localPeer, unitId); });
     }
 
-    RoamingServiceHost* host = m_host;
+    P25RoamingServiceHost* host = m_host;
     const SUID suid = msg.suid;
     actions.push_back([host, suid, ingress]() { host->setUnitRoute(suid, ingress); });
 }
 
 /* Home handling of a Serving Deregistration. */
 
-void RoamingService::handleHomeServingDereg(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg)
+void P25RoamingService::handleHomeServingDereg(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg)
 {
     // the serving RFSS identity in the message is only trusted on the link the home record was learned from
     auto it = m_home.find(msg.suid.pack());
@@ -1234,20 +1234,20 @@ void RoamingService::handleHomeServingDereg(ActionList& actions, const RoamingLi
     const HomeRecord rec = it->second;
     m_home.erase(it);
 
-    RoamingServiceHost* host = m_host;
+    P25RoamingServiceHost* host = m_host;
     actions.push_back([host, rec]() { host->eraseUnitRoute(rec.suid, rec.link); });
     queueReply(actions, ingress, msg, RoamResult::SUCCESS);
 }
 
 /* Forwards a request toward the SU's home system. */
 
-void RoamingService::forwardTowardHome(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
+void P25RoamingService::forwardTowardHome(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
 {
     const bool group = Roaming::isGroup(msg.subFunc);
     const uint32_t homeNetId = group ? msg.sgid.netId : msg.suid.netId;
     const uint32_t homeSysId = group ? msg.sgid.sysId : msg.suid.sysId;
 
-    RoamingLink egress;
+    P25RoamingLink egress;
     auto sys = m_systems.find(SUID::systemKey(homeNetId, homeSysId));
     if (sys != m_systems.end()) {
         egress = sys->second;
@@ -1282,7 +1282,7 @@ void RoamingService::forwardTowardHome(ActionList& actions, const RoamingLink& i
 
 /* Forwards a request toward the SU's serving host. */
 
-void RoamingService::forwardTowardServing(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
+void P25RoamingService::forwardTowardServing(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
 {
     auto it = m_serving.find(msg.suid.pack());
     if (it == m_serving.end() || it->second.link == ingress) {
@@ -1298,7 +1298,7 @@ void RoamingService::forwardTowardServing(ActionList& actions, const RoamingLink
 
 /* Forwards a request on an egress link and opens a transaction. */
 
-void RoamingService::forward(ActionList& actions, const RoamingLink& ingress, const RoamingLink& egress, const RoamingMessage& msg, uint64_t nowMs)
+void P25RoamingService::forward(ActionList& actions, const P25RoamingLink& ingress, const P25RoamingLink& egress, const RoamingMessage& msg, uint64_t nowMs)
 {
     if (msg.hopCount <= 1U) {
         LogWarning(LOG_MASTER, "P25 ROAMING, hop count exhausted forwarding subFunc = $%02X, txnId = %08X, dropped", msg.subFunc, msg.txnId);
@@ -1337,7 +1337,7 @@ void RoamingService::forward(ActionList& actions, const RoamingLink& ingress, co
 
 /* Sends a Home Deregistration originated here and opens its transaction. */
 
-void RoamingService::sendHomeDereg(ActionList& actions, const RoamingLink& link, const SUID& suid, uint8_t qualifier, uint64_t nowMs)
+void P25RoamingService::sendHomeDereg(ActionList& actions, const P25RoamingLink& link, const SUID& suid, uint8_t qualifier, uint64_t nowMs)
 {
     RoamingMessage dereg;
     dereg.subFunc = NET_SUBFUNC::ROAM_HOME_DEREG;
@@ -1359,7 +1359,7 @@ void RoamingService::sendHomeDereg(ActionList& actions, const RoamingLink& link,
 
 /* Matches and relays (or consumes) a response. */
 
-void RoamingService::handleResponse(ActionList& actions, const RoamingLink& from, const RoamingMessage& msg, uint64_t nowMs)
+void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink& from, const RoamingMessage& msg, uint64_t nowMs)
 {
     auto it = m_pending.find(std::make_pair(from.key(), msg.txnId));
     if (it == m_pending.end()) {
@@ -1488,7 +1488,7 @@ void RoamingService::handleResponse(ActionList& actions, const RoamingLink& from
 
 /* Checks the configured group authorization of a serving system. */
 
-bool RoamingService::groupSystemAllowed(uint32_t netId, uint32_t sysId, uint32_t groupId) const
+bool P25RoamingService::groupSystemAllowed(uint32_t netId, uint32_t sysId, uint32_t groupId) const
 {
     auto it = m_groupSystems.find(SUID::systemKey(netId, sysId));
     return it != m_groupSystems.end() && it->second.find(groupId) != it->second.end();
@@ -1496,14 +1496,14 @@ bool RoamingService::groupSystemAllowed(uint32_t netId, uint32_t sysId, uint32_t
 
 /* Checks whether a group registration state awaits a new trigger. */
 
-bool RoamingService::groupStopped(uint8_t state)
+bool P25RoamingService::groupStopped(uint8_t state)
 {
     return state == GroupRegState::DISALLOWED || state == GroupRegState::UNSUPPORTED || state == GroupRegState::HOME_DEREGISTERED;
 }
 
 /* Group home handling of a group Serving Registration. */
 
-void RoamingService::handleGroupHomeReg(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
+void P25RoamingService::handleGroupHomeReg(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
     bool homed, const GroupServiceProfile& profile)
 {
     // the group directory does not hold the group (BACA 5.5.1(2b i))
@@ -1547,7 +1547,7 @@ void RoamingService::handleGroupHomeReg(ActionList& actions, const RoamingLink& 
 
 /* Group home handling of a group Serving Deregistration. */
 
-void RoamingService::handleGroupHomeDereg(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg)
+void P25RoamingService::handleGroupHomeDereg(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg)
 {
     // the serving RFSS identity in the message is only trusted on the link the record was learned from (BACA 5.5.4(2))
     auto it = m_groupHome.find(std::make_pair(msg.sgid.pack(), rfssKey(msg.serving)));
@@ -1567,7 +1567,7 @@ void RoamingService::handleGroupHomeDereg(ActionList& actions, const RoamingLink
 
 /* Serving handling of a group Home Deregistration addressed to this FNE. */
 
-void RoamingService::handleGroupServingHomeDereg(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
+void P25RoamingService::handleGroupServingHomeDereg(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
 {
     const uint64_t key = msg.sgid.pack();
     auto it = m_groupServing.find(key);
@@ -1594,7 +1594,7 @@ void RoamingService::handleGroupServingHomeDereg(ActionList& actions, const Roam
 
 /* Serving handling of a group Home Query addressed to this FNE. */
 
-void RoamingService::handleGroupServingQuery(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
+void P25RoamingService::handleGroupServingQuery(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
 {
     // a Serving query never applies to a group (BACA 5.5.3)
     if (msg.queryType > RoamQueryType::CONFIRMED) {
@@ -1624,7 +1624,7 @@ void RoamingService::handleGroupServingQuery(ActionList& actions, const RoamingL
 
 /* Forwards a group home's request toward the serving RFSS it names. */
 
-void RoamingService::forwardGroupTowardServing(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
+void P25RoamingService::forwardGroupTowardServing(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
 {
     auto it = m_groupTransit.find(std::make_pair(msg.sgid.pack(), rfssKey(msg.serving)));
     if (it == m_groupTransit.end() || it->second.link == ingress) {
@@ -1640,7 +1640,7 @@ void RoamingService::forwardGroupTowardServing(ActionList& actions, const Roamin
 
 /* Sends a group Home Query or Home Deregistration originated here and opens its transaction. */
 
-void RoamingService::sendGroupHomeRequest(ActionList& actions, const GroupHomeRecord& rec, uint8_t subFunc, uint8_t value, uint64_t nowMs)
+void P25RoamingService::sendGroupHomeRequest(ActionList& actions, const GroupHomeRecord& rec, uint8_t subFunc, uint8_t value, uint64_t nowMs)
 {
     RoamingMessage req;
     req.subFunc = subFunc;
@@ -1666,13 +1666,13 @@ void RoamingService::sendGroupHomeRequest(ActionList& actions, const GroupHomeRe
 
 /* Sends this FNE's group Serving Registration toward the group home and opens its transaction. */
 
-void RoamingService::groupSendRegistration(ActionList& actions, GroupServingRecord& rec, uint64_t nowMs)
+void P25RoamingService::groupSendRegistration(ActionList& actions, GroupServingRecord& rec, uint64_t nowMs)
 {
     if (rec.state != GroupRegState::REGISTERED) {
         rec.state = GroupRegState::REGISTERING;
     }
 
-    RoamingLink link;
+    P25RoamingLink link;
     if (!systemLinkLocked(rec.sgid.netId, rec.sgid.sysId, link)) {
         LogWarning(LOG_MASTER, "P25 ROAMING, no link toward the group home of $%05X.$%03X.$%04X, group home unreachable", rec.sgid.netId,
             rec.sgid.sysId, rec.sgid.groupId);
@@ -1703,7 +1703,7 @@ void RoamingService::groupSendRegistration(ActionList& actions, GroupServingReco
 
 /* Sends this FNE's group Serving Deregistration and opens its transaction. */
 
-void RoamingService::groupSendDeregistration(ActionList& actions, const SGID& sgid, const RoamingLink& link, uint64_t nowMs)
+void P25RoamingService::groupSendDeregistration(ActionList& actions, const SGID& sgid, const P25RoamingLink& link, uint64_t nowMs)
 {
     RoamingMessage dereg;
     dereg.subFunc = NET_SUBFUNC::ROAM_GRP_SERVING_DEREG;
@@ -1726,7 +1726,7 @@ void RoamingService::groupSendDeregistration(ActionList& actions, const SGID& sg
 
 /* Completes a group Serving Registration that went unanswered. */
 
-void RoamingService::groupTimeout(GroupServingRecord& rec, uint64_t nowMs)
+void P25RoamingService::groupTimeout(GroupServingRecord& rec, uint64_t nowMs)
 {
     // A registration still within its expires stays in force; the refresh is retried after RetryTime. Otherwise the
     // group home is unreachable, and the next attempt waits RetryTime (BACA 5.5.1(4), 5.5 Gen Req 10).
@@ -1742,7 +1742,7 @@ void RoamingService::groupTimeout(GroupServingRecord& rec, uint64_t nowMs)
 
 /* Checks whether this FNE still has interest in a group. */
 
-bool RoamingService::groupHasInterest(uint64_t key, std::set<uint64_t>& visited) const
+bool P25RoamingService::groupHasInterest(uint64_t key, std::set<uint64_t>& visited) const
 {
     if (!visited.insert(key).second) {
         return false;
@@ -1768,7 +1768,7 @@ bool RoamingService::groupHasInterest(uint64_t key, std::set<uint64_t>& visited)
 
 /* Stops a group whose interest has ended. */
 
-void RoamingService::groupCheckInterest(ActionList& actions, uint64_t key, uint64_t nowMs)
+void P25RoamingService::groupCheckInterest(ActionList& actions, uint64_t key, uint64_t nowMs)
 {
     std::set<uint64_t> visited;
     if (!groupHasInterest(key, visited)) {
@@ -1778,7 +1778,7 @@ void RoamingService::groupCheckInterest(ActionList& actions, uint64_t key, uint6
 
 /* Deregisters a group whose interest has ended and removes its record. */
 
-void RoamingService::groupStop(ActionList& actions, uint64_t key, uint64_t nowMs)
+void P25RoamingService::groupStop(ActionList& actions, uint64_t key, uint64_t nowMs)
 {
     auto it = m_groupServing.find(key);
     if (it == m_groupServing.end()) {
@@ -1795,7 +1795,7 @@ void RoamingService::groupStop(ActionList& actions, uint64_t key, uint64_t nowMs
 
     // a registration in flight is deregistered when its success arrives (groupRegistrationOutcome)
     if (rec.state == GroupRegState::REGISTERED) {
-        RoamingLink link;
+        P25RoamingLink link;
         if (systemLinkLocked(rec.sgid.netId, rec.sgid.sysId, link)) {
             groupSendDeregistration(actions, rec.sgid, link, nowMs);
         }
@@ -1810,7 +1810,7 @@ void RoamingService::groupStop(ActionList& actions, uint64_t key, uint64_t nowMs
 
 /* Takes interest in the announcement group a registered group's profile names. */
 
-uint64_t RoamingService::groupAddAnnouncement(ActionList& actions, uint64_t ownerKey, const SGID& agroup, uint64_t nowMs)
+uint64_t P25RoamingService::groupAddAnnouncement(ActionList& actions, uint64_t ownerKey, const SGID& agroup, uint64_t nowMs)
 {
     // an announcement group of this system needs no registration
     const uint64_t key = agroup.pack();
@@ -1841,7 +1841,7 @@ uint64_t RoamingService::groupAddAnnouncement(ActionList& actions, uint64_t owne
 
 /* Releases a group's interest in its announcement group. */
 
-void RoamingService::groupReleaseAnnouncement(ActionList& actions, uint64_t ownerKey, uint64_t agroupKey, uint64_t nowMs)
+void P25RoamingService::groupReleaseAnnouncement(ActionList& actions, uint64_t ownerKey, uint64_t agroupKey, uint64_t nowMs)
 {
     auto it = m_groupServing.find(agroupKey);
     if (it == m_groupServing.end()) {
@@ -1854,7 +1854,7 @@ void RoamingService::groupReleaseAnnouncement(ActionList& actions, uint64_t owne
 
 /* Removes affiliations from the group serving table. */
 
-void RoamingService::groupRemoveMembers(ActionList& actions, uint32_t peerId, uint64_t member, uint64_t exceptKey, uint64_t nowMs)
+void P25RoamingService::groupRemoveMembers(ActionList& actions, uint32_t peerId, uint64_t member, uint64_t exceptKey, uint64_t nowMs)
 {
     std::vector<uint64_t> touched;
     for (auto& entry : m_groupServing) {
@@ -1891,7 +1891,7 @@ void RoamingService::groupRemoveMembers(ActionList& actions, uint32_t peerId, ui
 
 /* Applies the outcome of this FNE's group Serving Registration. */
 
-void RoamingService::groupRegistrationOutcome(ActionList& actions, const Pending& pending, uint32_t txnId, const RoamingMessage* rsp,
+void P25RoamingService::groupRegistrationOutcome(ActionList& actions, const Pending& pending, uint32_t txnId, const RoamingMessage* rsp,
     uint64_t nowMs)
 {
     const uint64_t key = pending.suid;
@@ -1987,7 +1987,7 @@ void RoamingService::groupRegistrationOutcome(ActionList& actions, const Pending
 
 /* Runs the group serving timers. */
 
-void RoamingService::groupClock(ActionList& actions, uint64_t nowMs)
+void P25RoamingService::groupClock(ActionList& actions, uint64_t nowMs)
 {
     std::vector<uint64_t> keys;
     keys.reserve(m_groupServing.size());
@@ -2024,7 +2024,7 @@ void RoamingService::groupClock(ActionList& actions, uint64_t nowMs)
 
 /* Records an affiliation to a group homed in another system. */
 
-bool RoamingService::groupAffiliationLocked(ActionList& actions, const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
+bool P25RoamingService::groupAffiliationLocked(ActionList& actions, const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
 {
     if (!sgid.valid() || sgid.groupId == 0U || peerId == 0U) {
         return false;
@@ -2099,7 +2099,7 @@ bool RoamingService::groupAffiliationLocked(ActionList& actions, const SGID& sgi
 
 /* Removes an affiliation to a group homed in another system. */
 
-bool RoamingService::groupDeaffiliationLocked(ActionList& actions, const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
+bool P25RoamingService::groupDeaffiliationLocked(ActionList& actions, const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
 {
     if (!sgid.valid()) {
         return false;
@@ -2119,7 +2119,7 @@ bool RoamingService::groupDeaffiliationLocked(ActionList& actions, const SGID& s
 
 /* Handles a site host's group affiliation report or its removal. */
 
-void RoamingService::handleHostGroupReport(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
+void P25RoamingService::handleHostGroupReport(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
 {
     const std::pair<uint32_t, uint64_t> reportKey = std::make_pair(ingress.peerId, msg.suid.pack());
     auto it = m_hostGroupReports.find(reportKey);
@@ -2186,7 +2186,7 @@ void RoamingService::handleHostGroupReport(ActionList& actions, const RoamingLin
 
 /* Drops every group affiliation report of a host peer and its affiliations. */
 
-void RoamingService::hostReportsDropPeer(ActionList& actions, uint32_t peerId, uint64_t nowMs)
+void P25RoamingService::hostReportsDropPeer(ActionList& actions, uint32_t peerId, uint64_t nowMs)
 {
     size_t dropped = 0U;
     for (auto it = m_hostGroupReports.begin(); it != m_hostGroupReports.end();) {
@@ -2207,7 +2207,7 @@ void RoamingService::hostReportsDropPeer(ActionList& actions, uint32_t peerId, u
 
 /* Drops host group affiliation reports that were not repeated. */
 
-void RoamingService::hostReportsExpire(ActionList& actions, uint64_t nowMs)
+void P25RoamingService::hostReportsExpire(ActionList& actions, uint64_t nowMs)
 {
     std::vector<HostGroupReport> expired;
     for (auto it = m_hostGroupReports.begin(); it != m_hostGroupReports.end();) {
@@ -2230,7 +2230,7 @@ void RoamingService::hostReportsExpire(ActionList& actions, uint64_t nowMs)
 
 /* Pushes ROAM_HOST_GRP_STATUS for every group whose status or profile changed. */
 
-void RoamingService::groupPushChanges(ActionList& actions)
+void P25RoamingService::groupPushChanges(ActionList& actions)
 {
     for (auto it = m_groupStatusSent.begin(); it != m_groupStatusSent.end();) {
         if (m_groupServing.find(it->first) == m_groupServing.end()) {
@@ -2265,7 +2265,7 @@ void RoamingService::groupPushChanges(ActionList& actions)
 
         // only host links that negotiated roaming hold reported affiliations
         for (uint32_t peerId : peers) {
-            RoamingLink link;
+            P25RoamingLink link;
             link.peerId = peerId;
             link.upstream = false;
             auto state = m_links.find(link.key());
@@ -2282,7 +2282,7 @@ void RoamingService::groupPushChanges(ActionList& actions)
 
 /* Queues a ROAM_HOST_GRP_AFFIL_RSP or ROAM_HOST_GRP_STATUS to a host link. */
 
-void RoamingService::queueGroupStatus(ActionList& actions, const RoamingLink& link, uint8_t subFunc, uint32_t txnId, const SGID& sgid,
+void P25RoamingService::queueGroupStatus(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, uint32_t txnId, const SGID& sgid,
     uint8_t status, const GroupServiceProfile& profile) const
 {
     RoamingMessage msg;
@@ -2296,7 +2296,7 @@ void RoamingService::queueGroupStatus(ActionList& actions, const RoamingLink& li
 
 /* Maps a group serving state to the status reported to site hosts. */
 
-uint8_t RoamingService::hostGroupStatus(uint8_t state)
+uint8_t P25RoamingService::hostGroupStatus(uint8_t state)
 {
     switch (state) {
     case GroupRegState::REGISTERING:
@@ -2321,7 +2321,7 @@ uint8_t RoamingService::hostGroupStatus(uint8_t state)
 
 /* Compares two group service profiles attribute by attribute. */
 
-bool RoamingService::sameGroupProfile(const GroupServiceProfile& a, const GroupServiceProfile& b)
+bool P25RoamingService::sameGroupProfile(const GroupServiceProfile& a, const GroupServiceProfile& b)
 {
     return a.present == b.present && a.access == b.access && a.announcementGroup == b.announcementGroup && a.priority == b.priority &&
         a.emergencyCapable == b.emergencyCapable && a.emergencyPreemption == b.emergencyPreemption && a.rfHangTime == b.rfHangTime &&

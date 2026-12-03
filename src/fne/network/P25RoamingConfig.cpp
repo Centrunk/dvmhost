@@ -7,7 +7,7 @@
  *  Copyright (C) 2026 David Andrzejewski
  *
  */
-#include "fne/network/RoamingConfig.h"
+#include "fne/network/P25RoamingConfig.h"
 
 using namespace network;
 using namespace network::roaming;
@@ -19,9 +19,9 @@ using namespace network::roaming;
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
-/* Initializes a new instance of the RoamingConfig class. */
+/* Initializes a new instance of the P25RoamingConfig class. */
 
-RoamingConfig::RoamingConfig() :
+P25RoamingConfig::P25RoamingConfig() :
     m_enforced(false),
     m_enabled(false),
     m_netId(0U),
@@ -36,7 +36,7 @@ RoamingConfig::RoamingConfig() :
 /* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId, system.p25RoamingExpires,
    system.p25RoamingUnitCall, system.p25RoamingUnitSecure and system.p25RoamingGroupSystems. */
 
-RoamingConfigLoad::E RoamingConfig::load(yaml::Node& systemConf)
+RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
 {
     m_enforced = false;
     m_enabled = false;
@@ -103,7 +103,7 @@ RoamingConfigLoad::E RoamingConfig::load(yaml::Node& systemConf)
     }
 
     // a malformed entry fails startup rather than silently allowing or denying a system
-    std::vector<RoamingGroupSystem> groupSystems;
+    std::vector<P25RoamingGroupSystem> groupSystems;
     if (!parseGroupSystems(systemConf["p25RoamingGroupSystems"], groupSystems)) {
         return RoamingConfigLoad::INVALID_GROUP_SYSTEMS;
     }
@@ -115,7 +115,7 @@ RoamingConfigLoad::E RoamingConfig::load(yaml::Node& systemConf)
 
 /* Sets the identity directly. */
 
-bool RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
+bool P25RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
 {
     m_enforced = false;
     m_enabled = false;
@@ -138,7 +138,7 @@ bool RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
 
 /* Sets the unit-to-unit service profile directly. */
 
-void RoamingConfig::setUnitProfile(const UnitProfile& profile)
+void P25RoamingConfig::setUnitProfile(const UnitProfile& profile)
 {
     if (profile.valid()) {
         m_unitProfile = profile;
@@ -147,7 +147,7 @@ void RoamingConfig::setUnitProfile(const UnitProfile& profile)
 
 /* Evaluates the p25Roaming object of an RPTC configuration. */
 
-RoamingLogin::E RoamingConfig::evaluateLogin(const json::object& peerConfig, bool neighbor, RoamingPeerConfig& peer) const
+RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, bool neighbor, RoamingPeerConfig& peer) const
 {
     peer = RoamingPeerConfig();
     const bool offered = Roaming::parseConfig(peerConfig, peer);
@@ -186,14 +186,14 @@ RoamingLogin::E RoamingConfig::evaluateLogin(const json::object& peerConfig, boo
 
 /* Builds the RPTC ACK payload. */
 
-uint32_t RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen) const
+uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen) const
 {
     return Roaming::encodeConfigAck(payload, payloadLen, m_enabled, m_netId, m_sysId, m_enabled);
 }
 
 /* Parses a hexadecimal identity string. */
 
-bool RoamingConfig::parseHex(const std::string& text, uint32_t max, uint32_t& value)
+bool P25RoamingConfig::parseHex(const std::string& text, uint32_t max, uint32_t& value)
 {
     std::string digits = text;
     if (digits.size() >= 2U && digits[0U] == '0' && (digits[1U] == 'x' || digits[1U] == 'X')) {
@@ -226,9 +226,9 @@ bool RoamingConfig::parseHex(const std::string& text, uint32_t max, uint32_t& va
 
 /* Parses system.p25RoamingGroupSystems. */
 
-bool RoamingConfig::parseGroupSystems(yaml::Node& node, std::vector<RoamingGroupSystem>& systems) const
+bool P25RoamingConfig::parseGroupSystems(yaml::Node& node, std::vector<P25RoamingGroupSystem>& systems) const
 {
-    std::vector<RoamingGroupSystem> out;
+    std::vector<P25RoamingGroupSystem> out;
 
     // an absent key allows no other system to register this system's talkgroups
     if (node.isNone()) {
@@ -246,7 +246,7 @@ bool RoamingConfig::parseGroupSystems(yaml::Node& node, std::vector<RoamingGroup
             return false;
         }
 
-        RoamingGroupSystem system;
+        P25RoamingGroupSystem system;
         if (!parseHex(entry["netId"].as<std::string>(""), ROAM_MAX_WACN, system.netId) ||
             !parseHex(entry["sysId"].as<std::string>(""), ROAM_MAX_SYSID, system.sysId) ||
             !SUID::validIdentity(system.netId, system.sysId)) {
@@ -259,7 +259,7 @@ bool RoamingConfig::parseGroupSystems(yaml::Node& node, std::vector<RoamingGroup
             return false;
         }
 
-        for (const RoamingGroupSystem& other : out) {
+        for (const P25RoamingGroupSystem& other : out) {
             if (other.netId == system.netId && other.sysId == system.sysId) {
                 return false;
             }
@@ -289,7 +289,7 @@ bool RoamingConfig::parseGroupSystems(yaml::Node& node, std::vector<RoamingGroup
 
 /* Parses a decimal Group ID. */
 
-bool RoamingConfig::parseGroupId(const std::string& text, uint32_t& value)
+bool P25RoamingConfig::parseGroupId(const std::string& text, uint32_t& value)
 {
     // at most 5 decimal digits fit 65535
     if (text.empty() || text.size() > 5U) {

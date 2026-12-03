@@ -20,7 +20,7 @@
 #include "common/network/RTPFNEHeader.h"
 #include "fne/FNETestHooks.h"
 #include "fne/HostFNE.h"
-#include "fne/network/RoamingService.h"
+#include "fne/network/P25RoamingService.h"
 #include "fne/network/TrafficNetwork.h"
 #include "fne/restapi/RESTAPI.h"
 #include "fne/restapi/RESTDefines.h"
@@ -598,11 +598,11 @@ TEST_CASE("FNE REST reports P25 roaming locations and served roamers and starts 
         false, false, false, false, true, true, true, true, true, 0U, false, true, true, true, 5U, 10U, 2U);
     traffic.setLookups(&radios, nullptr, &talkgroups, nullptr, nullptr, nullptr);
 
-    network::RoamingConfig config;
+    network::P25RoamingConfig config;
     REQUIRE(config.set(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES));
     traffic.setP25RoamingConfig(config);
 
-    auto deliver = [&](const network::RoamingLink& from, const RoamingMessage& msg) {
+    auto deliver = [&](const network::P25RoamingLink& from, const RoamingMessage& msg) {
         uint8_t buffer[MSG_ROAM_MAX_LEN];
         const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
         REQUIRE(length > 0U);
@@ -613,7 +613,7 @@ TEST_CASE("FNE REST reports P25 roaming locations and served roamers and starts 
     };
 
     // home record: $DEE00.$911.0F4240 served by $DEE00.$13B RFSS 1 behind downstream FNE 2001
-    const network::RoamingLink fne13B = { 2001U, false };
+    const network::P25RoamingLink fne13B = { 2001U, false };
     traffic.roaming()->linkUp(fne13B, true, true, 0xDEE00U, 0x13BU);
     RoamingMessage reg;
     reg.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG;
@@ -624,8 +624,8 @@ TEST_CASE("FNE REST reports P25 roaming locations and served roamers and starts 
     deliver(fne13B, reg);
 
     // served record: $DEE00.$222.5 registered at host 1001, home reached through FNE 2002 ($222)
-    const network::RoamingLink host1001 = { 1001U, false };
-    const network::RoamingLink fne222 = { 2002U, false };
+    const network::P25RoamingLink host1001 = { 1001U, false };
+    const network::P25RoamingLink fne222 = { 2002U, false };
     traffic.roaming()->linkUp(host1001, true, false, 0xDEE00U, 0x911U);
     traffic.roaming()->linkUp(fne222, true, true, 0xDEE00U, 0x222U);
     RoamingMessage visitor = reg;

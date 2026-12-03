@@ -8,18 +8,18 @@
  *
  */
 /**
- * @file RoamingGroupCallService.h
+ * @file P25RoamingGroupCallService.h
  * @ingroup fne_network
- * @file RoamingGroupCallService.cpp
+ * @file P25RoamingGroupCallService.cpp
  * @ingroup fne_network
  */
-#if !defined(__ROAMING_GROUP_CALL_SERVICE_H__)
-#define __ROAMING_GROUP_CALL_SERVICE_H__
+#if !defined(__FNE_P25_ROAMING_GROUP_CALL_SERVICE_H__)
+#define __FNE_P25_ROAMING_GROUP_CALL_SERVICE_H__
 
 #include "fne/Defines.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingGroupCall.h"
-#include "fne/network/RoamingService.h"
+#include "fne/network/P25RoamingService.h"
 
 #include <cstdint>
 #include <functional>
@@ -62,7 +62,7 @@ namespace network
      * @ingroup fne_network
      */
     struct HOST_SW_API GroupVoiceFrame {
-        RoamingLink ingress;                            //!< Link the frame arrived on (a voice channel host normalized to its
+        P25RoamingLink ingress;                            //!< Link the frame arrived on (a voice channel host normalized to its
                                                         //!<  control channel host).
         bool ingressFne = false;                        //!< Flag indicating the far end of the ingress link is an FNE.
         uint32_t streamId = 0U;                         //!< RTP stream ID of the frame.
@@ -81,7 +81,7 @@ namespace network
      * @ingroup fne_network
      */
     struct HOST_SW_API GroupVoiceHop {
-        RoamingLink link;                               //!< Destination link.
+        P25RoamingLink link;                               //!< Destination link.
         bool linkIsFne = false;                         //!< Flag indicating the far end of the link is an FNE.
         uint32_t streamId = 0U;                         //!< Stream ID to write the frame with.
     };
@@ -111,12 +111,12 @@ namespace network
      * @brief Interface through which group call control answers a host's floor request.
      * @ingroup fne_network
      */
-    class HOST_SW_API RoamingGroupCallHost {
+    class HOST_SW_API P25RoamingGroupCallHost {
     public:
         /**
-         * @brief Finalizes a instance of the RoamingGroupCallHost class.
+         * @brief Finalizes a instance of the P25RoamingGroupCallHost class.
          */
-        virtual ~RoamingGroupCallHost() = default;
+        virtual ~P25RoamingGroupCallHost() = default;
 
         /**
          * @brief Tells a host that its talker may not transmit (or must stop) on a group.
@@ -149,29 +149,29 @@ namespace network
      *  travels only on established segments, identified by the stream ID a PTT message announced.
      * @ingroup fne_network
      */
-    class HOST_SW_API RoamingGroupCallService {
+    class HOST_SW_API P25RoamingGroupCallService {
 #if defined(CATCH2_TEST_COMPILATION)
         friend class ::FNETestHooks;
 #endif
     public:
         /**
-         * @brief Initializes a new instance of the RoamingGroupCallService class.
+         * @brief Initializes a new instance of the P25RoamingGroupCallService class.
          * @param roaming Mobility service (not owned; must outlive this service).
          * @param host Network and lookup adapter (not owned; must outlive this service).
          * @param callHost Host floor answer adapter (not owned; must outlive this service).
          */
-        RoamingGroupCallService(RoamingService* roaming, RoamingServiceHost* host, RoamingGroupCallHost* callHost);
+        P25RoamingGroupCallService(P25RoamingService* roaming, P25RoamingServiceHost* host, P25RoamingGroupCallHost* callHost);
         /**
          * @brief Copy construction is disabled; the service owns a mutex and live call state.
          * @param other Service that would be copied.
          */
-        RoamingGroupCallService(const RoamingGroupCallService& other) = delete;
+        P25RoamingGroupCallService(const P25RoamingGroupCallService& other) = delete;
         /**
          * @brief Copy assignment is disabled; the service owns a mutex and live call state.
          * @param other Service that would be copied.
-         * @returns RoamingGroupCallService& This instance.
+         * @returns P25RoamingGroupCallService& This instance.
          */
-        RoamingGroupCallService& operator=(const RoamingGroupCallService& other) = delete;
+        P25RoamingGroupCallService& operator=(const P25RoamingGroupCallService& other) = delete;
 
         /**
          * @brief Processes one group call message received on a link.
@@ -181,12 +181,12 @@ namespace network
          * @param length Message length in bytes.
          * @param nowMs Current time in milliseconds.
          */
-        void process(const RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs);
+        void process(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs);
         /**
          * @brief Ends every segment that used a link that went down.
          * @param link Link.
          */
-        void linkDown(const RoamingLink& link);
+        void linkDown(const P25RoamingLink& link);
         /**
          * @brief Runs the timers: request repetition and timeout, setup timeout, hang time, talk spurt loss, segment
          *  idle time, late entry invitations and segment teardown when a serving RFSS deregisters or loses interest.
@@ -210,7 +210,7 @@ namespace network
         bool controls(const roaming::SGID& sgid) const;
         /**
          * @brief Asks for the floor of a group homed elsewhere for a host's grant request; the answer arrives through
-         *  RoamingGroupCallHost.
+         *  P25RoamingGroupCallHost.
          * @param peerId Host peer ID (a control channel host).
          * @param sgid Group homed in another system.
          * @param talker Talker as the host names it.
@@ -263,7 +263,7 @@ namespace network
          */
         struct HomeSegment {
             roaming::RfssIdentity serving;              //!< Serving RFSS at the far end.
-            RoamingLink link;                           //!< Link toward the serving RFSS.
+            P25RoamingLink link;                           //!< Link toward the serving RFSS.
             uint32_t segmentId = 0U;                    //!< Segment ID.
             uint32_t callId = 0U;                       //!< Call ID the segment's setup carried.
             roaming::RfssIdentity origin;               //!< Originating RFSS the segment's setup carried.
@@ -319,7 +319,7 @@ namespace network
          */
         struct ServingSegment {
             roaming::SGID sgid;                         //!< Group homed elsewhere.
-            RoamingLink link;                           //!< Link toward the group home.
+            P25RoamingLink link;                           //!< Link toward the group home.
             uint32_t segmentId = 0U;                    //!< Segment ID; 0 while waiting for the group home's invitation
                                                         //!<  after a lost collision.
             uint32_t callId = 0U;                       //!< Call ID.
@@ -343,8 +343,8 @@ namespace network
             uint32_t segmentId = 0U;                    //!< Segment ID.
             uint32_t callId = 0U;                       //!< Call ID of the relayed setup.
             roaming::RfssIdentity origin;               //!< Originating RFSS of the relayed setup.
-            RoamingLink towardHome;                     //!< Link toward the group home.
-            RoamingLink towardServing;                  //!< Link toward the serving RFSS.
+            P25RoamingLink towardHome;                     //!< Link toward the group home.
+            P25RoamingLink towardServing;                  //!< Link toward the serving RFSS.
             uint32_t upStream = 0U;                     //!< Stream ID of a granted talk spurt toward the group home, or 0.
             uint32_t downStream = 0U;                   //!< Stream ID of an announced talk spurt toward the serving RFSS, or 0.
             uint64_t lastActivityMs = 0U;               //!< Time of the last voice or call control in milliseconds.
@@ -353,9 +353,9 @@ namespace network
         /** @brief Transit segment key: (packed SGID, packed serving RFSS identity, segment ID). */
         typedef std::tuple<uint64_t, uint64_t, uint32_t> TransitKey;
 
-        RoamingService* m_roaming;                      //!< Mobility service (not owned).
-        RoamingServiceHost* m_host;                     //!< Network and lookup adapter (not owned).
-        RoamingGroupCallHost* m_callHost;               //!< Host floor answer adapter (not owned).
+        P25RoamingService* m_roaming;                      //!< Mobility service (not owned).
+        P25RoamingServiceHost* m_host;                     //!< Network and lookup adapter (not owned).
+        P25RoamingGroupCallHost* m_callHost;               //!< Host floor answer adapter (not owned).
 
         mutable std::mutex m_mutex;                     //!< Guards all call state.
         std::map<uint64_t, HomeCall> m_homeCalls;       //!< Calls held as group home, keyed by packed SGID.
@@ -391,7 +391,7 @@ namespace network
          * @param serviceOptions Service options of the request.
          * @returns const char* Refusal reason, or nullptr when the request may go to the group home.
          */
-        static const char* admissionRefusal(bool hasReg, const RoamingService::GroupServingRecord& reg, bool talkerOk, uint8_t serviceOptions);
+        static const char* admissionRefusal(bool hasReg, const P25RoamingService::GroupServingRecord& reg, bool talkerOk, uint8_t serviceOptions);
         /**
          * @brief Allocates a nonzero identifier (segment ID, call ID or stream ID).
          * @returns uint32_t Identifier.
@@ -410,7 +410,7 @@ namespace network
          * @param link Destination link.
          * @param msg Message.
          */
-        void queueSend(ActionList& actions, const RoamingLink& link, const roaming::GroupCallMessage& msg) const;
+        void queueSend(ActionList& actions, const P25RoamingLink& link, const roaming::GroupCallMessage& msg) const;
         /**
          * @brief Queues a GRP_CALL_RESULT answering a setup.
          * @param actions Deferred actions.
@@ -419,7 +419,7 @@ namespace network
          * @param result Result (GroupCallResult::E).
          * @param flags Result flags (ROAM_GRP_CALL_FLAG_*; success only).
          */
-        void queueResult(ActionList& actions, const RoamingLink& link, const roaming::GroupCallMessage& setup, uint8_t result,
+        void queueResult(ActionList& actions, const P25RoamingLink& link, const roaming::GroupCallMessage& setup, uint8_t result,
             uint8_t flags) const;
         /**
          * @brief Queues a host floor denial.
@@ -457,8 +457,8 @@ namespace network
          * @param registered Serving RFSSs registered for the group.
          * @param nowMs Current time in milliseconds.
          */
-        void handleHome(ActionList& actions, const RoamingLink& ingress, const roaming::GroupCallMessage& msg, bool known,
-            const roaming::GroupServiceProfile& profile, const std::vector<RoamingService::GroupHomeRecord>& registered, uint64_t nowMs);
+        void handleHome(ActionList& actions, const P25RoamingLink& ingress, const roaming::GroupCallMessage& msg, bool known,
+            const roaming::GroupServiceProfile& profile, const std::vector<P25RoamingService::GroupHomeRecord>& registered, uint64_t nowMs);
         /**
          * @brief Handles a serving RFSS's setup at the group home (BACA 6.6.1.2.2, 6.6.3).
          * @param actions Deferred actions.
@@ -468,8 +468,8 @@ namespace network
          * @param registered Serving RFSSs registered for the group.
          * @param nowMs Current time in milliseconds.
          */
-        void handleHomeSetup(ActionList& actions, const RoamingLink& ingress, const roaming::GroupCallMessage& msg,
-            const roaming::GroupServiceProfile& profile, const std::vector<RoamingService::GroupHomeRecord>& registered, uint64_t nowMs);
+        void handleHomeSetup(ActionList& actions, const P25RoamingLink& ingress, const roaming::GroupCallMessage& msg,
+            const roaming::GroupServiceProfile& profile, const std::vector<P25RoamingService::GroupHomeRecord>& registered, uint64_t nowMs);
         /**
          * @brief Creates a call at the group home.
          * @param sgid Group.
@@ -490,7 +490,7 @@ namespace network
          * @param profile Group service profile of the group.
          * @param nowMs Current time in milliseconds.
          */
-        void homeInvite(ActionList& actions, HomeCall& call, const std::vector<RoamingService::GroupHomeRecord>& registered,
+        void homeInvite(ActionList& actions, HomeCall& call, const std::vector<P25RoamingService::GroupHomeRecord>& registered,
             const roaming::GroupServiceProfile& profile, uint64_t nowMs);
         /**
          * @brief Arbitrates a floor request at the group home (BACA 7.9.1).
@@ -536,7 +536,7 @@ namespace network
          * @param interest Flag indicating this FNE holds interest in the group.
          * @param nowMs Current time in milliseconds.
          */
-        void handleServing(ActionList& actions, const RoamingLink& ingress, const roaming::GroupCallMessage& msg, bool interest,
+        void handleServing(ActionList& actions, const P25RoamingLink& ingress, const roaming::GroupCallMessage& msg, bool interest,
             uint64_t nowMs);
         /**
          * @brief Sends the pending local request on an established segment.
@@ -567,8 +567,8 @@ namespace network
          * @param nowMs Current time in milliseconds.
          * @returns bool True if the request was taken; false if denied at once.
          */
-        bool servingStart(ActionList& actions, const roaming::SGID& sgid, const RoamingService::GroupServingRecord& reg,
-            const LocalRequest& request, const roaming::RfssIdentity& serving, bool hasHomeLink, const RoamingLink& homeLink, uint64_t nowMs);
+        bool servingStart(ActionList& actions, const roaming::SGID& sgid, const P25RoamingService::GroupServingRecord& reg,
+            const LocalRequest& request, const roaming::RfssIdentity& serving, bool hasHomeLink, const P25RoamingLink& homeLink, uint64_t nowMs);
         /**
          * @brief Relays a message as transit FNE.
          * @param actions Deferred actions.
@@ -580,8 +580,8 @@ namespace network
          * @param hasServingLink Flag indicating servingLink is valid.
          * @param nowMs Current time in milliseconds.
          */
-        void handleTransit(ActionList& actions, const RoamingLink& ingress, const roaming::GroupCallMessage& msg, const RoamingLink& homeLink,
-            bool hasHomeLink, const RoamingLink& servingLink, bool hasServingLink, uint64_t nowMs);
+        void handleTransit(ActionList& actions, const P25RoamingLink& ingress, const roaming::GroupCallMessage& msg, const P25RoamingLink& homeLink,
+            bool hasHomeLink, const P25RoamingLink& servingLink, bool hasServingLink, uint64_t nowMs);
         /**
          * @brief Handles a general response rejecting one of this FNE's group call requests.
          * @param actions Deferred actions.
@@ -590,7 +590,7 @@ namespace network
          * @param rejectedSubFunc Rejected sub-function.
          * @param nowMs Current time in milliseconds.
          */
-        void handleRejected(ActionList& actions, const RoamingLink& ingress, uint32_t segmentId, uint8_t rejectedSubFunc, uint64_t nowMs);
+        void handleRejected(ActionList& actions, const P25RoamingLink& ingress, uint32_t segmentId, uint8_t rejectedSubFunc, uint64_t nowMs);
         /**
          * @brief Maps a voice frame of a group homed here.
          * @param frame Frame.
@@ -603,7 +603,7 @@ namespace network
          * @returns GroupVoiceRoute::E Route.
          */
         GroupVoiceRoute::E homeVoice(const GroupVoiceFrame& frame, const roaming::GroupServiceProfile& profile,
-            const std::vector<RoamingService::GroupHomeRecord>& registered, const roaming::RfssIdentity& own, uint64_t nowMs,
+            const std::vector<P25RoamingService::GroupHomeRecord>& registered, const roaming::RfssIdentity& own, uint64_t nowMs,
             GroupVoiceDecision& decision, ActionList& actions);
         /**
          * @brief Maps a voice frame of a group homed elsewhere.
@@ -619,8 +619,8 @@ namespace network
          * @param actions Deferred actions.
          * @returns GroupVoiceRoute::E Route.
          */
-        GroupVoiceRoute::E foreignVoice(const GroupVoiceFrame& frame, bool hasReg, const RoamingService::GroupServingRecord& reg,
-            bool talkerOk, const roaming::RfssIdentity& serving, bool hasHomeLink, const RoamingLink& homeLink, uint64_t nowMs,
+        GroupVoiceRoute::E foreignVoice(const GroupVoiceFrame& frame, bool hasReg, const P25RoamingService::GroupServingRecord& reg,
+            bool talkerOk, const roaming::RfssIdentity& serving, bool hasHomeLink, const P25RoamingLink& homeLink, uint64_t nowMs,
             GroupVoiceDecision& decision, ActionList& actions);
         /**
          * @brief Adds a hop for every host peer holding the group at this FNE, except one.
@@ -629,7 +629,7 @@ namespace network
          * @param streamId Stream ID to write with.
          * @param[out] decision Decision.
          */
-        static void addMemberHops(const RoamingService::GroupServingRecord& reg, uint32_t exceptPeerId, uint32_t streamId,
+        static void addMemberHops(const P25RoamingService::GroupServingRecord& reg, uint32_t exceptPeerId, uint32_t streamId,
             GroupVoiceDecision& decision);
         /**
          * @brief Gets the number of segments this FNE relays as transit FNE.
@@ -639,4 +639,4 @@ namespace network
     };
 } // namespace network
 
-#endif // __ROAMING_GROUP_CALL_SERVICE_H__
+#endif // __FNE_P25_ROAMING_GROUP_CALL_SERVICE_H__

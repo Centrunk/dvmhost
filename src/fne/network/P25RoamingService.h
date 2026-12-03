@@ -8,16 +8,16 @@
  *
  */
 /**
- * @file RoamingService.h
+ * @file P25RoamingService.h
  * @ingroup fne_network
- * @file RoamingService.cpp
+ * @file P25RoamingService.cpp
  * @ingroup fne_network
  */
-#if !defined(__ROAMING_SERVICE_H__)
-#define __ROAMING_SERVICE_H__
+#if !defined(__FNE_P25_ROAMING_SERVICE_H__)
+#define __FNE_P25_ROAMING_SERVICE_H__
 
 #include "fne/Defines.h"
-#include "fne/network/RoamingConfig.h"
+#include "fne/network/P25RoamingConfig.h"
 #include "common/network/roaming/P25Roaming.h"
 
 #include <cstdint>
@@ -69,7 +69,7 @@ namespace network
      * @brief Identifies one FNE link that may carry P25 ROAMING messages.
      * @ingroup fne_network
      */
-    struct HOST_SW_API RoamingLink {
+    struct HOST_SW_API P25RoamingLink {
         uint32_t peerId = 0U;                           //!< Downstream peer ID, or the upstream PeerNetwork's own peer ID.
         bool upstream = false;                          //!< True for an upstream master link (PeerNetwork).
 
@@ -83,13 +83,13 @@ namespace network
          * @param other Link to compare.
          * @returns bool True if both fields are equal; otherwise, false.
          */
-        bool operator==(const RoamingLink& other) const { return peerId == other.peerId && upstream == other.upstream; }
+        bool operator==(const P25RoamingLink& other) const { return peerId == other.peerId && upstream == other.upstream; }
         /**
          * @brief Compares two links.
          * @param other Link to compare.
          * @returns bool True if any field differs; otherwise, false.
          */
-        bool operator!=(const RoamingLink& other) const { return !(*this == other); }
+        bool operator!=(const P25RoamingLink& other) const { return !(*this == other); }
         /**
          * @brief Packs the link into a map key.
          * @returns uint64_t (upstream << 32) | peerId.
@@ -102,15 +102,15 @@ namespace network
     // ---------------------------------------------------------------------------
 
     /**
-     * @brief Interface through which the RoamingService reaches FNE networking and lookup state.
+     * @brief Interface through which the P25RoamingService reaches FNE networking and lookup state.
      * @ingroup fne_network
      */
-    class HOST_SW_API RoamingServiceHost {
+    class HOST_SW_API P25RoamingServiceHost {
     public:
         /**
-         * @brief Finalizes a instance of the RoamingServiceHost class.
+         * @brief Finalizes a instance of the P25RoamingServiceHost class.
          */
-        virtual ~RoamingServiceHost() = default;
+        virtual ~P25RoamingServiceHost() = default;
 
         /**
          * @brief Sends an encoded ROAMING message on a link.
@@ -120,7 +120,7 @@ namespace network
          * @param length Message length in bytes.
          * @returns bool True if sent; otherwise, false.
          */
-        virtual bool sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) = 0;
+        virtual bool sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) = 0;
         /**
          * @brief Checks the home RID ACL (BACA 5.5 Gen Req 3).
          * @param unitId Home Unit ID.
@@ -145,13 +145,13 @@ namespace network
          * @param suid Subscriber SUID.
          * @param link Next-hop link.
          */
-        virtual void setUnitRoute(const roaming::SUID& suid, const RoamingLink& link) = 0;
+        virtual void setUnitRoute(const roaming::SUID& suid, const P25RoamingLink& link) = 0;
         /**
          * @brief Removes the unit route for a SUID when it uses the link.
          * @param suid Subscriber SUID.
          * @param link Next-hop link.
          */
-        virtual void eraseUnitRoute(const roaming::SUID& suid, const RoamingLink& link) = 0;
+        virtual void eraseUnitRoute(const roaming::SUID& suid, const P25RoamingLink& link) = 0;
         /**
          * @brief Looks up a group of this system in its group directory (BACA 2.1.3.1.2) and builds the group service
          *  profile the group home returns. The default knows no group, so every group is answered MME_SG_UNKNOWN.
@@ -190,7 +190,7 @@ namespace network
      *  over DVM ROAMING messages): routing, transactions, home location and served-roamer tables.
      * @ingroup fne_network
      */
-    class HOST_SW_API RoamingService {
+    class HOST_SW_API P25RoamingService {
     public:
         /**
          * @brief Home location record of a home SU served elsewhere (BACA 5.5.1).
@@ -199,7 +199,7 @@ namespace network
         struct HomeRecord {
             roaming::SUID suid;                         //!< Home SU.
             roaming::RfssIdentity serving;              //!< Serving RFSS identity.
-            RoamingLink link;                           //!< Link toward the serving RFSS.
+            P25RoamingLink link;                           //!< Link toward the serving RFSS.
             uint64_t expiresAtMs = 0U;                  //!< Record expiry time in milliseconds.
             uint32_t lastTxnId = 0U;                    //!< Transaction ID of the registration that created or refreshed the record.
             roaming::UnitProfile profile;               //!< Unit service profile given with the registration.
@@ -211,7 +211,7 @@ namespace network
          */
         struct ServingRecord {
             roaming::SUID suid;                         //!< Roaming SU.
-            RoamingLink link;                           //!< Link toward the serving host.
+            P25RoamingLink link;                           //!< Link toward the serving host.
             uint64_t requestSeq = 0U;                   //!< Arrival order of the Serving Registration that created the record.
             roaming::RfssIdentity serving;              //!< Serving RFSS identity the Serving Registration named.
             bool hasProfile = false;                    //!< Flag indicating the home gave a unit service profile.
@@ -226,7 +226,7 @@ namespace network
         struct GroupHomeRecord {
             roaming::SGID sgid;                         //!< Group homed in this system.
             roaming::RfssIdentity serving;              //!< Registered serving RFSS.
-            RoamingLink link;                           //!< Link toward the serving RFSS.
+            P25RoamingLink link;                           //!< Link toward the serving RFSS.
             uint64_t expiresAtMs = 0U;                  //!< Record expiry time in milliseconds.
             uint32_t lastTxnId = 0U;                    //!< Transaction ID of the registration that created or refreshed the record.
         };
@@ -239,7 +239,7 @@ namespace network
         struct GroupServingRecord {
             roaming::SGID sgid;                         //!< Group homed in another system.
             uint8_t state = GroupRegState::REGISTERING; //!< Registration state (GroupRegState::E).
-            RoamingLink link;                           //!< Link toward the group home the last Serving Registration used.
+            P25RoamingLink link;                           //!< Link toward the group home the last Serving Registration used.
             uint32_t txnId = 0U;                        //!< Transaction ID of the open Serving Registration, or 0.
             uint64_t expiresAtMs = 0U;                  //!< Expiry of the group home's registration in milliseconds (REGISTERED).
             uint64_t refreshAtMs = 0U;                  //!< Time of the next refresh in milliseconds (REGISTERED).
@@ -260,7 +260,7 @@ namespace network
         struct GroupTransitRecord {
             roaming::SGID sgid;                         //!< Group homed in another system.
             roaming::RfssIdentity serving;              //!< Registered serving RFSS.
-            RoamingLink link;                           //!< Link toward the serving RFSS.
+            P25RoamingLink link;                           //!< Link toward the serving RFSS.
             uint64_t expiresAtMs = 0U;                  //!< Expiry of the relayed registration in milliseconds.
         };
 
@@ -279,21 +279,21 @@ namespace network
         };
 
         /**
-         * @brief Initializes a new instance of the RoamingService class.
+         * @brief Initializes a new instance of the P25RoamingService class.
          * @param host Network and lookup adapter (not owned; must outlive the service).
          */
-        explicit RoamingService(RoamingServiceHost* host);
+        explicit P25RoamingService(P25RoamingServiceHost* host);
         /**
          * @brief Copy construction is disabled; the service owns a mutex and live transaction state.
          * @param other Service that would be copied.
          */
-        RoamingService(const RoamingService& other) = delete;
+        P25RoamingService(const P25RoamingService& other) = delete;
         /**
          * @brief Copy assignment is disabled; the service owns a mutex and live transaction state.
          * @param other Service that would be copied.
-         * @returns RoamingService& This instance.
+         * @returns P25RoamingService& This instance.
          */
-        RoamingService& operator=(const RoamingService& other) = delete;
+        P25RoamingService& operator=(const P25RoamingService& other) = delete;
 
         /**
          * @brief Sets this FNE's system identity; a zero WACN ID or System ID disables the service.
@@ -319,26 +319,26 @@ namespace network
          * @param sysId Far-end System ID.
          * @param unitCall Flag indicating unit call control was negotiated on the link as well.
          */
-        void linkUp(const RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall = false);
+        void linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall = false);
         /**
          * @brief Removes a link; its pending transactions complete as FAILED (a group Serving Registration as a
          *  timeout), its served and transit records are dropped, and the group affiliations of a host link are removed.
          * @param link Link.
          */
-        void linkDown(const RoamingLink& link);
+        void linkDown(const P25RoamingLink& link);
         /**
          * @brief Gets whether a link negotiated P25 roaming.
          * @param link Link.
          * @returns bool True if capable; otherwise, false.
          */
-        bool isLinkCapable(const RoamingLink& link) const;
+        bool isLinkCapable(const P25RoamingLink& link) const;
         /**
          * @brief Gets whether a link negotiated P25 roaming with unit call control.
          * @param link Link.
          * @param[out] fne Flag indicating the far end is an FNE; written only on success.
          * @returns bool True if the link negotiated both; otherwise, false.
          */
-        bool linkCallControl(const RoamingLink& link, bool& fne) const;
+        bool linkCallControl(const P25RoamingLink& link, bool& fne) const;
         /**
          * @brief Gets this FNE's system identity.
          * @param[out] netId WACN ID.
@@ -368,7 +368,7 @@ namespace network
          * @returns bool True if the link is an FNE link that negotiated P25 roaming with a system other than
          *  this one; otherwise, false.
          */
-        bool foreignSystem(const RoamingLink& link, uint32_t& netId, uint32_t& sysId) const;
+        bool foreignSystem(const P25RoamingLink& link, uint32_t& netId, uint32_t& sysId) const;
         /**
          * @brief Gets the link toward another P25 system: the FNE link that announced the system, otherwise the
          *  default upstream link. This is the link a request toward a home system of that identity is forwarded on.
@@ -378,7 +378,7 @@ namespace network
          * @returns bool True if a link toward the system exists; false for this system's own identity or when no
          *  link reaches it.
          */
-        bool systemLink(uint32_t netId, uint32_t sysId, RoamingLink& link) const;
+        bool systemLink(uint32_t netId, uint32_t sysId, P25RoamingLink& link) const;
         /**
          * @brief Processes one ROAMING message received on a link.
          * @param ingress Link the message arrived on.
@@ -387,7 +387,7 @@ namespace network
          * @param length Message length in bytes.
          * @param nowMs Current time in milliseconds.
          */
-        void process(const RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs);
+        void process(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs);
         /**
          * @brief Expires forwarded transactions and home, group home and transit records, and runs the group serving
          *  timers.
@@ -435,7 +435,7 @@ namespace network
          *  MME_SG_REG_DISALLOWED (BACA 2.1.3.1.2, 5.5.1(2b ii)).
          * @param systems Allowed serving systems and their talkgroups.
          */
-        void setGroupSystems(const std::vector<RoamingGroupSystem>& systems);
+        void setGroupSystems(const std::vector<P25RoamingGroupSystem>& systems);
         /**
          * @brief Records the affiliation of a unit at one of this FNE's peers to a group homed in another system. The
          *  first affiliation to the group registers it with its group home (BACA 5.5.1); a further affiliation by a new
@@ -530,7 +530,7 @@ namespace network
          * @ingroup fne_network
          */
         struct LinkState {
-            RoamingLink link;                           //!< Link.
+            P25RoamingLink link;                           //!< Link.
             bool capable = false;                       //!< P25 roaming negotiated.
             bool fne = false;                           //!< Far end is an FNE.
             uint32_t netId = 0U;                        //!< Far-end WACN ID.
@@ -543,8 +543,8 @@ namespace network
          * @ingroup fne_network
          */
         struct Pending {
-            RoamingLink ingress;                        //!< Link to relay the response to (invalid when originated here).
-            RoamingLink egress;                         //!< Link the request was sent on.
+            P25RoamingLink ingress;                        //!< Link to relay the response to (invalid when originated here).
+            P25RoamingLink egress;                         //!< Link the request was sent on.
             uint8_t subFunc = 0U;                       //!< Request sub-function.
             uint64_t suid = 0U;                         //!< Packed subject: the SUID, or the SGID of a group request.
             uint64_t startedMs = 0U;                    //!< Time the request was sent.
@@ -556,14 +556,14 @@ namespace network
         /** @brief Group home or transit table key: (packed SGID, packed serving RFSS identity). */
         typedef std::pair<uint64_t, uint64_t> GroupRfssKey;
 
-        RoamingServiceHost* m_host;
+        P25RoamingServiceHost* m_host;
         mutable std::mutex m_mutex;
         uint32_t m_netId;
         uint32_t m_sysId;
         uint32_t m_expires;
         std::unordered_map<uint64_t, LinkState> m_links;
-        std::unordered_map<uint32_t, RoamingLink> m_systems;
-        RoamingLink m_upstreamDefault;
+        std::unordered_map<uint32_t, P25RoamingLink> m_systems;
+        P25RoamingLink m_upstreamDefault;
         std::unordered_map<uint64_t, HomeRecord> m_home;
         std::unordered_map<uint64_t, ServingRecord> m_serving;
         std::map<std::pair<uint64_t, uint32_t>, Pending> m_pending;
@@ -601,19 +601,19 @@ namespace network
          * @param link Link.
          * @returns bool True for an FNE link; otherwise, false.
          */
-        bool linkIsFne(const RoamingLink& link) const;
+        bool linkIsFne(const P25RoamingLink& link) const;
         /**
          * @brief Checks whether a link negotiated roaming (caller holds m_mutex).
          * @param link Link.
          * @returns bool True if capable; otherwise, false.
          */
-        bool linkCapableLocked(const RoamingLink& link) const;
+        bool linkCapableLocked(const P25RoamingLink& link) const;
         /**
          * @brief Checks whether a link negotiated unit call control (caller holds m_mutex).
          * @param link Link.
          * @returns bool True if negotiated; otherwise, false.
          */
-        bool linkUnitCallLocked(const RoamingLink& link) const;
+        bool linkUnitCallLocked(const P25RoamingLink& link) const;
         /**
          * @brief Chooses a new upstream default among capable upstream links (caller holds m_mutex).
          */
@@ -624,14 +624,14 @@ namespace network
          * @param link Destination link.
          * @returns uint32_t Transaction ID.
          */
-        uint32_t nextTxnId(const RoamingLink& link);
+        uint32_t nextTxnId(const P25RoamingLink& link);
         /**
          * @brief Encodes a message and queues its send.
          * @param actions Action list.
          * @param link Destination link.
          * @param msg Message.
          */
-        void queueSend(ActionList& actions, const RoamingLink& link, const roaming::RoamingMessage& msg) const;
+        void queueSend(ActionList& actions, const P25RoamingLink& link, const roaming::RoamingMessage& msg) const;
         /**
          * @brief Queues the response to a request with a result (hop count reset, transaction ID echoed).
          * @param actions Action list.
@@ -639,7 +639,7 @@ namespace network
          * @param request Request being answered.
          * @param result Result code.
          */
-        void queueReply(ActionList& actions, const RoamingLink& link, const roaming::RoamingMessage& request, uint8_t result) const;
+        void queueReply(ActionList& actions, const P25RoamingLink& link, const roaming::RoamingMessage& request, uint8_t result) const;
         /**
          * @brief Builds the home's success response to a Serving Registration (caller holds m_mutex). The unit service
          *  profile is carried only toward a link that negotiated unit call control.
@@ -648,7 +648,7 @@ namespace network
          * @param profile Unit service profile of the SU.
          * @returns roaming::RoamingMessage Response.
          */
-        roaming::RoamingMessage successResponse(const roaming::RoamingMessage& request, const RoamingLink& ingress,
+        roaming::RoamingMessage successResponse(const roaming::RoamingMessage& request, const P25RoamingLink& ingress,
             const roaming::UnitProfile& profile) const;
         /**
          * @brief Dispatches a decoded request (caller holds m_mutex).
@@ -662,7 +662,7 @@ namespace network
          * @param groupProfile Group service profile of a group homed here (GRP_SERVING_REG for this system only).
          * @param unitProfile Unit service profile (SERVING_REG for this system only).
          */
-        void handleRequest(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
+        void handleRequest(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
             bool authorized, uint32_t localPeer, bool groupHomed, const roaming::GroupServiceProfile& groupProfile,
             const roaming::UnitProfile& unitProfile);
         /**
@@ -677,7 +677,7 @@ namespace network
          * @param localPeer Home site holding the unit, or 0.
          * @param profile Unit service profile of the SU.
          */
-        void handleHomeServingReg(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
+        void handleHomeServingReg(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
             bool authorized, uint32_t localPeer, const roaming::UnitProfile& profile);
         /**
          * @brief Home handling of a Serving Deregistration (caller holds m_mutex).
@@ -685,7 +685,7 @@ namespace network
          * @param ingress Ingress link.
          * @param msg Request.
          */
-        void handleHomeServingDereg(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg);
+        void handleHomeServingDereg(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg);
         /**
          * @brief Forwards a request toward the SU's home system (caller holds m_mutex).
          * @param actions Action list.
@@ -693,7 +693,7 @@ namespace network
          * @param msg Request.
          * @param nowMs Current time in milliseconds.
          */
-        void forwardTowardHome(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        void forwardTowardHome(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
         /**
          * @brief Forwards a request toward the SU's serving host (caller holds m_mutex).
          * @param actions Action list.
@@ -701,7 +701,7 @@ namespace network
          * @param msg Request.
          * @param nowMs Current time in milliseconds.
          */
-        void forwardTowardServing(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        void forwardTowardServing(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
         /**
          * @brief Forwards a request on an egress link and opens a transaction (caller holds m_mutex).
          * @param actions Action list.
@@ -710,7 +710,7 @@ namespace network
          * @param msg Request.
          * @param nowMs Current time in milliseconds.
          */
-        void forward(ActionList& actions, const RoamingLink& ingress, const RoamingLink& egress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        void forward(ActionList& actions, const P25RoamingLink& ingress, const P25RoamingLink& egress, const roaming::RoamingMessage& msg, uint64_t nowMs);
         /**
          * @brief Sends a Home Deregistration originated here and opens its transaction (caller holds m_mutex).
          * @param actions Action list.
@@ -719,7 +719,7 @@ namespace network
          * @param qualifier Roamed or Non-Roamed.
          * @param nowMs Current time in milliseconds.
          */
-        void sendHomeDereg(ActionList& actions, const RoamingLink& link, const roaming::SUID& suid, uint8_t qualifier, uint64_t nowMs);
+        void sendHomeDereg(ActionList& actions, const P25RoamingLink& link, const roaming::SUID& suid, uint8_t qualifier, uint64_t nowMs);
         /**
          * @brief Matches and relays (or consumes) a response (caller holds m_mutex). Relaying a successful Serving
          *  Registration Response moves the served-roamer record to the relay link; when the record was on a different
@@ -729,14 +729,14 @@ namespace network
          * @param msg Response.
          * @param nowMs Current time in milliseconds.
          */
-        void handleResponse(ActionList& actions, const RoamingLink& from, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        void handleResponse(ActionList& actions, const P25RoamingLink& from, const roaming::RoamingMessage& msg, uint64_t nowMs);
         /**
          * @brief Removes a known link's routing entries, completes its transactions as FAILED and drops its served and
          *  transit records (caller holds m_mutex).
          * @param actions Action list.
          * @param link Link.
          */
-        void linkDownLocked(ActionList& actions, const RoamingLink& link);
+        void linkDownLocked(ActionList& actions, const P25RoamingLink& link);
         /**
          * @brief Gets the link toward another P25 system (caller holds m_mutex); see systemLink().
          * @param netId WACN ID of the system.
@@ -744,7 +744,7 @@ namespace network
          * @param[out] link Link toward the system; written only on success.
          * @returns bool True if a link toward the system exists; otherwise, false.
          */
-        bool systemLinkLocked(uint32_t netId, uint32_t sysId, RoamingLink& link) const;
+        bool systemLinkLocked(uint32_t netId, uint32_t sysId, P25RoamingLink& link) const;
         /**
          * @brief Checks the configured group authorization of a serving system (caller holds m_mutex).
          * @param netId WACN ID of the serving system.
@@ -768,7 +768,7 @@ namespace network
          * @param homed Flag indicating the group directory holds the group.
          * @param profile Group service profile of the group.
          */
-        void handleGroupHomeReg(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
+        void handleGroupHomeReg(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
             bool homed, const roaming::GroupServiceProfile& profile);
         /**
          * @brief Group home handling of a group Serving Deregistration (caller holds m_mutex; BACA 5.5.4(2)).
@@ -776,7 +776,7 @@ namespace network
          * @param ingress Ingress link.
          * @param msg Request.
          */
-        void handleGroupHomeDereg(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg);
+        void handleGroupHomeDereg(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg);
         /**
          * @brief Serving handling of a group Home Deregistration addressed to this FNE (caller holds m_mutex; BACA 5.5.5).
          * @param actions Action list.
@@ -784,7 +784,7 @@ namespace network
          * @param msg Request.
          * @param nowMs Current time in milliseconds.
          */
-        void handleGroupServingHomeDereg(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        void handleGroupServingHomeDereg(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
         /**
          * @brief Serving handling of a group Home Query addressed to this FNE (caller holds m_mutex; BACA 5.5.3).
          * @param actions Action list.
@@ -792,7 +792,7 @@ namespace network
          * @param msg Request.
          * @param nowMs Current time in milliseconds.
          */
-        void handleGroupServingQuery(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        void handleGroupServingQuery(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
         /**
          * @brief Forwards a group home's request toward the serving RFSS it names, on the link a relayed registration
          *  was learned from (caller holds m_mutex).
@@ -801,7 +801,7 @@ namespace network
          * @param msg Request.
          * @param nowMs Current time in milliseconds.
          */
-        void forwardGroupTowardServing(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        void forwardGroupTowardServing(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
         /**
          * @brief Sends a group request originated here to a registered serving RFSS (the Home Deregistration) and opens
          *  its transaction (caller holds m_mutex).
@@ -827,7 +827,7 @@ namespace network
          * @param link Link toward the group home.
          * @param nowMs Current time in milliseconds.
          */
-        void groupSendDeregistration(ActionList& actions, const roaming::SGID& sgid, const RoamingLink& link, uint64_t nowMs);
+        void groupSendDeregistration(ActionList& actions, const roaming::SGID& sgid, const P25RoamingLink& link, uint64_t nowMs);
         /**
          * @brief Completes a group Serving Registration that went unanswered: a registration still within its expires
          *  stays in force and retries its refresh after RetryTime; otherwise the group home is unreachable and the next
@@ -935,7 +935,7 @@ namespace network
          * @param msg ROAM_HOST_GRP_AFFIL or ROAM_HOST_GRP_UNAFFIL.
          * @param nowMs Current time in milliseconds.
          */
-        void handleHostGroupReport(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        void handleHostGroupReport(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
         /**
          * @brief Drops every group affiliation report of a host peer and its affiliations (caller holds m_mutex).
          * @param actions Action list.
@@ -966,7 +966,7 @@ namespace network
          * @param status Group status (roaming::RoamGroupStatus::E).
          * @param profile Group service profile (all defaults unless REGISTERED).
          */
-        void queueGroupStatus(ActionList& actions, const RoamingLink& link, uint8_t subFunc, uint32_t txnId, const roaming::SGID& sgid,
+        void queueGroupStatus(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, uint32_t txnId, const roaming::SGID& sgid,
             uint8_t status, const roaming::GroupServiceProfile& profile) const;
         /**
          * @brief Maps a group serving state to the status reported to site hosts.
@@ -993,7 +993,7 @@ namespace network
      * @param link Link.
      * @returns const char* "UPSTREAM" or "PEER".
      */
-    inline const char* linkName(const RoamingLink& link)
+    inline const char* linkName(const P25RoamingLink& link)
     {
         return link.upstream ? "UPSTREAM" : "PEER";
     }
@@ -1049,7 +1049,7 @@ namespace network
      * @param[in] data Encoded message; copied.
      * @param length Length of the message in bytes.
      */
-    inline void queueRoamingSend(std::vector<std::function<void()>>& actions, RoamingServiceHost* host, const RoamingLink& link,
+    inline void queueRoamingSend(std::vector<std::function<void()>>& actions, P25RoamingServiceHost* host, const P25RoamingLink& link,
         uint8_t subFunc, const uint8_t* data, uint32_t length)
     {
         const std::vector<uint8_t> bytes(data, data + length);
@@ -1057,4 +1057,4 @@ namespace network
     }
 } // namespace network
 
-#endif // __ROAMING_SERVICE_H__
+#endif // __FNE_P25_ROAMING_SERVICE_H__

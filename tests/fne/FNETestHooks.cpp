@@ -137,7 +137,7 @@ bool FNETestHooks::processP25Frame(TrafficNetwork& network, const std::vector<ui
 void FNETestHooks::roamingLinkUp(TrafficNetwork& network, uint32_t peerId, bool upstream, bool fne,
     uint32_t netId, uint32_t sysId, bool unitCall)
 {
-    RoamingLink link;
+    P25RoamingLink link;
     link.peerId = peerId;
     link.upstream = upstream;
     network.m_roaming->linkUp(link, true, fne, netId, sysId, unitCall);
@@ -1466,21 +1466,21 @@ bool FNETestHooks::enqueueOrderedFrame(TrafficNetwork& network, ParrotProtocol p
 
 /* Gets the number of open or lingering supplementary data transactions of a service. */
 
-size_t FNETestHooks::sdTransactionCount(const RoamingSuppDataService& sd)
+size_t FNETestHooks::sdTransactionCount(const P25RoamingSuppDataService& sd)
 {
     return sd.transactionCount();
 }
 
 /* Gets a service's Group SD interest registration state for a group homed in another system. */
 
-bool FNETestHooks::sdInterestState(const RoamingSuppDataService& sd, const network::roaming::SGID& sgid, uint8_t& state)
+bool FNETestHooks::sdInterestState(const P25RoamingSuppDataService& sd, const network::roaming::SGID& sgid, uint8_t& state)
 {
     return sd.interestState(sgid, state);
 }
 
 /* Checks whether a serving RFSS holds a Group SD interest registration at a service for a group homed there. */
 
-bool FNETestHooks::sdInterestRegistered(const RoamingSuppDataService& sd, const network::roaming::SGID& sgid,
+bool FNETestHooks::sdInterestRegistered(const P25RoamingSuppDataService& sd, const network::roaming::SGID& sgid,
     const network::roaming::RfssIdentity& serving)
 {
     return sd.interestRegistered(sgid, serving);
@@ -1488,7 +1488,7 @@ bool FNETestHooks::sdInterestRegistered(const RoamingSuppDataService& sd, const 
 
 /* Gets the number of group call segments a service relays as transit FNE. */
 
-size_t FNETestHooks::groupCallTransitSegmentCount(const RoamingGroupCallService& calls)
+size_t FNETestHooks::groupCallTransitSegmentCount(const P25RoamingGroupCallService& calls)
 {
     return calls.transitSegmentCount();
 }

@@ -8,13 +8,13 @@
  *
  */
 /**
- * @file RoamingConfig.h
+ * @file P25RoamingConfig.h
  * @ingroup fne_network
- * @file RoamingConfig.cpp
+ * @file P25RoamingConfig.cpp
  * @ingroup fne_network
  */
-#if !defined(__FNE_ROAMING_CONFIG_H__)
-#define __FNE_ROAMING_CONFIG_H__
+#if !defined(__FNE_P25_ROAMING_CONFIG_H__)
+#define __FNE_P25_ROAMING_CONFIG_H__
 
 #include "fne/Defines.h"
 #include "common/json/json.h"
@@ -57,7 +57,7 @@ namespace network
      *  (system.p25RoamingGroupSystems; TIA-102.BACA-B 2.1.3.1.2).
      * @ingroup fne_network
      */
-    struct HOST_SW_API RoamingGroupSystem {
+    struct HOST_SW_API P25RoamingGroupSystem {
         uint32_t netId = 0U;                            //!< WACN ID of the serving system.
         uint32_t sysId = 0U;                            //!< System ID of the serving system.
         std::vector<uint32_t> talkgroups;               //!< Group IDs of this system the serving system may register.
@@ -88,12 +88,12 @@ namespace network
      * @brief Holds this FNE's P25 system identity and roaming parameters and evaluates peer logins.
      * @ingroup fne_network
      */
-    class HOST_SW_API RoamingConfig {
+    class HOST_SW_API P25RoamingConfig {
     public:
         /**
-         * @brief Initializes a new instance of the RoamingConfig class (no identity, roaming disabled).
+         * @brief Initializes a new instance of the P25RoamingConfig class (no identity, roaming disabled).
          */
-        RoamingConfig();
+        P25RoamingConfig();
 
         /**
          * @brief Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId,
@@ -141,9 +141,9 @@ namespace network
         uint32_t expires() const { return m_expires; }
         /**
          * @brief Gets the other systems allowed to register this system's talkgroups (empty denies every system).
-         * @returns const std::vector<RoamingGroupSystem>& Allowed serving systems.
+         * @returns const std::vector<P25RoamingGroupSystem>& Allowed serving systems.
          */
-        const std::vector<RoamingGroupSystem>& groupSystems() const { return m_groupSystems; }
+        const std::vector<P25RoamingGroupSystem>& groupSystems() const { return m_groupSystems; }
         /**
          * @brief Gets the unit-to-unit service profile this home states for its units (BACA 3.8.2): u-ucall from
          *  p25RoamingUnitCall, u-sec from p25RoamingUnitSecure, BACA's absent values for the other attributes.
@@ -189,7 +189,7 @@ namespace network
         uint32_t m_netId;
         uint32_t m_sysId;
         uint32_t m_expires;
-        std::vector<RoamingGroupSystem> m_groupSystems;
+        std::vector<P25RoamingGroupSystem> m_groupSystems;
         roaming::UnitProfile m_unitProfile;
 
         /**
@@ -200,7 +200,7 @@ namespace network
          * @returns bool True if every entry is well formed; false for a malformed entry, a WACN ID in BEE00 - BEEFF, this
          *  system's own identity, or a duplicated system.
          */
-        bool parseGroupSystems(yaml::Node& node, std::vector<RoamingGroupSystem>& systems) const;
+        bool parseGroupSystems(yaml::Node& node, std::vector<P25RoamingGroupSystem>& systems) const;
         /**
          * @brief Parses a decimal Group ID (digits only).
          * @param text Text to parse.
@@ -211,4 +211,4 @@ namespace network
     };
 } // namespace network
 
-#endif // __FNE_ROAMING_CONFIG_H__
+#endif // __FNE_P25_ROAMING_CONFIG_H__

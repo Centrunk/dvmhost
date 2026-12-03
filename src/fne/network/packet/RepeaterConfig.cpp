@@ -362,7 +362,7 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
 
                         // P25 roaming link state for the mobility service; raised before the ACK is
                         //  written so a ROAMING frame sent right after the ACK finds the link negotiated
-                        RoamingLink roamingLink;
+                        P25RoamingLink roamingLink;
                         roamingLink.peerId = peerId;
                         roamingLink.upstream = false;
                         network->m_roaming->linkUp(roamingLink, roamingLogin == RoamingLogin::CAPABLE, neighborOffer,

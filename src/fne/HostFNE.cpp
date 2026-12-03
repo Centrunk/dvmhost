@@ -685,7 +685,7 @@ bool HostFNE::createMasterNetwork()
     m_network->setLookups(m_ridLookup, m_ridAliasLookup, m_tidLookup, m_peerListLookup, m_cryptoLookup, m_adjSiteMapLookup);
 
     // P25 system identity enforcement and roaming parameters
-    network::RoamingConfig roamingConfig;
+    network::P25RoamingConfig roamingConfig;
     const char* identityError = nullptr;
     switch (roamingConfig.load(systemConf)) {
     case network::RoamingConfigLoad::PROTECTED_WACN:
@@ -732,7 +732,7 @@ bool HostFNE::createMasterNetwork()
     LogInfo("    P25 Roaming: %s", roamingConfig.enabled() ? "enabled" : "disabled");
     if (roamingConfig.enabled()) {
         LogInfo("    P25 Roaming Expires: %us", roamingConfig.expires());
-        for (const network::RoamingGroupSystem& system : roamingConfig.groupSystems()) {
+        for (const network::P25RoamingGroupSystem& system : roamingConfig.groupSystems()) {
             LogInfo("    P25 Roaming Group System: $%05X.$%03X, %u talkgroup(s)", system.netId, system.sysId, (uint32_t)system.talkgroups.size());
         }
         LogInfo("    P25 Roaming Unit-to-Unit Permission (u-ucall): %u", roamingConfig.unitProfile().unitCall);

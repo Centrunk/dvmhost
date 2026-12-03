@@ -43,7 +43,7 @@ void TrafficNetwork::PacketHandler::roaming(TrafficNetwork* network, NetPacketRe
     }
 
     // the service checks the link's negotiated capability before parsing
-    RoamingLink link;
+    P25RoamingLink link;
     link.peerId = peerId;
     link.upstream = false;
     const uint8_t subFunc = req->fneHeader.getSubFunction();

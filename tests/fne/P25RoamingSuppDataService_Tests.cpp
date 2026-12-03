@@ -11,8 +11,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "fne/FNETestHooks.h"
-#include "fne/network/RoamingService.h"
-#include "fne/network/RoamingSuppDataService.h"
+#include "fne/network/P25RoamingService.h"
+#include "fne/network/P25RoamingSuppDataService.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingSuppData.h"
 #include "common/network/RTPFNEHeader.h"
@@ -71,7 +71,7 @@ namespace {
     /**
      * @brief One FNE: production mobility and supplementary data services whose sends are delivered synchronously.
      */
-    class SdFne : public RoamingServiceHost, public RoamingSuppDataHost {
+    class SdFne : public P25RoamingServiceHost, public P25RoamingSuppDataHost {
     public:
         /**
          * @brief Initializes a new instance of the SdFne class.
@@ -104,7 +104,7 @@ namespace {
          * @param length Message length.
          * @returns bool True if the link is wired.
          */
-        bool sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
+        bool sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
         {
             auto it = links.find(link.key());
             if (it == links.end()) {
@@ -145,13 +145,13 @@ namespace {
          * @param suid SUID.
          * @param link Link.
          */
-        void setUnitRoute(const SUID& suid, const RoamingLink& link) override { (void)suid; (void)link; }
+        void setUnitRoute(const SUID& suid, const P25RoamingLink& link) override { (void)suid; (void)link; }
         /**
          * @brief Ignores SUID routes.
          * @param suid SUID.
          * @param link Link.
          */
-        void eraseUnitRoute(const SUID& suid, const RoamingLink& link) override { (void)suid; (void)link; }
+        void eraseUnitRoute(const SUID& suid, const P25RoamingLink& link) override { (void)suid; (void)link; }
         /**
          * @brief Answers from the homed group set.
          * @param groupId Group ID.
@@ -203,7 +203,7 @@ namespace {
          * @param data Message bytes.
          * @param length Message length.
          */
-        void receive(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
+        void receive(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
         {
             if (RoamingSuppData::isSuppDataMessage(subFunc, data, length))
                 sd.process(link, subFunc, data, length, g_now);
@@ -221,8 +221,8 @@ namespace {
 
         uint32_t netId;
         uint32_t sysId;
-        RoamingService mobility;
-        RoamingSuppDataService sd;
+        P25RoamingService mobility;
+        P25RoamingSuppDataService sd;
         std::set<uint32_t> authorized;
         std::map<uint32_t, uint32_t> localPeers;
         std::set<uint32_t> homeGroups;
@@ -383,7 +383,7 @@ namespace {
         }
 
         SdFne& fne;
-        RoamingLink link;
+        P25RoamingLink link;
         RfssIdentity rfss;
         std::vector<Received> rx;
         uint32_t seq;
@@ -398,8 +398,8 @@ namespace {
      */
     void connect(SdFne& master, SdFne& peer, uint32_t peerId)
     {
-        const RoamingLink down = { peerId, false };
-        const RoamingLink up = { peerId, true };
+        const P25RoamingLink down = { peerId, false };
+        const P25RoamingLink up = { peerId, true };
         master.mobility.linkUp(down, true, true, peer.netId, peer.sysId, false);
         peer.mobility.linkUp(up, true, true, master.netId, master.sysId, false);
         master.links[down.key()] = [&peer, up](uint8_t s, const uint8_t* d, uint32_t l) { peer.receive(up, s, d, l); };
@@ -440,11 +440,11 @@ namespace {
             h2.authorized.insert(Z.unitId);
             h2.homeGroups.insert(G.groupId);
 
-            RoamingGroupSystem s1Allowed;
+            P25RoamingGroupSystem s1Allowed;
             s1Allowed.netId = WACN;
             s1Allowed.sysId = 0x13BU;
             s1Allowed.talkgroups = { G.groupId };
-            RoamingGroupSystem s2Allowed;
+            P25RoamingGroupSystem s2Allowed;
             s2Allowed.netId = WACN;
             s2Allowed.sysId = 0x333U;
             s2Allowed.talkgroups = { G.groupId };
@@ -711,7 +711,7 @@ TEST_CASE("Roaming supplementary data times out at the destination serving, the 
     }
 
     SECTION("SDE_RESPONSE_TIMEOUT: the destination serving FNE never answers") {
-        chain.h2.links[RoamingLink({ 5003U, false }).key()] = [](uint8_t, const uint8_t*, uint32_t) {};
+        chain.h2.links[P25RoamingLink({ 5003U, false }).key()] = [](uint8_t, const uint8_t*, uint32_t) {};
         chain.hostS1.send(chain.hostS1.request(SuppDataFunction::CALL_ALERT, X, Y));
 
         chain.advance(ROAM_SD_CALLED_HOME_TIMEOUT_MS - 1U);
@@ -721,7 +721,7 @@ TEST_CASE("Roaming supplementary data times out at the destination serving, the 
     }
 
     SECTION("SDE_DOWNSTREAM_TIMEOUT: SD_End2End_Timeout at the calling serving FNE") {
-        chain.s1.links[RoamingLink({ 5001U, true }).key()] = [](uint8_t, const uint8_t*, uint32_t) {};
+        chain.s1.links[P25RoamingLink({ 5001U, true }).key()] = [](uint8_t, const uint8_t*, uint32_t) {};
         chain.hostS1.send(chain.hostS1.request(SuppDataFunction::CALL_ALERT, X, Y));
 
         chain.advance(ROAM_SD_END2END_TIMEOUT_MS - 1U);
@@ -733,7 +733,7 @@ TEST_CASE("Roaming supplementary data times out at the destination serving, the 
     SECTION("a link going down fails the request toward the source") {
         chain.hostS1.send(chain.hostS1.request(SuppDataFunction::CALL_ALERT, X, Y));
         REQUIRE(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
-        chain.h2.sd.linkDown(RoamingLink({ 5003U, false }));
+        chain.h2.sd.linkDown(P25RoamingLink({ 5003U, false }));
         CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_DOWNSTREAM_TIMEOUT);
     }
 }
@@ -797,10 +797,10 @@ TEST_CASE("Roaming Group SD interest registration follows the group Serving Regi
 
         // capture the group home's answers toward S2
         std::vector<Received> back;
-        chain.h2.links[RoamingLink({ 5003U, false }).key()] = [&back](uint8_t s, const uint8_t* d, uint32_t l) {
+        chain.h2.links[P25RoamingLink({ 5003U, false }).key()] = [&back](uint8_t s, const uint8_t* d, uint32_t l) {
             back.push_back({ s, std::vector<uint8_t>(d, d + l) });
         };
-        chain.h2.receive(RoamingLink({ 5003U, false }), reg.subFunc, buffer, len);
+        chain.h2.receive(P25RoamingLink({ 5003U, false }), reg.subFunc, buffer, len);
 
         SuppDataInterestMessage rsp;
         REQUIRE(back.size() == 1U);
@@ -812,7 +812,7 @@ TEST_CASE("Roaming Group SD interest registration follows the group Serving Regi
 
         reg.sgid = SGID{ WACN, 0x222U, 0x0999U };
         len = RoamingSuppData::encodeInterest(reg, buffer, sizeof(buffer));
-        chain.h2.receive(RoamingLink({ 5003U, false }), reg.subFunc, buffer, len);
+        chain.h2.receive(P25RoamingLink({ 5003U, false }), reg.subFunc, buffer, len);
         REQUIRE(back.size() == 2U);
         REQUIRE(RoamingSuppData::decodeInterest(back[1U].subFunc, back[1U].data.data(), (uint32_t)back[1U].data.size(), rsp) ==
             RoamDecode::OK);
@@ -960,10 +960,10 @@ TEST_CASE("Roaming group request to a serving without Group SD interest is refus
     std::vector<Received> back;
     uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
     const uint32_t len = RoamingSuppData::encode(req, buffer, sizeof(buffer));
-    chain.s2.links[RoamingLink({ 5003U, true }).key()] = [&back](uint8_t s, const uint8_t* d, uint32_t l) {
+    chain.s2.links[P25RoamingLink({ 5003U, true }).key()] = [&back](uint8_t s, const uint8_t* d, uint32_t l) {
         back.push_back({ s, std::vector<uint8_t>(d, d + l) });
     };
-    chain.s2.receive(RoamingLink({ 5003U, true }), req.subFunc, buffer, len);
+    chain.s2.receive(P25RoamingLink({ 5003U, true }), req.subFunc, buffer, len);
 
     REQUIRE(back.size() == 1U);
     SuppDataMessage rsp;

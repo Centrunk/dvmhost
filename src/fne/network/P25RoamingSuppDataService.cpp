@@ -7,7 +7,7 @@
  *  Copyright (C) 2026 David Andrzejewski
  *
  */
-#include "fne/network/RoamingSuppDataService.h"
+#include "fne/network/P25RoamingSuppDataService.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/p25/P25Defines.h"
 #include "common/Log.h"
@@ -31,9 +31,9 @@ const uint32_t SD_FIRST_FNE_UNIT_ID = p25::defines::WUID_FNE;
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
-/* Initializes a new instance of the RoamingSuppDataService class. */
+/* Initializes a new instance of the P25RoamingSuppDataService class. */
 
-RoamingSuppDataService::RoamingSuppDataService(RoamingService* roaming, RoamingServiceHost* host, RoamingSuppDataHost* sdHost) :
+P25RoamingSuppDataService::P25RoamingSuppDataService(P25RoamingService* roaming, P25RoamingServiceHost* host, P25RoamingSuppDataHost* sdHost) :
     m_roaming(roaming),
     m_host(host),
     m_sdHost(sdHost),
@@ -57,7 +57,7 @@ RoamingSuppDataService::RoamingSuppDataService(RoamingService* roaming, RoamingS
 
 /* Processes one supplementary data message. */
 
-void RoamingSuppDataService::process(const RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs)
+void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs)
 {
     // supplementary data runs only on roaming capable links, and only with a system identity
     if (!m_roaming->isLinkCapable(ingress)) {
@@ -183,7 +183,7 @@ void RoamingSuppDataService::process(const RoamingLink& ingress, uint8_t subFunc
 
 /* Fails every request leg using a link that went down. */
 
-void RoamingSuppDataService::linkDown(const RoamingLink& link)
+void P25RoamingSuppDataService::linkDown(const P25RoamingLink& link)
 {
     ActionList actions;
     {
@@ -253,7 +253,7 @@ void RoamingSuppDataService::linkDown(const RoamingLink& link)
 
 /* Runs the transaction timers and the Group SD interest registrations. */
 
-void RoamingSuppDataService::clock(uint64_t nowMs)
+void P25RoamingSuppDataService::clock(uint64_t nowMs)
 {
     ActionList actions;
     {
@@ -326,7 +326,7 @@ void RoamingSuppDataService::clock(uint64_t nowMs)
 
 /* Gets the number of open or lingering transactions. */
 
-size_t RoamingSuppDataService::transactionCount() const
+size_t P25RoamingSuppDataService::transactionCount() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_txns.size();
@@ -334,7 +334,7 @@ size_t RoamingSuppDataService::transactionCount() const
 
 /* Gets this FNE's Group SD interest registration state for a group. */
 
-bool RoamingSuppDataService::interestState(const SGID& sgid, uint8_t& state) const
+bool P25RoamingSuppDataService::interestState(const SGID& sgid, uint8_t& state) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_interestServing.find(sgid.pack());
@@ -348,7 +348,7 @@ bool RoamingSuppDataService::interestState(const SGID& sgid, uint8_t& state) con
 
 /* Checks whether a serving RFSS holds a Group SD interest registration for a group homed here. */
 
-bool RoamingSuppDataService::interestRegistered(const SGID& sgid, const RfssIdentity& serving) const
+bool P25RoamingSuppDataService::interestRegistered(const SGID& sgid, const RfssIdentity& serving) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_interestHome.find(std::make_pair(sgid.pack(), rfssKey(serving))) != m_interestHome.end();
@@ -356,7 +356,7 @@ bool RoamingSuppDataService::interestRegistered(const SGID& sgid, const RfssIden
 
 /* Makes the host-side lookups for a request. */
 
-RoamingSuppDataService::View RoamingSuppDataService::viewRequest(const SuppDataMessage& msg, uint32_t netId, uint32_t sysId) const
+P25RoamingSuppDataService::View P25RoamingSuppDataService::viewRequest(const SuppDataMessage& msg, uint32_t netId, uint32_t sysId) const
 {
     View view;
     view.srcOwn = msg.source.netId == netId && msg.source.sysId == sysId;
@@ -388,10 +388,10 @@ RoamingSuppDataService::View RoamingSuppDataService::viewRequest(const SuppDataM
 
 /* Gets the group a source unit is affiliated to at the host that sent its request. */
 
-SGID RoamingSuppDataService::affiliatedGroup(uint32_t peerId, const SUID& source, bool own, uint32_t netId, uint32_t sysId) const
+SGID P25RoamingSuppDataService::affiliatedGroup(uint32_t peerId, const SUID& source, bool own, uint32_t netId, uint32_t sysId) const
 {
     // a group homed in another system, as the host reported it
-    RoamingService::HostGroupReport report;
+    P25RoamingService::HostGroupReport report;
     if (m_roaming->hostGroupReport(peerId, source, report)) {
         return report.sgid;
     }
@@ -410,16 +410,16 @@ SGID RoamingSuppDataService::affiliatedGroup(uint32_t peerId, const SUID& source
 
 /* Gets whether the far end of a link is a foreign FNE. */
 
-bool RoamingSuppDataService::isFneLink(const RoamingLink& link) const
+bool P25RoamingSuppDataService::isFneLink(const P25RoamingLink& link) const
 {
-    // a roaming capable FNE link always names another system (RoamingService::linkUp refuses this system's identity)
+    // a roaming capable FNE link always names another system (P25RoamingService::linkUp refuses this system's identity)
     uint32_t netId = 0U, sysId = 0U;
     return m_roaming->foreignSystem(link, netId, sysId);
 }
 
 /* Handles an SD_REQ. */
 
-void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLink& ingress, bool ingressFne, const SuppDataMessage& msg,
+void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25RoamingLink& ingress, bool ingressFne, const SuppDataMessage& msg,
     const View& view, uint64_t nowMs)
 {
     const SUID& src = msg.source;
@@ -478,7 +478,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
     const RfssIdentity noServing;
 
     // legs to send: link, host flag, target role, named serving RFSS
-    std::vector<std::tuple<RoamingLink, bool, uint8_t, RfssIdentity>> plan;
+    std::vector<std::tuple<P25RoamingLink, bool, uint8_t, RfssIdentity>> plan;
     uint8_t roles = 0U;
     uint8_t role = msg.targetRole;
     bool planned = false;
@@ -490,11 +490,11 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
             //  home registration has no served-roamer record and so no supplementary data service
             bool registered = false;
             if (view.srcOwn) {
-                RoamingService::HomeRecord home;
+                P25RoamingService::HomeRecord home;
                 registered = !ingress.upstream && view.srcPeer == ingress.peerId && !m_roaming->homeRecord(src, home);
             }
             else {
-                RoamingService::ServingRecord rec;
+                P25RoamingService::ServingRecord rec;
                 registered = m_roaming->servingRecord(src, rec) && rec.link == ingress && rec.serving == msg.tagRfss;
             }
 
@@ -509,7 +509,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
                 continue;
             }
 
-            RoamingLink egress;
+            P25RoamingLink egress;
             if (!m_roaming->systemLink(src.netId, src.sysId, egress)) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_DOWNSTREAM_TIMEOUT);
                 return;
@@ -524,7 +524,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
         {
             // not ours: transit toward the source's home
             if (!view.srcOwn) {
-                RoamingLink egress;
+                P25RoamingLink egress;
                 if (hops == 0U || !m_roaming->systemLink(src.netId, src.sysId, egress) || egress == ingress) {
                     queueReject(actions, ingress, msg, SuppDataResult::SDE_DOWNSTREAM_TIMEOUT);
                     return;
@@ -542,7 +542,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
                 return;
             }
 
-            RoamingService::HomeRecord home;
+            P25RoamingService::HomeRecord home;
             const bool registered = ((roles & ROLE_CALLING_SERVING) != 0U) ||
                 (m_roaming->homeRecord(src, home) && home.link == ingress && home.serving == msg.tagRfss);
             if (!registered) {
@@ -556,7 +556,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
                 continue;
             }
 
-            RoamingLink egress;
+            P25RoamingLink egress;
             if (hops == 0U || !m_roaming->systemLink(dstNetId, dstSysId, egress)) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_HOME_RFSS_UNKNOWN);
                 return;
@@ -571,7 +571,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
         {
             // not ours: transit toward the destination's home
             if (!view.dstOwn) {
-                RoamingLink egress;
+                P25RoamingLink egress;
                 if (hops == 0U || !m_roaming->systemLink(dstNetId, dstSysId, egress) || egress == ingress) {
                     queueReject(actions, ingress, msg, SuppDataResult::SDE_HOME_RFSS_UNKNOWN);
                     return;
@@ -600,7 +600,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
                 }
 
                 for (uint32_t peerId : view.groupPeers) {
-                    RoamingLink link;
+                    P25RoamingLink link;
                     link.peerId = peerId;
                     if (!m_roaming->isLinkCapable(link) || isFneLink(link)) {
                         LogWarning(LOG_MASTER, "P25 ROAMING SD, PEER %u holds group $%04X but is not roaming capable, not delivered", peerId,
@@ -628,7 +628,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
                 return;
             }
 
-            RoamingService::HomeRecord home;
+            P25RoamingService::HomeRecord home;
             if (m_roaming->homeRecord(msg.destUnit, home)) {
                 roles |= ROLE_DEST_HOME;
                 if (isFneLink(home.link)) {
@@ -645,7 +645,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
                 }
             }
             else if (view.dstPeer != 0U) {
-                RoamingLink link;
+                P25RoamingLink link;
                 link.peerId = view.dstPeer;
                 if (!m_roaming->isLinkCapable(link)) {
                     queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLED_NR);
@@ -677,7 +677,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
                     }
 
                     std::set<uint32_t> peers;
-                    RoamingService::GroupServingRecord rec;
+                    P25RoamingService::GroupServingRecord rec;
                     if (m_roaming->groupRegistration(msg.destGroup, rec)) {
                         for (uint64_t member : rec.members) {
                             peers.insert((uint32_t)(member >> 32));
@@ -686,7 +686,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
 
                     std::vector<uint32_t> hosts;
                     for (uint32_t peerId : peers) {
-                        RoamingLink link;
+                        P25RoamingLink link;
                         link.peerId = peerId;
                         if (m_roaming->isLinkCapable(link) && !isFneLink(link)) {
                             plan.push_back(std::make_tuple(link, true, (uint8_t)SuppDataRole::CALLED_SERVING, noServing));
@@ -717,7 +717,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
             }
 
             // the destination SU must be registered behind this FNE (BACD 5.4.4(2))
-            RoamingService::ServingRecord rec;
+            P25RoamingService::ServingRecord rec;
             if (view.dstOwn || !m_roaming->servingRecord(msg.destUnit, rec)) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_SU_NR_AT_SERVING);
                 return;
@@ -775,7 +775,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
 
 /* Handles an SD_RSP from a leg. */
 
-void RoamingSuppDataService::handleResponse(ActionList& actions, const RoamingLink& ingress, const SuppDataMessage& msg, uint64_t nowMs)
+void P25RoamingSuppDataService::handleResponse(ActionList& actions, const P25RoamingLink& ingress, const SuppDataMessage& msg, uint64_t nowMs)
 {
     auto it = m_byNext.find(HopKey(ingress.key(), msg.txnId));
     if (it == m_byNext.end()) {
@@ -847,7 +847,7 @@ void RoamingSuppDataService::handleResponse(ActionList& actions, const RoamingLi
 
 /* Handles an SD_SRSP from the upstream hop of a transaction. */
 
-void RoamingSuppDataService::handleSecondary(ActionList& actions, const RoamingLink& ingress, const SuppDataMessage& msg)
+void P25RoamingSuppDataService::handleSecondary(ActionList& actions, const P25RoamingLink& ingress, const SuppDataMessage& msg)
 {
     auto it = m_byPrev.find(HopKey(ingress.key(), msg.txnId));
     if (it == m_byPrev.end()) {
@@ -875,7 +875,7 @@ void RoamingSuppDataService::handleSecondary(ActionList& actions, const RoamingL
 
 /* Handles a ROAM_GEN_RSP rejecting a supplementary data request this FNE sent. */
 
-void RoamingSuppDataService::handleRejected(ActionList& actions, const RoamingLink& ingress, uint32_t txnId, uint8_t rejectedSubFunc,
+void P25RoamingSuppDataService::handleRejected(ActionList& actions, const P25RoamingLink& ingress, uint32_t txnId, uint8_t rejectedSubFunc,
     uint64_t nowMs)
 {
     LogWarning(LOG_MASTER, "P25 ROAMING SD, %s %u rejected subFunc = $%02X, txnId = %08X", linkName(ingress), ingress.peerId, rejectedSubFunc,
@@ -935,7 +935,7 @@ void RoamingSuppDataService::handleRejected(ActionList& actions, const RoamingLi
 
 /* Handles a Group SD interest registration message. */
 
-void RoamingSuppDataService::handleInterest(ActionList& actions, const RoamingLink& ingress, bool ingressFne,
+void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25RoamingLink& ingress, bool ingressFne,
     const SuppDataInterestMessage& msg, bool groupHomed, uint64_t nowMs)
 {
     uint32_t netId = 0U, sysId = 0U;
@@ -964,7 +964,7 @@ void RoamingSuppDataService::handleInterest(ActionList& actions, const RoamingLi
         if (!ownGroup) {
             // transit toward the group home; a request with no way on is dropped and the serving RFSS retries later
             const uint8_t hops = (msg.hopCount > 0U) ? (uint8_t)(msg.hopCount - 1U) : 0U;
-            RoamingLink egress;
+            P25RoamingLink egress;
             if (hops == 0U || !m_roaming->systemLink(msg.sgid.netId, msg.sgid.sysId, egress) || egress == ingress) {
                 LogWarning(LOG_MASTER, "P25 ROAMING SD, %s %u interest subFunc = $%02X for group $%05X.$%03X.$%04X has no route, dropped",
                     linkName(ingress), ingress.peerId, msg.subFunc, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId);
@@ -1016,7 +1016,7 @@ void RoamingSuppDataService::handleInterest(ActionList& actions, const RoamingLi
         //  Registration for it over the same link (local authorization policy, BACA 5.5.1(2c))
         bool authorized = false;
         if (groupHomed) {
-            for (const RoamingService::GroupHomeRecord& rec : m_roaming->groupServingLinks(msg.sgid)) {
+            for (const P25RoamingService::GroupHomeRecord& rec : m_roaming->groupServingLinks(msg.sgid)) {
                 if (rec.serving == msg.serving && rec.link == ingress) {
                     authorized = true;
                 }
@@ -1113,7 +1113,7 @@ void RoamingSuppDataService::handleInterest(ActionList& actions, const RoamingLi
 
 /* Allocates a transaction ID not in use as a leg on a link. */
 
-uint32_t RoamingSuppDataService::allocateTxnId(const RoamingLink& link)
+uint32_t P25RoamingSuppDataService::allocateTxnId(const P25RoamingLink& link)
 {
     while (true) {
         m_nextTxnId++;
@@ -1129,7 +1129,7 @@ uint32_t RoamingSuppDataService::allocateTxnId(const RoamingLink& link)
 
 /* Stores a new transaction and indexes its upstream hop and tag. */
 
-uint64_t RoamingSuppDataService::storeTxn(const Txn& txn, const TagKey& tag)
+uint64_t P25RoamingSuppDataService::storeTxn(const Txn& txn, const TagKey& tag)
 {
     const uint64_t id = ++m_nextRecordId;
     m_txns[id] = txn;
@@ -1140,7 +1140,7 @@ uint64_t RoamingSuppDataService::storeTxn(const Txn& txn, const TagKey& tag)
 
 /* Removes a transaction and its index entries. */
 
-void RoamingSuppDataService::eraseTxn(uint64_t id)
+void P25RoamingSuppDataService::eraseTxn(uint64_t id)
 {
     auto it = m_txns.find(id);
     if (it == m_txns.end()) {
@@ -1159,7 +1159,7 @@ void RoamingSuppDataService::eraseTxn(uint64_t id)
 
 /* Adds a leg to a transaction and queues its request. */
 
-void RoamingSuppDataService::addLeg(ActionList& actions, uint64_t id, const RoamingLink& link, bool host, uint8_t targetRole,
+void P25RoamingSuppDataService::addLeg(ActionList& actions, uint64_t id, const P25RoamingLink& link, bool host, uint8_t targetRole,
     uint8_t hopCount, const RfssIdentity& serving, uint64_t nowMs)
 {
     Txn& txn = m_txns[id];
@@ -1184,7 +1184,7 @@ void RoamingSuppDataService::addLeg(ActionList& actions, uint64_t id, const Roam
 
 /* Sends the final response of a transaction upstream and starts its linger time. */
 
-void RoamingSuppDataService::answer(ActionList& actions, Txn& txn, uint8_t result, const SuppDataMessage* from, uint64_t nowMs)
+void P25RoamingSuppDataService::answer(ActionList& actions, Txn& txn, uint8_t result, const SuppDataMessage* from, uint64_t nowMs)
 {
     SuppDataMessage rsp = txn.req;
     rsp.subFunc = NET_SUBFUNC::ROAM_SD_RSP;
@@ -1211,7 +1211,7 @@ void RoamingSuppDataService::answer(ActionList& actions, Txn& txn, uint8_t resul
 
 /* Sends a secondary response to every leg of a transaction still waiting. */
 
-void RoamingSuppDataService::sendSecondaries(ActionList& actions, Txn& txn, uint8_t result, const SuppDataMessage* from)
+void P25RoamingSuppDataService::sendSecondaries(ActionList& actions, Txn& txn, uint8_t result, const SuppDataMessage* from)
 {
     for (const Leg& leg : txn.legs) {
         if (leg.state != LEG_PENDING && leg.state != LEG_ERROR) {
@@ -1237,7 +1237,7 @@ void RoamingSuppDataService::sendSecondaries(ActionList& actions, Txn& txn, uint
 
 /* Answers a transaction once every leg has answered or failed. */
 
-void RoamingSuppDataService::evaluate(ActionList& actions, Txn& txn, uint64_t nowMs)
+void P25RoamingSuppDataService::evaluate(ActionList& actions, Txn& txn, uint64_t nowMs)
 {
     if (txn.answered) {
         return;
@@ -1289,7 +1289,7 @@ void RoamingSuppDataService::evaluate(ActionList& actions, Txn& txn, uint64_t no
 
 /* Queues a hop-level rejection of a request back on its arrival link. */
 
-void RoamingSuppDataService::queueReject(ActionList& actions, const RoamingLink& link, const SuppDataMessage& request, uint8_t result) const
+void P25RoamingSuppDataService::queueReject(ActionList& actions, const P25RoamingLink& link, const SuppDataMessage& request, uint8_t result) const
 {
     LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u request refused, %s, tag = $%05X.$%03X.%u/%08X, result = $%02X", linkName(link), link.peerId,
         RoamingSuppData::functionName(request.function), request.tagRfss.netId, request.tagRfss.sysId, request.tagRfss.rfssId,
@@ -1307,7 +1307,7 @@ void RoamingSuppDataService::queueReject(ActionList& actions, const RoamingLink&
 
 /* Queues an encoded SD_REQ, SD_RSP or SD_SRSP for sending after the lock is released. */
 
-void RoamingSuppDataService::queueSend(ActionList& actions, const RoamingLink& link, const SuppDataMessage& msg) const
+void P25RoamingSuppDataService::queueSend(ActionList& actions, const P25RoamingLink& link, const SuppDataMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
     const uint32_t len = RoamingSuppData::encode(msg, buffer, MSG_ROAM_SD_MAX_LEN);
@@ -1321,7 +1321,7 @@ void RoamingSuppDataService::queueSend(ActionList& actions, const RoamingLink& l
 
 /* Queues an encoded Group SD interest registration message for sending after the lock is released. */
 
-void RoamingSuppDataService::queueInterest(ActionList& actions, const RoamingLink& link, const SuppDataInterestMessage& msg) const
+void P25RoamingSuppDataService::queueInterest(ActionList& actions, const P25RoamingLink& link, const SuppDataInterestMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_SD_INTEREST_REG_RSP_LEN];
     const uint32_t len = RoamingSuppData::encodeInterest(msg, buffer, MSG_ROAM_SD_INTEREST_REG_RSP_LEN);
@@ -1335,7 +1335,7 @@ void RoamingSuppDataService::queueInterest(ActionList& actions, const RoamingLin
 
 /* Queues showing an emergency alarm or its cancellation that another system raised to this FNE's own peers. */
 
-void RoamingSuppDataService::queueEmergency(ActionList& actions, const SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) const
+void P25RoamingSuppDataService::queueEmergency(ActionList& actions, const SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) const
 {
     if (msg.function != SuppDataFunction::EMERG_ALARM && msg.function != SuppDataFunction::EMERG_ALARM_CANCEL) {
         return;
@@ -1348,7 +1348,7 @@ void RoamingSuppDataService::queueEmergency(ActionList& actions, const SuppDataM
         return;
     }
 
-    RoamingSuppDataHost* sdHost = m_sdHost;
+    P25RoamingSuppDataHost* sdHost = m_sdHost;
     actions.push_back([sdHost, msg, hostPeers]() {
         sdHost->groupEmergency(msg, hostPeers);
     });
@@ -1356,7 +1356,7 @@ void RoamingSuppDataService::queueEmergency(ActionList& actions, const SuppDataM
 
 /* Polls the triggers of this FNE's Group SD interest registrations and runs their timers. */
 
-void RoamingSuppDataService::interestClock(ActionList& actions, uint64_t nowMs)
+void P25RoamingSuppDataService::interestClock(ActionList& actions, uint64_t nowMs)
 {
     const RfssIdentity serving = ownServing();
     if (serving.netId == 0U) {
@@ -1443,7 +1443,7 @@ void RoamingSuppDataService::interestClock(ActionList& actions, uint64_t nowMs)
         bool keep = nowMs < it->second.expiresAtMs;
         if (keep) {
             keep = false;
-            for (const RoamingService::GroupHomeRecord& rec : m_roaming->groupServingLinks(it->second.sgid)) {
+            for (const P25RoamingService::GroupHomeRecord& rec : m_roaming->groupServingLinks(it->second.sgid)) {
                 if (rec.serving == it->second.serving && rec.link == it->second.link) {
                     keep = true;
                 }
@@ -1464,9 +1464,9 @@ void RoamingSuppDataService::interestClock(ActionList& actions, uint64_t nowMs)
 
 /* Sends this FNE's Group SD interest registration for a group. */
 
-void RoamingSuppDataService::interestSend(ActionList& actions, InterestServing& rec, const RfssIdentity& serving, uint64_t nowMs)
+void P25RoamingSuppDataService::interestSend(ActionList& actions, InterestServing& rec, const RfssIdentity& serving, uint64_t nowMs)
 {
-    RoamingLink link;
+    P25RoamingLink link;
     if (!m_roaming->systemLink(rec.sgid.netId, rec.sgid.sysId, link)) {
         rec.state = SdInterestState::UNREACHABLE;
         rec.txnId = 0U;
@@ -1496,9 +1496,9 @@ void RoamingSuppDataService::interestSend(ActionList& actions, InterestServing& 
 
 /* Gets this FNE's serving RFSS identity. */
 
-RfssIdentity RoamingSuppDataService::ownServing() const
+RfssIdentity P25RoamingSuppDataService::ownServing() const
 {
-    // the same identity RoamingService names in this FNE's group Serving Registrations
+    // the same identity P25RoamingService names in this FNE's group Serving Registrations
     RfssIdentity rfss;
     uint32_t netId = 0U, sysId = 0U;
     if (m_roaming->identity(netId, sysId)) {

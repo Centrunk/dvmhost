@@ -8,18 +8,18 @@
  *
  */
 /**
- * @file RoamingSuppDataService.h
+ * @file P25RoamingSuppDataService.h
  * @ingroup fne_network
- * @file RoamingSuppDataService.cpp
+ * @file P25RoamingSuppDataService.cpp
  * @ingroup fne_network
  */
-#if !defined(__ROAMING_SUPP_DATA_SERVICE_H__)
-#define __ROAMING_SUPP_DATA_SERVICE_H__
+#if !defined(__FNE_P25_ROAMING_SUPP_DATA_SERVICE_H__)
+#define __FNE_P25_ROAMING_SUPP_DATA_SERVICE_H__
 
 #include "fne/Defines.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingSuppData.h"
-#include "fne/network/RoamingService.h"
+#include "fne/network/P25RoamingService.h"
 
 #include <cstdint>
 #include <functional>
@@ -64,12 +64,12 @@ namespace network
      * @brief Interface through which supplementary data reads this FNE's local group affiliations.
      * @ingroup fne_network
      */
-    class HOST_SW_API RoamingSuppDataHost {
+    class HOST_SW_API P25RoamingSuppDataHost {
     public:
         /**
-         * @brief Finalizes a instance of the RoamingSuppDataHost class.
+         * @brief Finalizes a instance of the P25RoamingSuppDataHost class.
          */
-        virtual ~RoamingSuppDataHost() = default;
+        virtual ~P25RoamingSuppDataHost() = default;
 
         /**
          * @brief Gets the local talkgroup a unit at a host is affiliated to.
@@ -106,7 +106,7 @@ namespace network
      *
      *  A request runs Calling Serving -> Calling Home -> Destination Home -> Destination Serving. Each FNE takes the
      *  roles its identity and registrations give it, collapses adjacent local roles, and relays transit hops along
-     *  RoamingService::systemLink(). The sender of each hop's request chooses its transaction ID; the response and any
+     *  P25RoamingService::systemLink(). The sender of each hop's request chooses its transaction ID; the response and any
      *  secondary response on that hop carry it. The destination home fans a group request out to every serving RFSS with
      *  a Group SD interest registration and to its own sites; the first success is returned, and every other serving
      *  RFSS still waiting is sent a secondary response.
@@ -141,29 +141,29 @@ namespace network
      *  SDE_DOWNSTREAM_TIMEOUT -> DENY_NO_NET_RSRC_AVAIL*; SDE_REQUEST_UNKNOWN and obsolete 0x71 -> DENY_SYS_UNSUPPORTED_SVC*.
      * @ingroup fne_network
      */
-    class HOST_SW_API RoamingSuppDataService {
+    class HOST_SW_API P25RoamingSuppDataService {
 #if defined(CATCH2_TEST_COMPILATION)
         friend class ::FNETestHooks;
 #endif
     public:
         /**
-         * @brief Initializes a new instance of the RoamingSuppDataService class.
+         * @brief Initializes a new instance of the P25RoamingSuppDataService class.
          * @param roaming Unit and group mobility service whose links and registrations locate the parties (not owned).
          * @param host Network and lookup adapter (not owned; must outlive the service).
          * @param sdHost Local affiliation adapter (not owned; must outlive the service).
          */
-        RoamingSuppDataService(RoamingService* roaming, RoamingServiceHost* host, RoamingSuppDataHost* sdHost);
+        P25RoamingSuppDataService(P25RoamingService* roaming, P25RoamingServiceHost* host, P25RoamingSuppDataHost* sdHost);
         /**
          * @brief Copy construction is disabled; the service owns a mutex and live transaction state.
          * @param other Service that would be copied.
          */
-        RoamingSuppDataService(const RoamingSuppDataService& other) = delete;
+        P25RoamingSuppDataService(const P25RoamingSuppDataService& other) = delete;
         /**
          * @brief Copy assignment is disabled; the service owns a mutex and live transaction state.
          * @param other Service that would be copied.
-         * @returns RoamingSuppDataService& This instance.
+         * @returns P25RoamingSuppDataService& This instance.
          */
-        RoamingSuppDataService& operator=(const RoamingSuppDataService& other) = delete;
+        P25RoamingSuppDataService& operator=(const P25RoamingSuppDataService& other) = delete;
 
         /**
          * @brief Processes one supplementary data message (an SD_* sub-function, or a general response rejecting one).
@@ -173,12 +173,12 @@ namespace network
          * @param length Message length in bytes.
          * @param nowMs Current time in milliseconds.
          */
-        void process(const RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs);
+        void process(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs);
         /**
          * @brief Fails every request leg using a link that went down, and drops the interest registrations it carried.
          * @param link Link.
          */
-        void linkDown(const RoamingLink& link);
+        void linkDown(const P25RoamingLink& link);
         /**
          * @brief Runs the transaction timers and the Group SD interest registrations.
          * @param nowMs Current time in milliseconds.
@@ -203,7 +203,7 @@ namespace network
          * @ingroup fne_network
          */
         struct Leg {
-            RoamingLink link;                           //!< Link the request was sent on.
+            P25RoamingLink link;                           //!< Link the request was sent on.
             uint32_t txnId = 0U;                        //!< Transaction ID this FNE chose for the hop.
             bool host = false;                          //!< Flag indicating the far end is a site host.
             uint8_t state = LEG_PENDING;                //!< Leg state (LegState).
@@ -238,7 +238,7 @@ namespace network
          */
         struct Txn {
             roaming::SuppDataMessage req;               //!< Request as received (affiliated group filled at the calling serving).
-            RoamingLink prev;                           //!< Link the request arrived on.
+            P25RoamingLink prev;                           //!< Link the request arrived on.
             uint32_t prevTxnId = 0U;                    //!< Transaction ID of the arriving hop.
             uint8_t roles = 0U;                         //!< Roles held (RoleBit).
             std::vector<Leg> legs;                      //!< Downstream hops.
@@ -257,7 +257,7 @@ namespace network
         struct InterestServing {
             roaming::SGID sgid;                         //!< Group homed in another system.
             uint8_t state = SdInterestState::REGISTERING; //!< Registration state (SdInterestState::E).
-            RoamingLink link;                           //!< Link toward the group home used by the last request.
+            P25RoamingLink link;                           //!< Link toward the group home used by the last request.
             uint32_t txnId = 0U;                        //!< Transaction ID of the open registration, or 0.
             uint64_t sentMs = 0U;                       //!< Time the open registration was sent in milliseconds.
             uint64_t refreshAtMs = 0U;                  //!< Time of the next refresh in milliseconds (REGISTERED).
@@ -273,7 +273,7 @@ namespace network
         struct InterestRecord {
             roaming::SGID sgid;                         //!< Group.
             roaming::RfssIdentity serving;              //!< Registered serving RFSS.
-            RoamingLink link;                           //!< Link toward the serving RFSS.
+            P25RoamingLink link;                           //!< Link toward the serving RFSS.
             uint64_t expiresAtMs = 0U;                  //!< Expiry in milliseconds.
         };
 
@@ -282,7 +282,7 @@ namespace network
          * @ingroup fne_network
          */
         struct InterestRelay {
-            RoamingLink ingress;                        //!< Link the request arrived on.
+            P25RoamingLink ingress;                        //!< Link the request arrived on.
             uint32_t ingressTxnId = 0U;                 //!< Transaction ID of the arriving request.
             uint8_t subFunc = 0U;                       //!< Relayed request sub-function.
             roaming::SGID sgid;                         //!< Group.
@@ -308,9 +308,9 @@ namespace network
         typedef std::pair<uint64_t, uint32_t> HopKey;
         typedef std::tuple<uint64_t, uint32_t, uint8_t, uint64_t> TagKey;
 
-        RoamingService* m_roaming;
-        RoamingServiceHost* m_host;
-        RoamingSuppDataHost* m_sdHost;
+        P25RoamingService* m_roaming;
+        P25RoamingServiceHost* m_host;
+        P25RoamingSuppDataHost* m_sdHost;
 
         mutable std::mutex m_mutex;
         std::map<uint64_t, Txn> m_txns;
@@ -349,7 +349,7 @@ namespace network
          * @param link Link.
          * @returns bool True for an FNE link; otherwise, false.
          */
-        bool isFneLink(const RoamingLink& link) const;
+        bool isFneLink(const P25RoamingLink& link) const;
         /**
          * @brief Handles an SD_REQ.
          * @param actions Deferred sends.
@@ -359,7 +359,7 @@ namespace network
          * @param view Host-side lookups.
          * @param nowMs Current time in milliseconds.
          */
-        void handleRequest(ActionList& actions, const RoamingLink& ingress, bool ingressFne, const roaming::SuppDataMessage& msg,
+        void handleRequest(ActionList& actions, const P25RoamingLink& ingress, bool ingressFne, const roaming::SuppDataMessage& msg,
             const View& view, uint64_t nowMs);
         /**
          * @brief Handles an SD_RSP from a leg.
@@ -368,14 +368,14 @@ namespace network
          * @param msg Response.
          * @param nowMs Current time in milliseconds.
          */
-        void handleResponse(ActionList& actions, const RoamingLink& ingress, const roaming::SuppDataMessage& msg, uint64_t nowMs);
+        void handleResponse(ActionList& actions, const P25RoamingLink& ingress, const roaming::SuppDataMessage& msg, uint64_t nowMs);
         /**
          * @brief Handles an SD_SRSP from the upstream hop of a transaction.
          * @param actions Deferred sends.
          * @param ingress Arrival link.
          * @param msg Secondary response.
          */
-        void handleSecondary(ActionList& actions, const RoamingLink& ingress, const roaming::SuppDataMessage& msg);
+        void handleSecondary(ActionList& actions, const P25RoamingLink& ingress, const roaming::SuppDataMessage& msg);
         /**
          * @brief Handles a ROAM_GEN_RSP rejecting a supplementary data request this FNE sent.
          * @param actions Deferred sends.
@@ -384,7 +384,7 @@ namespace network
          * @param rejectedSubFunc Rejected sub-function.
          * @param nowMs Current time in milliseconds.
          */
-        void handleRejected(ActionList& actions, const RoamingLink& ingress, uint32_t txnId, uint8_t rejectedSubFunc, uint64_t nowMs);
+        void handleRejected(ActionList& actions, const P25RoamingLink& ingress, uint32_t txnId, uint8_t rejectedSubFunc, uint64_t nowMs);
         /**
          * @brief Handles a Group SD interest registration message.
          * @param actions Deferred sends.
@@ -394,14 +394,14 @@ namespace network
          * @param groupHomed Flag indicating the group is an active group of this system (host-side lookup).
          * @param nowMs Current time in milliseconds.
          */
-        void handleInterest(ActionList& actions, const RoamingLink& ingress, bool ingressFne, const roaming::SuppDataInterestMessage& msg,
+        void handleInterest(ActionList& actions, const P25RoamingLink& ingress, bool ingressFne, const roaming::SuppDataInterestMessage& msg,
             bool groupHomed, uint64_t nowMs);
         /**
          * @brief Allocates a transaction ID not in use as a leg on a link.
          * @param link Link.
          * @returns uint32_t Transaction ID.
          */
-        uint32_t allocateTxnId(const RoamingLink& link);
+        uint32_t allocateTxnId(const P25RoamingLink& link);
         /**
          * @brief Stores a new transaction and indexes its upstream hop and tag.
          * @param txn Transaction.
@@ -425,7 +425,7 @@ namespace network
          * @param serving Destination serving RFSS named in a group request to a serving FNE (else all zero).
          * @param nowMs Current time in milliseconds.
          */
-        void addLeg(ActionList& actions, uint64_t id, const RoamingLink& link, bool host, uint8_t targetRole, uint8_t hopCount,
+        void addLeg(ActionList& actions, uint64_t id, const P25RoamingLink& link, bool host, uint8_t targetRole, uint8_t hopCount,
             const roaming::RfssIdentity& serving, uint64_t nowMs);
         /**
          * @brief Sends the final response of a transaction upstream and starts its linger time.
@@ -459,21 +459,21 @@ namespace network
          * @param request Request.
          * @param result Result (SuppDataResult::E).
          */
-        void queueReject(ActionList& actions, const RoamingLink& link, const roaming::SuppDataMessage& request, uint8_t result) const;
+        void queueReject(ActionList& actions, const P25RoamingLink& link, const roaming::SuppDataMessage& request, uint8_t result) const;
         /**
          * @brief Queues an encoded SD_REQ, SD_RSP or SD_SRSP for sending after the lock is released.
          * @param actions Deferred sends.
          * @param link Destination link.
          * @param msg Message.
          */
-        void queueSend(ActionList& actions, const RoamingLink& link, const roaming::SuppDataMessage& msg) const;
+        void queueSend(ActionList& actions, const P25RoamingLink& link, const roaming::SuppDataMessage& msg) const;
         /**
          * @brief Queues an encoded Group SD interest registration message for sending after the lock is released.
          * @param actions Deferred sends.
          * @param link Destination link.
          * @param msg Message.
          */
-        void queueInterest(ActionList& actions, const RoamingLink& link, const roaming::SuppDataInterestMessage& msg) const;
+        void queueInterest(ActionList& actions, const P25RoamingLink& link, const roaming::SuppDataInterestMessage& msg) const;
         /**
          * @brief Queues showing an emergency alarm or its cancellation that another system raised to this FNE's own peers
          *  (an alarm raised at one of this system's sites already reached them as a trunking block).
@@ -523,4 +523,4 @@ namespace network
     };
 } // namespace network
 
-#endif // __ROAMING_SUPP_DATA_SERVICE_H__
+#endif // __FNE_P25_ROAMING_SUPP_DATA_SERVICE_H__

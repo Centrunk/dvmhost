@@ -10,7 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "fne/network/RoamingService.h"
+#include "fne/network/P25RoamingService.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/RTPFNEHeader.h"
 
@@ -25,10 +25,10 @@ using namespace network::roaming;
 
 namespace {
     /**
-     * @brief One message the RoamingService asked its host to send.
+     * @brief One message the P25RoamingService asked its host to send.
      */
     struct SentMessage {
-        RoamingLink link;                       //!< Destination link.
+        P25RoamingLink link;                       //!< Destination link.
         uint8_t subFunc = 0U;                   //!< ROAMING sub-function.
         std::vector<uint8_t> data;              //!< Encoded message.
     };
@@ -38,9 +38,9 @@ namespace {
     // ---------------------------------------------------------------------------
 
     /**
-     * @brief Records everything the RoamingService asks of its host.
+     * @brief Records everything the P25RoamingService asks of its host.
      */
-    class FakeRoamingHost : public RoamingServiceHost {
+    class FakeRoamingHost : public P25RoamingServiceHost {
     public:
         /**
          * @brief Records a send.
@@ -50,7 +50,7 @@ namespace {
          * @param length Message length.
          * @returns bool Always true.
          */
-        bool sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
+        bool sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
         {
             SentMessage sentMessage;
             sentMessage.link = link;
@@ -90,13 +90,13 @@ namespace {
          * @param suid Subscriber SUID.
          * @param link Next-hop link.
          */
-        void setUnitRoute(const SUID& suid, const RoamingLink& link) override { routes[suid.pack()] = link; }
+        void setUnitRoute(const SUID& suid, const P25RoamingLink& link) override { routes[suid.pack()] = link; }
         /**
          * @brief Removes a route owned by the link.
          * @param suid Subscriber SUID.
          * @param link Next-hop link.
          */
-        void eraseUnitRoute(const SUID& suid, const RoamingLink& link) override
+        void eraseUnitRoute(const SUID& suid, const P25RoamingLink& link) override
         {
             auto it = routes.find(suid.pack());
             if (it != routes.end() && it->second == link) {
@@ -108,18 +108,18 @@ namespace {
         std::set<uint32_t> authorized;
         std::unordered_map<uint32_t, uint32_t> localPeers;
         std::vector<std::pair<uint32_t, uint32_t>> removedLocal;
-        std::unordered_map<uint64_t, RoamingLink> routes;
+        std::unordered_map<uint64_t, P25RoamingLink> routes;
     };
 
     // ---------------------------------------------------------------------------
     //  Global Functions
     // ---------------------------------------------------------------------------
 
-    const RoamingLink HOST_LINK = { 1001U, false };
-    const RoamingLink FNE_A = { 2001U, false };
-    const RoamingLink FNE_B = { 2002U, false };
-    const RoamingLink UPSTREAM = { 3001U, true };
-    const RoamingLink HOME_SITE = { 501U, false };
+    const P25RoamingLink HOST_LINK = { 1001U, false };
+    const P25RoamingLink FNE_A = { 2001U, false };
+    const P25RoamingLink FNE_B = { 2002U, false };
+    const P25RoamingLink UPSTREAM = { 3001U, true };
+    const P25RoamingLink HOME_SITE = { 501U, false };
     const SUID ROAMER = { 0xDEE00U, 0x911U, 0x0F4240U };
     const RfssIdentity SERVING_13B = { 0xDEE00U, 0x13BU, 0x01U };
     const RfssIdentity SERVING_222 = { 0xDEE00U, 0x222U, 0x01U };
@@ -217,7 +217,7 @@ namespace {
      * @param msg Message.
      * @param nowMs Current time in milliseconds.
      */
-    void deliver(RoamingService& service, const RoamingLink& from, const RoamingMessage& msg, uint64_t nowMs)
+    void deliver(P25RoamingService& service, const P25RoamingLink& from, const RoamingMessage& msg, uint64_t nowMs)
     {
         const std::vector<uint8_t> bytes = encode(msg);
         service.process(from, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), nowMs);
@@ -230,7 +230,7 @@ namespace {
      * @param subFunc ROAMING sub-function.
      * @returns size_t Count.
      */
-    size_t countSent(const FakeRoamingHost& host, const RoamingLink& link, uint8_t subFunc)
+    size_t countSent(const FakeRoamingHost& host, const P25RoamingLink& link, uint8_t subFunc)
     {
         size_t count = 0U;
         for (const SentMessage& sent : host.sent) {
@@ -248,7 +248,7 @@ namespace {
      * @param subFunc ROAMING sub-function.
      * @returns RoamingMessage Decoded message.
      */
-    RoamingMessage lastSent(const FakeRoamingHost& host, const RoamingLink& link, uint8_t subFunc)
+    RoamingMessage lastSent(const FakeRoamingHost& host, const P25RoamingLink& link, uint8_t subFunc)
     {
         for (auto it = host.sent.rbegin(); it != host.sent.rend(); ++it) {
             if (it->link == link && it->subFunc == subFunc) {
@@ -269,7 +269,7 @@ namespace {
      * @param nowMs Current time in milliseconds.
      * @returns size_t Number of messages delivered.
      */
-    size_t pump(FakeRoamingHost& from, const RoamingLink& egress, RoamingService& to, const RoamingLink& ingress, uint64_t nowMs)
+    size_t pump(FakeRoamingHost& from, const P25RoamingLink& egress, P25RoamingService& to, const P25RoamingLink& ingress, uint64_t nowMs)
     {
         std::vector<SentMessage> moving;
         for (auto it = from.sent.begin(); it != from.sent.end();) {
@@ -290,11 +290,11 @@ namespace {
     }
 } // namespace
 
-TEST_CASE("RoamingService treats an FNE link carrying this system's own identity as not roaming capable", "[fne][roaming][service][link]")
+TEST_CASE("P25RoamingService treats an FNE link carrying this system's own identity as not roaming capable", "[fne][roaming][service][link]")
 {
     // exactly one FNE per system holds the identity; a second FNE of the same system on either side of a link is ignored
     FakeRoamingHost host;
-    RoamingService service(&host);
+    P25RoamingService service(&host);
     service.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
     host.authorized.insert(0x0F4240U);
 
@@ -312,11 +312,11 @@ TEST_CASE("RoamingService treats an FNE link carrying this system's own identity
     CHECK(service.isLinkCapable(HOST_LINK));
 }
 
-TEST_CASE("RoamingService names the link toward another system as a home request would be forwarded", "[fne][roaming][service][routing]")
+TEST_CASE("P25RoamingService names the link toward another system as a home request would be forwarded", "[fne][roaming][service][routing]")
 {
     FakeRoamingHost host;
-    RoamingService service(&host);
-    RoamingLink link;
+    P25RoamingService service(&host);
+    P25RoamingLink link;
 
     // no identity, no system links
     CHECK_FALSE(service.systemLink(0xDEE00U, 0x911U, link));
@@ -346,10 +346,10 @@ TEST_CASE("RoamingService names the link toward another system as a home request
     CHECK_FALSE(service.systemLink(0xDEE00U, 0x911U, link));
 }
 
-TEST_CASE("RoamingService routes Serving Registration toward the home system", "[fne][roaming][service][routing]")
+TEST_CASE("P25RoamingService routes Serving Registration toward the home system", "[fne][roaming][service][routing]")
 {
     FakeRoamingHost host;
-    RoamingService service(&host);
+    P25RoamingService service(&host);
     service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
     service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U);
@@ -393,10 +393,10 @@ TEST_CASE("RoamingService routes Serving Registration toward the home system", "
     }
 
     SECTION("Links_That_Did_Not_Negotiate_Roaming_Are_Ignored") {
-        const RoamingLink oldHost = { 1002U, false };
+        const P25RoamingLink oldHost = { 1002U, false };
         service.linkUp(oldHost, false, false, 0U, 0U);
         deliver(service, oldHost, servingReg(ROAMER, SERVING_13B, 0x1006U), 0U);
-        const RoamingLink unknown = { 1003U, false };
+        const P25RoamingLink unknown = { 1003U, false };
         deliver(service, unknown, servingReg(ROAMER, SERVING_13B, 0x1007U), 0U);
         CHECK(host.sent.empty());
     }
@@ -416,10 +416,10 @@ TEST_CASE("RoamingService routes Serving Registration toward the home system", "
     }
 }
 
-TEST_CASE("RoamingService relays responses and records served roamers", "[fne][roaming][service][routing]")
+TEST_CASE("P25RoamingService relays responses and records served roamers", "[fne][roaming][service][routing]")
 {
     FakeRoamingHost host;
-    RoamingService service(&host);
+    P25RoamingService service(&host);
     service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
     service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U);
@@ -481,10 +481,10 @@ TEST_CASE("RoamingService relays responses and records served roamers", "[fne][r
     }
 }
 
-TEST_CASE("RoamingService answers unknown requests and drops malformed messages", "[fne][roaming][service][malformed]")
+TEST_CASE("P25RoamingService answers unknown requests and drops malformed messages", "[fne][roaming][service][malformed]")
 {
     FakeRoamingHost host;
-    RoamingService service(&host);
+    P25RoamingService service(&host);
     service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U);
 
@@ -511,10 +511,10 @@ TEST_CASE("RoamingService answers unknown requests and drops malformed messages"
     CHECK(service.pendingCount() == 0U);
 }
 
-TEST_CASE("RoamingService home procedures", "[fne][roaming][service][home]")
+TEST_CASE("P25RoamingService home procedures", "[fne][roaming][service][home]")
 {
     FakeRoamingHost host;
-    RoamingService home(&host);
+    P25RoamingService home(&host);
     home.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
     home.linkUp(FNE_A, true, true, 0xDEE00U, 0x13BU);
     home.linkUp(FNE_B, true, true, 0xDEE00U, 0x222U);
@@ -713,10 +713,10 @@ TEST_CASE("RoamingService home procedures", "[fne][roaming][service][home]")
     }
 }
 
-TEST_CASE("RoamingService forwards Home Deregistration and Query to the serving host", "[fne][roaming][service][serving]")
+TEST_CASE("P25RoamingService forwards Home Deregistration and Query to the serving host", "[fne][roaming][service][serving]")
 {
     FakeRoamingHost host;
-    RoamingService service(&host);
+    P25RoamingService service(&host);
     service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
     service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U);
@@ -740,7 +740,7 @@ TEST_CASE("RoamingService forwards Home Deregistration and Query to the serving 
 
     SECTION("Home_Deregistration_And_Query_From_A_Host_Link_Are_Dropped") {
         // only links facing the home (FNE links) carry Home Deregistration and Query toward a serving host
-        const RoamingLink otherHost = { 1002U, false };
+        const P25RoamingLink otherHost = { 1002U, false };
         service.linkUp(otherHost, true, false, 0xDEE00U, 0x13BU);
         deliver(service, otherHost, simple(NET_SUBFUNC::ROAM_HOME_DEREG, ROAMER, 0x3005U, RoamQualifier::NON_ROAMED), 0U);
         deliver(service, otherHost, simple(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x3006U, RoamQueryType::FORCED), 0U);
@@ -779,10 +779,10 @@ TEST_CASE("RoamingService forwards Home Deregistration and Query to the serving 
     }
 }
 
-TEST_CASE("RoamingService completes a dropped link's transactions as FAILED", "[fne][roaming][service][link]")
+TEST_CASE("P25RoamingService completes a dropped link's transactions as FAILED", "[fne][roaming][service][link]")
 {
     FakeRoamingHost host;
-    RoamingService service(&host);
+    P25RoamingService service(&host);
     service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
     service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U);
@@ -840,24 +840,24 @@ TEST_CASE("RoamingService completes a dropped link's transactions as FAILED", "[
     }
 }
 
-TEST_CASE("RoamingService serving FNE deregisters a previous serving RFSS behind the same home link", "[fne][roaming][service][chain]")
+TEST_CASE("P25RoamingService serving FNE deregisters a previous serving RFSS behind the same home link", "[fne][roaming][service][chain]")
 {
     // home H ($911) reaches serving FNE U ($13B) over one link; U serves hosts A and B, two RFSSs of system $13B
-    const RoamingLink H_TO_U = { 2001U, false };
-    const RoamingLink U_TO_H = { 3001U, true };
-    const RoamingLink HOST_A = { 1001U, false };
-    const RoamingLink HOST_B = { 1002U, false };
+    const P25RoamingLink H_TO_U = { 2001U, false };
+    const P25RoamingLink U_TO_H = { 3001U, true };
+    const P25RoamingLink HOST_A = { 1001U, false };
+    const P25RoamingLink HOST_B = { 1002U, false };
     const RfssIdentity RFSS_A = { 0xDEE00U, 0x13BU, 0x01U };
     const RfssIdentity RFSS_B = { 0xDEE00U, 0x13BU, 0x02U };
 
     FakeRoamingHost homeHost;
-    RoamingService home(&homeHost);
+    P25RoamingService home(&homeHost);
     home.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
     home.linkUp(H_TO_U, true, true, 0xDEE00U, 0x13BU);
     homeHost.authorized.insert(0x0F4240U);
 
     FakeRoamingHost servingHost;
-    RoamingService serving(&servingHost);
+    P25RoamingService serving(&servingHost);
     serving.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     serving.linkUp(U_TO_H, true, true, 0xDEE00U, 0x911U);
     serving.linkUp(HOST_A, true, false, 0xDEE00U, 0x13BU);
@@ -900,18 +900,18 @@ TEST_CASE("RoamingService serving FNE deregisters a previous serving RFSS behind
     CHECK(serving.servingRecords()[0U].link == HOST_B);
 }
 
-TEST_CASE("RoamingService serving FNE keeps the later of two in-flight Serving Registrations when the answers arrive reversed", "[fne][roaming][service][chain]")
+TEST_CASE("P25RoamingService serving FNE keeps the later of two in-flight Serving Registrations when the answers arrive reversed", "[fne][roaming][service][chain]")
 {
     // serving FNE U ($13B) reaches the home ($911) upstream; hosts A and B both register the roamer before either
     // answer returns
-    const RoamingLink U_TO_H = { 3001U, true };
-    const RoamingLink HOST_A = { 1001U, false };
-    const RoamingLink HOST_B = { 1002U, false };
+    const P25RoamingLink U_TO_H = { 3001U, true };
+    const P25RoamingLink HOST_A = { 1001U, false };
+    const P25RoamingLink HOST_B = { 1002U, false };
     const RfssIdentity RFSS_A = { 0xDEE00U, 0x13BU, 0x01U };
     const RfssIdentity RFSS_B = { 0xDEE00U, 0x13BU, 0x02U };
 
     FakeRoamingHost servingHost;
-    RoamingService serving(&servingHost);
+    P25RoamingService serving(&servingHost);
     serving.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     serving.linkUp(U_TO_H, true, true, 0xDEE00U, 0x911U);
     serving.linkUp(HOST_A, true, false, 0xDEE00U, 0x13BU);
@@ -953,30 +953,30 @@ TEST_CASE("RoamingService serving FNE keeps the later of two in-flight Serving R
     CHECK(serving.servingRecords()[0U].link == HOST_B);
 }
 
-TEST_CASE("RoamingService home deregisters a previous serving RFSS behind another link in either delivery order", "[fne][roaming][service][chain]")
+TEST_CASE("P25RoamingService home deregisters a previous serving RFSS behind another link in either delivery order", "[fne][roaming][service][chain]")
 {
     // home H ($911) reaches serving FNE U1 ($13B, host A) and serving FNE U2 ($222, host B) on separate links
-    const RoamingLink H_TO_U1 = { 2001U, false };
-    const RoamingLink H_TO_U2 = { 2002U, false };
-    const RoamingLink U_TO_H = { 3001U, true };
-    const RoamingLink HOST_A = { 1001U, false };
-    const RoamingLink HOST_B = { 1002U, false };
+    const P25RoamingLink H_TO_U1 = { 2001U, false };
+    const P25RoamingLink H_TO_U2 = { 2002U, false };
+    const P25RoamingLink U_TO_H = { 3001U, true };
+    const P25RoamingLink HOST_A = { 1001U, false };
+    const P25RoamingLink HOST_B = { 1002U, false };
 
     FakeRoamingHost homeHost;
-    RoamingService home(&homeHost);
+    P25RoamingService home(&homeHost);
     home.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
     home.linkUp(H_TO_U1, true, true, 0xDEE00U, 0x13BU);
     home.linkUp(H_TO_U2, true, true, 0xDEE00U, 0x222U);
     homeHost.authorized.insert(0x0F4240U);
 
     FakeRoamingHost u1Host;
-    RoamingService u1(&u1Host);
+    P25RoamingService u1(&u1Host);
     u1.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     u1.linkUp(U_TO_H, true, true, 0xDEE00U, 0x911U);
     u1.linkUp(HOST_A, true, false, 0xDEE00U, 0x13BU);
 
     FakeRoamingHost u2Host;
-    RoamingService u2(&u2Host);
+    P25RoamingService u2(&u2Host);
     u2.setIdentity(0xDEE00U, 0x222U, ROAM_DEFAULT_EXPIRES);
     u2.linkUp(U_TO_H, true, true, 0xDEE00U, 0x911U);
     u2.linkUp(HOST_B, true, false, 0xDEE00U, 0x222U);
@@ -1021,15 +1021,15 @@ TEST_CASE("RoamingService home deregisters a previous serving RFSS behind anothe
     CHECK(homeHost.sent.empty());
 }
 
-TEST_CASE("RoamingService late Home Deregistration Response does not release a moved roamer", "[fne][roaming][service][chain]")
+TEST_CASE("P25RoamingService late Home Deregistration Response does not release a moved roamer", "[fne][roaming][service][chain]")
 {
-    const RoamingLink HOST_A = { 1001U, false };
-    const RoamingLink HOST_B = { 1002U, false };
+    const P25RoamingLink HOST_A = { 1001U, false };
+    const P25RoamingLink HOST_B = { 1002U, false };
     const RfssIdentity RFSS_A = { 0xDEE00U, 0x13BU, 0x01U };
     const RfssIdentity RFSS_B = { 0xDEE00U, 0x13BU, 0x02U };
 
     FakeRoamingHost host;
-    RoamingService service(&host);
+    P25RoamingService service(&host);
     service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x911U);
     service.linkUp(HOST_A, true, false, 0xDEE00U, 0x13BU);

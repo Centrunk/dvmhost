@@ -9,7 +9,7 @@
  */
 #include <catch2/catch_test_macros.hpp>
 
-#include "fne/network/RoamingService.h"
+#include "fne/network/P25RoamingService.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/RTPFNEHeader.h"
 
@@ -22,10 +22,10 @@ using namespace network::roaming;
 
 namespace {
     /**
-     * @brief One message a RoamingService asked its host to send.
+     * @brief One message a P25RoamingService asked its host to send.
      */
     struct GroupSent {
-        RoamingLink link;                       //!< Destination link.
+        P25RoamingLink link;                       //!< Destination link.
         uint8_t subFunc = 0U;                   //!< ROAMING sub-function.
         std::vector<uint8_t> data;              //!< Encoded message.
     };
@@ -35,9 +35,9 @@ namespace {
     // ---------------------------------------------------------------------------
 
     /**
-     * @brief Records the sends of a RoamingService and answers group directory lookups from a table.
+     * @brief Records the sends of a P25RoamingService and answers group directory lookups from a table.
      */
-    class GroupFakeHost : public RoamingServiceHost {
+    class GroupFakeHost : public P25RoamingServiceHost {
     public:
         /**
          * @brief Records a send.
@@ -47,7 +47,7 @@ namespace {
          * @param length Message length.
          * @returns bool Always true.
          */
-        bool sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
+        bool sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
         {
             GroupSent s;
             s.link = link;
@@ -79,13 +79,13 @@ namespace {
          * @param suid Subscriber SUID.
          * @param link Next-hop link.
          */
-        void setUnitRoute(const SUID& suid, const RoamingLink& link) override { (void)suid; (void)link; }
+        void setUnitRoute(const SUID& suid, const P25RoamingLink& link) override { (void)suid; (void)link; }
         /**
          * @brief Ignored.
          * @param suid Subscriber SUID.
          * @param link Next-hop link.
          */
-        void eraseUnitRoute(const SUID& suid, const RoamingLink& link) override { (void)suid; (void)link; }
+        void eraseUnitRoute(const SUID& suid, const P25RoamingLink& link) override { (void)suid; (void)link; }
         /**
          * @brief Answers from the group table.
          * @param groupId Group ID.
@@ -110,10 +110,10 @@ namespace {
     //  Global Functions
     // ---------------------------------------------------------------------------
 
-    const RoamingLink HOST_LINK = { 1001U, false };
-    const RoamingLink FNE_A = { 2001U, false };
-    const RoamingLink FNE_B = { 2002U, false };
-    const RoamingLink UPSTREAM = { 3001U, true };
+    const P25RoamingLink HOST_LINK = { 1001U, false };
+    const P25RoamingLink FNE_A = { 2001U, false };
+    const P25RoamingLink FNE_B = { 2002U, false };
+    const P25RoamingLink UPSTREAM = { 3001U, true };
 
     const SGID SG = { 0xDEE00U, 0x911U, 0x0FA1U };
     const SGID SG_AGROUP = { 0xDEE00U, 0x911U, 0x0FA2U };
@@ -141,7 +141,7 @@ namespace {
      * @param msg Message.
      * @param nowMs Current time in milliseconds.
      */
-    void deliver(RoamingService& service, const RoamingLink& from, const RoamingMessage& msg, uint64_t nowMs)
+    void deliver(P25RoamingService& service, const P25RoamingLink& from, const RoamingMessage& msg, uint64_t nowMs)
     {
         const std::vector<uint8_t> bytes = encode(msg);
         service.process(from, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), nowMs);
@@ -154,7 +154,7 @@ namespace {
      * @param subFunc ROAMING sub-function.
      * @returns size_t Count.
      */
-    size_t countSent(const GroupFakeHost& host, const RoamingLink& link, uint8_t subFunc)
+    size_t countSent(const GroupFakeHost& host, const P25RoamingLink& link, uint8_t subFunc)
     {
         size_t count = 0U;
         for (const GroupSent& s : host.sent) {
@@ -172,7 +172,7 @@ namespace {
      * @param subFunc ROAMING sub-function.
      * @returns RoamingMessage Decoded message.
      */
-    RoamingMessage lastSent(const GroupFakeHost& host, const RoamingLink& link, uint8_t subFunc)
+    RoamingMessage lastSent(const GroupFakeHost& host, const P25RoamingLink& link, uint8_t subFunc)
     {
         for (auto it = host.sent.rbegin(); it != host.sent.rend(); ++it) {
             if (it->link == link && it->subFunc == subFunc) {
@@ -195,7 +195,7 @@ namespace {
      * @param nowMs Current time in milliseconds.
      * @returns size_t Number of messages delivered.
      */
-    size_t pump(GroupFakeHost& from, const RoamingLink& egress, RoamingService& to, const RoamingLink& ingress, uint64_t nowMs)
+    size_t pump(GroupFakeHost& from, const P25RoamingLink& egress, P25RoamingService& to, const P25RoamingLink& ingress, uint64_t nowMs)
     {
         std::vector<GroupSent> moving;
         for (auto it = from.sent.begin(); it != from.sent.end();) {
@@ -241,9 +241,9 @@ namespace {
      * @param sgid Group.
      * @returns uint8_t GroupRegState::E value or 0xFF.
      */
-    uint8_t stateOf(const RoamingService& service, const SGID& sgid)
+    uint8_t stateOf(const P25RoamingService& service, const SGID& sgid)
     {
-        RoamingService::GroupServingRecord rec;
+        P25RoamingService::GroupServingRecord rec;
         return service.groupRegistration(sgid, rec) ? rec.state : 0xFFU;
     }
 
@@ -270,8 +270,8 @@ namespace {
     struct GroupPair {
         GroupFakeHost homeHost;                 //!< Group home host.
         GroupFakeHost servingHost;              //!< Serving host.
-        RoamingService home;                    //!< Group home FNE.
-        RoamingService serving;                 //!< Serving FNE.
+        P25RoamingService home;                    //!< Group home FNE.
+        P25RoamingService serving;                 //!< Serving FNE.
 
         /**
          * @brief Initializes the pair with SG homed (secure only) and $13B allowed to register SG and SG_AGROUP.
@@ -283,7 +283,7 @@ namespace {
             homeHost.groups[SG.groupId] = secureProfile();
             homeHost.groups[SG_AGROUP.groupId] = GroupServiceProfile();
 
-            RoamingGroupSystem allowed;
+            P25RoamingGroupSystem allowed;
             allowed.netId = 0xDEE00U;
             allowed.sysId = 0x13BU;
             allowed.talkgroups = { SG.groupId, SG_AGROUP.groupId, SG_NOT_HOMED.groupId };
@@ -326,7 +326,7 @@ TEST_CASE("Group home answers a group Serving Registration with the known-answer
     CHECK(pair.homeHost.sent[0U].subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP);
     CHECK(pair.homeHost.sent[0U].data == rsp);
 
-    const std::vector<RoamingService::GroupHomeRecord> links = pair.home.groupServingLinks(SG);
+    const std::vector<P25RoamingService::GroupHomeRecord> links = pair.home.groupServingLinks(SG);
     REQUIRE(links.size() == 1U);
     CHECK(links[0U].serving == SERVING_13B);
     CHECK(links[0U].link == FNE_A);
@@ -354,7 +354,7 @@ TEST_CASE("Serving FNE registers a group on first affiliation and stores the ret
     REQUIRE(pair.toHome(0U) == 1U);
     REQUIRE(pair.toServing(0U) == 1U);
 
-    RoamingService::GroupServingRecord rec;
+    P25RoamingService::GroupServingRecord rec;
     REQUIRE(pair.serving.groupRegistration(SG, rec));
     CHECK(rec.state == GroupRegState::REGISTERED);
     CHECK(rec.link == UPSTREAM);
@@ -381,7 +381,7 @@ TEST_CASE("Group home answers MME_SG_REG_DISALLOWED to a serving system not allo
     CHECK(lastSent(pair.homeHost, FNE_B, NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP).result == RoamResult::MME_SG_REG_DISALLOWED);
 
     // $222 configured, but for another talkgroup only
-    RoamingGroupSystem other;
+    P25RoamingGroupSystem other;
     other.netId = 0xDEE00U;
     other.sysId = 0x222U;
     other.talkgroups = { 0x0FA9U };
@@ -442,7 +442,7 @@ TEST_CASE("Serving FNE counts affiliations across peers and deregisters on the l
     pair.toServing(0U);
     REQUIRE(stateOf(pair.serving, SG) == GroupRegState::REGISTERED);
 
-    RoamingService::GroupServingRecord rec;
+    P25RoamingService::GroupServingRecord rec;
     REQUIRE(pair.serving.groupRegistration(SG, rec));
     CHECK(rec.members.size() == 2U);
 
@@ -467,7 +467,7 @@ TEST_CASE("Serving FNE counts affiliations across peers and deregisters on the l
     // the site going away removes its affiliations
     pair.toServing(2000U);
     REQUIRE(stateOf(pair.serving, SG_AGROUP) == GroupRegState::REGISTERED);
-    RoamingLink site102 = { 102U, false };
+    P25RoamingLink site102 = { 102U, false };
     pair.serving.linkDown(site102);
     CHECK(stateOf(pair.serving, SG_AGROUP) == 0xFFU);
     CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) == 1U);
@@ -489,7 +489,7 @@ TEST_CASE("Serving FNE refreshes a group registration before expiry and the grou
     pair.toHome(14400000U);
     pair.toServing(14400000U);
 
-    RoamingService::GroupServingRecord rec;
+    P25RoamingService::GroupServingRecord rec;
     REQUIRE(pair.serving.groupRegistration(SG, rec));
     CHECK(rec.expiresAtMs == 14400000U + 18000000U);
     REQUIRE(pair.home.groupHomeRecords().size() == 1U);
@@ -549,7 +549,7 @@ TEST_CASE("Group Home Query variants are answered from the serving FNE's affilia
         CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
         pair.toHome(1000U);
         pair.toServing(1000U);
-        RoamingService::GroupServingRecord rec;
+        P25RoamingService::GroupServingRecord rec;
         REQUIRE(pair.serving.groupRegistration(SG, rec));
         CHECK(rec.state == GroupRegState::REGISTERED);
         CHECK(rec.expiresAtMs == 1000U + 18000000U);
@@ -639,7 +639,7 @@ TEST_CASE("Serving FNE registers the announcement group its group's profile name
     CHECK(lastSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG).sgid == SG_AGROUP);
     pair.toHome(0U);
     pair.toServing(0U);
-    RoamingService::GroupServingRecord agroup;
+    P25RoamingService::GroupServingRecord agroup;
     REQUIRE(pair.serving.groupRegistration(SG_AGROUP, agroup));
     CHECK(agroup.state == GroupRegState::REGISTERED);
     CHECK(agroup.members.empty());
@@ -665,7 +665,7 @@ TEST_CASE("Serving FNE registers the announcement group its group's profile name
         deliver(pair.serving, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_QUERY, SG_AGROUP, SERVING_13B, 0x0400U, RoamQueryType::FORCED), 1000U);
         pair.toHome(1000U);
         pair.toServing(1000U);
-        RoamingService::GroupServingRecord sg;
+        P25RoamingService::GroupServingRecord sg;
         REQUIRE(pair.serving.groupRegistration(SG, sg));
         CHECK(sg.announcedBy.count(SG_AGROUP.pack()) == 1U);
         CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 0U);   // SG already registered
@@ -697,13 +697,13 @@ TEST_CASE("Serving FNE registers the announcement group its group's profile name
 TEST_CASE("Serving FNE treats an unreachable group home as a timeout and retries no sooner than RetryTime", "[fne][roaming][group][retry]")
 {
     GroupFakeHost host;
-    RoamingService serving(&host);
+    P25RoamingService serving(&host);
     serving.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
 
     // no link toward the group home at all
     REQUIRE(serving.groupAffiliation(SG, 101U, 0x001234U, 0U));
     CHECK(host.sent.empty());
-    RoamingService::GroupServingRecord rec;
+    P25RoamingService::GroupServingRecord rec;
     REQUIRE(serving.groupRegistration(SG, rec));
     CHECK(rec.state == GroupRegState::UNREACHABLE);
     CHECK(rec.retryAtMs == ROAM_RETRY_TIME_MS);
@@ -765,14 +765,14 @@ TEST_CASE("Transit FNE relays group mobility and routes the group home's request
     GroupFakeHost servingHost;
     GroupFakeHost transitHost;
     GroupFakeHost homeHost;
-    RoamingService serving(&servingHost);
-    RoamingService transit(&transitHost);
-    RoamingService home(&homeHost);
+    P25RoamingService serving(&servingHost);
+    P25RoamingService transit(&transitHost);
+    P25RoamingService home(&homeHost);
     serving.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     transit.setIdentity(0xDEE00U, 0x555U, ROAM_DEFAULT_EXPIRES);
     home.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
     homeHost.groups[SG.groupId] = secureProfile();
-    RoamingGroupSystem allowed;
+    P25RoamingGroupSystem allowed;
     allowed.netId = 0xDEE00U;
     allowed.sysId = 0x13BU;
     allowed.talkgroups = { SG.groupId };
@@ -799,8 +799,8 @@ TEST_CASE("Transit FNE relays group mobility and routes the group home's request
     REQUIRE(transit.groupTransitRecords().size() == 1U);
     CHECK(transit.groupTransitRecords()[0U].serving == SERVING_13B);
     CHECK(transit.groupTransitRecords()[0U].link == FNE_A);
-    const std::vector<RoamingService::GroupHomeRecord> links = home.groupServingLinks(SG);
-    CHECK(std::any_of(links.begin(), links.end(), [](const RoamingService::GroupHomeRecord& rec) { return rec.link == FNE_B; }));
+    const std::vector<P25RoamingService::GroupHomeRecord> links = home.groupServingLinks(SG);
+    CHECK(std::any_of(links.begin(), links.end(), [](const P25RoamingService::GroupHomeRecord& rec) { return rec.link == FNE_B; }));
     CHECK(transit.groupServingRecords().empty());                                       // transit holds no interest
 
     // a group home's Home Query is routed through the transit FNE to the serving RFSS, and its answer back
@@ -855,7 +855,7 @@ TEST_CASE("Transit FNE relays group mobility and routes the group home's request
 }
 
 namespace {
-    const RoamingLink HOST_LINK_2 = { 1002U, false };
+    const P25RoamingLink HOST_LINK_2 = { 1002U, false };
     const SUID UNIT_A = { 0xDEE00U, 0x13BU, 0x001234U };
     const SUID UNIT_B = { 0xDEE00U, 0x13BU, 0x001235U };
 
@@ -909,7 +909,7 @@ TEST_CASE("Serving FNE registers a group a site host reports and pushes the outc
     CHECK(first.profile.present == 0U);
     CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
 
-    const std::vector<RoamingService::HostGroupReport> reports = pair.serving.hostGroupReports();
+    const std::vector<P25RoamingService::HostGroupReport> reports = pair.serving.hostGroupReports();
     REQUIRE(reports.size() == 1U);
     CHECK(reports[0U].peerId == HOST_LINK.peerId);
     CHECK(reports[0U].suid == UNIT_A);
@@ -991,7 +991,7 @@ TEST_CASE("Serving FNE moves a host-reported unit to the group it reports next",
     pair.servingHost.sent.clear();
 
     deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG_AGROUP, UNIT_A, 0x0102U), 100U);
-    const std::vector<RoamingService::HostGroupReport> reports = pair.serving.hostGroupReports();
+    const std::vector<P25RoamingService::HostGroupReport> reports = pair.serving.hostGroupReports();
     REQUIRE(reports.size() == 1U);
     CHECK(reports[0U].sgid == SG_AGROUP);
     CHECK(reports[0U].member == member);

@@ -13,7 +13,7 @@
 #include "fne/FNETestHooks.h"
 #include "fne/HostFNE.h"
 #include "fne/network/PeerNetwork.h"
-#include "fne/network/RoamingConfig.h"
+#include "fne/network/P25RoamingConfig.h"
 #include "common/BitManipulation.h"
 #include "common/lookups/PeerListLookup.h"
 #include "common/lookups/RadioIdLookup.h"
@@ -92,11 +92,11 @@ namespace {
      * @brief Builds an enabled roaming configuration.
      * @param netId System WACN ID.
      * @param sysId System ID.
-     * @returns RoamingConfig Enabled configuration with the default expires.
+     * @returns P25RoamingConfig Enabled configuration with the default expires.
      */
-    RoamingConfig configFor(uint32_t netId, uint32_t sysId)
+    P25RoamingConfig configFor(uint32_t netId, uint32_t sysId)
     {
-        RoamingConfig config;
+        P25RoamingConfig config;
         REQUIRE(config.set(netId, sysId, ROAM_DEFAULT_EXPIRES));
         return config;
     }
@@ -107,7 +107,7 @@ namespace {
      * @param[out] config Configuration to load.
      * @returns RoamingConfigLoad::E Load result.
      */
-    RoamingConfigLoad::E loadFrom(const std::string& document, RoamingConfig& config)
+    RoamingConfigLoad::E loadFrom(const std::string& document, P25RoamingConfig& config)
     {
         yaml::Node root;
         REQUIRE(yaml::Parse(root, document));
@@ -155,8 +155,8 @@ namespace {
         uint32_t netId = 0U, sysId = 0U;
         REQUIRE(traffic.roaming()->identity(netId, sysId));
 
-        const RoamingLink site = { sitePeerId, false };
-        const RoamingLink home = { homePeerId, false };
+        const P25RoamingLink site = { sitePeerId, false };
+        const P25RoamingLink home = { homePeerId, false };
         if (!traffic.roaming()->isLinkCapable(site)) {
             traffic.roaming()->linkUp(site, true, false, netId, sysId);
         }
@@ -164,7 +164,7 @@ namespace {
             traffic.roaming()->linkUp(home, true, true, suid.netId, suid.sysId);
         }
 
-        auto deliver = [&](const RoamingLink& from, const RoamingMessage& msg) {
+        auto deliver = [&](const P25RoamingLink& from, const RoamingMessage& msg) {
             uint8_t buffer[MSG_ROAM_MAX_LEN];
             const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
             REQUIRE(length > 0U);
@@ -188,7 +188,7 @@ namespace {
         accepted.access = RoamAccess::FULL;
         deliver(home, accepted);
 
-        RoamingService::ServingRecord record;
+        P25RoamingService::ServingRecord record;
         REQUIRE(traffic.roaming()->servingRecord(suid, record));
         REQUIRE(record.link == site);
     }
@@ -196,7 +196,7 @@ namespace {
 
 TEST_CASE("FNE P25 roaming configuration loads and validates the system identity", "[fne][roaming][config]")
 {
-    RoamingConfig config;
+    P25RoamingConfig config;
     const std::string on = "systemIdentityEnforcement: true\n";
 
     // enforcement off (the default): no identity, no roaming
@@ -273,18 +273,18 @@ TEST_CASE("FNE P25 roaming configuration loads and validates the system identity
     CHECK_FALSE(config.enabled());
 
     uint32_t value = 0U;
-    CHECK(RoamingConfig::parseHex("FFFFF", ROAM_MAX_WACN, value));
+    CHECK(P25RoamingConfig::parseHex("FFFFF", ROAM_MAX_WACN, value));
     CHECK(value == 0xFFFFFU);
-    CHECK_FALSE(RoamingConfig::parseHex("", ROAM_MAX_WACN, value));
-    CHECK_FALSE(RoamingConfig::parseHex("0x", ROAM_MAX_WACN, value));
-    CHECK_FALSE(RoamingConfig::parseHex("-1", ROAM_MAX_WACN, value));
-    CHECK_FALSE(RoamingConfig::parseHex("12 3", ROAM_MAX_WACN, value));
-    CHECK_FALSE(RoamingConfig::parseHex("123456789", 0xFFFFFFFFU, value));
+    CHECK_FALSE(P25RoamingConfig::parseHex("", ROAM_MAX_WACN, value));
+    CHECK_FALSE(P25RoamingConfig::parseHex("0x", ROAM_MAX_WACN, value));
+    CHECK_FALSE(P25RoamingConfig::parseHex("-1", ROAM_MAX_WACN, value));
+    CHECK_FALSE(P25RoamingConfig::parseHex("12 3", ROAM_MAX_WACN, value));
+    CHECK_FALSE(P25RoamingConfig::parseHex("123456789", 0xFFFFFFFFU, value));
 }
 
 TEST_CASE("FNE P25 roaming configuration loads the systems allowed to register this system's talkgroups", "[fne][roaming][config][group]")
 {
-    RoamingConfig config;
+    P25RoamingConfig config;
     const std::string base = "systemIdentityEnforcement: true\np25NetId: DEE00\np25SysId: 911\n";
     const std::string key = "p25RoamingGroupSystems:\n";
 
@@ -344,7 +344,7 @@ TEST_CASE("FNE P25 roaming configuration loads the systems allowed to register t
 
 TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[fne][roaming][login]")
 {
-    const RoamingConfig config = configFor(0xDEE00U, 0x13BU);
+    const P25RoamingConfig config = configFor(0xDEE00U, 0x13BU);
     RoamingPeerConfig peer;
 
     // example: WACN 912896 ($DEE00), System 315 ($13B)
@@ -386,7 +386,7 @@ TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[fne][roami
         false, peer) == RoamingLogin::REJECT_PROTECTED_WACN);
 
     // an FNE without an identity never negotiates and never rejects
-    RoamingConfig disabled;
+    P25RoamingConfig disabled;
     CHECK(disabled.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 2321, \"rfssId\": 1}}"),
         false, peer) == RoamingLogin::NOT_CAPABLE);
 
@@ -399,7 +399,7 @@ TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[fne][roami
 
 TEST_CASE("FNE enforcing a WACN ID without a System ID accepts any System ID and never negotiates roaming", "[fne][roaming][login]")
 {
-    RoamingConfig config;
+    P25RoamingConfig config;
     REQUIRE(loadFrom("systemIdentityEnforcement: true\np25NetId: DEE00\n", config) == RoamingConfigLoad::OK);
     REQUIRE(config.enforced());
     REQUIRE_FALSE(config.enabled());
@@ -1198,10 +1198,10 @@ TEST_CASE("FNE dispatches ROAMING frames to the mobility service on negotiated l
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));                 // this FNE is the home of $911
     harness.radios.addEntry(0x0F4240U, true, "home roamer");
 
-    const RoamingLink fne13B = { 2001U, false };
+    const P25RoamingLink fne13B = { 2001U, false };
     FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
     harness.traffic.roaming()->linkUp(fne13B, true, true, 0xDEE00U, 0x13BU);
-    const RoamingLink oldPeer = { 2002U, false };
+    const P25RoamingLink oldPeer = { 2002U, false };
     FNETestHooks::addPeer(harness.traffic, 2002U, network::NET_STAT_RUNNING, true);
     harness.traffic.roaming()->linkUp(oldPeer, false, false, 0U, 0U);
 
@@ -1245,7 +1245,7 @@ TEST_CASE("FNE dispatches ROAMING frames to the mobility service on negotiated l
 TEST_CASE("FNE homes a group from its talkgroup rules and maps only the strapping into the group service profile", "[fne][roaming][dispatch][group]")
 {
     RoamingFNEHarness harness;
-    RoamingConfig config;
+    P25RoamingConfig config;
     REQUIRE(loadFrom("systemIdentityEnforcement: true\np25NetId: DEE00\np25SysId: 911\np25RoamingGroupSystems:\n"
         "  - netId: DEE00\n    sysId: 13B\n    talkgroups:\n      - 4001\n      - 4002\n      - 4003\n      - 4004\n", config) == RoamingConfigLoad::OK);
     harness.traffic.setP25RoamingConfig(config);
@@ -1255,7 +1255,7 @@ TEST_CASE("FNE homes a group from its talkgroup rules and maps only the strappin
     harness.talkgroups.addEntry(4004U, 0U, false, false, false, lookups::TG_STRAPPING_STRAPPED);       // inactive
 
     FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
-    harness.traffic.roaming()->linkUp(RoamingLink{ 2001U, false }, true, true, 0xDEE00U, 0x13BU);
+    harness.traffic.roaming()->linkUp(P25RoamingLink{ 2001U, false }, true, true, 0xDEE00U, 0x13BU);
     std::vector<FNETestHooks::PeerWrite> writes;
     FNETestHooks::capturePeerWriteData(harness.traffic, writes);
 
@@ -1299,8 +1299,8 @@ TEST_CASE("FNE homes a group from its talkgroup rules and maps only the strappin
     CHECK(rsp[13U] == RoamResult::MME_SG_UNKNOWN);
 
     REQUIRE(harness.traffic.roaming()->groupHomeRecords().size() == 3U);
-    const std::vector<RoamingService::GroupHomeRecord> links = harness.traffic.roaming()->groupServingLinks(SGID{ 0xDEE00U, 0x911U, 4001U });
-    CHECK(std::any_of(links.begin(), links.end(), [](const RoamingService::GroupHomeRecord& rec) { return rec.link == RoamingLink{ 2001U, false }; }));
+    const std::vector<P25RoamingService::GroupHomeRecord> links = harness.traffic.roaming()->groupServingLinks(SGID{ 0xDEE00U, 0x911U, 4001U });
+    CHECK(std::any_of(links.begin(), links.end(), [](const P25RoamingService::GroupHomeRecord& rec) { return rec.link == P25RoamingLink{ 2001U, false }; }));
 
     // the rule turning inactive deregisters the serving RFSS at the next revalidation
     lookups::TalkgroupRuleGroupVoice rule = harness.talkgroups.find(4001U, 0U);
@@ -1394,7 +1394,7 @@ TEST_CASE("FNE ignores unit registrations from a neighbor FNE for the home-site 
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));
     harness.radios.addEntry(0x0F4240U, true, "home roamer");
 
-    const RoamingLink fne13B = { 2001U, false };
+    const P25RoamingLink fne13B = { 2001U, false };
     FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
     harness.traffic.roaming()->linkUp(fne13B, true, true, 0xDEE00U, 0x13BU);
     network::FNEPeerConnection& neighbor = FNETestHooks::addPeer(harness.traffic, 2003U, network::NET_STAT_RUNNING, true);
@@ -1422,7 +1422,7 @@ TEST_CASE("FNE does not record unit routes for registrations arriving from an up
     harness.radios.addEntry(0x0F4240U, true, "home roamer");
 
     // the upstream link's ID is a PeerNetwork key; give it the value of a real downstream peer to catch a collision
-    const RoamingLink upstream = { 2001U, true };
+    const P25RoamingLink upstream = { 2001U, true };
     FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true);
     harness.traffic.roaming()->linkUp(upstream, true, true, 0xDEE00U, 0x13BU);
 
@@ -1448,7 +1448,7 @@ TEST_CASE("FNE keeps a roamed home unit's route SUID-only so bare Unit ID lookup
     FNETestHooks::configurePrivateCallRouting(harness.traffic, true, "reject", false, 0U);
 
     // the SU roams to system $13B behind a neighbor FNE link
-    const RoamingLink fne13B = { 2001U, false };
+    const P25RoamingLink fne13B = { 2001U, false };
     network::FNEPeerConnection& neighbor = FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true);
     neighbor.peerClass(network::PEER_CONN_CLASS_NEIGHBOR);
     neighbor.p25RoamingCapable(true);
@@ -1483,7 +1483,7 @@ TEST_CASE("FNE does not treat a traffic-learned unit route as a home-site regist
     harness.radios.addEntry(0x0F4240U, true, "home roamer");
     FNETestHooks::configurePrivateCallRouting(harness.traffic, true, "reject", true, 300000U);
 
-    const RoamingLink fne13B = { 2001U, false };
+    const P25RoamingLink fne13B = { 2001U, false };
     FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
     harness.traffic.roaming()->linkUp(fne13B, true, true, 0xDEE00U, 0x13BU);
 
@@ -1520,7 +1520,7 @@ TEST_CASE("FNE keeps a P25 registration through traffic on other peers so the ho
     harness.radios.addEntry(HOME_UNIT, true, "home unit");
     FNETestHooks::configurePrivateCallRouting(harness.traffic, true, "reject", true, 300000U);
 
-    const RoamingLink fne13B = { 2001U, false };
+    const P25RoamingLink fne13B = { 2001U, false };
     FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
     harness.traffic.roaming()->linkUp(fne13B, true, true, 0xDEE00U, 0x13BU);
 
@@ -1562,7 +1562,7 @@ TEST_CASE("FNE releases a roamed home unit only on a P25-tagged unit registratio
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));                 // this FNE is the home of $911
     harness.radios.addEntry(0x0F4240U, true, "home roamer");
 
-    const RoamingLink fne13B = { 2001U, false };
+    const P25RoamingLink fne13B = { 2001U, false };
     FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
     harness.traffic.roaming()->linkUp(fne13B, true, true, 0xDEE00U, 0x13BU);
 
@@ -1618,12 +1618,12 @@ TEST_CASE("FNE serving registration leaves a DMR registration of the same Unit I
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));                 // this FNE is the home of $911
     harness.radios.addEntry(0x0F4240U, true, "home roamer");
 
-    const RoamingLink fne13B = { 2001U, false };
+    const P25RoamingLink fne13B = { 2001U, false };
     FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
     harness.traffic.roaming()->linkUp(fne13B, true, true, 0xDEE00U, 0x13BU);
 
     // a roaming-capable home site, so a release would also send it a Home Deregistration
-    const RoamingLink site = { 501U, false };
+    const P25RoamingLink site = { 501U, false };
     FNETestHooks::addPeer(harness.traffic, 501U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
     harness.traffic.roaming()->linkUp(site, true, false, 0xDEE00U, 0x911U);
     FNETestHooks::registerP25Unit(harness.traffic, 501U, 1234U);
@@ -1674,7 +1674,7 @@ TEST_CASE("FNE treats a downstream FNE offering this system's own identity as no
     CHECK(FNETestHooks::peerState(harness.traffic, 1001U) == network::NET_STAT_RUNNING);
     CHECK(neighbor.peerClass() == network::PEER_CONN_CLASS_NEIGHBOR);
     CHECK_FALSE(neighbor.p25RoamingCapable());
-    CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(RoamingLink{ 1001U, false }));
+    CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(P25RoamingLink{ 1001U, false }));
 }
 
 TEST_CASE("FNE rejects a downstream FNE offering a protected BEE00 - BEEFF WACN", "[fne][roaming][login]")
@@ -2301,7 +2301,7 @@ TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call
     RoamingFNEHarness harness;
     setUpUnitToUnit(harness);
 
-    RoamingConfig config = configFor(0xDEE00U, 0x13BU);
+    P25RoamingConfig config = configFor(0xDEE00U, 0x13BU);
     UnitProfile profile;
     profile.unitCall = RoamUnitCall::BOTH;
     config.setUnitProfile(profile);
@@ -2310,8 +2310,8 @@ TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call
     FNETestHooks::roamingLinkUp(harness.traffic, U2U_LINK_911, false, true, 0xDEE00U, 0x911U, true);
     FNETestHooks::registerP25Unit(harness.traffic, U2U_SITE_B, U2U_OWN);
 
-    const RoamingLink siteB = { U2U_SITE_B, false };
-    const RoamingLink link911 = { U2U_LINK_911, false };
+    const P25RoamingLink siteB = { U2U_SITE_B, false };
+    const P25RoamingLink link911 = { U2U_LINK_911, false };
     const SUID own = { 0xDEE00U, 0x13BU, U2U_OWN };
     const SUID away = { 0xDEE00U, 0x13BU, U2U_OWN_2 };
 
@@ -2325,10 +2325,10 @@ TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call
     uint32_t len = Roaming::encode(reg, buffer, sizeof(buffer));
     REQUIRE(len > 0U);
     harness.traffic.roaming()->process(link911, reg.subFunc, buffer, len, 0U);
-    RoamingService::HomeRecord rec;
+    P25RoamingService::HomeRecord rec;
     REQUIRE(harness.traffic.roaming()->homeRecord(away, rec));
 
-    auto control = [&](const RoamingLink& link, const CallMessage& msg) {
+    auto control = [&](const P25RoamingLink& link, const CallMessage& msg) {
         std::vector<FNETestHooks::PeerWrite> writes;
         FNETestHooks::capturePeerWriteData(harness.traffic, writes);
         uint8_t bytes[MSG_ROAM_CALL_MAX_LEN];
@@ -2561,13 +2561,13 @@ TEST_CASE("FNE as group home carries a group with a foreign serving only on its 
     harness.talkgroups.addEntry(TALKGROUP, 0U, true);
     harness.radios.addEntry(HOME_UNIT, true, "home unit");
 
-    RoamingGroupSystem allowed;
+    P25RoamingGroupSystem allowed;
     allowed.netId = 0xDEE00U;
     allowed.sysId = 0x13BU;
     allowed.talkgroups = { TALKGROUP };
     harness.traffic.roaming()->setGroupSystems({ allowed });
 
-    const RoamingLink neighbor = { NEIGHBOR_PEER, false };
+    const P25RoamingLink neighbor = { NEIGHBOR_PEER, false };
     const SGID sgid = { 0xDEE00U, 0x911U, TALKGROUP };
     const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 

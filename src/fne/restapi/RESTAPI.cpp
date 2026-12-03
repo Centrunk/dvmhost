@@ -2799,7 +2799,7 @@ void RESTAPI::restAPI_GetP25RoamingLocations(const HTTPPayload& request, HTTPPay
     json::array locations = json::array();
     if (m_network != nullptr) {
         const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        for (const RoamingService::HomeRecord& rec : m_network->roaming()->homeRecords()) {
+        for (const P25RoamingService::HomeRecord& rec : m_network->roaming()->homeRecords()) {
             uint32_t netId = rec.suid.netId;
             uint32_t sysId = rec.suid.sysId;
             uint32_t unitId = rec.suid.unitId;
@@ -2841,7 +2841,7 @@ void RESTAPI::restAPI_GetP25RoamingServed(const HTTPPayload& request, HTTPPayloa
 
     json::array served = json::array();
     if (m_network != nullptr) {
-        for (const RoamingService::ServingRecord& rec : m_network->roaming()->servingRecords()) {
+        for (const P25RoamingService::ServingRecord& rec : m_network->roaming()->servingRecords()) {
             uint32_t netId = rec.suid.netId;
             uint32_t sysId = rec.suid.sysId;
             uint32_t unitId = rec.suid.unitId;

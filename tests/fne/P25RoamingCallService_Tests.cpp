@@ -10,8 +10,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "fne/network/RoamingService.h"
-#include "fne/network/RoamingCallService.h"
+#include "fne/network/P25RoamingService.h"
+#include "fne/network/P25RoamingCallService.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingCall.h"
 #include "common/network/RTPFNEHeader.h"
@@ -61,7 +61,7 @@ namespace {
     /**
      * @brief One FNE: production mobility and call control services whose sends are delivered synchronously.
      */
-    class CallFne : public RoamingServiceHost {
+    class CallFne : public P25RoamingServiceHost {
     public:
         /**
          * @brief Initializes a new instance of the CallFne class.
@@ -94,7 +94,7 @@ namespace {
          * @param length Message length.
          * @returns bool True if the link is wired.
          */
-        bool sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
+        bool sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
         {
             auto it = links.find(link.key());
             if (it == links.end()) {
@@ -141,13 +141,13 @@ namespace {
          * @param suid SUID.
          * @param link Link.
          */
-        void setUnitRoute(const SUID& suid, const RoamingLink& link) override { (void)suid; (void)link; }
+        void setUnitRoute(const SUID& suid, const P25RoamingLink& link) override { (void)suid; (void)link; }
         /**
          * @brief Ignores SUID routes.
          * @param suid SUID.
          * @param link Link.
          */
-        void eraseUnitRoute(const SUID& suid, const RoamingLink& link) override { (void)suid; (void)link; }
+        void eraseUnitRoute(const SUID& suid, const P25RoamingLink& link) override { (void)suid; (void)link; }
         /**
          * @brief Answers the per-unit profile, otherwise the FNE profile.
          * @param unitId Unit ID.
@@ -166,7 +166,7 @@ namespace {
          * @param data Message bytes.
          * @param length Message length.
          */
-        void receive(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
+        void receive(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
         {
             if (RoamingCall::isCallMessage(subFunc, data, length))
                 calls.process(link, subFunc, data, length, g_now);
@@ -184,8 +184,8 @@ namespace {
 
         uint32_t netId;
         uint32_t sysId;
-        RoamingService mobility;
-        RoamingCallService calls;
+        P25RoamingService mobility;
+        P25RoamingCallService calls;
         std::set<uint32_t> authorized;
         std::set<uint32_t> inhibited;
         std::map<uint32_t, uint32_t> localPeers;
@@ -313,7 +313,7 @@ namespace {
         }
 
         CallFne& fne;
-        RoamingLink link;
+        P25RoamingLink link;
         RfssIdentity rfss;
         std::vector<Received> rx;
     };
@@ -327,8 +327,8 @@ namespace {
      */
     void connect(CallFne& master, CallFne& peer, uint32_t peerId, bool unitCall = true)
     {
-        const RoamingLink down = { peerId, false };
-        const RoamingLink up = { peerId, true };
+        const P25RoamingLink down = { peerId, false };
+        const P25RoamingLink up = { peerId, true };
         master.mobility.linkUp(down, true, true, peer.netId, peer.sysId, unitCall);
         peer.mobility.linkUp(up, true, true, master.netId, master.sysId, unitCall);
         master.links[down.key()] = [&peer, up](uint8_t s, const uint8_t* d, uint32_t l) { peer.receive(up, s, d, l); };
@@ -540,7 +540,7 @@ namespace {
      * @param[out] hop Next hop.
      * @returns CallVoiceRoute::E Route decision.
      */
-    CallVoiceRoute::E voice(CallFne& fne, const RoamingLink& ingress, const SUID& src, const SUID& dst, CallVoiceHop& hop)
+    CallVoiceRoute::E voice(CallFne& fne, const P25RoamingLink& ingress, const SUID& src, const SUID& dst, CallVoiceHop& hop)
     {
         return fne.calls.routeVoice(ingress, src.unitId, dst.unitId, true, true, src.netId, src.sysId, 0x77U, g_now, hop);
     }
@@ -776,7 +776,7 @@ TEST_CASE("Roaming calling home checks that the calling serving holds the regist
     g_now = 0U;
     CallFne home(WACN, 0x911U);
     home.authorized.insert(X.unitId);
-    const RoamingLink probe = { 5001U, false };
+    const P25RoamingLink probe = { 5001U, false };
     home.mobility.linkUp(probe, true, true, WACN, 0x13BU, true);
     std::vector<Received> sent;
     home.links[probe.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) { sent.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
@@ -831,7 +831,7 @@ TEST_CASE("Roaming called serving answers for registrations it does not hold", "
     SECTION("No_Served_Roamer_Record") {
         // the called home sends to S2 for a unit S2 never registered (a stale home record is simulated by a probe)
         std::vector<Received> sent;
-        const RoamingLink probe = { 6001U, false };
+        const P25RoamingLink probe = { 6001U, false };
         chain.s2.mobility.linkUp(probe, true, true, WACN, 0x222U, true);
         chain.s2.links[probe.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) { sent.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
 
@@ -935,11 +935,11 @@ TEST_CASE("Roaming call control cancels a setup and releases from each role", "[
     }
 
     SECTION("Calling_Home_Loses_Its_Link_To_The_Called_Home") {
-        chain.h1.calls.linkDown(RoamingLink{ 5002U, false });
+        chain.h1.calls.linkDown(P25RoamingLink{ 5002U, false });
         CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::LINK_DOWN);
         CHECK(chain.s1.calls.callCount() == 0U);
         CHECK(chain.h1.calls.callCount() == 0U);
-        chain.h2.calls.linkDown(RoamingLink{ 5002U, true });
+        chain.h2.calls.linkDown(P25RoamingLink{ 5002U, true });
         CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::LINK_DOWN);
         CHECK(chain.records() == 0U);
     }
@@ -948,7 +948,7 @@ TEST_CASE("Roaming call control cancels a setup and releases from each role", "[
         // voice at the called home restarts Tu2uhangtime
         g_now = 20000U;
         CallVoiceHop hop;
-        REQUIRE(chain.h2.calls.routeVoice(RoamingLink{ 5002U, true }, X.unitId, Y.unitId, true, false, X.netId, X.sysId, 0x10U, g_now, hop) ==
+        REQUIRE(chain.h2.calls.routeVoice(P25RoamingLink{ 5002U, true }, X.unitId, Y.unitId, true, false, X.netId, X.sysId, 0x10U, g_now, hop) ==
             CallVoiceRoute::FORWARD);
         g_now = 49999U;
         chain.h2.clock();
@@ -1045,13 +1045,13 @@ TEST_CASE("Roaming call control serves two roamers of different homes at one ser
     // X's voice leaves S1 toward X's home, crosses to Z's home, and returns to S1's host
     CallVoiceHop hop;
     REQUIRE(s1.calls.routeVoice(host.link, X.unitId, Z.unitId, true, false, X.netId, X.sysId, 0x20U, g_now, hop) == CallVoiceRoute::FORWARD);
-    CHECK(hop.link == (RoamingLink{ 5001U, true }));
+    CHECK(hop.link == (P25RoamingLink{ 5001U, true }));
     CHECK(hop.linkIsFne);
-    REQUIRE(h1.calls.routeVoice(RoamingLink{ 5001U, false }, X.unitId, Z.unitId, true, false, X.netId, X.sysId, 0x20U, g_now, hop) == CallVoiceRoute::FORWARD);
-    CHECK(hop.link == (RoamingLink{ 5002U, false }));
-    REQUIRE(h2.calls.routeVoice(RoamingLink{ 5002U, true }, X.unitId, Z.unitId, true, false, X.netId, X.sysId, 0x20U, g_now, hop) == CallVoiceRoute::FORWARD);
-    CHECK(hop.link == (RoamingLink{ 5004U, false }));
-    REQUIRE(s1.calls.routeVoice(RoamingLink{ 5004U, true }, X.unitId, Z.unitId, true, false, X.netId, X.sysId, 0x20U, g_now, hop) == CallVoiceRoute::FORWARD);
+    REQUIRE(h1.calls.routeVoice(P25RoamingLink{ 5001U, false }, X.unitId, Z.unitId, true, false, X.netId, X.sysId, 0x20U, g_now, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == (P25RoamingLink{ 5002U, false }));
+    REQUIRE(h2.calls.routeVoice(P25RoamingLink{ 5002U, true }, X.unitId, Z.unitId, true, false, X.netId, X.sysId, 0x20U, g_now, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == (P25RoamingLink{ 5004U, false }));
+    REQUIRE(s1.calls.routeVoice(P25RoamingLink{ 5004U, true }, X.unitId, Z.unitId, true, false, X.netId, X.sysId, 0x20U, g_now, hop) == CallVoiceRoute::FORWARD);
     CHECK(hop.link == host.link);
     CHECK(hop.talker == X);
     CHECK(hop.listener == Z);
@@ -1138,8 +1138,8 @@ TEST_CASE("Roaming call control passes a transit FNE in the middle", "[fne][roam
 
     // the called party's voice goes back through the transit hop
     CallVoiceHop hop;
-    REQUIRE(t.calls.routeVoice(RoamingLink{ 5002U, false }, x2.unitId, X.unitId, false, false, 0U, 0U, 0x30U, g_now, hop) == CallVoiceRoute::FORWARD);
-    CHECK(hop.link == (RoamingLink{ 5001U, false }));
+    REQUIRE(t.calls.routeVoice(P25RoamingLink{ 5002U, false }, x2.unitId, X.unitId, false, false, 0U, 0U, 0x30U, g_now, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == (P25RoamingLink{ 5001U, false }));
 }
 
 TEST_CASE("Roaming call control gives up on a neighbour that never answers", "[fne][roaming][call][harness]")
@@ -1208,7 +1208,7 @@ TEST_CASE("Roaming call control gives up on a neighbour that never answers", "[f
         REQUIRE(chain.hostS2.registerRoamer(Y));
 
         // H1 answers every call message toward H2 with a general response, as an older FNE would
-        chain.h1.links[RoamingLink{ 5002U, false }.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) {
+        chain.h1.links[P25RoamingLink{ 5002U, false }.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) {
             RoamingMessage gen;
             gen.subFunc = NET_SUBFUNC::ROAM_GEN_RSP;
             gen.txnId = GET_UINT32(d, 2U);
@@ -1217,7 +1217,7 @@ TEST_CASE("Roaming call control gives up on a neighbour that never answers", "[f
             uint8_t buffer[MSG_ROAM_MAX_LEN];
             const uint32_t len = Roaming::encode(gen, buffer, sizeof(buffer));
             (void)l;
-            chain.h1.receive(RoamingLink{ 5002U, false }, gen.subFunc, buffer, len);
+            chain.h1.receive(P25RoamingLink{ 5002U, false }, gen.subFunc, buffer, len);
         };
         chain.hostS1.send(hostSetup(chain.hostS1, X, Y));
         CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::GEN_PROC_UNSUPPORTED);
@@ -1236,17 +1236,17 @@ TEST_CASE("Roaming call control forwards voice only along the call and drops voi
     CallVoiceHop hop;
     // the calling party's voice from its site goes toward its home
     REQUIRE(chain.s1.calls.routeVoice(chain.hostS1.link, X.unitId, Y.unitId, true, true, X.netId, X.sysId, 0x40U, g_now, hop) == CallVoiceRoute::FORWARD);
-    CHECK(hop.link == (RoamingLink{ 5001U, true }));
+    CHECK(hop.link == (P25RoamingLink{ 5001U, true }));
     // the called party's voice from its site goes toward its home
     REQUIRE(chain.s2.calls.routeVoice(chain.hostS2.link, Y.unitId, X.unitId, true, true, Y.netId, Y.sysId, 0x41U, g_now, hop) == CallVoiceRoute::FORWARD);
-    CHECK(hop.link == (RoamingLink{ 5003U, true }));
+    CHECK(hop.link == (P25RoamingLink{ 5003U, true }));
     CHECK(hop.talker == Y);
 
     // the calling party's voice may not enter from the called side
     CHECK(chain.s2.calls.routeVoice(chain.hostS2.link, X.unitId, Y.unitId, true, true, X.netId, X.sysId, 0x42U, g_now, hop) == CallVoiceRoute::DROP);
     // a pair with no call, named by home identity, is dropped; so is any private voice from another system
     CHECK(chain.s1.calls.routeVoice(chain.hostS1.link, X.unitId, 0x000123U, true, false, X.netId, X.sysId, 0x43U, g_now, hop) == CallVoiceRoute::DROP);
-    CHECK(chain.h1.calls.routeVoice(RoamingLink{ 5002U, false }, 0x000123U, 0x000124U, false, false, 0U, 0U, 0x44U, g_now, hop) == CallVoiceRoute::DROP);
+    CHECK(chain.h1.calls.routeVoice(P25RoamingLink{ 5002U, false }, 0x000123U, 0x000124U, false, false, 0U, 0U, 0x44U, g_now, hop) == CallVoiceRoute::DROP);
     // a unit of this system served elsewhere is away from home
     CHECK(chain.h1.calls.routeVoice(chain.hostH1.link, 0x000001U, X.unitId, false, false, 0U, 0U, 0x45U, g_now, hop) == CallVoiceRoute::DROP);
     // own units at home are not call controlled
@@ -1260,10 +1260,10 @@ TEST_CASE("Roaming in-call roaming moves the call to the called SU's new serving
     CallFne s3(WACN, 0x444U);
     FakeHost hostS3(s3, 7001U, 1U);
     connect(s3, chain.h2, 5005U);
-    const RoamingLink h2ToS3 = { 5005U, true };
-    const RoamingLink s3ToH2 = { 5005U, false };
-    const RoamingLink h2ToH1 = { 5002U, true };
-    const RoamingLink h2ToS2 = { 5003U, false };
+    const P25RoamingLink h2ToS3 = { 5005U, true };
+    const P25RoamingLink s3ToH2 = { 5005U, false };
+    const P25RoamingLink h2ToH1 = { 5002U, true };
+    const P25RoamingLink h2ToS2 = { 5003U, false };
 
     const CallMessage setup = hostSetup(chain.hostS1, X, Y);
     establish(chain, setup);
@@ -1335,23 +1335,23 @@ TEST_CASE("Roaming in-call roaming moves the call to the calling SU's new servin
     CallFne s3(WACN, 0x444U);
     CallFne t(WACN, 0x500U);
     FakeHost hostS3(s3, 7001U, 1U);
-    const RoamingLink h1ToS1 = { 5001U, false };
-    const RoamingLink h1ToH2 = { 5002U, false };
-    RoamingLink h1ToNew;
-    RoamingLink s3ToHome;
+    const P25RoamingLink h1ToS1 = { 5001U, false };
+    const P25RoamingLink h1ToH2 = { 5002U, false };
+    P25RoamingLink h1ToNew;
+    P25RoamingLink s3ToHome;
     bool transit = false;
 
     SECTION("Direct") {
         connect(chain.h1, s3, 5006U);
-        h1ToNew = RoamingLink{ 5006U, false };
-        s3ToHome = RoamingLink{ 5006U, true };
+        h1ToNew = P25RoamingLink{ 5006U, false };
+        s3ToHome = P25RoamingLink{ 5006U, true };
     }
 
     SECTION("Through_A_Transit_FNE") {
         connect(chain.h1, t, 5007U);
         connect(t, s3, 5008U);
-        h1ToNew = RoamingLink{ 5007U, false };
-        s3ToHome = RoamingLink{ 5008U, true };
+        h1ToNew = P25RoamingLink{ 5007U, false };
+        s3ToHome = P25RoamingLink{ 5008U, true };
         transit = true;
     }
 
@@ -1458,10 +1458,10 @@ TEST_CASE("Roaming in-call roaming with one home for both parties", "[fne][roami
 
     CallVoiceHop hop;
     REQUIRE(voice(s3, hostS3.link, X, x2, hop) == CallVoiceRoute::FORWARD);
-    CHECK(hop.link == (RoamingLink{ 5006U, true }));
-    REQUIRE(voice(h1, RoamingLink{ 5006U, false }, X, x2, hop) == CallVoiceRoute::FORWARD);
-    CHECK(hop.link == (RoamingLink{ 5006U, false }));
-    REQUIRE(voice(s3, RoamingLink{ 5006U, true }, X, x2, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == (P25RoamingLink{ 5006U, true }));
+    REQUIRE(voice(h1, P25RoamingLink{ 5006U, false }, X, x2, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == (P25RoamingLink{ 5006U, false }));
+    REQUIRE(voice(s3, P25RoamingLink{ 5006U, true }, X, x2, hop) == CallVoiceRoute::FORWARD);
     CHECK(hop.link == hostS3.link);
 }
 
@@ -1523,7 +1523,7 @@ TEST_CASE("Roaming in-call roaming ends the call when the new segment fails", "[
         // voice from the party that stayed keeps Tu2uhangtime running while the new segment is pending
         g_now = 20000U;
         CallVoiceHop hop;
-        CHECK(voice(chain.h2, RoamingLink{ 5002U, true }, X, Y, hop) == CallVoiceRoute::DROP);
+        CHECK(voice(chain.h2, P25RoamingLink{ 5002U, true }, X, Y, hop) == CallVoiceRoute::DROP);
 
         g_now = 1000U + ROAM_CALL_SETUP_TIMEOUT_MS - 1U;
         chain.h2.clock();
@@ -1575,7 +1575,7 @@ TEST_CASE("Roaming call control refuses in-call roaming setups it cannot take", 
     REQUIRE(chain.hostS1.registerRoamer(X));
 
     std::vector<Received> sent;
-    const RoamingLink probe = { 6001U, false };
+    const P25RoamingLink probe = { 6001U, false };
     chain.s2.mobility.linkUp(probe, true, true, WACN, 0x222U, true);
     chain.s2.links[probe.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) { sent.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
     auto ask = [&](uint8_t role, uint32_t segmentId) {
@@ -1619,14 +1619,14 @@ TEST_CASE("Roaming call control refuses in-call roaming setups it cannot take", 
 TEST_CASE("Roaming home carries the unit service profile in the registration response", "[fne][roaming][call][harness]")
 {
     // registers X at the serving FNE behind a link to its home and captures the home's response on that link
-    auto registerThroughHome = [](bool unitCall, std::vector<uint8_t>& rsp, RoamingService::ServingRecord& serving) {
+    auto registerThroughHome = [](bool unitCall, std::vector<uint8_t>& rsp, P25RoamingService::ServingRecord& serving) {
         g_now = 0U;
         CallFne s1(WACN, 0x13BU);
         CallFne h1(WACN, 0x911U);
         h1.profile.secure = true;
         FakeHost host(s1, 1001U, 1U);
         connect(h1, s1, 5001U, unitCall);
-        const RoamingLink toServing = { 5001U, false };
+        const P25RoamingLink toServing = { 5001U, false };
         const Delivery deliver = h1.links[toServing.key()];
         h1.links[toServing.key()] = [&rsp, deliver](uint8_t s, const uint8_t* d, uint32_t l) {
             if (s == NET_SUBFUNC::ROAM_SERVING_REG_RSP)
@@ -1641,7 +1641,7 @@ TEST_CASE("Roaming home carries the unit service profile in the registration res
     // toward a link with unit call control: the 21-byte form, then u-ucall, u-upri, u-dup, u-sec, u-availcheck and
     //  u-prefsetup
     std::vector<uint8_t> rsp;
-    RoamingService::ServingRecord serving;
+    P25RoamingService::ServingRecord serving;
     registerThroughHome(true, rsp, serving);
     REQUIRE(rsp.size() == MSG_ROAM_SERVING_REG_RSP_LEN + 6U);
     CHECK(rsp[21U] == RoamUnitCall::BOTH);
