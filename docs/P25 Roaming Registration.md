@@ -1347,8 +1347,9 @@ These follow the standard but are visible on air even with roaming disabled:
 - A REG_DENY for a different System ID now carries the SU's own System ID and Source Address
   `$000000` (previously the site System ID and the Unit ID) and no longer triggers automatic
   inhibit.
-- LOC_REG_RSP now encodes the Site ID in its Site ID octet (previously the low byte of the System
-  ID). This changes the on-air bytes at every site and is not specific to roaming.
+- LOC_REG_RSP now carries the site's Site ID in its Site ID octet, which previously held the System
+  ID (its low byte; a System ID above `$0FF` also carried its upper bits into the RFSS ID octet).
+  This changes the on-air bytes at every site and is not specific to roaming.
 - A U_DE_REG_REQ whose WACN ID or System ID differs from the site no longer de-registers the Home
   SU that has the same Unit ID. It is applied only to a registered roaming SU with that SUID, and
   is otherwise logged and ignored.
