@@ -464,7 +464,7 @@ TEST_CASE("FNE grant requests honor the source system fields", "[fne][roaming][g
     CHECK(run(grantRequest(SOURCE_ID, DESTINATION_ID, 0U, 0U)) == std::vector<uint32_t>({ SOURCE_PEER, TARGET_PEER }));
     CHECK(run(grantRequest(SOURCE_ID, DESTINATION_ID, 0xDEE00U, 0x13BU)) == std::vector<uint32_t>({ SOURCE_PEER, TARGET_PEER }));
 
-    // a cross-system source is not served until group/unit-to-unit mobility (3c/3d)
+    // a cross-system source is not served for a unit-to-unit request
     CHECK(run(grantRequest(SOURCE_ID, DESTINATION_ID, 0xDEE00U, 0x911U)).empty());
 
     // out-of-range System ID and a truncated request are dropped
@@ -474,6 +474,62 @@ TEST_CASE("FNE grant requests honor the source system fields", "[fne][roaming][g
     std::vector<uint8_t> truncated = grantRequest(SOURCE_ID, DESTINATION_ID, 0U, 0U);
     truncated.resize(ROAM_GRANT_REQ_LEN - 1U);
     CHECK(run(truncated).empty());
+}
+
+TEST_CASE("FNE grants a group call to a roaming source named by its home identity", "[fne][roaming][grant]")
+{
+    constexpr uint32_t SOURCE_PEER = 1001U;
+    constexpr uint32_t TALKGROUP = 500U;
+    constexpr uint32_t UNIT_ID = 0x00235BU;
+
+    auto run = [&](bool capable, bool admissionList, uint32_t netId, uint32_t sysId) {
+        RoamingFNEHarness harness;
+        harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+        FNETestHooks::addPeer(harness.traffic, SOURCE_PEER, network::NET_STAT_RUNNING, true).p25RoamingCapable(capable);
+        harness.talkgroups.addEntry(TALKGROUP, 0U, true);
+        if (admissionList) {
+            lookups::TalkgroupRuleGroupVoice rule = harness.talkgroups.find(TALKGROUP, 0U);
+            lookups::TalkgroupRuleConfig config = rule.config();
+            config.permittedRIDs({ UNIT_ID });
+            rule.config(config);
+            harness.talkgroups.addEntry(rule);
+        }
+
+        std::vector<uint8_t> packet = grantRequest(UNIT_ID, TALKGROUP, netId, sysId);
+        packet[19U] = 0x00U;                                                        // group
+
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REQ, network::NET_SUBFUNC::NOP, SOURCE_PEER, packet);
+        return writes;
+    };
+
+    // the requesting site receives the grant with the source's home identity in the message header
+    const std::vector<FNETestHooks::PeerWrite> granted = run(true, false, 0xDEE00U, 0x911U);
+    REQUIRE(granted.size() == 1U);
+    CHECK(granted[0U].peerId == SOURCE_PEER);
+    REQUIRE(granted[0U].data.size() >= 24U);
+    const uint8_t* header = granted[0U].data.data();
+    const uint32_t headerSrcId = GET_UINT24(header, 5U);
+    const uint32_t headerDstId = GET_UINT24(header, 8U);
+    const uint32_t headerNetId = GET_UINT24(header, 16U);
+    CHECK(headerSrcId == UNIT_ID);
+    CHECK(headerDstId == TALKGROUP);
+    CHECK(granted[0U].data[11U] == 0x09U);
+    CHECK(granted[0U].data[12U] == 0x11U);
+    CHECK((granted[0U].data[14U] & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID);
+    CHECK(headerNetId == 0xDEE00U);
+
+    // a home source keeps the unflagged header
+    const std::vector<FNETestHooks::PeerWrite> home = run(true, false, 0U, 0U);
+    REQUIRE(home.size() == 1U);
+    CHECK((home[0U].data[14U] & network::NET_CTRL_SRC_SUID) == 0x00U);
+
+    // a site that did not negotiate P25 roaming may not present a roaming source
+    CHECK(run(false, false, 0xDEE00U, 0x911U).empty());
+
+    // a talkgroup with a RID admission list admits no roaming source, even one whose Unit ID is listed
+    CHECK(run(true, true, 0xDEE00U, 0x911U).empty());
 }
 
 TEST_CASE("FNE SUID registration table tracks foreign units per peer", "[fne][roaming][suid]")

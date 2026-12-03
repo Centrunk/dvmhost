@@ -1439,14 +1439,17 @@ void BaseNetwork::createP25_MessageHdr(uint8_t* buffer, p25::defines::DUID::E du
     uint32_t dstId = control.getDstId();                                            // Target Address
     SET_UINT24(dstId, buffer, 8U);
 
-    uint16_t sysId = control.getSiteData().sysId();                                 // System ID
+    // a roaming source is named by its home system rather than by this site's
+    const bool srcSuid = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
+
+    uint16_t sysId = srcSuid ? (uint16_t)(control.getSysId() & 0xFFFU) : control.getSiteData().sysId(); // System ID
     SET_UINT16(sysId, buffer, 11U);
 
     buffer[14U] = controlByte;                                                      // Control Bits
 
     buffer[15U] = control.getMFId();                                                // MFId
 
-    uint32_t netId = control.getSiteData().netId();                                 // Network ID
+    uint32_t netId = srcSuid ? (control.getNetId() & 0xFFFFFU) : control.getSiteData().netId(); // Network ID
     SET_UINT24(netId, buffer, 16U);
 
     buffer[20U] = lsd.getLSD1();                                                    // LSD 1
@@ -1639,7 +1642,7 @@ UInt8Array BaseNetwork::createP25_TDUMessage(uint32_t& length, const p25::lc::LC
     ::memset(buffer, 0x00U, MSG_HDR_SIZE + PACKET_PAD);
 
     // construct P25 message header
-    createP25_MessageHdr(buffer, DUID::TDU, control, lsd, FrameType::TERMINATOR);
+    createP25_MessageHdr(buffer, DUID::TDU, control, lsd, FrameType::TERMINATOR, controlByte);
 
     buffer[14U] = controlByte;
     buffer[23U] = MSG_HDR_SIZE;
@@ -1663,7 +1666,7 @@ UInt8Array BaseNetwork::createP25_TSDUMessage(uint32_t& length, const p25::lc::L
 
     // construct P25 message header
     p25::data::LowSpeedData lsd = p25::data::LowSpeedData();
-    createP25_MessageHdr(buffer, DUID::TSDU, control, lsd, FrameType::TERMINATOR);
+    createP25_MessageHdr(buffer, DUID::TSDU, control, lsd, FrameType::TERMINATOR, controlByte);
     buffer[14U] = controlByte;
 
     // pack raw P25 TSDU bytes
