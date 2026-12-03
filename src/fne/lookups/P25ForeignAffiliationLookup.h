@@ -8,13 +8,13 @@
  *
  */
 /**
- * @file ForeignAffiliationLookup.h
+ * @file P25ForeignAffiliationLookup.h
  * @ingroup fne_lookups
- * @file ForeignAffiliationLookup.cpp
+ * @file P25ForeignAffiliationLookup.cpp
  * @ingroup fne_lookups
  */
-#if !defined(__FNE_FOREIGN_AFFILIATION_LOOKUP_H__)
-#define __FNE_FOREIGN_AFFILIATION_LOOKUP_H__
+#if !defined(__FNE_P25_FOREIGN_AFFILIATION_LOOKUP_H__)
+#define __FNE_P25_FOREIGN_AFFILIATION_LOOKUP_H__
 
 #include "fne/Defines.h"
 #include "common/network/roaming/P25Roaming.h"
@@ -35,7 +35,7 @@ namespace fne_lookups
      *  Own-system units stay in the per-peer affiliation lookups keyed by bare Unit ID.
      * @ingroup fne_lookups
      */
-    class HOST_SW_API ForeignAffiliationLookup {
+    class HOST_SW_API P25ForeignAffiliationLookup {
     public:
         /**
          * @brief One foreign SU known behind a peer.
@@ -49,9 +49,9 @@ namespace fne_lookups
         };
 
         /**
-         * @brief Initializes a new instance of the ForeignAffiliationLookup class.
+         * @brief Initializes a new instance of the P25ForeignAffiliationLookup class.
          */
-        ForeignAffiliationLookup();
+        P25ForeignAffiliationLookup();
 
         /**
          * @brief Registers a foreign SU behind a peer (moving it from any other peer).
@@ -117,4 +117,4 @@ namespace fne_lookups
     };
 } // namespace fne_lookups
 
-#endif // __FNE_FOREIGN_AFFILIATION_LOOKUP_H__
+#endif // __FNE_P25_FOREIGN_AFFILIATION_LOOKUP_H__

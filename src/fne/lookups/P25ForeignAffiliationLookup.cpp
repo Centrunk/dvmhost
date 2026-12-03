@@ -7,7 +7,7 @@
  *  Copyright (C) 2026 David Andrzejewski
  *
  */
-#include "fne/lookups/ForeignAffiliationLookup.h"
+#include "fne/lookups/P25ForeignAffiliationLookup.h"
 
 using namespace fne_lookups;
 using namespace network;
@@ -19,9 +19,9 @@ using namespace network::roaming;
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
-/* Initializes a new instance of the ForeignAffiliationLookup class. */
+/* Initializes a new instance of the P25ForeignAffiliationLookup class. */
 
-ForeignAffiliationLookup::ForeignAffiliationLookup() :
+P25ForeignAffiliationLookup::P25ForeignAffiliationLookup() :
     m_mutex(),
     m_entries()
 {
@@ -30,7 +30,7 @@ ForeignAffiliationLookup::ForeignAffiliationLookup() :
 
 /* Registers a foreign SU behind a peer. */
 
-bool ForeignAffiliationLookup::registerUnit(const SUID& suid, uint32_t peerId)
+bool P25ForeignAffiliationLookup::registerUnit(const SUID& suid, uint32_t peerId)
 {
     if (peerId == 0U || !suid.valid()) {
         return false;
@@ -50,7 +50,7 @@ bool ForeignAffiliationLookup::registerUnit(const SUID& suid, uint32_t peerId)
 
 /* Removes a foreign SU when it is registered behind the specified peer. */
 
-bool ForeignAffiliationLookup::deregisterUnit(const SUID& suid, uint32_t peerId)
+bool P25ForeignAffiliationLookup::deregisterUnit(const SUID& suid, uint32_t peerId)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_entries.find(suid.pack());
@@ -64,7 +64,7 @@ bool ForeignAffiliationLookup::deregisterUnit(const SUID& suid, uint32_t peerId)
 
 /* Records a foreign SU's group affiliation behind a peer. */
 
-bool ForeignAffiliationLookup::affiliate(const SUID& suid, uint32_t peerId, uint32_t talkgroup, uint32_t& previousPeerId)
+bool P25ForeignAffiliationLookup::affiliate(const SUID& suid, uint32_t peerId, uint32_t talkgroup, uint32_t& previousPeerId)
 {
     previousPeerId = 0U;
     if (peerId == 0U || !suid.valid()) {
@@ -86,7 +86,7 @@ bool ForeignAffiliationLookup::affiliate(const SUID& suid, uint32_t peerId, uint
 
 /* Replaces a peer's foreign registrations with a complete snapshot. */
 
-std::vector<SUID> ForeignAffiliationLookup::replacePeerRegistrations(uint32_t peerId, const std::vector<SUID>& regs)
+std::vector<SUID> P25ForeignAffiliationLookup::replacePeerRegistrations(uint32_t peerId, const std::vector<SUID>& regs)
 {
     std::vector<SUID> removed;
     std::unordered_set<uint64_t> keep;
@@ -128,7 +128,7 @@ std::vector<SUID> ForeignAffiliationLookup::replacePeerRegistrations(uint32_t pe
 
 /* Replaces a peer's foreign affiliations with a complete snapshot. */
 
-std::vector<ForeignAffiliationLookup::Entry> ForeignAffiliationLookup::replacePeerAffiliations(uint32_t peerId,
+std::vector<P25ForeignAffiliationLookup::Entry> P25ForeignAffiliationLookup::replacePeerAffiliations(uint32_t peerId,
     const std::vector<SuidAnnouncement>& affs)
 {
     std::vector<Entry> moved;
@@ -171,7 +171,7 @@ std::vector<ForeignAffiliationLookup::Entry> ForeignAffiliationLookup::replacePe
 
 /* Removes every foreign SU behind a peer. */
 
-std::vector<SUID> ForeignAffiliationLookup::erasePeer(uint32_t peerId)
+std::vector<SUID> P25ForeignAffiliationLookup::erasePeer(uint32_t peerId)
 {
     std::vector<SUID> removed;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -190,7 +190,7 @@ std::vector<SUID> ForeignAffiliationLookup::erasePeer(uint32_t peerId)
 
 /* Finds a foreign SU. */
 
-bool ForeignAffiliationLookup::find(const SUID& suid, Entry& entry) const
+bool P25ForeignAffiliationLookup::find(const SUID& suid, Entry& entry) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_entries.find(suid.pack());
@@ -204,7 +204,7 @@ bool ForeignAffiliationLookup::find(const SUID& suid, Entry& entry) const
 
 /* Gets a copy of every entry. */
 
-std::vector<ForeignAffiliationLookup::Entry> ForeignAffiliationLookup::snapshot() const
+std::vector<P25ForeignAffiliationLookup::Entry> P25ForeignAffiliationLookup::snapshot() const
 {
     std::vector<Entry> entries;
     std::lock_guard<std::mutex> lock(m_mutex);

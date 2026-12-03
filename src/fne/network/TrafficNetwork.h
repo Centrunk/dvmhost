@@ -48,7 +48,7 @@
 #include "fne/network/SubscriberOperationStore.h"
 #include "fne/network/UnitRouteRegistry.h"
 #include "fne/network/P25RoamingConfig.h"
-#include "fne/lookups/ForeignAffiliationLookup.h"
+#include "fne/lookups/P25ForeignAffiliationLookup.h"
 #include "fne/network/P25RoamingService.h"
 #include "fne/network/P25RoamingCallService.h"
 #include "fne/network/P25RoamingGroupCallService.h"
@@ -506,7 +506,7 @@ namespace network
         mutable std::mutex m_affiliationUpdateMutex;
         UnitRouteRegistry m_unitRouteRegistry;
         P25RoamingConfig m_roamingConfig;
-        fne_lookups::ForeignAffiliationLookup m_foreignAffiliations;
+        fne_lookups::P25ForeignAffiliationLookup m_foreignAffiliations;
 
         /**
          * @brief Connects the P25RoamingService to this network's peers, upstream links, routes and RID ACL.

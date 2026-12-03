@@ -2185,8 +2185,8 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
             }
 
             // an SU the snapshot moved from another peer loses its registration and route behind that peer
-            const std::vector<fne_lookups::ForeignAffiliationLookup::Entry> moved = m_foreignAffiliations.replacePeerAffiliations(peerId, affs);
-            for (const fne_lookups::ForeignAffiliationLookup::Entry& previous : moved) {
+            const std::vector<fne_lookups::P25ForeignAffiliationLookup::Entry> moved = m_foreignAffiliations.replacePeerAffiliations(peerId, affs);
+            for (const fne_lookups::P25ForeignAffiliationLookup::Entry& previous : moved) {
                 m_unitRouteRegistry.eraseSuid(previous.suid, previous.peerId);
             }
             return true;
@@ -2512,7 +2512,7 @@ uint32_t TrafficNetwork::RoamingSuppDataAdapter::localGroupAffiliation(uint32_t 
 {
     // a roamer's local affiliation is held with its SUID registration, never by its Unit ID
     if (!own) {
-        fne_lookups::ForeignAffiliationLookup::Entry entry;
+        fne_lookups::P25ForeignAffiliationLookup::Entry entry;
         if (m_network->m_foreignAffiliations.find(suid, entry) && entry.registered && entry.peerId == peerId) {
             return entry.talkgroup;
         }

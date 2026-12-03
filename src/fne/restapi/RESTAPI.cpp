@@ -2666,7 +2666,7 @@ void RESTAPI::restAPI_GetUnitRegList(const HTTPPayload& request, HTTPPayload& re
             response["sysId"].set<uint32_t>(ownSysId);
 
             json::array suidUnits = json::array();
-            for (const fne_lookups::ForeignAffiliationLookup::Entry& entry : m_network->m_foreignAffiliations.snapshot()) {
+            for (const fne_lookups::P25ForeignAffiliationLookup::Entry& entry : m_network->m_foreignAffiliations.snapshot()) {
                 if (!entry.registered) {
                     continue;
                 }
@@ -2709,9 +2709,9 @@ void RESTAPI::restAPI_GetAffList(const HTTPPayload& request, HTTPPayload& reply,
         const bool roaming = m_network->p25RoamingConfig().enabled();
         uint32_t ownNetId = m_network->p25RoamingConfig().netId();
         uint32_t ownSysId = m_network->p25RoamingConfig().sysId();
-        std::unordered_map<uint32_t, std::vector<fne_lookups::ForeignAffiliationLookup::Entry>> foreignByPeer;
+        std::unordered_map<uint32_t, std::vector<fne_lookups::P25ForeignAffiliationLookup::Entry>> foreignByPeer;
         if (roaming) {
-            for (const fne_lookups::ForeignAffiliationLookup::Entry& entry : m_network->m_foreignAffiliations.snapshot()) {
+            for (const fne_lookups::P25ForeignAffiliationLookup::Entry& entry : m_network->m_foreignAffiliations.snapshot()) {
                 if (entry.talkgroup != 0U) {
                     foreignByPeer[entry.peerId].push_back(entry);
                 }
@@ -2756,7 +2756,7 @@ void RESTAPI::restAPI_GetAffList(const HTTPPayload& request, HTTPPayload& reply,
 
                     auto foreign = foreignByPeer.find(peerId);
                     if (foreign != foreignByPeer.end()) {
-                        for (const fne_lookups::ForeignAffiliationLookup::Entry& entry : foreign->second) {
+                        for (const fne_lookups::P25ForeignAffiliationLookup::Entry& entry : foreign->second) {
                             uint32_t srcId = entry.suid.unitId;
                             uint32_t dstId = entry.talkgroup;
                             uint32_t netId = entry.suid.netId;
