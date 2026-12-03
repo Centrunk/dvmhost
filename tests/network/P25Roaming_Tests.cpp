@@ -688,3 +688,385 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[network][roaming
         CHECK(untouched[4U] == 0x00U);
     }
 }
+
+namespace {
+    /**
+     * @brief Builds a group ROAMING message with the shared test header, SGID $DEE00.$911.$0FA1 and serving RFSS
+     *  $DEE00.$13B RFSS $00.
+     * @param subFunc ROAMING sub-function.
+     * @returns RoamingMessage Message with test values.
+     */
+    RoamingMessage baseGroupMessage(uint8_t subFunc)
+    {
+        RoamingMessage msg;
+        msg.subFunc = subFunc;
+        msg.version = ROAM_VERSION;
+        msg.hopCount = 8U;
+        msg.txnId = 0x12345678U;
+        msg.sgid = SGID{ 0xDEE00U, 0x911U, 0x0FA1U };
+        msg.serving = RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U };
+        return msg;
+    }
+
+    /**
+     * @brief Encodes a ROAMING message into a buffer large enough for any sub-function.
+     * @param msg Message to encode.
+     * @returns std::vector<uint8_t> Encoded bytes (empty when the codec refused the message).
+     */
+    std::vector<uint8_t> encodeAny(const RoamingMessage& msg)
+    {
+        uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
+        ::memset(buffer, 0xA5U, sizeof(buffer));
+        const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
+        return std::vector<uint8_t>(buffer, buffer + length);
+    }
+
+    const std::vector<uint8_t> SGID_BYTES = { 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U };
+    const std::vector<uint8_t> GRP_RFSS_BYTES = { 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U };
+    const std::vector<uint8_t> NO_ATTRIBUTES(19U, 0x00U);
+} // namespace
+
+TEST_CASE("P25 roaming group mobility codec", "[network][roaming][codec][group]")
+{
+    SECTION("Opcodes_Lengths_And_Result_Codes") {
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 0x08U);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP) == 0x09U);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) == 0x0AU);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_GRP_SERVING_DEREG_RSP) == 0x0BU);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_GRP_HOME_DEREG) == 0x0CU);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_GRP_HOME_DEREG_RSP) == 0x0DU);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_GRP_QUERY) == 0x0EU);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_GRP_QUERY_RSP) == 0x0FU);
+
+        CHECK(Roaming::messageLength(NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 19U);
+        CHECK(Roaming::messageLength(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP) == 39U);
+        CHECK(Roaming::messageLength(NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) == 19U);
+        CHECK(Roaming::messageLength(NET_SUBFUNC::ROAM_GRP_SERVING_DEREG_RSP) == 14U);
+        CHECK(Roaming::messageLength(NET_SUBFUNC::ROAM_GRP_HOME_DEREG) == 20U);
+        CHECK(Roaming::messageLength(NET_SUBFUNC::ROAM_GRP_HOME_DEREG_RSP) == 14U);
+        CHECK(Roaming::messageLength(NET_SUBFUNC::ROAM_GRP_QUERY) == 20U);
+        CHECK(Roaming::messageLength(NET_SUBFUNC::ROAM_GRP_QUERY_RSP) == 14U);
+        CHECK(MSG_ROAM_ANY_MAX_LEN == 39U);
+        CHECK(MSG_ROAM_MAX_LEN == 21U);
+
+        // requests are even and responses odd, as for unit mobility
+        CHECK(Roaming::isRequest(NET_SUBFUNC::ROAM_GRP_SERVING_REG));
+        CHECK(Roaming::isRequest(NET_SUBFUNC::ROAM_GRP_QUERY));
+        CHECK_FALSE(Roaming::isRequest(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP));
+        CHECK_FALSE(Roaming::isRequest(NET_SUBFUNC::ROAM_GRP_QUERY_RSP));
+
+        CHECK(Roaming::isGroup(NET_SUBFUNC::ROAM_GRP_SERVING_REG));
+        CHECK(Roaming::isGroup(NET_SUBFUNC::ROAM_GRP_QUERY_RSP));
+        CHECK_FALSE(Roaming::isGroup(NET_SUBFUNC::ROAM_QUERY_RSP));
+        CHECK_FALSE(Roaming::isGroup(0x10U));
+        CHECK_FALSE(Roaming::isGroup(NET_SUBFUNC::ROAM_GEN_RSP));
+
+        CHECK(RoamResult::MME_SG_REG_DISALLOWED == 0x1AU);
+        CHECK(RoamResult::MME_SG_UNKNOWN == 0x21U);
+        CHECK(RoamResult::MME_OBJ_NOT_REG_AT_SERV == 0x57U);
+        CHECK(RoamResult::GEN_PROC_UNSUPPORTED == 0x1CU);
+    }
+
+    SECTION("SGID_Packs_As_WACN_SysID_GroupID") {
+        const SGID sgid = { 0xDEE00U, 0x911U, 0x0FA1U };
+        CHECK(sgid.pack() == 0xDEE009110FA1ULL);
+        CHECK(SGID::unpack(0xDEE009110FA1ULL) == sgid);
+        CHECK(SGID{ 0xFFFFFU, 0xFFFU, 0xFFFFU }.pack() == 0xFFFFFFFFFFFFULL);
+        CHECK(SGID{ 0xFFFFFU, 0xFFFU, 0xFFFFU }.valid());
+        CHECK_FALSE(SGID{ 0xDEE00U, 0x911U, 0x10000U }.valid());
+        CHECK_FALSE(SGID{ 0x100000U, 0x911U, 1U }.valid());
+        CHECK_FALSE(SGID{ 0xDEE00U, 0x1000U, 1U }.valid());
+    }
+
+    SECTION("Known_Answer_Vectors") {
+        RoamingMessage msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_SERVING_REG);
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES }));
+
+        msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_SERVING_DEREG);
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES }));
+
+        // the minimum group service profile has no attributes (BACA 3.8.1.13.2)
+        msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP);
+        msg.result = RoamResult::SUCCESS;
+        msg.expires = 18000U;
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, { 0x00U }, { 0x00U, 0x00U, 0x46U, 0x50U }, { 0x00U, 0x00U }, NO_ATTRIBUTES }));
+
+        // the fully specified example of BACA 3.8.1.13.1 (g-agroup 0B4561A27271 is WACN $0B456, System $1A2, Group $7271)
+        msg.expires = 3600U;
+        msg.profile.present = ROAM_GSP_ALL;
+        msg.profile.access = 1U;
+        msg.profile.announcementGroup = SGID{ 0x0B456U, 0x1A2U, 0x7271U };
+        msg.profile.priority = 2U;
+        msg.profile.emergencyCapable = 1U;
+        msg.profile.emergencyPreemption = 0U;
+        msg.profile.rfHangTime = 0U;
+        msg.profile.ccSetupTime = 0U;
+        msg.profile.interruptMode = 0U;
+        msg.profile.security = 1U;
+        msg.profile.interconnect = 0U;
+        msg.profile.interconnectSecure = 0U;
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, { 0x00U }, { 0x00U, 0x00U, 0x0EU, 0x10U }, { 0x07U, 0xFFU },
+            { 0x01U, 0x00U, 0xB4U, 0x56U, 0x01U, 0xA2U, 0x72U, 0x71U, 0x02U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+              0x01U, 0x00U, 0x00U } }));
+
+        // non-default values in every multi-byte and enumerated attribute
+        msg.profile.access = 0U;
+        msg.profile.priority = 10U;
+        msg.profile.emergencyCapable = 0U;
+        msg.profile.emergencyPreemption = 1U;
+        msg.profile.rfHangTime = 32767U;
+        msg.profile.ccSetupTime = 50U;
+        msg.profile.interruptMode = 2U;
+        msg.profile.security = 2U;
+        msg.profile.interconnect = 1U;
+        msg.profile.interconnectSecure = 1U;
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, { 0x00U }, { 0x00U, 0x00U, 0x0EU, 0x10U }, { 0x07U, 0xFFU },
+            { 0x00U, 0x00U, 0xB4U, 0x56U, 0x01U, 0xA2U, 0x72U, 0x71U, 0x0AU, 0x00U, 0x01U, 0x7FU, 0xFFU, 0x00U, 0x32U, 0x02U,
+              0x02U, 0x01U, 0x01U } }));
+
+        // only g-sec present: every other attribute is written as zero whatever the structure holds
+        msg.profile.present = ROAM_GSP_SEC;
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, { 0x00U }, { 0x00U, 0x00U, 0x0EU, 0x10U }, { 0x01U, 0x00U },
+            { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+              0x02U, 0x00U, 0x00U } }));
+
+        msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP);
+        msg.result = RoamResult::MME_SG_REG_DISALLOWED;
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, { 0x1AU }, { 0x00U, 0x00U, 0x00U, 0x00U }, { 0x00U, 0x00U }, NO_ATTRIBUTES }));
+
+        msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_SERVING_DEREG_RSP);
+        msg.result = RoamResult::MME_OBJ_NOT_REG_AT_SERV;
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, { 0x57U } }));
+
+        msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_HOME_DEREG);
+        msg.qualifier = RoamQualifier::NON_ROAMED;
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES, { 0x01U } }));
+
+        msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_HOME_DEREG_RSP);
+        msg.result = RoamResult::MME_SG_UNKNOWN;
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, { 0x21U } }));
+
+        msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_QUERY);
+        msg.queryType = RoamQueryType::CONFIRMED;
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES, { 0x02U } }));
+
+        msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_QUERY_RSP);
+        msg.result = RoamResult::SUCCESS;
+        CHECK(encodeAny(msg) == bytes({ HDR, SGID_BYTES, { 0x00U } }));
+    }
+
+    SECTION("Decode_Reads_The_Known_Answer_Vectors") {
+        const std::vector<uint8_t> reg = bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES });
+        RoamingMessage msg;
+        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG, reg.data(), (uint32_t)reg.size(), msg) == RoamDecode::OK);
+        CHECK(msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG);
+        CHECK(msg.hopCount == 8U);
+        CHECK(msg.txnId == 0x12345678U);
+        CHECK(msg.sgid == SGID{ 0xDEE00U, 0x911U, 0x0FA1U });
+        CHECK(msg.serving == RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U });
+
+        // absent attributes read as their BACA defaults (BACA 3.8.1, Table 27)
+        const std::vector<uint8_t> minimal = bytes({ HDR, SGID_BYTES, { 0x00U }, { 0x00U, 0x00U, 0x46U, 0x50U }, { 0x00U, 0x00U }, NO_ATTRIBUTES });
+        RoamingMessage rsp;
+        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, minimal.data(), (uint32_t)minimal.size(), rsp) == RoamDecode::OK);
+        CHECK(rsp.result == RoamResult::SUCCESS);
+        CHECK(rsp.expires == 18000U);
+        CHECK(rsp.profile.present == 0U);
+        CHECK(rsp.profile.access == 1U);
+        CHECK_FALSE(rsp.profile.has(ROAM_GSP_AGROUP));
+        CHECK(rsp.profile.priority == 0U);
+        CHECK(rsp.profile.emergencyCapable == 1U);
+        CHECK(rsp.profile.emergencyPreemption == 0U);
+        CHECK(rsp.profile.rfHangTime == 0U);
+        CHECK(rsp.profile.ccSetupTime == 0U);
+        CHECK(rsp.profile.interruptMode == 0U);
+        CHECK(rsp.profile.security == ROAM_GSP_SEC_BOTH);
+        CHECK(rsp.profile.interconnect == 0U);
+        CHECK(rsp.profile.interconnectSecure == 0U);
+
+        const std::vector<uint8_t> full = bytes({ HDR, SGID_BYTES, { 0x00U }, { 0x00U, 0x00U, 0x0EU, 0x10U }, { 0x07U, 0xFFU },
+            { 0x00U, 0x00U, 0xB4U, 0x56U, 0x01U, 0xA2U, 0x72U, 0x71U, 0x0AU, 0x00U, 0x01U, 0x7FU, 0xFFU, 0x00U, 0x32U, 0x02U,
+              0x02U, 0x01U, 0x01U } });
+        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, full.data(), (uint32_t)full.size(), rsp) == RoamDecode::OK);
+        CHECK(rsp.expires == 3600U);
+        CHECK(rsp.profile.present == ROAM_GSP_ALL);
+        CHECK(rsp.profile.access == 0U);
+        CHECK(rsp.profile.announcementGroup == SGID{ 0x0B456U, 0x1A2U, 0x7271U });
+        CHECK(rsp.profile.priority == 10U);
+        CHECK(rsp.profile.emergencyCapable == 0U);
+        CHECK(rsp.profile.emergencyPreemption == 1U);
+        CHECK(rsp.profile.rfHangTime == 32767U);
+        CHECK(rsp.profile.ccSetupTime == 50U);
+        CHECK(rsp.profile.interruptMode == 2U);
+        CHECK(rsp.profile.security == ROAM_GSP_SEC_SECURE);
+        CHECK(rsp.profile.interconnect == 1U);
+        CHECK(rsp.profile.interconnectSecure == 1U);
+
+        const std::vector<uint8_t> hdereg = bytes({ { 0x01U, 0x07U, 0x00U, 0x00U, 0x00U, 0x2AU }, SGID_BYTES, GRP_RFSS_BYTES, { 0x01U } });
+        RoamingMessage d1;
+        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_HOME_DEREG, hdereg.data(), (uint32_t)hdereg.size(), d1) == RoamDecode::OK);
+        CHECK(d1.hopCount == 7U);
+        CHECK(d1.txnId == 0x0000002AU);
+        CHECK(d1.sgid == SGID{ 0xDEE00U, 0x911U, 0x0FA1U });
+        CHECK(d1.serving == RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U });
+        CHECK(d1.qualifier == RoamQualifier::NON_ROAMED);
+
+        const std::vector<uint8_t> query = bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES, { 0x01U } });
+        RoamingMessage d2;
+        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY, query.data(), (uint32_t)query.size(), d2) == RoamDecode::OK);
+        CHECK(d2.queryType == RoamQueryType::FORCED);
+        CHECK(d2.serving == RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U });
+
+        // an undefined query type is decoded; the serving side answers it GEN_PROC_UNSUPPORTED
+        const std::vector<uint8_t> serving = bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES, { 0x03U } });
+        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY, serving.data(), (uint32_t)serving.size(), d2) == RoamDecode::OK);
+        CHECK(d2.queryType == RoamQueryType::SERVING);
+
+        for (uint8_t subFunc : { NET_SUBFUNC::ROAM_GRP_SERVING_DEREG_RSP, NET_SUBFUNC::ROAM_GRP_HOME_DEREG_RSP, NET_SUBFUNC::ROAM_GRP_QUERY_RSP }) {
+            INFO("subFunc " << (uint32_t)subFunc);
+            const std::vector<uint8_t> r = bytes({ HDR, SGID_BYTES, { 0x21U } });
+            RoamingMessage d3;
+            REQUIRE(Roaming::decode(subFunc, r.data(), (uint32_t)r.size(), d3) == RoamDecode::OK);
+            CHECK(d3.sgid == SGID{ 0xDEE00U, 0x911U, 0x0FA1U });
+            CHECK(d3.result == RoamResult::MME_SG_UNKNOWN);
+        }
+    }
+
+    SECTION("Profile_Ranges_And_Absent_Attributes") {
+        // byte offsets inside the 39-byte response: presence 18 - 19, g-access 20, g-agroup 21 - 27, g-pri 28, g-ecap 29,
+        //  g-eprempt 30, g-rfhangt 31 - 32, g-ccsetupT 33 - 34, g-intmode 35, g-sec 36, g-ic 37, g-icsecstart 38
+        const std::vector<uint8_t> base = bytes({ HDR, SGID_BYTES, { 0x00U }, { 0x00U, 0x00U, 0x46U, 0x50U }, { 0x00U, 0x00U }, NO_ATTRIBUTES });
+
+        struct Case {
+            uint16_t present;
+            uint32_t offset;
+            std::vector<uint8_t> value;
+            bool ok;
+        };
+        const std::vector<Case> cases = {
+            { 0x0800U, 20U, { 0x00U }, false },                                         // undefined presence bit
+            { 0x0000U, 36U, { 0x01U }, false },                                         // absent g-sec must be zero
+            { 0x0000U, 21U, { 0x00U, 0xB4U, 0x56U, 0x01U, 0xA2U, 0x72U, 0x71U }, false }, // absent g-agroup must be zero
+            { 0x0000U, 31U, { 0x00U, 0x01U }, false },                                  // absent g-rfhangt must be zero
+            { ROAM_GSP_ACCESS, 20U, { 0x01U }, true },
+            { ROAM_GSP_ACCESS, 20U, { 0x02U }, false },
+            { ROAM_GSP_PRIORITY, 28U, { 0x00U }, false },
+            { ROAM_GSP_PRIORITY, 28U, { 0x01U }, true },
+            { ROAM_GSP_PRIORITY, 28U, { 0x0AU }, true },
+            { ROAM_GSP_PRIORITY, 28U, { 0x0BU }, false },
+            { ROAM_GSP_ECAP, 29U, { 0x02U }, false },
+            { ROAM_GSP_EPREEMPT, 30U, { 0x02U }, false },
+            { ROAM_GSP_RFHANGT, 31U, { 0x7FU, 0xFFU }, true },
+            { ROAM_GSP_RFHANGT, 31U, { 0x80U, 0x00U }, false },
+            { ROAM_GSP_CCSETUPT, 33U, { 0x7FU, 0xFFU }, true },
+            { ROAM_GSP_CCSETUPT, 33U, { 0x80U, 0x00U }, false },
+            { ROAM_GSP_INTMODE, 35U, { 0x02U }, true },
+            { ROAM_GSP_INTMODE, 35U, { 0x03U }, false },
+            { ROAM_GSP_SEC, 36U, { 0x00U }, false },
+            { ROAM_GSP_SEC, 36U, { 0x03U }, true },
+            { ROAM_GSP_SEC, 36U, { 0x04U }, false },
+            { ROAM_GSP_IC, 37U, { 0x02U }, false },
+            { ROAM_GSP_ICSECSTART, 38U, { 0x02U }, false },
+            { ROAM_GSP_AGROUP, 21U, { 0x00U, 0xB4U, 0x56U, 0x01U, 0xA2U, 0x72U, 0x71U }, true },
+            { ROAM_GSP_AGROUP, 21U, { 0x00U, 0xB4U, 0x56U, 0x01U, 0xA2U, 0x00U, 0x00U }, false }, // Group ID 0
+            { ROAM_GSP_AGROUP, 21U, { 0x00U, 0x00U, 0x00U, 0x01U, 0xA2U, 0x72U, 0x71U }, false }, // WACN ID 0
+            { ROAM_GSP_AGROUP, 21U, { 0x10U, 0x00U, 0x00U, 0x01U, 0xA2U, 0x72U, 0x71U }, false }, // WACN ID $100000
+            { ROAM_GSP_AGROUP, 21U, { 0x00U, 0xB4U, 0x56U, 0x10U, 0x00U, 0x72U, 0x71U }, false }  // System ID $1000
+        };
+
+        for (const Case& c : cases) {
+            std::vector<uint8_t> data = base;
+            data[18U] = (uint8_t)(c.present >> 8);
+            data[19U] = (uint8_t)(c.present & 0xFFU);
+            for (size_t i = 0U; i < c.value.size(); i++) {
+                data[c.offset + i] = c.value[i];
+            }
+
+            INFO("present " << (uint32_t)c.present << " offset " << c.offset);
+            RoamingMessage untouched;
+            untouched.txnId = 0xCAFEF00DU;
+            const RoamDecode::E status = Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, data.data(), (uint32_t)data.size(), untouched);
+            CHECK(status == (c.ok ? RoamDecode::OK : RoamDecode::OUT_OF_RANGE));
+            if (!c.ok) {
+                CHECK(untouched.txnId == 0xCAFEF00DU);
+            }
+        }
+
+        // the encoder refuses a profile it could not decode again
+        RoamingMessage msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP);
+        msg.profile.present = ROAM_GSP_PRIORITY;
+        msg.profile.priority = 11U;
+        CHECK(encodeAny(msg).empty());
+        msg.profile.present = 0x0800U;
+        CHECK(encodeAny(msg).empty());
+        msg.profile.present = ROAM_GSP_AGROUP;
+        msg.profile.announcementGroup = SGID{ 0xDEE00U, 0x911U, 0U };
+        CHECK(encodeAny(msg).empty());
+    }
+
+    SECTION("Identity_Ranges_Qualifier_And_Serving_RFSS") {
+        RoamingMessage msg = baseGroupMessage(NET_SUBFUNC::ROAM_GRP_SERVING_REG);
+        msg.sgid = SGID{ 0xFFFFFU, 0xFFFU, 0xFFFFU };
+        const std::vector<uint8_t> max = encodeAny(msg);
+        CHECK(max == bytes({ HDR, { 0x0FU, 0xFFU, 0xFFU, 0x0FU, 0xFFU, 0xFFU, 0xFFU }, GRP_RFSS_BYTES }));
+        RoamingMessage decoded;
+        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG, max.data(), (uint32_t)max.size(), decoded) == RoamDecode::OK);
+        CHECK(decoded.sgid == SGID{ 0xFFFFFU, 0xFFFU, 0xFFFFU });
+
+        msg.sgid = SGID{ 0x100000U, 0x911U, 1U };
+        CHECK(encodeAny(msg).empty());
+        msg.sgid = SGID{ 0xDEE00U, 0x1000U, 1U };
+        CHECK(encodeAny(msg).empty());
+        msg.sgid = SGID{ 0xDEE00U, 0x911U, 0x10000U };
+        CHECK(encodeAny(msg).empty());
+
+        // every group request names a valid serving RFSS
+        for (uint8_t subFunc : { NET_SUBFUNC::ROAM_GRP_SERVING_REG, NET_SUBFUNC::ROAM_GRP_SERVING_DEREG, NET_SUBFUNC::ROAM_GRP_HOME_DEREG,
+            NET_SUBFUNC::ROAM_GRP_QUERY }) {
+            INFO("subFunc " << (uint32_t)subFunc);
+            msg = baseGroupMessage(subFunc);
+            msg.serving = RfssIdentity{ 0xDEE00U, 0x1000U, 0U };
+            CHECK(encodeAny(msg).empty());
+        }
+
+        RoamingMessage untouched;
+        untouched.txnId = 0xCAFEF00DU;
+        const std::vector<uint8_t> wacn = bytes({ HDR, { 0x10U, 0x00U, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U }, GRP_RFSS_BYTES });
+        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG, wacn.data(), (uint32_t)wacn.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        const std::vector<uint8_t> sys = bytes({ HDR, { 0x0DU, 0xEEU, 0x00U, 0x10U, 0x00U, 0x0FU, 0xA1U }, { 0x00U } });
+        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY_RSP, sys.data(), (uint32_t)sys.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        const std::vector<uint8_t> rfss = bytes({ HDR, SGID_BYTES, { 0x0DU, 0xEEU, 0x00U, 0x10U, 0x00U, 0x00U }, { 0x01U } });
+        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY, rfss.data(), (uint32_t)rfss.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        const std::vector<uint8_t> qualifier = bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES, { 0x02U } });
+        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_GRP_HOME_DEREG, qualifier.data(), (uint32_t)qualifier.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        const std::vector<uint8_t> v2 = bytes({ { 0x02U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U }, SGID_BYTES, { 0x00U } });
+        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY_RSP, v2.data(), (uint32_t)v2.size(), untouched) == RoamDecode::BAD_VERSION);
+        CHECK(untouched.txnId == 0xCAFEF00DU);
+        CHECK(untouched.subFunc == 0U);
+    }
+
+    SECTION("Truncation_And_Overlength_Are_Malformed_For_Every_Group_Subfunction") {
+        const uint8_t subFuncs[8U] = { NET_SUBFUNC::ROAM_GRP_SERVING_REG, NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP,
+            NET_SUBFUNC::ROAM_GRP_SERVING_DEREG, NET_SUBFUNC::ROAM_GRP_SERVING_DEREG_RSP, NET_SUBFUNC::ROAM_GRP_HOME_DEREG,
+            NET_SUBFUNC::ROAM_GRP_HOME_DEREG_RSP, NET_SUBFUNC::ROAM_GRP_QUERY, NET_SUBFUNC::ROAM_GRP_QUERY_RSP };
+        uint8_t buffer[MSG_ROAM_ANY_MAX_LEN + 1U];
+        for (uint8_t subFunc : subFuncs) {
+            RoamingMessage msg = baseGroupMessage(subFunc);
+            const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
+            REQUIRE(length == Roaming::messageLength(subFunc));
+            buffer[length] = 0x00U;
+
+            RoamingMessage untouched;
+            untouched.txnId = 0xCAFEF00DU;
+            for (uint32_t len = 0U; len < length; len++) {
+                INFO("subFunc " << (uint32_t)subFunc << " length " << len);
+                CHECK(Roaming::decode(subFunc, buffer, len, untouched) == RoamDecode::MALFORMED_LENGTH);
+            }
+            CHECK(Roaming::decode(subFunc, buffer, length + 1U, untouched) == RoamDecode::MALFORMED_LENGTH);
+            CHECK(untouched.txnId == 0xCAFEF00DU);
+
+            // a short output buffer is refused rather than overrun
+            CHECK(Roaming::encode(msg, buffer, length - 1U) == 0U);
+        }
+    }
+}

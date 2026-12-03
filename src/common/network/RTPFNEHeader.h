@@ -157,7 +157,15 @@ namespace network
             ROAM_HOME_DEREG_RSP = 0x05U,            //!< P25 Roaming Home Deregistration Response (serving to home)
             ROAM_QUERY = 0x06U,                     //!< P25 Roaming Query (home to serving)
             ROAM_QUERY_RSP = 0x07U,                 //!< P25 Roaming Query Response (serving to home)
-            ROAM_GEN_RSP = 0x7FU                    //!< P25 Roaming General Response (unsupported request)
+            ROAM_GRP_SERVING_REG = 0x08U,           //!< P25 Roaming Group Serving Registration (serving to group home)
+            ROAM_GRP_SERVING_REG_RSP = 0x09U,       //!< P25 Roaming Group Serving Registration Response (group home to serving)
+            ROAM_GRP_SERVING_DEREG = 0x0AU,         //!< P25 Roaming Group Serving Deregistration (serving to group home)
+            ROAM_GRP_SERVING_DEREG_RSP = 0x0BU,     //!< P25 Roaming Group Serving Deregistration Response (group home to serving)
+            ROAM_GRP_HOME_DEREG = 0x0CU,            //!< P25 Roaming Group Home Deregistration (group home to serving)
+            ROAM_GRP_HOME_DEREG_RSP = 0x0DU,        //!< P25 Roaming Group Home Deregistration Response (serving to group home)
+            ROAM_GRP_QUERY = 0x0EU,                 //!< P25 Roaming Group Home Query (group home to serving)
+            ROAM_GRP_QUERY_RSP = 0x0FU,             //!< P25 Roaming Group Home Query Response (serving to group home)
+            ROAM_GEN_RSP = 0x7FU                   //!< P25 Roaming General Response (unsupported request)
         };
     };
 

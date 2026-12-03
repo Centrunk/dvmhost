@@ -61,8 +61,23 @@ namespace network
         const uint32_t MSG_ROAM_QUERY_RSP_LEN = 16U;
         /** @brief Total ROAM_GEN_RSP length in bytes. */
         const uint32_t MSG_ROAM_GEN_RSP_LEN = 8U;
-        /** @brief Largest ROAMING message in bytes. */
+        /** @brief Largest unit mobility ROAMING message (sub-functions $00 - $07 and $7F) in bytes. */
         const uint32_t MSG_ROAM_MAX_LEN = 21U;
+
+        /** @brief Total ROAM_GRP_SERVING_REG length in bytes. */
+        const uint32_t MSG_ROAM_GRP_SERVING_REG_LEN = 19U;
+        /** @brief Total ROAM_GRP_SERVING_REG_RSP length in bytes. */
+        const uint32_t MSG_ROAM_GRP_SERVING_REG_RSP_LEN = 39U;
+        /** @brief Total ROAM_GRP_SERVING_DEREG length in bytes. */
+        const uint32_t MSG_ROAM_GRP_SERVING_DEREG_LEN = 19U;
+        /** @brief Total ROAM_GRP_SERVING_DEREG_RSP, ROAM_GRP_HOME_DEREG_RSP and ROAM_GRP_QUERY_RSP length in bytes. */
+        const uint32_t MSG_ROAM_GRP_RSP_LEN = 14U;
+        /** @brief Total ROAM_GRP_HOME_DEREG length in bytes. */
+        const uint32_t MSG_ROAM_GRP_HOME_DEREG_LEN = 20U;
+        /** @brief Total ROAM_GRP_QUERY length in bytes. */
+        const uint32_t MSG_ROAM_GRP_QUERY_LEN = 20U;
+        /** @brief Largest ROAMING message of any sub-function, unit or group mobility (ROAM_GRP_SERVING_REG_RSP), in bytes. */
+        const uint32_t MSG_ROAM_ANY_MAX_LEN = 39U;
 
         /** @brief Length of UNIT_REG_SUID, UNIT_DEREG_SUID and GRP_UNAFFIL_SUID announcements in bytes. */
         const uint32_t MSG_ANNC_UNIT_REG_SUID_LEN = 8U;
@@ -83,6 +98,8 @@ namespace network
         const uint32_t ROAM_MAX_SYSID = 0xFFFU;
         /** @brief Largest Unit ID (24-bit). */
         const uint32_t ROAM_MAX_UNIT_ID = 0xFFFFFFU;
+        /** @brief Largest Group ID (16-bit) of an SGID (BACA 1.4). */
+        const uint32_t ROAM_MAX_GROUP_ID = 0xFFFFU;
         /** @brief First WACN ID of the protected range that must never be configured (BEE00 - BEEFF). */
         const uint32_t ROAM_WACN_PROTECTED_START = 0xBEE00U;
         /** @brief Last WACN ID of the protected range that must never be configured (BEE00 - BEEFF). */
@@ -113,6 +130,48 @@ namespace network
         /** @brief SERVING_REG_RSP flags bit 7: radio inhibited (BACA 3.8.2.15 u-radinhib). */
         const uint8_t ROAM_FLAG_RADIO_INHIBITED = 0x80U;
 
+        // group service profile attribute presence bits (GRP_SERVING_REG_RSP bytes 18 - 19, BACA 3.8.1 Table 27); an
+        //  absent attribute takes its BACA default
+        /** @brief Group service profile presence bit: g-access (BACA 3.8.1.1). */
+        const uint16_t ROAM_GSP_ACCESS = 0x0001U;
+        /** @brief Group service profile presence bit: g-agroup (BACA 3.8.1.2). */
+        const uint16_t ROAM_GSP_AGROUP = 0x0002U;
+        /** @brief Group service profile presence bit: g-pri (BACA 3.8.1.3). */
+        const uint16_t ROAM_GSP_PRIORITY = 0x0004U;
+        /** @brief Group service profile presence bit: g-ecap (BACA 3.8.1.4). */
+        const uint16_t ROAM_GSP_ECAP = 0x0008U;
+        /** @brief Group service profile presence bit: g-eprempt (BACA 3.8.1.5). */
+        const uint16_t ROAM_GSP_EPREEMPT = 0x0010U;
+        /** @brief Group service profile presence bit: g-rfhangt (BACA 3.8.1.6). */
+        const uint16_t ROAM_GSP_RFHANGT = 0x0020U;
+        /** @brief Group service profile presence bit: g-ccsetupT (BACA 3.8.1.7). */
+        const uint16_t ROAM_GSP_CCSETUPT = 0x0040U;
+        /** @brief Group service profile presence bit: g-intmode (BACA 3.8.1.8). */
+        const uint16_t ROAM_GSP_INTMODE = 0x0080U;
+        /** @brief Group service profile presence bit: g-sec (BACA 3.8.1.9). */
+        const uint16_t ROAM_GSP_SEC = 0x0100U;
+        /** @brief Group service profile presence bit: g-ic (BACA 3.8.1.10). */
+        const uint16_t ROAM_GSP_IC = 0x0200U;
+        /** @brief Group service profile presence bit: g-icsecstart (BACA 3.8.1.11). */
+        const uint16_t ROAM_GSP_ICSECSTART = 0x0400U;
+        /** @brief Every defined group service profile presence bit; any other bit is malformed. */
+        const uint16_t ROAM_GSP_ALL = 0x07FFU;
+
+        /** @brief Lowest g-pri value (BACA 3.8.1.3). */
+        const uint8_t ROAM_GSP_MIN_PRIORITY = 1U;
+        /** @brief Highest g-pri value (BACA 3.8.1.3). */
+        const uint8_t ROAM_GSP_MAX_PRIORITY = 10U;
+        /** @brief Largest g-rfhangt and g-ccsetupT value, in tenths of seconds (BACA 3.8.1.6, 3.8.1.7). */
+        const uint16_t ROAM_GSP_MAX_TIME = 32767U;
+        /** @brief Largest g-intmode value: 2, always allowed (BACA 3.8.1.8). */
+        const uint8_t ROAM_GSP_MAX_INTMODE = 2U;
+        /** @brief g-sec value: clear mode calls only (BACA 3.8.1.9). */
+        const uint8_t ROAM_GSP_SEC_CLEAR = 1U;
+        /** @brief g-sec value: secure mode calls only (BACA 3.8.1.9). */
+        const uint8_t ROAM_GSP_SEC_SECURE = 2U;
+        /** @brief g-sec value: clear and secure mode calls; the default when absent (BACA 3.8.1.9). */
+        const uint8_t ROAM_GSP_SEC_BOTH = 3U;
+
         /** @} */
 
         /**
@@ -124,8 +183,10 @@ namespace network
             enum E : uint8_t {
                 SUCCESS = 0x00U,                        //!< Success
                 MME_SU_REG_DISALLOWED = 0x18U,          //!< Serving system not permitted to serve the SU
+                MME_SG_REG_DISALLOWED = 0x1AU,          //!< Serving system not authorized for the SG
                 MME_MUST_CONFIRM_SU_PRESENCE = 0x1BU,   //!< Home requires a confirmed presence
                 GEN_PROC_UNSUPPORTED = 0x1CU,           //!< Procedure not supported
+                MME_SG_UNKNOWN = 0x21U,                 //!< SG not homed at the home, or of no interest at the serving
                 MME_SU_UNKNOWN = 0x22U,                 //!< SU unknown at the home (also "Not Found")
                 MME_SU_AUTHEN_REQUIRED = 0x2FU,         //!< SU authentication required
                 MME_OBJ_NOT_REG_AT_SERV = 0x57U         //!< Object not registered at the named serving RFSS
@@ -178,8 +239,9 @@ namespace network
             enum E : uint8_t {
                 NORMAL_HOME = 0U,                       //!< Normal Home query
                 FORCED = 1U,                            //!< Forced query (serving host commands re-registration)
-                CONFIRMED = 2U,                         //!< Confirmed query (unsupported)
-                SERVING = 3U                            //!< Serving query (unsupported)
+                CONFIRMED = 2U,                         //!< Confirmed query (unsupported for an SU; answered from the
+                                                        //!<  affiliation state for an SG)
+                SERVING = 3U                            //!< Serving query (unsupported; never applies to an SG)
             };
         }
 
@@ -287,6 +349,82 @@ namespace network
         // ---------------------------------------------------------------------------
 
         /**
+         * @brief P25 Subscriber Group ID: WACN ID, System ID and Group ID (TIA-102.BACA-B 1.4, 2.1.3.1.2).
+         * @ingroup network_core
+         */
+        struct DVM_COMMON_API SGID {
+            uint32_t netId = 0U;                        //!< WACN ID (20-bit).
+            uint32_t sysId = 0U;                        //!< System ID (12-bit).
+            uint32_t groupId = 0U;                      //!< Group ID (16-bit).
+
+            /**
+             * @brief Packs the SGID into its 48-bit table key, (WACN << 28) | (SysID << 16) | GroupID.
+             * @returns uint64_t Packed SGID.
+             */
+            uint64_t pack() const;
+            /**
+             * @brief Unpacks a 48-bit SGID table key.
+             * @param key Packed SGID.
+             * @returns SGID Unpacked SGID.
+             */
+            static SGID unpack(uint64_t key);
+            /**
+             * @brief Checks the WACN ID, System ID and Group ID ranges.
+             * @returns bool True if every field fits its width; otherwise, false.
+             */
+            bool valid() const;
+            /**
+             * @brief Compares two SGIDs.
+             * @param other SGID to compare.
+             * @returns bool True if all fields are equal; otherwise, false.
+             */
+            bool operator==(const SGID& other) const;
+        };
+
+        // ---------------------------------------------------------------------------
+        //  Structure Declaration
+        // ---------------------------------------------------------------------------
+
+        /**
+         * @brief Group service profile returned by a group home with a successful Serving Registration
+         *  (TIA-102.BACA-B 3.8.1, Table 27). Each attribute is valid whether present or not: an absent attribute holds
+         *  its BACA default, except g-pri (no default; 0 when absent) and g-agroup (no announcement group).
+         * @ingroup network_core
+         */
+        struct DVM_COMMON_API GroupServiceProfile {
+            uint16_t present = 0U;                      //!< Presence bits of the attributes the home sent (ROAM_GSP_*).
+            uint8_t access = 1U;                        //!< g-access: 1 non-emergency calls may be placed, 0 they may not.
+            SGID announcementGroup;                     //!< g-agroup: announcement group SGID (valid only when present).
+            uint8_t priority = 0U;                      //!< g-pri: 1 (lowest) - 10 (highest); 0 when absent (local policy).
+            uint8_t emergencyCapable = 1U;              //!< g-ecap: 1 emergency calls allowed, 0 not allowed.
+            uint8_t emergencyPreemption = 0U;           //!< g-eprempt: 1 ruthless, 0 non-ruthless preemption.
+            uint16_t rfHangTime = 0U;                   //!< g-rfhangt: RF hang time in tenths of seconds (0 = transmission trunked).
+            uint16_t ccSetupTime = 0U;                  //!< g-ccsetupT: 0 unconfirmed; 1 - 32766 confirmed with setup time in
+                                                        //!<  tenths of seconds; 32767 confirmed, infinite.
+            uint8_t interruptMode = 0U;                 //!< g-intmode: 0 never, 1 by SU priority, 2 always.
+            uint8_t security = ROAM_GSP_SEC_BOTH;       //!< g-sec: 1 clear only, 2 secure only, 3 both.
+            uint8_t interconnect = 0U;                  //!< g-ic: 1 PSTN sourced calls allowed, 0 not allowed.
+            uint8_t interconnectSecure = 0U;            //!< g-icsecstart: 1 interconnect calls start secure, 0 clear.
+
+            /**
+             * @brief Checks whether the home sent an attribute.
+             * @param attribute Presence bit (ROAM_GSP_*).
+             * @returns bool True if present; otherwise, false.
+             */
+            bool has(uint16_t attribute) const { return (present & attribute) != 0U; }
+            /**
+             * @brief Checks the presence bits and the range of every present attribute.
+             * @returns bool True if only defined presence bits are set and every present attribute is in range;
+             *  otherwise, false.
+             */
+            bool valid() const;
+        };
+
+        // ---------------------------------------------------------------------------
+        //  Structure Declaration
+        // ---------------------------------------------------------------------------
+
+        /**
          * @brief Decoded ROAMING mobility message. Fields that a sub-function does not carry are ignored.
          * @ingroup network_core
          */
@@ -295,8 +433,12 @@ namespace network
             uint8_t version = ROAM_VERSION;             //!< Message version.
             uint8_t hopCount = ROAM_DEFAULT_HOP_COUNT;  //!< Remaining FNE hops.
             uint32_t txnId = 0U;                        //!< Transaction ID chosen by the request originator.
-            SUID suid;                                  //!< Subject SUID.
-            RfssIdentity serving;                       //!< Serving RFSS identity (SERVING_REG, SERVING_DEREG).
+            SUID suid;                                  //!< Subject SUID (unit mobility sub-functions).
+            SGID sgid;                                  //!< Subject SGID (group mobility sub-functions).
+            GroupServiceProfile profile;                //!< Group service profile (GRP_SERVING_REG_RSP).
+            RfssIdentity serving;                       //!< Serving RFSS identity (SERVING_REG, SERVING_DEREG, GRP_SERVING_REG,
+                                                        //!<  GRP_SERVING_DEREG, and the addressed serving RFSS of GRP_HOME_DEREG
+                                                        //!<  and GRP_QUERY).
             uint8_t presence = 0U;                      //!< Presence (RoamPresence::E).
             uint8_t result = 0U;                        //!< Result code (RoamResult::E).
             uint32_t expires = 0U;                      //!< Home registration lifetime in seconds.
@@ -360,6 +502,12 @@ namespace network
              * @returns bool True for a request; otherwise, false.
              */
             static bool isRequest(uint8_t subFunc);
+            /**
+             * @brief Classifies a ROAMING sub-function as group mobility (subject is an SGID).
+             * @param subFunc ROAMING sub-function.
+             * @returns bool True for ROAM_GRP_* sub-functions; otherwise, false.
+             */
+            static bool isGroup(uint8_t subFunc);
             /**
              * @brief Encodes a ROAMING message.
              * @param msg Message to encode.
@@ -548,6 +696,39 @@ namespace network
              * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
              */
             static bool readRfss(const uint8_t* buffer, uint32_t offset, RfssIdentity& rfss);
+            /**
+             * @brief Writes an SGID field group (WACN ID 3, System ID 2, Group ID 2).
+             * @param sgid SGID to write.
+             * @param[out] buffer Output buffer.
+             * @param offset Byte offset of the group.
+             */
+            static void writeSGID(const SGID& sgid, uint8_t* buffer, uint32_t offset);
+            /**
+             * @brief Reads and range-checks an SGID field group.
+             * @param[in] buffer Input buffer (length already validated).
+             * @param offset Byte offset of the group.
+             * @param[out] sgid Decoded SGID.
+             * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
+             */
+            static bool readSGID(const uint8_t* buffer, uint32_t offset, SGID& sgid);
+            /**
+             * @brief Writes a group service profile field group (presence 2, then every attribute; an absent attribute
+             *  is written as zero).
+             * @param profile Profile to write (already validated).
+             * @param[out] buffer Output buffer.
+             * @param offset Byte offset of the group.
+             */
+            static void writeProfile(const GroupServiceProfile& profile, uint8_t* buffer, uint32_t offset);
+            /**
+             * @brief Reads and range-checks a group service profile field group; an absent attribute must be zero on the
+             *  wire and reads as its BACA default.
+             * @param[in] buffer Input buffer (length already validated).
+             * @param offset Byte offset of the group.
+             * @param[out] profile Decoded profile.
+             * @returns bool True if the presence bits are defined, every present attribute is in range and every absent
+             *  attribute is zero; otherwise, false.
+             */
+            static bool readProfile(const uint8_t* buffer, uint32_t offset, GroupServiceProfile& profile);
         };
     } // namespace roaming
 } // namespace network
