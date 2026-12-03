@@ -395,6 +395,46 @@ public:
      */
     static bool p25IsUnitReg(const p25::Control& control, uint32_t srcId);
     /**
+     * @brief Determines whether a unit is affiliated to a talkgroup.
+     * @param control P25 controller.
+     * @param srcId Unit or working unit ID.
+     * @param dstId Talkgroup ID.
+     * @returns bool True if affiliated; otherwise, false.
+     */
+    static bool p25IsGroupAff(const p25::Control& control, uint32_t srcId, uint32_t dstId);
+    /**
+     * @brief Parses a roaming group map as setOptions() does.
+     * @param node roamingGroupMap configuration node.
+     * @param[out] groupMap Parsed map.
+     * @returns bool True if the map is valid; otherwise, false.
+     */
+    static bool p25ParseRoamingGroupMap(yaml::Node& node, std::unordered_map<uint64_t, uint32_t>& groupMap);
+    /**
+     * @brief Sets the roaming group map and the strict group policy.
+     * @param control P25 controller.
+     * @param node roamingGroupMap configuration node.
+     * @param strict Flag indicating unmapped groups homed elsewhere are refused.
+     * @returns bool True if the map is valid; otherwise, false.
+     */
+    static bool p25SetRoamingGroupMap(p25::Control& control, yaml::Node& node, bool strict);
+    /**
+     * @brief Resolves a group named by its home identity to this site's working talkgroup.
+     * @param control P25 controller.
+     * @param netId Group home WACN ID.
+     * @param sysId Group home System ID.
+     * @param groupId Group ID.
+     * @param[out] wgid Working talkgroup.
+     * @returns bool True if the group is homed here or mapped; otherwise, false.
+     */
+    static bool p25ResolveRoamingGroup(p25::Control& control, uint32_t netId, uint32_t sysId, uint32_t groupId, uint32_t& wgid);
+    /**
+     * @brief Injects a decoded alternate MBT into P25 control signaling.
+     * @param control P25 control instance.
+     * @param ambt Decoded AMBT.
+     * @returns bool True if the AMBT was accepted; otherwise, false.
+     */
+    static bool p25ProcessAMBT(p25::Control& control, std::unique_ptr<p25::lc::AMBT> ambt);
+    /**
      * @brief De-registers a unit through the affiliation table.
      * @param control P25 controller.
      * @param srcId Unit or working unit ID.

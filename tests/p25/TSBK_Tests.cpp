@@ -440,6 +440,51 @@ TEST_CASE("TSBK", "[p25][tsbk]") {
         CHECK(decoded->getSrcId() == 9990001U);
     }
 
+    SECTION("Alternate_MBT_Group_Affiliation_Response_Known_Bytes") {
+        // extended Group Affiliation Response octets written out by hand from the message layout:
+        //  header 8 - 9 group WACN ID b19 - b4; data 0 - 1 WACN ID b3 - b0 and group System ID; 2 - 3 Group ID;
+        //  4 - 5 Announcement Group; 6 - 7 Group Address; 8 LG (b7) and GAV (b1 - b0)
+        const uint8_t accepted[] = { 0x10U, 0x01U, 0x01U, 0xF4U, 0xFFU, 0xFEU, 0x02U, 0x58U, 0x80U, 0x00U, 0x00U, 0x00U };
+
+        MBT_IOSP_GRP_AFF response;
+        response.setMFId(MFG_STANDARD);
+        response.setGroupSystem(0xDEE01U, 0x001U);
+        response.setGroupId(500U);
+        response.setAnnounceGroup(0xFFFEU);
+        response.setSrcId(9990001U);
+        response.setDstId(600U);
+        response.setResponse(ResponseCode::ACCEPT);
+
+        data::DataHeader header;
+        uint8_t raw[2U * P25_PDU_UNCONFIRMED_LENGTH_BYTES];
+        ::memset(raw, 0xAAU, sizeof(raw));
+        response.encodeMBT(header, raw);
+
+        CHECK(header.getFormat() == PDUFormatType::AMBT);
+        CHECK(header.getOutbound());
+        CHECK(header.getSAP() == PDUSAP::TRUNK_CTRL);
+        CHECK(header.getBlocksToFollow() == 2U);
+        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_GRP_AFF);
+        CHECK(header.getLLId() == 9990001U);
+        CHECK(header.getAMBTField8() == 0xDEU);
+        CHECK(header.getAMBTField9() == 0xE0U);
+        CHECK(::memcmp(raw, accepted, sizeof(accepted)) == 0);
+        for (uint32_t i = 12U; i < 20U; i++)
+            CHECK(raw[i] == 0x00U);
+
+        // a refused affiliation carries GAV %11
+        response.setDstId(0U);
+        response.setResponse(ResponseCode::REFUSED);
+        data::DataHeader refusedHeader;
+        ::memset(raw, 0xAAU, sizeof(raw));
+        response.encodeMBT(refusedHeader, raw);
+        CHECK(raw[2U] == 0x01U);
+        CHECK(raw[3U] == 0xF4U);
+        CHECK(raw[6U] == 0x00U);
+        CHECK(raw[7U] == 0x00U);
+        CHECK(raw[8U] == 0x83U);
+    }
+
     SECTION("RawTSBK_Encode_Decode_NoTrellis") {
         g_logDisplayLevel = 1U;
 
