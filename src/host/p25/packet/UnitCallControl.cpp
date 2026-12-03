@@ -67,6 +67,7 @@ UnitCallControl::Call::Call() :
     serviceOptions(0U),
     initialTx(CallInitialTx::NONE),
     rfWaitSent(false),
+    inCallRoaming(false),
     grantOwner(0U),
     timer(1000U, 0U)
 {
@@ -388,7 +389,9 @@ void UnitCallControl::clock(uint32_t ms)
             sendResult(*it, CallResult::VCE_CALLED_SU_BUSY);
             break;
         case State::WAIT_RF:
-            if (it->role == CallRole::CALLING_SERVING) {
+            // a record that answers a setup (called serving, or an in-call roaming segment) fails it with no RF
+            //  (BACA 6.5.2.4(10), 6.5.3.1(4))
+            if (it->role == CallRole::CALLING_SERVING && !it->inCallRoaming) {
                 denyCaller(it->caller.address, ReasonCode::DENY_NO_RF_RSRC_AVAIL);
                 sendRelease(*it, CallReleaseReason::CANCEL);
             }
@@ -439,11 +442,13 @@ uint32_t UnitCallControl::allocateId()
 
 /* Finds the record a received message belongs to. */
 
-std::vector<UnitCallControl::Call>::iterator UnitCallControl::findCall(CallRole::E role, const CallMessage& msg)
+std::vector<UnitCallControl::Call>::iterator UnitCallControl::findCall(CallRole::E role, bool fneSegment, const CallMessage& msg)
 {
+    // the FNE and this host each choose segment IDs, so the same ID may name one segment chosen by each end
     return std::find_if(m_calls.begin(), m_calls.end(), [&](const Call& call) {
-        return call.role == role && call.segmentId == msg.segmentId && call.callId == msg.callId && call.origin == msg.origin &&
-            call.caller.suid == msg.calling && call.called.suid == msg.called;
+        const bool chosenByFne = call.role == CallRole::CALLED_SERVING || call.inCallRoaming;
+        return call.role == role && chosenByFne == fneSegment && call.segmentId == msg.segmentId && call.callId == msg.callId &&
+            call.origin == msg.origin && call.caller.suid == msg.calling && call.called.suid == msg.called;
     });
 }
 
@@ -492,7 +497,7 @@ bool UnitCallControl::send(const CallMessage& msg)
     return m_p25->m_network->writeRoaming((NET_SUBFUNC::ENUM)msg.subFunc, buffer, len);
 }
 
-/* Sends CALL_RESULT for a record of the called serving role. */
+/* Sends CALL_RESULT for a record that answers a setup. */
 
 void UnitCallControl::sendResult(const Call& call, uint8_t result)
 {
@@ -636,10 +641,12 @@ void UnitCallControl::erase(std::vector<Call>::iterator it)
 
 void UnitCallControl::advanceRf(std::vector<Call>::iterator it)
 {
-    const bool calling = it->role == CallRole::CALLING_SERVING;
+    // a called serving record and an in-call roaming record answer the setup; a calling serving record of this
+    //  host's own setup grants and confirms
+    const bool calling = it->role == CallRole::CALLING_SERVING && !it->inCallRoaming;
     if (reserve(*it, calling ? UNIT_CALL_GRANT_TIMEOUT : UNIT_CALL_RESERVE_TIMEOUT)) {
         if (!calling) {
-            // success is answered only with RF in hand (BACA 6.5.2.4); the grant waits for the confirm
+            // success is answered only with RF in hand (BACA 6.5.2.4, 6.5.3.1(3)); the grant waits for the confirm
             sendResult(*it, CallResult::SUCCESS);
             it->state = State::AWAIT_CONFIRM;
             it->timer.setTimeout(ROAM_CALL_CONFIRM_TIMEOUT_MS / 1000U);
@@ -666,8 +673,9 @@ void UnitCallControl::advanceRf(std::vector<Call>::iterator it)
         return;
     }
 
-    // no voice channel yet: say so once and wait for one
-    if (!it->rfWaitSent) {
+    // no voice channel yet: say so once and wait for one; an in-call roaming segment sends no progress (BACA
+    //  6.5.3.1(2)), and its SU made no request here to queue
+    if (!it->rfWaitSent && !it->inCallRoaming) {
         it->rfWaitSent = true;
         if (calling) {
             m_p25->m_control->writeRF_TSDU_Queue(it->caller.address, 0U, ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL, TSBKO::IOSP_UU_VCH,
@@ -691,6 +699,14 @@ void UnitCallControl::advanceRf(std::vector<Call>::iterator it)
 
 void UnitCallControl::handleSetup(const CallMessage& msg)
 {
+    // a party of an established call that registered here: its home moves the call to this host in either serving
+    //  role (BACA 6.5.3, 6.5.4)
+    const bool inCallRoaming = (msg.flags & ROAM_CALL_FLAG_IN_CALL_ROAMING) != 0U;
+    if (inCallRoaming && (msg.targetRole == CallRole::CALLED_SERVING || msg.targetRole == CallRole::CALLING_SERVING)) {
+        handleInCallSetup(msg);
+        return;
+    }
+
     Call call;
     call.role = CallRole::CALLED_SERVING;
     call.segmentId = msg.segmentId;
@@ -700,13 +716,12 @@ void UnitCallControl::handleSetup(const CallMessage& msg)
     call.called.suid = msg.called;
 
     // a repeated setup is ignored
-    if (findCall(CallRole::CALLED_SERVING, msg) != m_calls.end()) {
+    if (findCall(CallRole::CALLED_SERVING, true, msg) != m_calls.end()) {
         return;
     }
 
-    if (msg.targetRole != CallRole::CALLED_SERVING || (msg.flags & ROAM_CALL_FLAG_IN_CALL_ROAMING) != 0U) {
-        LogWarning(LOG_NET, "P25 ROAMING CALL, setup for role %u or in-call roaming not taken by a host, callId = %08X", msg.targetRole,
-            msg.callId);
+    if (msg.targetRole != CallRole::CALLED_SERVING) {
+        LogWarning(LOG_NET, "P25 ROAMING CALL, setup for role %u not taken by a host, callId = %08X", msg.targetRole, msg.callId);
         sendResult(call, CallResult::GEN_PROC_UNSUPPORTED);
         return;
     }
@@ -778,11 +793,124 @@ void UnitCallControl::handleSetup(const CallMessage& msg)
     it->timer.start();
 }
 
+/* Handles an in-call roaming CALL_SETUP. */
+
+void UnitCallControl::handleInCallSetup(const CallMessage& msg)
+{
+    const bool calling = msg.targetRole == CallRole::CALLING_SERVING;
+
+    Call call;
+    call.role = calling ? CallRole::CALLING_SERVING : CallRole::CALLED_SERVING;
+    call.segmentId = msg.segmentId;
+    call.callId = msg.callId;
+    call.origin = msg.origin;
+    call.caller.suid = msg.calling;
+    call.called.suid = msg.called;
+    call.inCallRoaming = true;
+
+    // a repeated setup is ignored
+    if (findCall(call.role, true, msg) != m_calls.end()) {
+        return;
+    }
+
+    // the call runs unit call control on this link; without it negotiated the segment is not taken
+    if (!negotiated()) {
+        LogWarning(LOG_NET, "P25 ROAMING CALL, in-call roaming setup, unit call control not negotiated with the FNE, callId = %08X", msg.callId);
+        sendResult(call, CallResult::GEN_PROC_UNSUPPORTED);
+        return;
+    }
+
+    // the moving SU must be registered at this site, an own unit by its Unit ID, a roamer by its WUID; the new serving
+    //  RFSS registers it before its home moves the call (BACA 6.5.3.1, 6.5.4(1)); the contract names one code for
+    //  either role
+    const SUID& movingSuid = calling ? msg.calling : msg.called;
+    UnitParty moving;
+    if (!m_p25->homeUnitParty(movingSuid, moving) || moving.address == 0U || !m_p25->m_affiliations->isUnitReg(moving.address)) {
+        LogWarning(LOG_NET, "P25 ROAMING CALL, in-call roaming %s unit $%05X.$%03X.%u not registered at this site, callId = %08X",
+            calling ? "calling" : "called", movingSuid.netId, movingSuid.sysId, movingSuid.unitId, msg.callId);
+        sendResult(call, CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV);
+        return;
+    }
+
+    const SUID& otherSuid = calling ? msg.called : msg.calling;
+    UnitParty other;
+    if (!m_p25->homeUnitParty(otherSuid, other)) {
+        LogWarning(LOG_NET, "P25 ROAMING CALL, in-call roaming %s unit $%05X.$%03X.%u cannot be named here, callId = %08X",
+            calling ? "called" : "calling", otherSuid.netId, otherSuid.sysId, otherSuid.unitId, msg.callId);
+        sendResult(call, CallResult::GEN_PROC_UNSUPPORTED);
+        return;
+    }
+
+    // the moving call itself does not make its parties busy (a record of it in the other role, or one this host kept
+    //  from an earlier visit of the party, shares its voice channel); any other call, grant or availability check of
+    //  either party does (BACA 6.5.2.4(7))
+    if (busyOutsideCall(msg, moving) || busyOutsideCall(msg, other)) {
+        LogInfoEx(LOG_NET, "P25 ROAMING CALL, in-call roaming unit %u busy, callId = %08X", moving.address, msg.callId);
+        sendResult(call, CallResult::VCE_CALLED_SU_BUSY);
+        return;
+    }
+
+    call.caller = calling ? moving : other;
+    call.called = calling ? other : moving;
+    call.flags = msg.flags;
+    call.priority = msg.priority;
+    call.serviceOptions = (uint8_t)((msg.serviceOptions & ~SVC_OPT_PROTECTED) |
+        (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? SVC_OPT_PROTECTED : 0U));
+    call.initialTx = (msg.initialTx == CallInitialTx::CALLED) ? CallInitialTx::CALLED : CallInitialTx::CALLING;
+
+    LogInfoEx(LOG_NET, "P25 ROAMING CALL, in-call roaming setup, %s serving, callId = %08X, %s unit address = %u, initialTx = %u",
+        calling ? "calling" : "called", call.callId, calling ? "calling" : "called", moving.address, call.initialTx);
+
+    // no availability check and no progress: the parties are already in the call (BACA 6.5.3.1(2)); success is
+    //  answered with a voice channel held
+    m_calls.push_back(call);
+    advanceRf(m_calls.end() - 1);
+}
+
+/* Tests whether a party of an in-call roaming setup takes part in anything else at this host. */
+
+bool UnitCallControl::busyOutsideCall(const CallMessage& msg, const UnitParty& party) const
+{
+    if (party.address == 0U) {
+        return false;
+    }
+
+    const auto sameCall = [&](const Call& call) { return call.callId == msg.callId && call.origin == msg.origin; };
+    const auto heldBySameCall = [&](uint32_t owner) {
+        return std::any_of(m_calls.begin(), m_calls.end(), [&](const Call& call) { return sameCall(call) && call.grantOwner == owner; });
+    };
+
+    for (const Call& other : m_calls) {
+        if (!sameCall(other) && (other.caller.address == party.address || other.called.address == party.address)) {
+            return true;
+        }
+    }
+
+    // a unit-to-unit grant is held under its listener; the talker finds it by its source
+    const uint32_t u2uOwner = m_p25->m_affiliations->getU2UGrantOwner(party.address);
+    if (u2uOwner != 0U && !heldBySameCall(u2uOwner)) {
+        return true;
+    }
+
+    const uint32_t sourceOwner = m_p25->m_affiliations->getGrantedBySrcId(party.address);
+    if (sourceOwner != 0U && !heldBySameCall(sourceOwner)) {
+        return true;
+    }
+
+    for (const auto& transaction : m_p25->m_control->m_u2uAvailabilityTransactions) {
+        if (transaction.callerId == party.address || transaction.calledId == party.address) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /* Handles CALL_PROGRESS for a calling serving record. */
 
 void UnitCallControl::handleProgress(const CallMessage& msg)
 {
-    auto it = findCall(CallRole::CALLING_SERVING, msg);
+    auto it = findCall(CallRole::CALLING_SERVING, false, msg);
     if (it == m_calls.end() || it->state != State::SETUP_SENT) {
         return;
     }
@@ -798,7 +926,7 @@ void UnitCallControl::handleProgress(const CallMessage& msg)
 
 void UnitCallControl::handleResult(const CallMessage& msg)
 {
-    auto it = findCall(CallRole::CALLING_SERVING, msg);
+    auto it = findCall(CallRole::CALLING_SERVING, false, msg);
     if (it == m_calls.end() || it->state != State::SETUP_SENT) {
         return;
     }
@@ -829,7 +957,12 @@ void UnitCallControl::handleResult(const CallMessage& msg)
 
 void UnitCallControl::handleConfirm(const CallMessage& msg)
 {
-    auto it = findCall(CallRole::CALLED_SERVING, msg);
+    // the FNE confirms a segment it set up: a called serving one, or an in-call roaming one in the calling role
+    auto it = findCall(CallRole::CALLED_SERVING, true, msg);
+    if (it == m_calls.end()) {
+        it = findCall(CallRole::CALLING_SERVING, true, msg);
+    }
+
     if (it == m_calls.end() || it->state != State::AWAIT_CONFIRM) {
         return;
     }
@@ -840,7 +973,8 @@ void UnitCallControl::handleConfirm(const CallMessage& msg)
         return;
     }
 
-    // the grant follows the final confirm (BACA 6.5.2.4)
+    // the grant follows the final confirm and names the first talker as source (BACA 6.5.2.4, 6.5.3.1(1);
+    //  TIA-102.AABD-B 7.3.6)
     if (!grant(*it)) {
         LogWarning(LOG_RF, "P25 ROAMING CALL, voice channel grant failed, callId = %08X", it->callId);
         sendRelease(*it, CallReleaseReason::POLICY);
@@ -848,7 +982,8 @@ void UnitCallControl::handleConfirm(const CallMessage& msg)
         return;
     }
 
-    LogInfoEx(LOG_RF, "P25 ROAMING CALL, call established at the called serving site, callId = %08X", it->callId);
+    LogInfoEx(LOG_RF, "P25 ROAMING CALL, call established at the %s serving site%s, callId = %08X",
+        (it->role == CallRole::CALLING_SERVING) ? "calling" : "called", it->inCallRoaming ? " by in-call roaming" : "", it->callId);
     it->state = State::CONNECTED;
     it->timer.stop();
 }
@@ -857,14 +992,21 @@ void UnitCallControl::handleConfirm(const CallMessage& msg)
 
 void UnitCallControl::handleRelease(const CallMessage& msg)
 {
+    // a release toward the calling side ends a calling serving record of this host's own setup or of an in-call
+    //  roaming segment
     const CallRole::E role = (msg.direction == CallReleaseDir::TOWARD_CALLING) ? CallRole::CALLING_SERVING : CallRole::CALLED_SERVING;
-    auto it = findCall(role, msg);
+    auto it = findCall(role, role == CallRole::CALLED_SERVING, msg);
+    if (it == m_calls.end() && role == CallRole::CALLING_SERVING) {
+        it = findCall(role, true, msg);
+    }
+
     if (it == m_calls.end()) {
         return;
     }
 
+    // only the calling unit's own request is denied; the SU of an in-call roaming segment made none here
     LogInfoEx(LOG_NET, "P25 ROAMING CALL, released by the network, reason = %u, callId = %08X", msg.reason, it->callId);
-    if (role == CallRole::CALLING_SERVING && it->state != State::CONNECTED) {
+    if (role == CallRole::CALLING_SERVING && !it->inCallRoaming && it->state != State::CONNECTED) {
         denyCaller(it->caller.address, denyReasonForRelease(msg.reason));
     }
 
