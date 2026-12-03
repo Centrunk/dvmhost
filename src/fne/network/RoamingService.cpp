@@ -41,7 +41,11 @@ RoamingService::RoamingService(RoamingServiceHost* host) :
     m_groupHome(),
     m_groupServing(),
     m_groupTransit(),
-    m_lastNowMs(0U)
+    m_lastNowMs(0U),
+    m_hostGroupReports(),
+    m_nextReportMember(ROAM_MAX_UNIT_ID + 1U),
+    m_groupRetryHold(),
+    m_groupStatusSent()
 {
     assert(host != nullptr);
 
@@ -75,7 +79,14 @@ void RoamingService::linkUp(const RoamingLink& link, bool capable, bool fne, uin
         return;
     }
 
-    std::lock_guard<std::mutex> lock(m_mutex);
+    ActionList actions;
+    std::unique_lock<std::mutex> lock(m_mutex);
+
+    // a host that logs in again has lost, or will report again, every group affiliation it held
+    if (!fne && !link.upstream) {
+        hostReportsDropPeer(actions, link.peerId, m_lastNowMs);
+        groupPushChanges(actions);
+    }
 
     // Each SU has one Home RFSS (BACA 2.1.3.1.1), found from the WACN ID and System ID of its SUID, so exactly one FNE
     // per system holds the identity; an FNE link (upstream master or downstream FNE) carrying it would be a second home.
@@ -122,6 +133,9 @@ void RoamingService::linkUp(const RoamingLink& link, bool capable, bool fne, uin
         LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u link up, capable = %u, fne = %u, unitCall = %u, netId = $%05X, sysId = $%03X", linkName(link),
             link.peerId, capable ? 1U : 0U, fne ? 1U : 0U, state.unitCall ? 1U : 0U, netId, sysId);
     }
+
+    lock.unlock();
+    runActions(actions);
 }
 
 /* Removes a link. */
@@ -134,12 +148,15 @@ void RoamingService::linkDown(const RoamingLink& link)
 
         // a site that goes away takes its affiliations with it, whether or not its link negotiated roaming
         if (!link.upstream && link.valid()) {
+            hostReportsDropPeer(actions, link.peerId, m_lastNowMs);
             groupRemoveMembers(actions, link.peerId, 0U, 0U, m_lastNowMs);
         }
 
         if (m_links.erase(link.key()) != 0U) {
             linkDownLocked(actions, link);
         }
+
+        groupPushChanges(actions);
     }
 
     runActions(actions);
@@ -366,8 +383,19 @@ void RoamingService::process(const RoamingLink& ingress, uint8_t subFunc, const 
         std::lock_guard<std::mutex> lock(m_mutex);
         m_lastNowMs = nowMs;
 
+        // A site host reports its units' affiliations to its own FNE and learns the outcome; an FNE link never carries
+        //  that exchange, and only the reports travel toward the FNE.
+        if (Roaming::isHostGroup(msg.subFunc)) {
+            if (linkIsFne(ingress) || !Roaming::isRequest(msg.subFunc)) {
+                LogWarning(LOG_MASTER, "P25 ROAMING, %s %u sent host group subFunc = $%02X, txnId = %08X, dropped", linkName(ingress),
+                    ingress.peerId, msg.subFunc, msg.txnId);
+            }
+            else {
+                handleHostGroupReport(actions, ingress, msg, nowMs);
+            }
+        }
         // Group mobility runs between FNEs, one serving function per system (RFSS ID 0); a host link never carries it.
-        if (Roaming::isGroup(msg.subFunc) && !linkIsFne(ingress)) {
+        else if (Roaming::isGroup(msg.subFunc) && !linkIsFne(ingress)) {
             LogWarning(LOG_MASTER, "P25 ROAMING, %s %u host link sent group subFunc = $%02X, txnId = %08X, dropped", linkName(ingress),
                 ingress.peerId, msg.subFunc, msg.txnId);
         }
@@ -377,6 +405,8 @@ void RoamingService::process(const RoamingLink& ingress, uint8_t subFunc, const 
         else {
             handleResponse(actions, ingress, msg, nowMs);
         }
+
+        groupPushChanges(actions);
     }
 
     runActions(actions);
@@ -456,7 +486,18 @@ void RoamingService::clock(uint64_t nowMs)
             groupRegistrationOutcome(actions, reg.second, reg.first, nullptr, nowMs);
         }
 
+        for (auto it = m_groupRetryHold.begin(); it != m_groupRetryHold.end();) {
+            if (nowMs >= it->second) {
+                it = m_groupRetryHold.erase(it);
+            }
+            else {
+                ++it;
+            }
+        }
+
+        hostReportsExpire(actions, nowMs);
         groupClock(actions, nowMs);
+        groupPushChanges(actions);
     }
 
     runActions(actions);
@@ -685,76 +726,32 @@ void RoamingService::setGroupSystems(const std::vector<RoamingGroupSystem>& syst
 
 bool RoamingService::groupAffiliation(const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
 {
-    if (!sgid.valid() || sgid.groupId == 0U || peerId == 0U) {
-        return false;
-    }
-
     ActionList actions;
+    bool recorded = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_netId == 0U || m_sysId == 0U || isOwnSystem(sgid.netId, sgid.sysId)) {
-            return false;
-        }
-
-        m_lastNowMs = nowMs;
-        const uint64_t key = sgid.pack();
-        const uint64_t member = ((uint64_t)peerId << 32) | unitId;
-
-        // a unit is affiliated to one group at a time at its site
-        groupRemoveMembers(actions, 0U, member, key, nowMs);
-
-        auto it = m_groupServing.find(key);
-        if (it == m_groupServing.end()) {
-            // first affiliation: register the group with its group home (BACA 5.5.1(1))
-            GroupServingRecord rec;
-            rec.sgid = sgid;
-            rec.state = GroupRegState::REGISTERING;
-            rec.members.insert(member);
-            GroupServingRecord& stored = m_groupServing[key];
-            stored = rec;
-            LogInfoEx(LOG_MASTER, "P25 ROAMING, first affiliation to group $%05X.$%03X.$%04X at peer %u, registering with the group home",
-                sgid.netId, sgid.sysId, sgid.groupId, peerId);
-            groupSendRegistration(actions, stored, nowMs);
-        }
-        else {
-            GroupServingRecord& rec = it->second;
-            const bool added = rec.members.insert(member).second;
-
-            // a new affiliation is a new trigger for a registration stopped by the group home's answer
-            if (added && groupStopped(rec.state) && rec.txnId == 0U) {
-                groupSendRegistration(actions, rec, nowMs);
-            }
-        }
+        recorded = groupAffiliationLocked(actions, sgid, peerId, unitId, nowMs);
+        groupPushChanges(actions);
     }
 
     runActions(actions);
-    return true;
+    return recorded;
 }
 
 /* Removes the affiliation of a unit to a group homed in another system. */
 
 bool RoamingService::groupDeaffiliation(const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
 {
-    if (!sgid.valid()) {
-        return false;
-    }
-
     ActionList actions;
+    bool held = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        m_lastNowMs = nowMs;
-
-        const uint64_t key = sgid.pack();
-        auto it = m_groupServing.find(key);
-        if (it == m_groupServing.end() || it->second.members.erase(((uint64_t)peerId << 32) | unitId) == 0U) {
-            return false;
-        }
-
-        groupCheckInterest(actions, key, nowMs);
+        held = groupDeaffiliationLocked(actions, sgid, peerId, unitId, nowMs);
+        groupPushChanges(actions);
     }
 
     runActions(actions);
-    return true;
+    return held;
 }
 
 /* Gets this FNE's registration state and group service profile for a group homed in another system. */
@@ -808,6 +805,19 @@ std::vector<RoamingService::GroupTransitRecord> RoamingService::groupTransitReco
         records.push_back(entry.second);
     }
     return records;
+}
+
+/* Gets a copy of the group affiliation reports held from site hosts. */
+
+std::vector<RoamingService::HostGroupReport> RoamingService::hostGroupReports() const
+{
+    std::vector<HostGroupReport> reports;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    reports.reserve(m_hostGroupReports.size());
+    for (const auto& entry : m_hostGroupReports) {
+        reports.push_back(entry.second);
+    }
+    return reports;
 }
 
 /* Gets the serving RFSSs registered for a group homed here. */
@@ -1791,6 +1801,11 @@ void RoamingService::groupStop(ActionList& actions, uint64_t key, uint64_t nowMs
     const GroupServingRecord rec = it->second;
     m_groupServing.erase(it);
 
+    // RetryTime still applies to the next affiliation after the last one leaves (BACA 5.5 Gen Req 10)
+    if (rec.state == GroupRegState::UNREACHABLE && rec.retryAtMs > nowMs) {
+        m_groupRetryHold[key] = rec.retryAtMs;
+    }
+
     // a registration in flight is deregistered when its success arrives (groupRegistrationOutcome)
     if (rec.state == GroupRegState::REGISTERED) {
         RoamingLink link;
@@ -1901,6 +1916,11 @@ void RoamingService::groupRegistrationOutcome(ActionList& actions, const Pending
         // the interest ended while the registration was in flight: the group home holds a registration nobody uses
         if (success && it == m_groupServing.end()) {
             groupSendDeregistration(actions, sgid, pending.egress, nowMs);
+        }
+
+        // an unanswered registration still holds off the next attempt for RetryTime (BACA 5.5 Gen Req 10)
+        if (rsp == nullptr && it == m_groupServing.end()) {
+            m_groupRetryHold[key] = nowMs + ROAM_RETRY_TIME_MS;
         }
         return;
     }
@@ -2013,6 +2033,313 @@ void RoamingService::groupClock(ActionList& actions, uint64_t nowMs)
             groupSendRegistration(actions, rec, nowMs);
         }
     }
+}
+
+/* Records an affiliation to a group homed in another system. */
+
+bool RoamingService::groupAffiliationLocked(ActionList& actions, const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
+{
+    if (!sgid.valid() || sgid.groupId == 0U || peerId == 0U) {
+        return false;
+    }
+
+    if (m_netId == 0U || m_sysId == 0U || isOwnSystem(sgid.netId, sgid.sysId)) {
+        return false;
+    }
+
+    m_lastNowMs = nowMs;
+    const uint64_t key = sgid.pack();
+    const uint64_t member = ((uint64_t)peerId << 32) | unitId;
+
+    // a unit is affiliated to one group at a time at its site
+    groupRemoveMembers(actions, 0U, member, key, nowMs);
+
+    auto it = m_groupServing.find(key);
+    if (it == m_groupServing.end()) {
+        GroupServingRecord rec;
+        rec.sgid = sgid;
+        rec.state = GroupRegState::REGISTERING;
+        rec.members.insert(member);
+
+        // a registration sent for an earlier interest and still unanswered is adopted, not sent twice
+        for (const auto& entry : m_pending) {
+            if (!entry.second.ingress.valid() && entry.second.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG && entry.second.suid == key) {
+                rec.link = entry.second.egress;
+                rec.txnId = entry.first.second;
+                break;
+            }
+        }
+
+        auto hold = m_groupRetryHold.find(key);
+        if (rec.txnId == 0U && hold != m_groupRetryHold.end() && nowMs < hold->second) {
+            // the previous interest ended with the group home unreachable inside RetryTime (BACA 5.5 Gen Req 10)
+            rec.state = GroupRegState::UNREACHABLE;
+            rec.retryAtMs = hold->second;
+            m_groupRetryHold.erase(hold);
+            m_groupServing[key] = rec;
+            LogWarning(LOG_MASTER, "P25 ROAMING, affiliation to group $%05X.$%03X.$%04X at peer %u inside RetryTime, group home unreachable",
+                sgid.netId, sgid.sysId, sgid.groupId, peerId);
+            return true;
+        }
+
+        if (hold != m_groupRetryHold.end()) {
+            m_groupRetryHold.erase(hold);
+        }
+
+        GroupServingRecord& stored = m_groupServing[key];
+        stored = rec;
+        if (stored.txnId != 0U) {
+            return true;
+        }
+
+        // first affiliation: register the group with its group home (BACA 5.5.1(1))
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, first affiliation to group $%05X.$%03X.$%04X at peer %u, registering with the group home",
+            sgid.netId, sgid.sysId, sgid.groupId, peerId);
+        groupSendRegistration(actions, stored, nowMs);
+    }
+    else {
+        GroupServingRecord& rec = it->second;
+        const bool added = rec.members.insert(member).second;
+
+        // a new affiliation is a new trigger for a registration stopped by the group home's answer
+        if (added && groupStopped(rec.state) && rec.txnId == 0U) {
+            groupSendRegistration(actions, rec, nowMs);
+        }
+    }
+
+    return true;
+}
+
+/* Removes an affiliation to a group homed in another system. */
+
+bool RoamingService::groupDeaffiliationLocked(ActionList& actions, const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
+{
+    if (!sgid.valid()) {
+        return false;
+    }
+
+    m_lastNowMs = nowMs;
+
+    const uint64_t key = sgid.pack();
+    auto it = m_groupServing.find(key);
+    if (it == m_groupServing.end() || it->second.members.erase(((uint64_t)peerId << 32) | unitId) == 0U) {
+        return false;
+    }
+
+    groupCheckInterest(actions, key, nowMs);
+    return true;
+}
+
+/* Handles a site host's group affiliation report or its removal. */
+
+void RoamingService::handleHostGroupReport(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
+{
+    const std::pair<uint32_t, uint64_t> reportKey = std::make_pair(ingress.peerId, msg.suid.pack());
+    auto it = m_hostGroupReports.find(reportKey);
+
+    if (msg.subFunc == NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL) {
+        // a removal naming another group than the one held is stale and changes nothing
+        if (it == m_hostGroupReports.end() || !(it->second.sgid == msg.sgid)) {
+            LogDebug(LOG_MASTER, "P25 ROAMING, %s %u group affiliation removal not held, sgid = $%05X.$%03X.$%04X, suid = $%05X.$%03X.$%06X",
+                linkName(ingress), ingress.peerId, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.suid.netId, msg.suid.sysId,
+                msg.suid.unitId);
+            return;
+        }
+
+        const HostGroupReport report = it->second;
+        m_hostGroupReports.erase(it);
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u unit $%05X.$%03X.$%06X left group $%05X.$%03X.$%04X", linkName(ingress), ingress.peerId,
+            msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId);
+        groupDeaffiliationLocked(actions, report.sgid, report.peerId, report.member, nowMs);
+        return;
+    }
+
+    // a group of this system needs no registration, and an invalid group or unit cannot be registered
+    if (msg.sgid.groupId == 0U || !SUID::validIdentity(msg.suid.netId, msg.suid.sysId) || isOwnSystem(msg.sgid.netId, msg.sgid.sysId)) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u group affiliation report refused, sgid = $%05X.$%03X.$%04X, suid = $%05X.$%03X.$%06X, txnId = %08X",
+            linkName(ingress), ingress.peerId, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.suid.netId, msg.suid.sysId,
+            msg.suid.unitId, msg.txnId);
+        queueGroupStatus(actions, ingress, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, msg.txnId, msg.sgid, RoamGroupStatus::REJECTED,
+            GroupServiceProfile());
+        return;
+    }
+
+    // A report holds one member ID per (host, unit) for its lifetime, so a report naming another group moves the
+    //  affiliation. Member IDs start above the 24-bit Unit ID range and are never zero; a wrap needs 2^32 reports.
+    if (it == m_hostGroupReports.end()) {
+        HostGroupReport report;
+        report.peerId = ingress.peerId;
+        report.suid = msg.suid;
+        report.member = m_nextReportMember;
+        m_nextReportMember = (m_nextReportMember == 0xFFFFFFFFU) ? (ROAM_MAX_UNIT_ID + 1U) : (m_nextReportMember + 1U);
+        it = m_hostGroupReports.insert(std::make_pair(reportKey, report)).first;
+    }
+
+    it->second.sgid = msg.sgid;
+    it->second.refreshedMs = nowMs;
+    groupAffiliationLocked(actions, msg.sgid, ingress.peerId, it->second.member, nowMs);
+
+    auto rec = m_groupServing.find(msg.sgid.pack());
+    if (rec == m_groupServing.end()) {
+        queueGroupStatus(actions, ingress, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, msg.txnId, msg.sgid, RoamGroupStatus::REJECTED,
+            GroupServiceProfile());
+        return;
+    }
+
+    // the reporting host now knows the status; a later change is pushed to every host holding affiliations
+    const uint8_t status = hostGroupStatus(rec->second.state);
+    queueGroupStatus(actions, ingress, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, msg.txnId, msg.sgid, status, rec->second.profile);
+    if (status != RoamGroupStatus::REGISTERING) {
+        GroupStatusSent sent;
+        sent.status = status;
+        sent.profile = rec->second.profile;
+        m_groupStatusSent[rec->first] = sent;
+    }
+}
+
+/* Drops every group affiliation report of a host peer and its affiliations. */
+
+void RoamingService::hostReportsDropPeer(ActionList& actions, uint32_t peerId, uint64_t nowMs)
+{
+    size_t dropped = 0U;
+    for (auto it = m_hostGroupReports.begin(); it != m_hostGroupReports.end();) {
+        if (it->first.first == peerId) {
+            it = m_hostGroupReports.erase(it);
+            ++dropped;
+        }
+        else {
+            ++it;
+        }
+    }
+
+    if (dropped > 0U) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, PEER %u dropped %u group affiliation report(s)", peerId, (uint32_t)dropped);
+        groupRemoveMembers(actions, peerId, 0U, 0U, nowMs);
+    }
+}
+
+/* Drops host group affiliation reports that were not repeated. */
+
+void RoamingService::hostReportsExpire(ActionList& actions, uint64_t nowMs)
+{
+    std::vector<HostGroupReport> expired;
+    for (auto it = m_hostGroupReports.begin(); it != m_hostGroupReports.end();) {
+        if (nowMs >= it->second.refreshedMs && nowMs - it->second.refreshedMs >= ROAM_HOST_GRP_EXPIRY_MS) {
+            expired.push_back(it->second);
+            it = m_hostGroupReports.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    // a lost removal, or a host that stopped reporting, cannot hold a group registered past the expiry
+    for (const HostGroupReport& report : expired) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, PEER %u group affiliation report expired, suid = $%05X.$%03X.$%06X, sgid = $%05X.$%03X.$%04X",
+            report.peerId, report.suid.netId, report.suid.sysId, report.suid.unitId, report.sgid.netId, report.sgid.sysId, report.sgid.groupId);
+        groupDeaffiliationLocked(actions, report.sgid, report.peerId, report.member, nowMs);
+    }
+}
+
+/* Pushes ROAM_HOST_GRP_STATUS for every group whose status or profile changed. */
+
+void RoamingService::groupPushChanges(ActionList& actions)
+{
+    for (auto it = m_groupStatusSent.begin(); it != m_groupStatusSent.end();) {
+        if (m_groupServing.find(it->first) == m_groupServing.end()) {
+            it = m_groupStatusSent.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    for (const auto& entry : m_groupServing) {
+        const GroupServingRecord& rec = entry.second;
+        const uint8_t status = hostGroupStatus(rec.state);
+        if (status == RoamGroupStatus::REGISTERING) {
+            continue;
+        }
+
+        auto sent = m_groupStatusSent.find(entry.first);
+        if (sent != m_groupStatusSent.end() && sent->second.status == status && sameGroupProfile(sent->second.profile, rec.profile)) {
+            continue;
+        }
+
+        GroupStatusSent update;
+        update.status = status;
+        update.profile = rec.profile;
+        m_groupStatusSent[entry.first] = update;
+
+        std::set<uint32_t> peers;
+        for (uint64_t member : rec.members) {
+            peers.insert((uint32_t)(member >> 32));
+        }
+
+        // only host links that negotiated roaming hold reported affiliations
+        for (uint32_t peerId : peers) {
+            RoamingLink link;
+            link.peerId = peerId;
+            link.upstream = false;
+            auto state = m_links.find(link.key());
+            if (state == m_links.end() || !state->second.capable || state->second.fne) {
+                continue;
+            }
+
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, group $%05X.$%03X.$%04X status %u to PEER %u", rec.sgid.netId, rec.sgid.sysId, rec.sgid.groupId,
+                (uint32_t)status, peerId);
+            queueGroupStatus(actions, link, NET_SUBFUNC::ROAM_HOST_GRP_STATUS, 0U, rec.sgid, status, rec.profile);
+        }
+    }
+}
+
+/* Queues a ROAM_HOST_GRP_AFFIL_RSP or ROAM_HOST_GRP_STATUS to a host link. */
+
+void RoamingService::queueGroupStatus(ActionList& actions, const RoamingLink& link, uint8_t subFunc, uint32_t txnId, const SGID& sgid,
+    uint8_t status, const GroupServiceProfile& profile) const
+{
+    RoamingMessage msg;
+    msg.subFunc = subFunc;
+    msg.txnId = txnId;
+    msg.sgid = sgid;
+    msg.groupStatus = status;
+    msg.profile = (status == RoamGroupStatus::REGISTERED) ? profile : GroupServiceProfile();
+    queueSend(actions, link, msg);
+}
+
+/* Maps a group serving state to the status reported to site hosts. */
+
+uint8_t RoamingService::hostGroupStatus(uint8_t state)
+{
+    switch (state) {
+    case GroupRegState::REGISTERING:
+        return RoamGroupStatus::REGISTERING;
+    case GroupRegState::REGISTERED:
+        return RoamGroupStatus::REGISTERED;
+    case GroupRegState::UNREACHABLE:
+        return RoamGroupStatus::UNREACHABLE;
+    case GroupRegState::DISALLOWED:
+        return RoamGroupStatus::DISALLOWED;
+    case GroupRegState::UNKNOWN:
+        return RoamGroupStatus::UNKNOWN;
+    case GroupRegState::UNSUPPORTED:
+        return RoamGroupStatus::UNSUPPORTED;
+    case GroupRegState::HOME_DEREGISTERED:
+        return RoamGroupStatus::HOME_DEREGISTERED;
+    default:
+        // an unexpected state never reads as a registration
+        return RoamGroupStatus::UNREACHABLE;
+    }
+}
+
+/* Compares two group service profiles attribute by attribute. */
+
+bool RoamingService::sameGroupProfile(const GroupServiceProfile& a, const GroupServiceProfile& b)
+{
+    return a.present == b.present && a.access == b.access && a.announcementGroup == b.announcementGroup && a.priority == b.priority &&
+        a.emergencyCapable == b.emergencyCapable && a.emergencyPreemption == b.emergencyPreemption && a.rfHangTime == b.rfHangTime &&
+        a.ccSetupTime == b.ccSetupTime && a.interruptMode == b.interruptMode && a.security == b.security &&
+        a.interconnect == b.interconnect && a.interconnectSecure == b.interconnectSecure;
 }
 
 /* Runs deferred actions. */
