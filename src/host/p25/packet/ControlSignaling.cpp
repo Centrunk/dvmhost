@@ -831,7 +831,36 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                         tsbk->toString(true).c_str(), tsbk->getSysId(), m_p25->m_siteData.sysId(), srcId, dstId);
                 }
 
-                if (writeRF_TSDU_Grp_Aff_Rsp(srcId, dstId) == ResponseCode::REFUSED) {
+                // an extended request names the group by its home WACN ID, System ID and Group ID; a group homed in
+                // another system is served on the local talkgroup the operator mapped it to
+                uint32_t grpNetId = 0U, grpSysId = 0U;
+                const uint32_t groupId = dstId;
+                if (dynamic_cast<MBT_IOSP_GRP_AFF*>(tsbk.get()) != nullptr &&
+                    (tsbk->getNetId() != m_p25->m_siteData.netId() || tsbk->getSysId() != m_p25->m_siteData.sysId())) {
+                    uint32_t wgid = 0U;
+                    if (m_p25->resolveRoamingGroup(tsbk->getNetId(), tsbk->getSysId(), groupId, wgid)) {
+                        grpNetId = tsbk->getNetId();
+                        grpSysId = tsbk->getSysId();
+                        dstId = wgid;
+
+                        LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, group $%05X.$%03X.$%04X mapped to local talkgroup, srcId = %u, dstId = %u",
+                            tsbk->toString(true).c_str(), grpNetId, grpSysId, groupId, srcId, dstId);
+                    }
+                    else if (m_p25->m_roamingStrictGroups) {
+                        LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, group $%05X.$%03X.$%04X is not homed here and has no roamingGroupMap entry, srcId = %u",
+                            tsbk->toString(true).c_str(), tsbk->getNetId(), tsbk->getSysId(), groupId, srcId);
+                        ::ActivityLogEx(LOG_P25, true, "group affiliation request from %u to %s %u denied", srcId, "TG ", groupId);
+
+                        writeRF_TSDU_Grp_Aff_Rsp_Ext(srcId, 0U, tsbk->getNetId(), tsbk->getSysId(), groupId, ResponseCode::REFUSED);
+                        break;
+                    }
+                    else {
+                        LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, group $%05X.$%03X.$%04X is not homed here and has no roamingGroupMap entry, affiliating the same-numbered local talkgroup, srcId = %u, dstId = %u",
+                            tsbk->toString(true).c_str(), tsbk->getNetId(), tsbk->getSysId(), groupId, srcId, dstId);
+                    }
+                }
+
+                if (writeRF_TSDU_Grp_Aff_Rsp(srcId, dstId, grpNetId, grpSysId, groupId) == ResponseCode::REFUSED) {
                     if (m_p25->m_demandUnitRegForRefusedAff) {
                         writeRF_TSDU_U_Reg_Cmd(srcId);
                     }
@@ -3776,7 +3805,8 @@ void ControlSignaling::writeRF_TSDU_Deny(uint32_t srcId, uint32_t dstId, uint8_t
 
 /* Helper to write a group affiliation response packet. */
 
-uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstId)
+uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstId, uint32_t grpNetId, uint32_t grpSysId,
+    uint32_t groupId)
 {
     std::unique_ptr<IOSP_GRP_AFF> iosp = std::make_unique<IOSP_GRP_AFF>();
     iosp->setMFId(transactionMFId(srcId, dstId, TSBKO::IOSP_GRP_AFF, m_lastMFID));
@@ -3908,8 +3938,36 @@ uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstI
         }
     }
 
+    // the abbreviated format can only name a group of this system
+    if (grpNetId != 0U || grpSysId != 0U) {
+        writeRF_TSDU_Grp_Aff_Rsp_Ext(srcId, dstId, grpNetId, grpSysId, groupId, iosp->getResponse());
+        return iosp->getResponse();
+    }
+
     writeRF_TSDU_SBF_Imm(iosp.get(), noNet);
     return iosp->getResponse();
+}
+
+/* Helper to write an extended format group affiliation response for a group homed in another system. */
+
+void ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp_Ext(uint32_t srcId, uint32_t dstId, uint32_t grpNetId, uint32_t grpSysId,
+    uint32_t groupId, uint8_t response)
+{
+    std::unique_ptr<MBT_IOSP_GRP_AFF> osp = std::make_unique<MBT_IOSP_GRP_AFF>();
+    osp->setMFId(MFG_STANDARD);
+    osp->setGroupSystem(grpNetId, grpSysId);
+    osp->setGroupId(groupId);
+    osp->setAnnounceGroup(m_announcementGroup);
+    osp->setSrcId(srcId);
+    osp->setDstId(dstId);
+    osp->setResponse(response);
+
+    if (m_verbose) {
+        LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, extended, group = $%05X.$%03X.$%04X, response = $%02X, anncId = %u, srcId = %u, dstId = %u",
+            osp->toString().c_str(), grpNetId, grpSysId, groupId, response, m_announcementGroup, srcId, dstId);
+    }
+
+    writeRF_TSDU_AMBT(osp.get(), true);
 }
 
 /* Helper to write a unit registration response packet. */

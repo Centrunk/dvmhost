@@ -616,6 +616,43 @@ bool HostTestHooks::p25ParseRoamingSysIds(yaml::Node& node, std::vector<uint32_t
     return p25::Control::parseRoamingSysIds(node, sysIds);
 }
 
+/* Determines whether a unit is affiliated to a talkgroup. */
+
+bool HostTestHooks::p25IsGroupAff(const p25::Control& control, uint32_t srcId, uint32_t dstId)
+{
+    return control.m_affiliations->isGroupAff(srcId, dstId);
+}
+
+/* Parses a roaming group map as setOptions() does. */
+
+bool HostTestHooks::p25ParseRoamingGroupMap(yaml::Node& node, std::unordered_map<uint64_t, uint32_t>& groupMap)
+{
+    return p25::Control::parseRoamingGroupMap(node, groupMap);
+}
+
+/* Sets the roaming group map and the strict group policy. */
+
+bool HostTestHooks::p25SetRoamingGroupMap(p25::Control& control, yaml::Node& node, bool strict)
+{
+    control.m_roamingStrictGroups = strict;
+    return p25::Control::parseRoamingGroupMap(node, control.m_roamingGroupMap);
+}
+
+/* Resolves a group named by its home identity to this site's working talkgroup. */
+
+bool HostTestHooks::p25ResolveRoamingGroup(p25::Control& control, uint32_t netId, uint32_t sysId, uint32_t groupId, uint32_t& wgid)
+{
+    return control.resolveRoamingGroup(netId, sysId, groupId, wgid);
+}
+
+/* Injects a decoded alternate MBT into P25 control signaling. */
+
+bool HostTestHooks::p25ProcessAMBT(p25::Control& control, std::unique_ptr<p25::lc::AMBT> ambt)
+{
+    uint8_t frame[2U] = { 0U };
+    return control.m_control->process(frame, sizeof(frame), std::move(ambt));
+}
+
 /* Sets whether unauthorized RIDs are automatically inhibited. */
 
 void HostTestHooks::p25SetInhibitUnauth(p25::Control& control, bool inhibit)

@@ -499,10 +499,26 @@ namespace p25
             /**
              * @brief Helper to write a group affiliation response packet.
              * @param srcId Source Radio ID.
-             * @param dstId Destination ID.
+             * @param dstId Destination ID (the working talkgroup at this site).
+             * @param grpNetId Home WACN ID of a group homed in another system (0 for a group of this system).
+             *  A group homed elsewhere is answered in the extended format, naming the group by its home identity.
+             * @param grpSysId Home System ID of a group homed in another system.
+             * @param groupId Group ID within the group's home system.
              * @returns uint8_t Grant response code.
              */
-            uint8_t writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstId);
+            uint8_t writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstId, uint32_t grpNetId = 0U, uint32_t grpSysId = 0U,
+                uint32_t groupId = 0U);
+            /**
+             * @brief Helper to write an extended format group affiliation response for a group homed in another system.
+             * @param srcId Source Radio ID.
+             * @param dstId Working talkgroup assigned at this site (0 when the affiliation is not accepted).
+             * @param grpNetId Home WACN ID of the group.
+             * @param grpSysId Home System ID of the group.
+             * @param groupId Group ID within the group's home system.
+             * @param response Affiliation response (ResponseCode).
+             */
+            void writeRF_TSDU_Grp_Aff_Rsp_Ext(uint32_t srcId, uint32_t dstId, uint32_t grpNetId, uint32_t grpSysId,
+                uint32_t groupId, uint8_t response);
             /**
              * @brief Helper to write a unit registration response packet.
              * @param srcId Source radio ID.

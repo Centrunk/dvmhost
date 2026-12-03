@@ -56,6 +56,13 @@ namespace p25
                 void encodeMBT(data::DataHeader& dataHeader, uint8_t* pduUserData) override;
 
                 /**
+                 * @brief Sets the home system of the group named by a response.
+                 * @param netId Group home WACN ID (20-bit).
+                 * @param sysId Group home System ID (12-bit).
+                 */
+                void setGroupSystem(uint32_t netId, uint32_t sysId);
+
+                /**
                  * @brief Returns a string that represents the current AMBT.
                  * @returns std::string String representation of the AMBT.
                  */
@@ -66,6 +73,12 @@ namespace p25
                  * @brief Announcement group.
                  */
                 DECLARE_PROPERTY(uint32_t, announceGroup, AnnounceGroup);
+                /**
+                 * @brief Group ID of the group within its home system (16-bit). The WACN ID and System ID of that
+                 *  home system are the Network ID and System ID of the AMBT; the destination ID is the working
+                 *  Group Address assigned at this site. When 0, the destination ID is encoded as the Group ID.
+                 */
+                DECLARE_PROPERTY(uint32_t, groupId, GroupId);
             };
         } // namespace tsbk
     } // namespace lc
