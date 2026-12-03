@@ -311,8 +311,11 @@ bool Voice::process(uint8_t* data, uint32_t len)
 
             // is this a group or individual operation?
             if (!group) {
-                // validate the target RID
-                if (!acl::AccessControl::validateSrcId(dstId)) {
+                // validate the target RID; a roaming or foreign target is authorized by its home system
+                UnitNaming naming;
+                const bool foreignTarget = m_p25->rfUnitVoiceNaming(srcId, dstId, naming) &&
+                    (naming.controlFlags & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID;
+                if (!foreignTarget && !acl::AccessControl::validateSrcId(dstId)) {
                     if (m_lastRejectId == 0 || m_lastRejectId != dstId) {
                         LogWarning(LOG_RF, P25_HDU_STR " denial, RID rejection, dstId = %u", dstId);
                         if (m_p25->m_enableControl) {
@@ -1515,16 +1518,6 @@ void Voice::writeNetwork(const uint8_t *data, defines::DUID::E duid, defines::Fr
     if (m_p25->m_network == nullptr)
         return;
 
-    // the network knows a roaming SU by its home identity; a pool WUID never leaves the site
-    network::roaming::SUID roamSuid;
-    const bool roamingSrc = m_p25->roamingSource(m_rfLC.getSrcId(), roamSuid);
-    if (!roamingSrc && m_p25->isRoamingWuid(m_rfLC.getSrcId()))
-        return;
-
-    // unit-to-unit calls from or to a roaming SU stay local
-    if (!m_rfLC.getGroup() && (roamingSrc || m_p25->isRoamingWuid(m_rfLC.getDstId())))
-        return;
-
     if (m_p25->m_network->disallowUnitToUnit() && !m_rfLC.getGroup())
         return;
 
@@ -1533,11 +1526,52 @@ void Voice::writeNetwork(const uint8_t *data, defines::DUID::E duid, defines::Fr
 
     lc::LC netLC = m_rfLC;
     uint8_t controlByte = 0U;
-    if (roamingSrc) {
-        netLC.setSrcId(roamSuid.unitId);
-        netLC.setNetId(roamSuid.netId);
-        netLC.setSysId(roamSuid.sysId);
-        controlByte = network::NET_CTRL_SRC_SUID;
+    if (m_rfLC.getGroup()) {
+        // the network knows a roaming SU by its home identity; a pool WUID never leaves the site
+        network::roaming::SUID roamSuid;
+        const bool roamingSrc = m_p25->roamingSource(m_rfLC.getSrcId(), roamSuid);
+        if (!roamingSrc && m_p25->isRoamingWuid(m_rfLC.getSrcId()))
+            return;
+
+        if (roamingSrc) {
+            netLC.setSrcId(roamSuid.unitId);
+            netLC.setNetId(roamSuid.netId);
+            netLC.setSysId(roamSuid.sysId);
+            controlByte = network::NET_CTRL_SRC_SUID;
+        }
+    }
+    else {
+        // unit-to-unit voice names each unit as the network knows it; on a voice channel the far unit is the
+        //  permitted unit that is not talking
+        const uint32_t srcId = m_rfLC.getSrcId();
+        const uint32_t dstId = m_rfLC.getDstId();
+        UnitNaming naming;
+        if (!m_p25->rfUnitVoiceNaming(srcId, dstId, naming)) {
+            const UnitParty& permitSrc = m_p25->m_permittedSrcParty;
+            const UnitParty& permitDst = m_p25->m_permittedDstParty;
+            const bool plainUnits = !m_p25->isRoamingWuid(srcId) && !m_p25->isRoamingWuid(dstId) &&
+                !permitSrc.foreign && !permitSrc.wuid && !permitDst.foreign && !permitDst.wuid;
+            if (!plainUnits) {
+                if (duid == DUID::TDU || duid == DUID::TDULC) {
+                    LogWarning(LOG_RF, P25_TDU_STR ", unit-to-unit voice not sent to the network, units cannot be named, srcId = %u, dstId = %u",
+                        srcId, dstId);
+                }
+                return;
+            }
+
+            // own units the lookup cannot describe (such as address 0) cross the network as received
+            naming.srcId = srcId;
+            naming.dstId = dstId;
+        }
+
+        netLC.setSrcId(naming.srcId);
+        netLC.setDstId(naming.dstId);
+        if (naming.controlFlags != 0U) {
+            netLC.setNetId(naming.netId);
+            netLC.setSysId(naming.sysId);
+        }
+
+        controlByte = naming.controlFlags;
     }
 
     switch (duid) {
@@ -1938,8 +1972,8 @@ void Voice::writeNet_LDU1()
 
         // is this a group or individual operation?
         if (!group) {
-            // validate the target RID
-            if (!acl::AccessControl::validateSrcId(dstId)) {
+            // validate the target RID; a destination named by its home identity is authorized by its home system
+            if (!m_p25->m_netDstRoaming && !acl::AccessControl::validateSrcId(dstId)) {
                 LogWarning(LOG_NET, P25_HDU_STR " denial, RID rejection, dstId = %u", dstId);
                 resetNet();
                 m_p25->m_netState = RS_NET_IDLE;
