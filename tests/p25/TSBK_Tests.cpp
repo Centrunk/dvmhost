@@ -624,6 +624,53 @@ TEST_CASE("TSBK", "[p25][tsbk]") {
             CHECK(raw[i] == 0xAAU);
     }
 
+    SECTION("Alternate_MBT_Unit_To_Unit_Voice_Channel_Grant_Known_Bytes") {
+        const SiteData previousSiteData = TSBK::getSiteData();
+        TSBK::setSiteData(SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+
+        // extended Unit-to-Unit Voice Channel Grant (TIA-102.AABC-D 4.2.5.2) written out by hand:
+        //  header 0 AN %0, IO %1, format %10111; 1 %11, SAP $3D; 2 MFID; 3 - 5 Source Address 1001; 6 %1, two
+        //  blocks to follow; 7 opcode %000100; 8 service options (E clear, P, priority 4); 9 target WACN ID b19 - b12
+        //  data 0 - 3 source WACN ID $BB800 and System ID $001; 4 - 6 Source ID 1001; 7 - 9 Target Address 1002;
+        //  10 - 11 Channel (T) $1005; 12 - 13 Channel (R) $1006; 14 - 16 target WACN ID b11 - b0 and System ID
+        //  $001; 17 - 19 Target ID 1002; 20 - 23 packet CRC
+        const uint8_t expectedHeader[] = { 0x37U, 0xFDU, 0x00U, 0x00U, 0x03U, 0xE9U, 0x82U, 0x04U, 0x44U, 0xBBU };
+        const uint8_t expectedData[] = { 0xBBU, 0x80U, 0x00U, 0x01U, 0x00U, 0x03U, 0xE9U, 0x00U, 0x03U, 0xEAU, 0x10U, 0x05U,
+            0x10U, 0x06U, 0x80U, 0x00U, 0x01U, 0x00U, 0x03U, 0xEAU };
+
+        MBT_OSP_UU_VCH_GRANT grant;
+        grant.setMFId(MFG_STANDARD);
+        grant.setSrcId(1001U);
+        grant.setDstId(1002U);
+        grant.setGrpVchId(1U);
+        grant.setGrpVchNo(0x005U);
+        grant.setRxGrpVchId(1U);
+        grant.setRxGrpVchNo(0x006U);
+        grant.setForceChannelId(true);
+        grant.setEncrypted(true);
+        grant.setPriority(4U);
+
+        data::DataHeader header;
+        uint8_t raw[3U * P25_PDU_UNCONFIRMED_LENGTH_BYTES];
+        ::memset(raw, 0xAAU, sizeof(raw));
+        grant.encodeMBT(header, raw);
+
+        CHECK(grant.getLCO() == TSBKO::IOSP_UU_VCH);
+        CHECK(header.getFormat() == PDUFormatType::AMBT);
+        CHECK(header.getOutbound());
+        CHECK(header.getBlocksToFollow() == 2U);
+        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_VCH);
+
+        uint8_t headerBytes[P25_PDU_HEADER_LENGTH_BYTES] = { 0U };
+        header.encode(headerBytes, true);
+        CHECK(::memcmp(headerBytes, expectedHeader, sizeof(expectedHeader)) == 0);
+
+        CHECK(::memcmp(raw, expectedData, sizeof(expectedData)) == 0);
+        CHECK(edac::CRC::checkCRC32(raw, 2U * P25_PDU_UNCONFIRMED_LENGTH_BYTES));
+
+        TSBK::setSiteData(previousSiteData);
+    }
+
     SECTION("RawTSBK_Encode_Decode_NoTrellis") {
         g_logDisplayLevel = 1U;
 
