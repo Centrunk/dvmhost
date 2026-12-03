@@ -887,21 +887,21 @@ size_t HostTestHooks::p25PendingU2UCount(const p25::Control& control)
 
 size_t HostTestHooks::p25UnitCallCount(const p25::Control& control)
 {
-    return control.m_control->m_unitCall->callCount();
+    return control.m_unitCall->callCount();
 }
 
 /* Gets the number of P25 supplementary data requests waiting for the FNE's response. */
 
 size_t HostTestHooks::p25SuppDataRequestCount(const p25::Control& control)
 {
-    return control.m_control->m_suppData->requestCount();
+    return control.m_suppData->requestCount();
 }
 
 /* Tells P25 unit call control a unit-to-unit grant is being released. */
 
 void HostTestHooks::p25UnitCallGrantReleased(p25::Control& control, uint32_t dstId)
 {
-    control.m_control->m_unitCall->grantReleased(dstId);
+    control.m_unitCall->grantReleased(dstId);
 }
 
 /* Finds a group grant request on a group homed in another system that P25 group call control waits on. */
@@ -909,8 +909,8 @@ void HostTestHooks::p25UnitCallGrantReleased(p25::Control& control, uint32_t dst
 bool HostTestHooks::p25GroupCallRequest(const p25::Control& control, uint32_t srcId, uint32_t wgid, uint32_t& netSrcId, uint8_t& roamFlags,
     network::roaming::SGID& sgid)
 {
-    std::lock_guard<std::mutex> lock(control.m_control->m_groupCall->m_mutex);
-    for (const auto& req : control.m_control->m_groupCall->m_requests) {
+    std::lock_guard<std::mutex> lock(control.m_groupCall->m_mutex);
+    for (const auto& req : control.m_groupCall->m_requests) {
         if (req.srcId == srcId && req.wgid == wgid) {
             netSrcId = req.netSrcId;
             roamFlags = req.roamFlags;
@@ -926,51 +926,51 @@ bool HostTestHooks::p25GroupCallRequest(const p25::Control& control, uint32_t sr
 
 size_t HostTestHooks::p25GroupCallRequestCount(const p25::Control& control)
 {
-    std::lock_guard<std::mutex> lock(control.m_control->m_groupCall->m_mutex);
-    return control.m_control->m_groupCall->m_requests.size();
+    std::lock_guard<std::mutex> lock(control.m_groupCall->m_mutex);
+    return control.m_groupCall->m_requests.size();
 }
 
 /* Finds the group homed in another system P25 group call control granted a talkgroup for. */
 
 bool HostTestHooks::p25GroupCallGrant(const p25::Control& control, uint32_t wgid, network::roaming::SGID& sgid)
 {
-    return control.m_control->m_groupCall->foreignGrant(wgid, sgid);
+    return control.m_groupCall->foreignGrant(wgid, sgid);
 }
 
 /* Tells P25 group call control a grant is being released. */
 
 bool HostTestHooks::p25GroupCallGrantReleased(p25::Control& control, uint32_t wgid)
 {
-    return control.m_control->m_groupCall->grantReleased(wgid);
+    return control.m_groupCall->grantReleased(wgid);
 }
 
 /* Gets P25 unit call control. */
 
 p25::UnitCallControl* HostTestHooks::p25UnitCall(p25::Control& control)
 {
-    return control.m_control->m_unitCall;
+    return control.m_unitCall;
 }
 
 /* Gets P25 group call control. */
 
 p25::GroupCallControl* HostTestHooks::p25GroupCall(p25::Control& control)
 {
-    return control.m_control->m_groupCall;
+    return control.m_groupCall;
 }
 
 /* Gets P25 supplementary data control. */
 
 p25::SuppDataControl* HostTestHooks::p25SuppData(p25::Control& control)
 {
-    return control.m_control->m_suppData;
+    return control.m_suppData;
 }
 
 /* Gets the number of deliveries P25 supplementary data control holds. */
 
 size_t HostTestHooks::p25SuppDataDeliveryCount(const p25::Control& control)
 {
-    std::lock_guard<std::mutex> lock(control.m_control->m_suppData->m_mutex);
-    return control.m_control->m_suppData->m_deliveries.size();
+    std::lock_guard<std::mutex> lock(control.m_suppData->m_mutex);
+    return control.m_suppData->m_deliveries.size();
 }
 
 /* Names a unit by its on-air address at this site. */
@@ -1026,6 +1026,7 @@ bool HostTestHooks::p25RfUnitVoiceNaming(const p25::Control& control, uint32_t s
 
 void HostTestHooks::p25ClockU2U(p25::Control& control, uint32_t ms)
 {
+    control.clockRoaming(ms);
     control.m_control->clock(ms);
 }
 

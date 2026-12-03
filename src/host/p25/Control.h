@@ -406,6 +406,9 @@ namespace p25
         lookups::P25WuidLookup* m_wuidLookup;
         RoamingClient* m_roamingClient;
         RoamingGroupClient* m_roamingGroupClient;
+        UnitCallControl* m_unitCall;                    //!< Unit-to-unit call control (owned; created with m_control).
+        GroupCallControl* m_groupCall;                  //!< Grant control for groups homed in other systems (owned).
+        SuppDataControl* m_suppData;                    //!< Supplementary data service control (owned).
         ::lookups::VoiceChData m_controlChData;
 
         ::lookups::IdenTable m_idenEntry;
@@ -556,6 +559,11 @@ namespace p25
          * @brief Process a data frames from the network.
          */
         void processNetwork();
+        /**
+         * @brief Updates the roaming clients and the unit call, group call and supplementary data controls.
+         * @param ms Number of milliseconds since the last clock.
+         */
+        void clockRoaming(uint32_t ms);
         /**
          * @brief Helper to process loss of frame stream from modem.
          * @param type Type of RF frame loss.

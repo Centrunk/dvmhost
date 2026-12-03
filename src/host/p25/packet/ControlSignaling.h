@@ -303,9 +303,6 @@ namespace p25
             bool m_telephoneInterconnect;
             std::unordered_set<uint32_t> m_telIntGrants;
             std::vector<U2UAvailabilityTransaction> m_u2uAvailabilityTransactions;
-            UnitCallControl* m_unitCall;
-            GroupCallControl* m_groupCall;
-            SuppDataControl* m_suppData;
             std::unordered_map<uint32_t, GroupAffQueryTransaction> m_groupAffQueryTransactions;
             std::unordered_map<uint64_t, MFIdTransaction> m_mfIdTransactions;
 

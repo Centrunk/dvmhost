@@ -115,6 +115,9 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_wuidLookup(nullptr),
     m_roamingClient(nullptr),
     m_roamingGroupClient(nullptr),
+    m_unitCall(nullptr),
+    m_groupCall(nullptr),
+    m_suppData(nullptr),
     m_controlChData(),
     m_idenEntry(),
     m_activeTG(),
@@ -309,6 +312,9 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
 
     m_voice = new Voice(this, debug, verbose);
     m_control = new ControlSignaling(this, dumpTSBKData, debug, verbose);
+    m_unitCall = new UnitCallControl(this);
+    m_groupCall = new GroupCallControl(this);
+    m_suppData = new SuppDataControl(this);
     m_data = new Data(this, dumpPDUData, repeatPDU, debug, verbose);
 
     // serving-side P25 roaming; the outcome callback answers the SU on air
@@ -386,6 +392,18 @@ Control::~Control()
 
     if (m_voice != nullptr) {
         delete m_voice;
+    }
+
+    if (m_unitCall != nullptr) {
+        delete m_unitCall;
+    }
+
+    if (m_groupCall != nullptr) {
+        delete m_groupCall;
+    }
+
+    if (m_suppData != nullptr) {
+        delete m_suppData;
     }
 
     if (m_control != nullptr) {
@@ -685,7 +703,7 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
 
         // a grant for a group homed in another system is never released as this system's same-numbered talkgroup;
         //  the FNE ends the group's talk spurt from the voice itself
-        const bool foreignGroup = !unitToUnit && m_control->m_groupCall->grantReleased(dstId);
+        const bool foreignGroup = !unitToUnit && m_groupCall->grantReleased(dstId);
         if (!m_authoritative && networkGrant && m_network != nullptr && !foreignGroup) {
             writeNetworkGrantRelease(srcId, dstId, slot, unitToUnit);
         }
@@ -694,7 +712,7 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
 
         // a call set up by unit call control ends with its voice channel
         if (unitToUnit) {
-            m_control->m_unitCall->grantReleased(dstId);
+            m_unitCall->grantReleased(dstId);
         }
 
         // clear the TG permit on the selected remote voice channel
@@ -1212,6 +1230,7 @@ void Control::clock()
     }
 
     // handle timeouts and hang timers
+    clockRoaming(ms);
     m_control->clock(ms);
     m_rfTimeoutTimer.clock(ms);
     m_netTimeoutTimer.clock(ms);
@@ -2370,7 +2389,7 @@ void Control::processNetwork()
             //  grants a voice channel to it as to network traffic
             if (m_netDstGroup && duid == DUID::LDU1 && m_enableControl && m_dedicatedControl) {
                 const bool encrypted = frameType == FrameType::HDU_VALID && control.getAlgId() != ALGO_UNENCRYPT;
-                m_control->m_groupCall->processInboundVoice(srcId, dstId, m_netDstGroupSgid, encrypted ? 0x40U : 0x00U);
+                m_groupCall->processInboundVoice(srcId, dstId, m_netDstGroupSgid, encrypted ? 0x40U : 0x00U);
             }
 
             m_voice->processNetwork(data.get(), frameLength, control, lsd, duid, frameType);
@@ -2381,7 +2400,7 @@ void Control::processNetwork()
             // a grant denial for a group homed in another system ends the talker's request and stops the talker here
             if (m_netDstGroup && duid == DUID::TDU && grantDemand && grantDenial) {
                 // header byte 13 carries the group home's deny reason (0 when there is none)
-                m_control->m_groupCall->processDenied(srcId, dstId, buffer[13U]);
+                m_groupCall->processDenied(srcId, dstId, buffer[13U]);
                 return;
             }
 
@@ -2512,6 +2531,28 @@ void Control::processNetwork()
         default:
             break;
         }
+}
+
+/* Updates the roaming clients and the unit call, group call and supplementary data controls. */
+
+void Control::clockRoaming(uint32_t ms)
+{
+    // roaming Serving Registration timeouts, RetryTime, refresh and Forced-query timers
+    if (m_allowRoaming) {
+        m_roamingClient->clock(ms);
+    }
+
+    // group affiliation answers, refresh, re-report after the FNE link returns, and local affiliation checks
+    m_roamingGroupClient->clock(ms);
+
+    // unit call control setup, answer, voice channel wait and confirm timers
+    m_unitCall->clock(ms);
+
+    // answer timers of group grant requests on groups homed in other systems
+    m_groupCall->clock(ms);
+
+    // supplementary data request, delivery and repeat timers
+    m_suppData->clock(ms);
 }
 
 /* Helper to process loss of frame stream from modem. */
@@ -3389,8 +3430,8 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
         m_network->setP25RoamingUnitCall(false);
     }
 
-    m_control->m_unitCall->reset();
-    m_control->m_suppData->reset();
+    m_unitCall->reset();
+    m_suppData->reset();
 
     if (!allow) {
         return true;
@@ -3452,13 +3493,13 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
         m_network->setP25RoamingCallback([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
             // unit-to-unit call control messages, and general responses rejecting them, go to unit call control
             if (network::roaming::RoamingCall::isCallMessage(subFunc, data, length)) {
-                m_control->m_unitCall->processNetwork(subFunc, data, length);
+                m_unitCall->processNetwork(subFunc, data, length);
                 return;
             }
 
             // supplementary data between systems, and general responses rejecting it, go to supplementary data control
             if (network::roaming::RoamingSuppData::isSuppDataMessage(subFunc, data, length)) {
-                m_control->m_suppData->processNetwork(subFunc, data, length);
+                m_suppData->processNetwork(subFunc, data, length);
                 return;
             }
 
@@ -3989,7 +4030,7 @@ bool Control::foreignGroupOf(uint32_t srcId, uint32_t dstId, network::roaming::S
         return true;
     }
 
-    if (m_control->m_groupCall->foreignGrant(dstId, sgid)) {
+    if (m_groupCall->foreignGrant(dstId, sgid)) {
         return true;
     }
 

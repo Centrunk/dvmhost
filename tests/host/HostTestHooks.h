@@ -702,19 +702,19 @@ public:
     /**
      * @brief Gets P25 unit call control, to drive its public entry points directly.
      * @param control P25 control instance.
-     * @returns p25::UnitCallControl* Unit call control (owned by the control signaling).
+     * @returns p25::UnitCallControl* Unit call control (owned by the P25 control).
      */
     static p25::UnitCallControl* p25UnitCall(p25::Control& control);
     /**
      * @brief Gets P25 group call control, to drive its public entry points directly.
      * @param control P25 control instance.
-     * @returns p25::GroupCallControl* Group call control (owned by the control signaling).
+     * @returns p25::GroupCallControl* Group call control (owned by the P25 control).
      */
     static p25::GroupCallControl* p25GroupCall(p25::Control& control);
     /**
      * @brief Gets P25 supplementary data control, to drive its public entry points directly.
      * @param control P25 control instance.
-     * @returns p25::SuppDataControl* Supplementary data control (owned by the control signaling).
+     * @returns p25::SuppDataControl* Supplementary data control (owned by the P25 control).
      */
     static p25::SuppDataControl* p25SuppData(p25::Control& control);
     /**
