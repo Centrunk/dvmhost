@@ -79,6 +79,7 @@ namespace p25
     class HOST_SW_API UnitCallControl;
     class HOST_SW_API GroupCallControl;
     class HOST_SW_API SuppDataControl;
+    class HOST_SW_API RoamingUnitControl;
     namespace lookups { class HOST_SW_API P25AffiliationLookup; }
 
     // ---------------------------------------------------------------------------
@@ -352,6 +353,7 @@ namespace p25
         friend class UnitCallControl;
         friend class GroupCallControl;
         friend class SuppDataControl;
+        friend class RoamingUnitControl;
         packet::ControlSignaling* m_control;
         friend class lookups::P25AffiliationLookup;
 
@@ -409,6 +411,7 @@ namespace p25
         UnitCallControl* m_unitCall;                    //!< Unit-to-unit call control (owned; created with m_control).
         GroupCallControl* m_groupCall;                  //!< Grant control for groups homed in other systems (owned).
         SuppDataControl* m_suppData;                    //!< Supplementary data service control (owned).
+        RoamingUnitControl* m_roamingUnit;              //!< Roaming SU service policy, registration and release control (owned).
         ::lookups::VoiceChData m_controlChData;
 
         ::lookups::IdenTable m_idenEntry;
