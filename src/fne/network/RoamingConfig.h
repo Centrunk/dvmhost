@@ -42,8 +42,9 @@ namespace network
             PROTECTED_WACN = 3U,                        //!< p25NetId inside BEE00 - BEEFF; startup must fail
             IDENTITY_IGNORED = 4U,                      //!< Enforcement off with p25NetId or p25SysId set; the identity is
                                                         //!<  ignored
-            INVALID_GROUP_SYSTEMS = 5U                  //!< P25 roaming enabled with a malformed p25RoamingGroupSystems entry;
+            INVALID_GROUP_SYSTEMS = 5U,                 //!< P25 roaming enabled with a malformed p25RoamingGroupSystems entry;
                                                         //!<  startup must fail
+            UNIT_CALL_INVALID = 6U                      //!< p25RoamingUnitCall outside 0 - 3; startup must fail
         };
     }
 
@@ -96,7 +97,8 @@ namespace network
 
         /**
          * @brief Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId,
-         *  system.p25RoamingExpires and, while roaming is enabled, system.p25RoamingGroupSystems.
+         *  system.p25RoamingExpires, system.p25RoamingUnitCall, system.p25RoamingUnitSecure and, while roaming is
+         *  enabled, system.p25RoamingGroupSystems.
          * @param systemConf FNE system configuration node.
          * @returns RoamingConfigLoad::E Load result; roaming is enabled only on OK with enforcement on and a
          *  non-zero System ID.
@@ -142,6 +144,17 @@ namespace network
          * @returns const std::vector<RoamingGroupSystem>& Allowed serving systems.
          */
         const std::vector<RoamingGroupSystem>& groupSystems() const { return m_groupSystems; }
+        /**
+         * @brief Gets the unit-to-unit service profile this home states for its units (BACA 3.8.2): u-ucall from
+         *  p25RoamingUnitCall, u-sec from p25RoamingUnitSecure, BACA's absent values for the other attributes.
+         * @returns const roaming::UnitProfile& Unit service profile.
+         */
+        const roaming::UnitProfile& unitProfile() const { return m_unitProfile; }
+        /**
+         * @brief Sets the unit-to-unit service profile directly (used by tests and harnesses).
+         * @param profile Unit service profile; an out-of-range profile is ignored.
+         */
+        void setUnitProfile(const roaming::UnitProfile& profile);
 
         /**
          * @brief Evaluates the p25Roaming object of an RPTC configuration.
@@ -153,7 +166,8 @@ namespace network
          */
         RoamingLogin::E evaluateLogin(const json::object& peerConfig, bool neighbor, roaming::RoamingPeerConfig& peer) const;
         /**
-         * @brief Builds the RPTC ACK payload (bit 6 and identity when enabled).
+         * @brief Builds the RPTC ACK payload (bits 6 and 5 and identity when enabled; this build supports unit call
+         *  control whenever it negotiates P25 roaming).
          * @param[out] payload Output buffer.
          * @param payloadLen Output buffer length in bytes.
          * @returns uint32_t Payload length (1 or 6), or 0 on a short buffer.
@@ -176,6 +190,7 @@ namespace network
         uint32_t m_sysId;
         uint32_t m_expires;
         std::vector<RoamingGroupSystem> m_groupSystems;
+        roaming::UnitProfile m_unitProfile;
 
         /**
          * @brief Parses system.p25RoamingGroupSystems: a sequence of entries, each with netId and sysId (hexadecimal

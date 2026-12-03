@@ -135,12 +135,12 @@ bool FNETestHooks::processP25Frame(TrafficNetwork& network, const std::vector<ui
 /* Marks a link in the P25 roaming service as up. */
 
 void FNETestHooks::roamingLinkUp(TrafficNetwork& network, uint32_t peerId, bool upstream, bool fne,
-    uint32_t netId, uint32_t sysId)
+    uint32_t netId, uint32_t sysId, bool unitCall)
 {
     RoamingLink link;
     link.peerId = peerId;
     link.upstream = upstream;
-    network.m_roaming->linkUp(link, true, fne, netId, sysId);
+    network.m_roaming->linkUp(link, true, fne, netId, sysId, unitCall);
 }
 
 /* Clears the test peer-write capture callback. */

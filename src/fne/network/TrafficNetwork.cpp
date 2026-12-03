@@ -115,6 +115,7 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_suidRegistrations(),
     m_roamingHost(nullptr),
     m_roaming(nullptr),
+    m_roamingCall(nullptr),
     m_roamingRevalidateTimer(1000U, 5U),
     m_upstreamRoamingState(),
     m_subscriberOperations(5, 10),
@@ -233,6 +234,7 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
 
     m_roamingHost = new RoamingHostAdapter(this);
     m_roaming = new RoamingService(m_roamingHost);
+    m_roamingCall = new RoamingCallService(m_roaming, m_roamingHost);
     m_roamingRevalidateTimer.start();
 
     SpanningTree::s_maxUpdatesBeforeReparent = (uint8_t)host->m_maxMissedPings;
@@ -266,6 +268,7 @@ TrafficNetwork::~TrafficNetwork()
     delete m_tagNXDN;
     delete m_tagAnalog;
 
+    delete m_roamingCall;
     delete m_roaming;
     delete m_roamingHost;
 }
@@ -1234,6 +1237,7 @@ void TrafficNetwork::clock(uint32_t ms)
     //  against the RID ACL (the 5 s interval also catches REST ACL edits)
     if (m_roamingConfig.enabled()) {
         m_roaming->clock(now);
+        m_roamingCall->clock(now);
         updateUpstreamRoamingLinks();
         m_roamingRevalidateTimer.clock(ms);
         if (m_roamingRevalidateTimer.isRunning() && m_roamingRevalidateTimer.hasExpired()) {
@@ -2241,6 +2245,7 @@ void TrafficNetwork::erasePeer(uint32_t peerId)
     roamingLink.peerId = peerId;
     roamingLink.upstream = false;
     m_roaming->linkDown(roamingLink);
+    m_roamingCall->linkDown(roamingLink);
 
     // cleanup peer affiliations
     erasePeerAffiliations(peerId);
@@ -2286,10 +2291,11 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
         link.peerId = entry.first;
         link.upstream = true;
         if (active) {
-            m_roaming->linkUp(link, true, true, peer->getMasterP25NetId(), peer->getMasterP25SysId());
+            m_roaming->linkUp(link, true, true, peer->getMasterP25NetId(), peer->getMasterP25SysId(), peer->isMasterP25UnitCall());
         }
         else {
             m_roaming->linkDown(link);
+            m_roamingCall->linkDown(link);
         }
     }
 }
@@ -2305,7 +2311,10 @@ void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, co
     link.peerId = peerId;
     link.upstream = true;
     const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    m_roaming->process(link, subFunc, data, length, now);
+    if (roaming::RoamingCall::isCallMessage(subFunc, data, length))
+        m_roamingCall->process(link, subFunc, data, length, now);
+    else
+        m_roaming->process(link, subFunc, data, length, now);
 }
 
 /* Sends an encoded ROAMING message on a downstream peer or upstream link. */
@@ -2418,6 +2427,15 @@ bool TrafficNetwork::RoamingHostAdapter::findHomeGroup(uint32_t groupId, roaming
 
     profile = out;
     return true;
+}
+
+/* Gets the unit-to-unit service profile this home states for its units. */
+
+roaming::UnitProfile TrafficNetwork::RoamingHostAdapter::homeUnitProfile(uint32_t unitId)
+{
+    // the configuration states one profile for every home unit; BACA's absent values cover the rest
+    (void)unitId;
+    return m_network->m_roamingConfig.unitProfile();
 }
 
 /* Helper to determine if the peer is local to this master. */
