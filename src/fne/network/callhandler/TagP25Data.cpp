@@ -123,35 +123,61 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         return m_packetData->processFrame(data, len, peerId, pktSeq, streamId, fromUpstream);
     }
 
-    // traffic arriving from another system names its source by home identity: an unflagged source is a unit of
-    //  that system, and a source flagged with this system's identity is one of our own units roaming there
-    uint32_t linkNetId = 0U, linkSysId = 0U;
-    if (duid != DUID::TSDU && isForeignSystemLink(peerId, fromUpstream, linkNetId, linkSysId)) {
-        const bool flagged = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
-        if (!flagged && srcId != 0U && srcId < WUID_FNE) {
-            netId = linkNetId;
-            sysId = linkSysId;
-            controlByte |= NET_CTRL_SRC_SUID;
+    // name both parties as this system sees them: across a link to another system an unflagged party is a unit of
+    //  that system, and from any peer a party flagged with this system's identity is one of our own units
+    bool unitDst = false;
+    if (m_network->m_roamingConfig.enabled()) {
+        unitDst = isUnitAddressed(buffer, len, duid);
 
-            SET_UINT16(sysId, buffer, 11U);
-            buffer[14U] = controlByte;
-            SET_UINT24(netId, buffer, 16U);
+        uint32_t fromNetId = m_network->m_roamingConfig.netId();
+        uint32_t fromSysId = m_network->m_roamingConfig.sysId();
+        uint32_t linkNetId = 0U, linkSysId = 0U;
+        if (isForeignSystemLink(peerId, fromUpstream, linkNetId, linkSysId)) {
+            fromNetId = linkNetId;
+            fromSysId = linkSysId;
         }
-        else if (flagged && netId == m_network->m_roamingConfig.netId() && sysId == m_network->m_roamingConfig.sysId()) {
-            controlByte &= ~NET_CTRL_SRC_SUID;
-            buffer[14U] = controlByte;
+
+        if (!namePartiesFromLink(buffer, unitDst, fromNetId, fromSysId)) {
+            if (duid == DUID::LDU1 || duid == DUID::TSDU) {
+                LogWarning(LOG_P25, "PEER %u parties of two different foreign systems cannot be named, dropped, srcId = %u, dstId = %u, netId = $%05X, sysId = $%03X",
+                    peerId, srcId, dstId, netId, sysId);
+            }
+            return false;
         }
+
+        controlByte = buffer[14U];
+        sysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+        netId = GET_UINT24(buffer, 16U);
     }
 
-    // a roaming source is named by its home WACN ID, System ID and Unit ID; only a site that negotiated P25
-    //  roaming (or the voice channel of one) may present it, and never for this system's own units
+    // a party named by its home WACN ID, System ID and Unit ID is accepted only from a site that negotiated P25
+    //  roaming (or the voice channel of one) or an FNE link to another system, and never for this system's own units
     const bool roamingSrc = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
+    const bool roamingDst = (controlByte & NET_CTRL_DST_SUID) == NET_CTRL_DST_SUID;
     if (roamingSrc && !isRoamingSourcePermitted(peerId, netId, sysId, srcId, fromUpstream)) {
         if (duid == DUID::LDU1 || duid == DUID::TSDU) {
             LogWarning(LOG_P25, "PEER %u roaming source $%05X.$%03X.$%06X not accepted from this peer, dropped, dstId = %u",
                 peerId, netId, sysId, srcId, dstId);
         }
         return false;
+    }
+
+    if (roamingDst) {
+        // a destination named by home identity is a unit; group voice never carries it
+        if ((duid == DUID::LDU1 || duid == DUID::LDU2) && (controlByte & NET_CTRL_U2U) != NET_CTRL_U2U) {
+            if (duid == DUID::LDU1) {
+                LogWarning(LOG_P25, "PEER %u destination flag on group voice, dropped, srcId = %u, dstId = %u", peerId, srcId, dstId);
+            }
+            return false;
+        }
+
+        if (!isRoamingSourcePermitted(peerId, netId, sysId, dstId, fromUpstream)) {
+            if (duid == DUID::LDU1 || duid == DUID::TSDU) {
+                LogWarning(LOG_P25, "PEER %u roaming destination $%05X.$%03X.$%06X not accepted from this peer, dropped, srcId = %u",
+                    peerId, netId, sysId, dstId, srcId);
+            }
+            return false;
+        }
     }
 
     // a control channel relays the SNDCP data channel grants it issues, so packet data
@@ -162,9 +188,11 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         return true;
     }
 
-    // perform TGID route rewrites if configured
-    routeRewrite(buffer, peerId, duid, dstId, false);
-    dstId = GET_UINT24(buffer, 8U);
+    // perform TGID route rewrites if configured; a unit named by its home identity is never a talkgroup
+    if (!roamingDst) {
+        routeRewrite(buffer, peerId, duid, dstId, false);
+        dstId = GET_UINT24(buffer, 8U);
+    }
 
     lc::LC control;
     data::LowSpeedData lsd;
@@ -275,8 +303,17 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         }
     }
 
+    // the home system of the parties named by home identity
+    if (roamingSrc || roamingDst) {
+        control.setNetId(netId);
+        control.setSysId(sysId);
+    }
+
+    // call state is keyed apart for a destination named by its home identity
+    const uint64_t statusKey = callKey(control, roamingDst);
+
     // is the stream valid?
-    if (validate(peerId, control, duid, tsbk.get(), frameType, streamId, roamingSrc)) {
+    if (validate(peerId, control, duid, tsbk.get(), frameType, streamId, roamingSrc, roamingDst)) {
         // is this peer ignored?
         if (!isPeerPermitted(peerId, control, duid, streamId, fromUpstream)) {
             return false;
@@ -296,10 +333,10 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                     return false;
                 }
 
-                RxStatus status = m_status[dstId];
+                RxStatus status = m_status[statusKey];
 
                 auto it = std::find_if(m_status.begin(), m_status.end(), [&](StatusMapPair& x) {
-                    if (x.second.dstId == dstId) {
+                    if (x.first == statusKey) {
                         if (x.second.activeCall)
                             return true;
                     }
@@ -352,17 +389,18 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                         return false;
                     }
 
-                    // determine the destination ID for the call, if it is not set use the key from 
+                    // determine the destination ID for the call, if it is not set use the key from
                     // the status map
+                    const uint64_t callStatusKey = it->first;
                     uint32_t dstId = it->second.dstId;
                     if (dstId == 0U) {
-                        dstId = it->first;
+                        dstId = static_cast<uint32_t>(it->first & 0xFFFFFFU);
                     }
 
                     lookups::TalkgroupRuleGroupVoice tg = m_network->m_tidLookup->find(dstId);
 
                     m_status.lock(false);
-                    m_status[dstId].reset();
+                    m_status[callStatusKey].reset();
                     m_status.unlock();
 
                     // is this a private call?
@@ -375,13 +413,13 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                     });
                     if (pvIt != m_statusPVCall.end()) {
                         m_statusPVCall.lock(false);
-                        m_statusPVCall[dstId].reset();
+                        m_statusPVCall[callStatusKey].reset();
                         m_statusPVCall.unlock();
                     }
 
                     // clear any rejected call streams for this TG
                     m_rejectedCallStreams.lock(false);
-                    m_rejectedCallStreams[dstId].clear();
+                    m_rejectedCallStreams[callStatusKey].clear();
                     m_rejectedCallStreams.unlock();
 
                     if (!tg.config().parrot()) {
@@ -392,7 +430,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                     return false;
                 }
 
-                RxStatus status = m_status[dstId];
+                RxStatus status = m_status[statusKey];
                 uint64_t duration = hrc::diff(pktTime, status.callStartTime);
 
                 // perform a test for grant demands, and if the TG isn't valid ignore the demand
@@ -407,7 +445,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                 bool switchOver = (data[14U] & network::NET_CTRL_SWITCH_OVER) == network::NET_CTRL_SWITCH_OVER;
 
                 auto it = std::find_if(m_status.begin(), m_status.end(), [&](StatusMapPair& x) {
-                    if (x.second.dstId == dstId) {
+                    if (x.first == statusKey) {
                         if (x.second.activeCall)
                             return true;
                     }
@@ -421,7 +459,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                     }
                     else {
                         m_status.lock(false);
-                        m_status[dstId].reset();
+                        m_status[statusKey].reset();
                         m_status.unlock();
 
                         // is this a parrot talkgroup? if so, reset parrot states
@@ -437,7 +475,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 
                         // is this a private call?
                         auto it = std::find_if(m_statusPVCall.begin(), m_statusPVCall.end(), [&](StatusMapPair& x) {
-                            if (x.second.dstId == dstId) {
+                            if (x.first == statusKey) {
                                 if (x.second.activeCall)
                                     return true;
                             }
@@ -445,10 +483,12 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                         });
                         if (it != m_statusPVCall.end()) {
                             m_statusPVCall.lock(false);
-                            m_statusPVCall[dstId].reset();
+                            m_statusPVCall[statusKey].reset();
                             m_statusPVCall.unlock();
 
-                            m_network->m_globalAff->releaseGrant(dstId);
+                            // a call with a party named by its home identity holds no grant in the own-unit grant table
+                            if (!roamingSrc && !roamingDst)
+                                m_network->m_globalAff->releaseGrant(dstId);
 
                             #define PRV_CALL_END_LOG "P25, Private Call End, peer = %u, ssrc = %u, sysId = $%03X, netId = $%05X, srcId = %u, dstId = %u, duration = %u, streamId = %u, fromUpstream = %u", peerId, ssrc, sysId, netId, srcId, dstId, duration / 1000, streamId, fromUpstream
                             if (m_network->m_logUpstreamCallStartEnd && fromUpstream)
@@ -468,7 +508,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 
                         // clear any rejected call streams for this TG
                         m_rejectedCallStreams.lock(false);
-                        m_rejectedCallStreams[dstId].clear();
+                        m_rejectedCallStreams[statusKey].clear();
                         m_rejectedCallStreams.unlock();
 
                         if (!tg.config().parrot()) {
@@ -490,7 +530,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                         LogInfoEx(LOG_MASTER, NONCALL_TDU_LOG);
 
                     m_status.lock(false);
-                    m_status[dstId].callStartTime = pktTime; // because Non-Call TDUs can just happen lets reset the callStartTime to pktTime to prevent insane durations
+                    m_status[statusKey].callStartTime = pktTime; // because Non-Call TDUs can just happen lets reset the callStartTime to pktTime to prevent insane durations
                     m_status.unlock();
                 }
             }
@@ -505,14 +545,14 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                 bool switchOver = (data[14U] & network::NET_CTRL_SWITCH_OVER) == network::NET_CTRL_SWITCH_OVER;
 
                 auto it = std::find_if(m_status.begin(), m_status.end(), [&](StatusMapPair& x) {
-                    if (x.second.dstId == dstId) {
+                    if (x.first == statusKey) {
                         if (x.second.activeCall)
                             return true;
                     }
                     return false;
                 });
                 if (it != m_status.end()) {
-                    RxStatus status = m_status[dstId];
+                    RxStatus status = m_status[statusKey];
 
                     // is the call being taken over?
                     if (status.callTakeover) {
@@ -522,15 +562,15 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                             peerId, ssrc, sysId, netId, srcId, dstId, streamId, status.peerId, status.ssrc, status.srcId, status.dstId, status.streamId, fromUpstream);
 
                         m_status.lock(false);
-                        m_status[dstId].streamId = streamId;
-                        m_status[dstId].srcId = srcId;
-                        m_status[dstId].ssrc = ssrc;
-                        m_status[dstId].callTakeover = false; // reset takeover flag
+                        m_status[statusKey].streamId = streamId;
+                        m_status[statusKey].srcId = srcId;
+                        m_status[statusKey].ssrc = ssrc;
+                        m_status[statusKey].callTakeover = false; // reset takeover flag
                         m_status.unlock();
 
                         TrafficNetwork::MetricsLogging::incrementCallSwitches(m_network);
 
-                        status = m_status[dstId];
+                        status = m_status[statusKey];
                     }
 
                     if (streamId != status.streamId && ((duid != DUID::TDU) && (duid != DUID::TDULC))) {
@@ -540,14 +580,14 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                         // from one source to another (primarily from bridge resources)
                         if (switchOver) {
                             m_status.lock(false);
-                            m_status[dstId].streamId = streamId;
-                            m_status[dstId].ssrc = ssrc;
+                            m_status[statusKey].streamId = streamId;
+                            m_status[statusKey].ssrc = ssrc;
                             if (status.srcId == 0U)
-                                m_status[dstId].srcId = srcId;
+                                m_status[statusKey].srcId = srcId;
                             if (status.srcId != srcId) {
                                 LogInfoEx((fromUpstream) ? LOG_PEER : LOG_MASTER, "P25, Call Source Switched, peer = %u, ssrc = %u, sysId = $%03X, netId = $%05X, srcId = %u, dstId = %u, streamId = %u, rxPeer = %u, rxSrcId = %u, rxDstId = %u, rxStreamId = %u, fromUpstream = %u",
                                     peerId, ssrc, sysId, netId, srcId, dstId, streamId, status.peerId, status.srcId, status.dstId, status.streamId, fromUpstream);
-                                m_status[dstId].srcId = srcId;
+                                m_status[statusKey].srcId = srcId;
                             }
                             m_status.unlock();
                             TrafficNetwork::MetricsLogging::incrementCallSwitches(m_network);
@@ -576,15 +616,15 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                                         LogWarning((fromUpstream) ? LOG_PEER : LOG_MASTER, "P25, Call Collision, lasted more then %us with no further updates, resetting call source", m_network->m_callCollisionTimeout);
 
                                         m_status.lock(false);
-                                        m_status[dstId].streamId = streamId;
-                                        m_status[dstId].srcId = srcId;
-                                        m_status[dstId].ssrc = ssrc;
+                                        m_status[statusKey].streamId = streamId;
+                                        m_status[statusKey].srcId = srcId;
+                                        m_status[statusKey].ssrc = ssrc;
                                         m_status.unlock();
 
                                         // because the call stream source has reset, clear any rejected call streams for 
                                         // this TG to allow the new source to transmit
                                         m_rejectedCallStreams.lock(false);
-                                        m_rejectedCallStreams[dstId].clear();
+                                        m_rejectedCallStreams[statusKey].clear();
                                         m_rejectedCallStreams.unlock();
                                     }
                                     else {
@@ -592,7 +632,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                                             peerId, ssrc, sysId, netId, srcId, dstId, streamId, status.peerId, status.srcId, status.dstId, status.streamId, fromUpstream);
 
                                         m_rejectedCallStreams.lock(false);
-                                        m_rejectedCallStreams[dstId].push_back(streamId);
+                                        m_rejectedCallStreams[statusKey].push_back(streamId);
                                         m_rejectedCallStreams.unlock();
 
                                         TrafficNetwork::MetricsLogging::incrementCallCollisions(m_network);
@@ -606,18 +646,18 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                                             peerId, ssrc, sysId, netId, srcId, dstId, streamId, status.peerId, status.ssrc, status.srcId, status.dstId, status.streamId, fromUpstream);
 
                                         // since we're gonna switch over the stream and interrupt the current call inprogress lets try to ICC the transmitting peer
-                                        if (m_network->isPeerLocal(m_status[dstId].ssrc))
-                                            m_network->writePeerICC(m_status[dstId].peerId, m_status[dstId].streamId, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25, NET_ICC::REJECT_TRAFFIC, dstId, 0U, true, false,
-                                                m_status[dstId].ssrc);
+                                        if (m_network->isPeerLocal(m_status[statusKey].ssrc))
+                                            m_network->writePeerICC(m_status[statusKey].peerId, m_status[statusKey].streamId, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25, NET_ICC::REJECT_TRAFFIC, dstId, 0U, true, false,
+                                                m_status[statusKey].ssrc);
                                         else
-                                            m_network->writePeerICC(m_status[dstId].peerId, m_status[dstId].streamId, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25, NET_ICC::REJECT_TRAFFIC, dstId, 0U, true, true,
-                                                m_status[dstId].ssrc);
+                                            m_network->writePeerICC(m_status[statusKey].peerId, m_status[statusKey].streamId, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25, NET_ICC::REJECT_TRAFFIC, dstId, 0U, true, true,
+                                                m_status[statusKey].ssrc);
                                     }
 
                                     m_status.lock(false);
-                                    m_status[dstId].streamId = streamId;
-                                    m_status[dstId].srcId = srcId;
-                                    m_status[dstId].ssrc = ssrc;
+                                    m_status[statusKey].streamId = streamId;
+                                    m_status[statusKey].srcId = srcId;
+                                    m_status[statusKey].ssrc = ssrc;
                                     m_status.unlock();
 
                                     TrafficNetwork::MetricsLogging::incrementCallSwitches(m_network);
@@ -645,23 +685,24 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 
                     // this is a new call stream
                     m_status.lock(false);
-                    m_status[dstId].callStartTime = pktTime;
-                    m_status[dstId].srcId = srcId;
-                    m_status[dstId].dstId = dstId;
-                    m_status[dstId].streamId = streamId;
-                    m_status[dstId].peerId = peerId;
-                    m_status[dstId].ssrc = ssrc;
-                    m_status[dstId].activeCall = true;
+                    m_status[statusKey].callStartTime = pktTime;
+                    m_status[statusKey].srcId = srcId;
+                    m_status[statusKey].dstId = dstId;
+                    m_status[statusKey].streamId = streamId;
+                    m_status[statusKey].peerId = peerId;
+                    m_status[statusKey].ssrc = ssrc;
+                    m_status[statusKey].activeCall = true;
                     m_status.unlock();
 
-                    if (control.getEmergency()) {
+                    // subscriber operations are keyed by this system's Unit IDs; a roaming source is not recorded
+                    if (control.getEmergency() && !roamingSrc) {
                         m_network->subscriberOperations().oneShot(SubscriberOperationStore::Protocol::P25,
                             SubscriberOperationStore::Kind::EMERG_CALL, srcId, peerId);
                     }
 
                     // clear any rejected call streams for this TG
                     m_rejectedCallStreams.lock(false);
-                    m_rejectedCallStreams[dstId].clear();
+                    m_rejectedCallStreams[statusKey].clear();
                     m_rejectedCallStreams.unlock();
 
                     callStarted = true;
@@ -674,20 +715,31 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                     // data units, including late entry without a private LC.
                     if (!control.getGroup() && !isTelIntTraffic(control, duid, nullptr)) {
                         m_statusPVCall.lock(false);
-                        m_statusPVCall[dstId].callStartTime = pktTime;
-                        m_statusPVCall[dstId].srcId = srcId;
-                        m_statusPVCall[dstId].dstId = dstId;
-                        m_statusPVCall[dstId].streamId = streamId;
-                        m_statusPVCall[dstId].peerId = peerId;
-                        m_statusPVCall[dstId].ssrc = ssrc;
-                        m_statusPVCall[dstId].activeCall = true;
+                        m_statusPVCall[statusKey].callStartTime = pktTime;
+                        m_statusPVCall[statusKey].srcId = srcId;
+                        m_statusPVCall[statusKey].dstId = dstId;
+                        m_statusPVCall[statusKey].streamId = streamId;
+                        m_statusPVCall[statusKey].peerId = peerId;
+                        m_statusPVCall[statusKey].ssrc = ssrc;
+                        m_statusPVCall[statusKey].activeCall = true;
 
-                        // find the SSRC of the peer that registered this unit
-                        uint32_t regSSRC = m_network->findPeerUnitReg(dstId);
-                        m_statusPVCall[dstId].dstPeerId = regSSRC;
+                        // find the SSRC of the peer that registered this unit; a unit named by its home identity is
+                        //  reached through its SUID route or its home system link, never a bare Unit ID route
+                        uint32_t regSSRC = 0U;
+                        if (roamingDst) {
+                            RoamingLink link;
+                            if (findForeignUnitLink(netId, sysId, dstId, link))
+                                regSSRC = link.peerId;
+                        }
+                        else {
+                            regSSRC = m_network->findPeerUnitReg(dstId);
+                        }
+                        m_statusPVCall[statusKey].dstPeerId = regSSRC;
                         m_statusPVCall.unlock();
 
-                        if (!m_network->m_globalAff->isGranted(dstId))
+                        // the grant table is keyed by this system's Unit IDs; a call with a party named by its home
+                        //  identity is kept out of it so a foreign Unit ID never matches an own unit of the same number
+                        if (!roamingSrc && !roamingDst && !m_network->m_globalAff->isGranted(dstId))
                             m_network->m_globalAff->grantCh(dstId, srcId, ssrc, fne_lookups::GRANT_TIMER_TIMEOUT, false);
 
                         #define PRV_CALL_START_LOG "P25, Private Call Start, peer = %u, ssrc = %u, sysId = $%03X, netId = $%05X, srcId = %u, dstId = %u, streamId = %u, fromUpstream = %u", peerId, ssrc, sysId, netId, srcId, dstId, streamId, fromUpstream
@@ -750,8 +802,15 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         }
 
         m_status.lock(false);
-        m_status[dstId].lastPacket = hrc::now();
+        m_status[statusKey].lastPacket = hrc::now();
         m_status.unlock();
+
+        // a unit named by its home identity is reached only through its next hop, never by flooding
+        if (roamingDst) {
+            const bool unitToUnit = (duid != DUID::TSDU) ? !control.getGroup() :
+                (tsbk != nullptr && (tsbk->getLCO() == TSBKO::IOSP_UU_VCH || tsbk->getLCO() == TSBKO::IOSP_UU_ANS));
+            return routeToForeignUnit(buffer, len, peerId, ssrc, pktSeq, streamId, duid, fromUpstream, unitToUnit, callStarted);
+        }
 
         bool noConnectedPeerRepeat = false;
         bool privateCallInProgress = false;
@@ -763,7 +822,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
             if ((control.getLCO() != LCO::PRIVATE) && !control.getGroup()) {
                 // is this a private call? if so only repeat to the peer that registered the unit
                 auto it = std::find_if(m_statusPVCall.begin(), m_statusPVCall.end(), [&](StatusMapPair& x) {
-                    if (x.second.dstId == control.getDstId()) {
+                    if (x.first == statusKey) {
                         if (x.second.activeCall)
                             return true;
                     }
@@ -780,7 +839,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 
             if (privateCallInProgress) {
                 // if we've not determined the destination peer, we have to repeat it everywhere
-                if (m_statusPVCall[dstId].dstPeerId == 0U) {
+                if (m_statusPVCall[statusKey].dstPeerId == 0U) {
                     noConnectedPeerRepeat = false;
                     privateCallInProgress = false; // trick the system to repeat everywhere
                 } else {
@@ -797,7 +856,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                                     }
                                 }
 
-                                if (m_statusPVCall[dstId].dstPeerId == peer.first) {
+                                if (m_statusPVCall[statusKey].dstPeerId == peer.first) {
                                     noConnectedPeerRepeat = false;
                                     break;
                                 }
@@ -847,14 +906,14 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                         if (!control.getGroup() && !telInt && !neighbor) {
                             // is this a private call? if so only repeat to the peer that registered the unit
                             auto it = std::find_if(m_statusPVCall.begin(), m_statusPVCall.end(), [&](StatusMapPair& x) {
-                                if (x.second.dstId == dstId) {
+                                if (x.first == statusKey) {
                                     if (x.second.activeCall)
                                         return true;
                                 }
                                 return false;
                             });
                             if (it != m_statusPVCall.end()) {
-                                if (m_statusPVCall[dstId].dstPeerId != 0U && peer.first != m_statusPVCall[dstId].dstPeerId) {
+                                if (m_statusPVCall[statusKey].dstPeerId != 0U && peer.first != m_statusPVCall[statusKey].dstPeerId) {
                                     continue;
                                 }
                             }
@@ -882,9 +941,14 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                     // perform TGID route rewrites if configured
                     routeRewrite(outboundPeerBuffer, peer.first, duid, dstId);
 
-                    // name a unit of this system by its home identity when the traffic leaves for another system
-                    if (duid != DUID::TSDU)
-                        markSourceForForeignLink(outboundPeerBuffer, peer.first, false);
+                    // name the parties by home identity when the traffic leaves for another system
+                    if (!namePartiesForLink(outboundPeerBuffer, peer.first, false, unitDst)) {
+                        if (duid == DUID::LDU1 || duid == DUID::TSDU) {
+                            LogWarning(LOG_P25, "PEER %u parties would need two different systems at the far end, not repeated, srcId = %u, dstId = %u",
+                                peer.first, srcId, dstId);
+                        }
+                        continue;
+                    }
 
                     // check if this traffic is routed through the telephone interconnect gateway
                     if (telInt && isTelIntGateway(ssrc)) {
@@ -962,9 +1026,14 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                     // perform TGID route rewrites if configured
                     routeRewrite(outboundPeerBuffer, dstPeerId, duid, dstId);
 
-                    // name a unit of this system by its home identity when the traffic leaves for another system
-                    if (duid != DUID::TSDU)
-                        markSourceForForeignLink(outboundPeerBuffer, dstPeerId, true);
+                    // name the parties by home identity when the traffic leaves for another system
+                    if (!namePartiesForLink(outboundPeerBuffer, dstPeerId, true, unitDst)) {
+                        if (duid == DUID::LDU1 || duid == DUID::TSDU) {
+                            LogWarning(LOG_P25, "UPSTREAM %u parties would need two different systems at the far end, not repeated, srcId = %u, dstId = %u",
+                                dstPeerId, srcId, dstId);
+                        }
+                        continue;
+                    }
 
                     // process TSDUs going to neighbor FNE peers
                     if (processTSDUToNeighbor(outboundPeerBuffer, peerId, dstPeerId, duid)) {
@@ -991,21 +1060,48 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 /* Process a grant request frame from the network. */
 
 bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit, uint8_t serviceOptions,
-    uint32_t peerId, uint16_t pktSeq, uint32_t streamId, uint32_t srcNetId, uint32_t srcSysId)
+    uint32_t peerId, uint16_t pktSeq, uint32_t streamId, uint32_t netId, uint32_t sysId, uint8_t roamFlags)
 {
-    // a roaming source is named by its home identity and authorized by its home system
-    const bool roamingSrc = srcNetId != 0U || srcSysId != 0U;
-    if (roamingSrc && unitToUnit) {
-        return false;
-    }
+    // the system fields name the home system of the source; with the destination flag they name the destination's,
+    //  and the source is a unit of that same system unless it is flagged as one of our own; a party named by its
+    //  home identity is authorized by its home system
+    const bool homeSystem = netId != 0U || sysId != 0U;
+    const bool roamingDst = homeSystem && unitToUnit && (roamFlags & roaming::ROAM_GRANT_REQ_DST) != 0U;
+    const bool roamingSrc = homeSystem && !(roamingDst && (roamFlags & roaming::ROAM_GRANT_REQ_SRC_OWN) != 0U);
 
-    if (unitToUnit && (!m_network->isUnitToUnitPeerAllowed(peerId) || !m_network->isUnitToUnitRouteAvailable(dstId))) {
-        return false;
+    RoamingLink dstLink;
+    if (unitToUnit) {
+        if (!m_network->isUnitToUnitPeerAllowed(peerId)) {
+            return false;
+        }
+
+        // a unit named by its home identity is reached through its SUID route or its home system link, never by
+        //  flooding
+        if (roamingDst) {
+            if (!findForeignUnitLink(netId, sysId, dstId, dstLink) ||
+                (!dstLink.upstream && !m_network->isUnitToUnitPeerAllowed(dstLink.peerId))) {
+                LogWarning(LOG_P25, "PEER %u grant request for foreign destination $%05X.$%03X.$%06X has no route, dropped, srcId = %u",
+                    peerId, netId, sysId, dstId, srcId);
+                return false;
+            }
+        }
+        else if (!m_network->isUnitToUnitRouteAvailable(dstId)) {
+            return false;
+        }
     }
 
     // if we have an Rx status for the destination deny the grant
+    uint64_t key = dstId;
+    if (roamingDst) {
+        roaming::SUID suid;
+        suid.netId = netId;
+        suid.sysId = sysId;
+        suid.unitId = dstId;
+        key = suid.pack();
+    }
+
     auto it = std::find_if(m_status.begin(), m_status.end(), [&](StatusMapPair& x) {
-        if (x.second.dstId == dstId) {
+        if (x.first == key) {
             if (x.second.activeCall)
                 return true;
         }
@@ -1042,7 +1138,7 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
             return false;
         }
     }
-    else {
+    else if (!roamingDst) {
         lookups::RadioId target = m_network->m_ridLookup->find(dstId);
         if ((!target.radioDefault() && !target.radioEnabled()) ||
             (target.radioDefault() && m_network->m_rejectUnknownRID)) {
@@ -1050,20 +1146,43 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
         }
     }
 
-    // a private call remains one grant when either participant retries or
-    // becomes the next talker; group calls retain destination-only ownership
-    uint32_t grantOwner = dstId;
-    bool existingU2U = unitToUnit && m_network->m_globalAff->isGranted(dstId) && !m_network->m_globalAff->isGroup(dstId) && m_network->m_globalAff->getGrantedSrcId(dstId) == srcId;
-    if (unitToUnit && !existingU2U) {
-        grantOwner = m_network->m_globalAff->getGrantedBySrcId(dstId);
-        existingU2U = grantOwner == srcId && m_network->m_globalAff->isGranted(grantOwner) && !m_network->m_globalAff->isGroup(grantOwner);
+    if (unitToUnit && (roamingSrc || roamingDst)) {
+        // the grant table is keyed by this system's Unit IDs; a call with a party named by its home identity is
+        //  kept out of it so a foreign Unit ID never matches an own unit of the same number, but an own destination
+        //  already granted to another call stays busy
+        if (!roamingDst && m_network->m_globalAff->isGranted(dstId)) {
+            return false;
+        }
+    }
+    else {
+        // a private call remains one grant when either participant retries or
+        // becomes the next talker; group calls retain destination-only ownership
+        uint32_t grantOwner = dstId;
+        bool existingU2U = unitToUnit && m_network->m_globalAff->isGranted(dstId) && !m_network->m_globalAff->isGroup(dstId) && m_network->m_globalAff->getGrantedSrcId(dstId) == srcId;
+        if (unitToUnit && !existingU2U) {
+            grantOwner = m_network->m_globalAff->getGrantedBySrcId(dstId);
+            existingU2U = grantOwner == srcId && m_network->m_globalAff->isGranted(grantOwner) && !m_network->m_globalAff->isGroup(grantOwner);
+        }
+
+        if (existingU2U) {
+            m_network->m_globalAff->touchGrant(grantOwner);
+        }
+        else if (m_network->m_globalAff->isGranted(dstId) || !m_network->m_globalAff->grantCh(dstId, srcId, peerId, fne_lookups::GRANT_TIMER_TIMEOUT, !unitToUnit)) {
+            return false;
+        }
     }
 
-    if (existingU2U) {
-        m_network->m_globalAff->touchGrant(grantOwner);
-    }
-    else if (m_network->m_globalAff->isGranted(dstId) || !m_network->m_globalAff->grantCh(dstId, srcId, peerId, fne_lookups::GRANT_TIMER_TIMEOUT, !unitToUnit)) {
-        return false;
+    // the grant header names each party that is a unit of the home system; the block carries home Unit IDs
+    const uint8_t partyFlags = (roamingSrc ? NET_CTRL_SRC_SUID : 0U) | (roamingDst ? NET_CTRL_DST_SUID : 0U);
+
+    // a foreign destination's grant goes to the requester and the destination's next hop only
+    if (roamingDst) {
+        write_TSDU_Grant(peerId, srcId, dstId, serviceOptions, false, true, netId, sysId, partyFlags);
+        if (dstLink.upstream || dstLink.peerId != peerId) {
+            write_TSDU_Grant(dstLink.peerId, srcId, dstId, serviceOptions, false, false, netId, sysId, partyFlags, dstLink.upstream);
+        }
+
+        return true;
     }
 
     // repeat traffic to the connected peers
@@ -1076,7 +1195,7 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
                 continue;
 
             write_TSDU_Grant(peer.first, srcId, dstId, serviceOptions, !unitToUnit,
-                peer.first == peerId, srcNetId, srcSysId);
+                peer.first == peerId, netId, sysId, partyFlags);
         }
     }
 
@@ -1526,6 +1645,10 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
         DECLARE_UINT8_ARRAY(data, frameLength);
         ::memcpy(data, buffer + 24U, frameLength);
 
+        // the subscriber operation store is keyed by this system's Unit IDs; a block naming a party by its home
+        //  identity is repeated but never recorded there
+        const bool homeIdentityParty = (buffer[14U] & (NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID)) != 0U;
+
         std::unique_ptr<lc::TSBK> tsbk = lc::tsbk::TSBKFactory::createTSBK(data);
         if (tsbk != nullptr) {
             // report tsbk event to metrics
@@ -1546,6 +1669,9 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
             switch (tsbk->getLCO()) {
             case TSBKO::ISP_STS_Q_RSP:
                 {
+                    if (homeIdentityParty)
+                        break;
+
                     lc::tsbk::ISP_STS_Q_RSP* isp = static_cast<lc::tsbk::ISP_STS_Q_RSP*>(tsbk.get());
                     const bool solicited = m_network->subscriberOperations().addP25Status(isp->getSrcId(), peerId, isp->getStatus());
                     if (solicited) {
@@ -1555,12 +1681,18 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
                 break;
             case TSBKO::IOSP_STS_UPDT:
                 {
+                    if (homeIdentityParty)
+                        break;
+
                     lc::tsbk::IOSP_STS_UPDT* iosp = static_cast<lc::tsbk::IOSP_STS_UPDT*>(tsbk.get());
                     m_network->subscriberOperations().addP25Status(iosp->getSrcId(), peerId, iosp->getStatus());
                 }
                 break;
             case TSBKO::IOSP_ACK_RSP:
                 {
+                    if (homeIdentityParty)
+                        break;
+
                     lc::tsbk::IOSP_ACK_RSP* iosp = static_cast<lc::tsbk::IOSP_ACK_RSP*>(tsbk.get());
 
                     // complete the pending message update when the FNE acknowledges it
@@ -1578,6 +1710,9 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
                 break;
             case TSBKO::IOSP_EXT_FNCT:
                 {
+                    if (homeIdentityParty)
+                        break;
+
                     lc::tsbk::IOSP_EXT_FNCT* iosp = static_cast<lc::tsbk::IOSP_EXT_FNCT*>(tsbk.get());
                     switch (iosp->getExtendedFunction()) {
                     // Standard
@@ -1673,6 +1808,8 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
                 {
                     if (m_network->m_disallowRadioMonitor)
                         return false;
+                    if (homeIdentityParty)
+                        break;
 
                     lc::tsbk::IOSP_RAD_MON* isp = static_cast<lc::tsbk::IOSP_RAD_MON*>(tsbk.get());
                     m_network->subscriberOperations().oneShot(SubscriberOperationStore::Protocol::P25,
@@ -1899,18 +2036,19 @@ bool TagP25Data::isTelIntPeerPermitted(uint32_t srcPeerId, uint32_t dstPeerId, c
 
 /* Helper to determine if a peer may present traffic from a roaming SU named by its home identity. */
 
-bool TagP25Data::isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t srcId, bool fromUpstream) const
+bool TagP25Data::isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t unitId, bool fromUpstream) const
 {
     const RoamingConfig& config = m_network->m_roamingConfig;
     if (!config.enabled()) {
         return false;
     }
 
+    // a home identity is an assigned WACN ID and System ID; its packed SUID then never equals a bare Unit ID
     roaming::SUID suid;
     suid.netId = netId;
     suid.sysId = sysId;
-    suid.unitId = srcId;
-    if (!suid.valid()) {
+    suid.unitId = unitId;
+    if (!suid.valid() || !roaming::SUID::validIdentity(netId, sysId)) {
         return false;
     }
 
@@ -1957,31 +2095,281 @@ bool TagP25Data::isForeignSystemLink(uint32_t peerId, bool upstream, uint32_t& n
     return m_network->m_roaming->foreignSystem(link, netId, sysId);
 }
 
-/* Helper to name the source of traffic leaving for another system by its home identity. */
+/* Helper to name the parties of a message arriving from a link as this system sees them. */
 
-void TagP25Data::markSourceForForeignLink(uint8_t* buffer, uint32_t peerId, bool upstream) const
+bool TagP25Data::namePartiesFromLink(uint8_t* buffer, bool unitDst, uint32_t fromNetId, uint32_t fromSysId) const
 {
-    if ((buffer[14U] & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID) {
-        return;
+    const uint32_t ownNetId = m_network->m_roamingConfig.netId();
+    const uint32_t ownSysId = m_network->m_roamingConfig.sysId();
+
+    const uint8_t controlByte = buffer[14U];
+    const uint32_t srcId = GET_UINT24(buffer, 5U);
+    const uint32_t dstId = GET_UINT24(buffer, 8U);
+    const uint32_t hdrSysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+    const uint32_t hdrNetId = GET_UINT24(buffer, 16U);
+
+    const bool srcFlagged = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
+    const bool dstFlagged = (controlByte & NET_CTRL_DST_SUID) == NET_CTRL_DST_SUID;
+
+    // a flagged party is a unit of the header's system and an unflagged unit party a unit of the sending system;
+    //  system addresses (zero, the FNE and special addresses) and talkgroups have no home identity
+    const bool srcUnit = srcFlagged || (srcId != 0U && srcId < WUID_FNE);
+    const bool dstUnit = dstFlagged || (unitDst && dstId != 0U && dstId < WUID_FNE);
+
+    const uint32_t srcNetId = srcFlagged ? hdrNetId : fromNetId;
+    const uint32_t srcSysId = srcFlagged ? hdrSysId : fromSysId;
+    const uint32_t dstNetId = dstFlagged ? hdrNetId : fromNetId;
+    const uint32_t dstSysId = dstFlagged ? hdrSysId : fromSysId;
+
+    const bool srcForeign = srcUnit && !(srcNetId == ownNetId && srcSysId == ownSysId);
+    const bool dstForeign = dstUnit && !(dstNetId == ownNetId && dstSysId == ownSysId);
+
+    // the header names one home system for both parties
+    if (srcForeign && dstForeign && (srcNetId != dstNetId || srcSysId != dstSysId)) {
+        return false;
     }
 
+    uint8_t partyControl = controlByte & static_cast<uint8_t>(~(NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID));
+    if (srcForeign)
+        partyControl |= NET_CTRL_SRC_SUID;
+    if (dstForeign)
+        partyControl |= NET_CTRL_DST_SUID;
+    buffer[14U] = partyControl;
+
+    if (srcForeign || dstForeign) {
+        const uint32_t netId = srcForeign ? srcNetId : dstNetId;
+        const uint32_t sysId = srcForeign ? srcSysId : dstSysId;
+
+        SET_UINT16(sysId, buffer, 11U);
+        SET_UINT24(netId, buffer, 16U);
+    }
+
+    return true;
+}
+
+/* Helper to name the parties of traffic leaving for another system by their home identity. */
+
+bool TagP25Data::namePartiesForLink(uint8_t* buffer, uint32_t peerId, bool upstream, bool unitDst) const
+{
     uint32_t linkNetId = 0U, linkSysId = 0U;
     if (!isForeignSystemLink(peerId, upstream, linkNetId, linkSysId)) {
-        return;
+        return true;
     }
 
-    // system sources (the FNE and special addresses) have no home identity
+    const uint8_t controlByte = buffer[14U];
     const uint32_t srcId = GET_UINT24(buffer, 5U);
-    if (srcId == 0U || srcId >= WUID_FNE) {
-        return;
+    const uint32_t dstId = GET_UINT24(buffer, 8U);
+    const uint32_t hdrSysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+    const uint32_t hdrNetId = GET_UINT24(buffer, 16U);
+
+    const bool srcFlagged = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
+    const bool dstFlagged = (controlByte & NET_CTRL_DST_SUID) == NET_CTRL_DST_SUID;
+
+    // units of this system; system addresses (zero, the FNE and special addresses) and talkgroups have no home identity
+    const bool srcOwn = !srcFlagged && srcId != 0U && srcId < WUID_FNE;
+    const bool dstOwn = !dstFlagged && unitDst && dstId != 0U && dstId < WUID_FNE;
+
+    // with no party named by home identity, our own units are named by this system's identity
+    if (!srcFlagged && !dstFlagged) {
+        if (!srcOwn && !dstOwn) {
+            return true;
+        }
+
+        const uint32_t netId = m_network->m_roamingConfig.netId();
+        const uint32_t sysId = m_network->m_roamingConfig.sysId();
+
+        SET_UINT16(sysId, buffer, 11U);
+        buffer[14U] = controlByte | (srcOwn ? NET_CTRL_SRC_SUID : 0U) | (dstOwn ? NET_CTRL_DST_SUID : 0U);
+        SET_UINT24(netId, buffer, 16U);
+        return true;
     }
 
-    const uint32_t netId = m_network->m_roamingConfig.netId();
-    const uint32_t sysId = m_network->m_roamingConfig.sysId();
+    // beside a party named by home identity our own units stay unflagged, as units of the sending system; the far
+    //  end can name that pair only when the flagged party is a unit of its own system
+    if ((srcOwn || dstOwn) && !(hdrNetId == linkNetId && hdrSysId == linkSysId)) {
+        return false;
+    }
 
-    SET_UINT16(sysId, buffer, 11U);
-    buffer[14U] |= NET_CTRL_SRC_SUID;
-    SET_UINT24(netId, buffer, 16U);
+    return true;
+}
+
+/* Helper to determine if the destination of a P25 network message is a unit. */
+
+bool TagP25Data::isUnitAddressed(const uint8_t* buffer, uint32_t len, DUID::E duid) const
+{
+    if (duid == DUID::PDU) {
+        return false;
+    }
+
+    // a TSDU network header carries no unit-to-unit flag; the block opcode says what its destination is
+    if (duid == DUID::TSDU) {
+        if (len < 24U + P25_TSDU_FRAME_LENGTH_BYTES) {
+            return false;
+        }
+
+        uint8_t data[P25_TSDU_FRAME_LENGTH_BYTES];
+        ::memcpy(data, buffer + 24U, P25_TSDU_FRAME_LENGTH_BYTES);
+
+        std::unique_ptr<lc::TSBK> tsbk = lc::tsbk::TSBKFactory::createTSBK(data);
+        return isUnitAddressedTSBK(tsbk.get());
+    }
+
+    return (buffer[14U] & NET_CTRL_U2U) == NET_CTRL_U2U;
+}
+
+/* Helper to determine if a trunking block addresses a unit as its destination. */
+
+bool TagP25Data::isUnitAddressedTSBK(const lc::TSBK* tsbk)
+{
+    if (tsbk == nullptr || tsbk->getMFId() != MFG_STANDARD) {
+        return false;
+    }
+
+    switch (tsbk->getLCO()) {
+    case TSBKO::IOSP_UU_VCH:
+    case TSBKO::IOSP_UU_ANS:
+    case TSBKO::OSP_UU_VCH_GRANT_UPD:
+    case TSBKO::IOSP_STS_UPDT:
+    case TSBKO::IOSP_STS_Q:
+    case TSBKO::IOSP_MSG_UPDT:
+    case TSBKO::IOSP_RAD_MON:
+    case TSBKO::IOSP_CALL_ALRT:
+    case TSBKO::IOSP_ACK_RSP:
+    case TSBKO::IOSP_EXT_FNCT:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Helper to find the next hop toward a unit named by its home identity. */
+
+bool TagP25Data::findForeignUnitLink(uint32_t netId, uint32_t sysId, uint32_t unitId, RoamingLink& link) const
+{
+    if (!m_network->m_roamingConfig.enabled()) {
+        return false;
+    }
+
+    roaming::SUID suid;
+    suid.netId = netId;
+    suid.sysId = sysId;
+    suid.unitId = unitId;
+
+    // the peer serving the unit (a host where it registered, or the link it roamed to), otherwise its home system
+    const UnitRoute route = m_network->m_unitRouteRegistry.resolveSuid(suid);
+    if (route.valid && route.peerId != 0U) {
+        link.peerId = route.peerId;
+        link.upstream = false;
+        return true;
+    }
+
+    return m_network->m_roaming->systemLink(netId, sysId, link);
+}
+
+/* Helper to compute the call state key of a destination. */
+
+uint64_t TagP25Data::callKey(const lc::LC& control, bool roamingDst) const
+{
+    if (!roamingDst) {
+        return control.getDstId();
+    }
+
+    roaming::SUID suid;
+    suid.netId = control.getNetId();
+    suid.sysId = control.getSysId();
+    suid.unitId = control.getDstId();
+    return suid.pack();
+}
+
+/* Helper to deliver traffic for a unit named by its home identity to its next hop only. */
+
+bool TagP25Data::routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
+    uint32_t streamId, DUID::E duid, bool fromUpstream, bool unitToUnit, bool callStarted)
+{
+    const uint32_t srcId = GET_UINT24(buffer, 5U);
+    const uint32_t dstId = GET_UINT24(buffer, 8U);
+    const uint32_t sysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+    const uint32_t netId = GET_UINT24(buffer, 16U);
+    const bool logged = (duid == DUID::LDU1 || duid == DUID::TSDU);
+
+    RoamingLink link;
+    if (!findForeignUnitLink(netId, sysId, dstId, link)) {
+        if (logged) {
+            LogWarning(LOG_P25, "PEER %u no route toward foreign destination $%05X.$%03X.$%06X, dropped, srcId = %u",
+                peerId, netId, sysId, dstId, srcId);
+        }
+        return false;
+    }
+
+    // never repeated back toward where it came from
+    if ((link.upstream == fromUpstream && link.peerId == peerId) || (!link.upstream && link.peerId == ssrc)) {
+        return true;
+    }
+
+    if (unitToUnit && !link.upstream && !m_network->isUnitToUnitPeerAllowed(link.peerId)) {
+        if (logged) {
+            LogWarning(LOG_P25, "PEER %u next hop PEER %u toward foreign destination $%05X.$%03X.$%06X does not permit unit-to-unit traffic, dropped, srcId = %u",
+                peerId, link.peerId, netId, sysId, dstId, srcId);
+        }
+        return false;
+    }
+
+    DECLARE_UINT8_ARRAY(outboundPeerBuffer, len);
+    ::memcpy(outboundPeerBuffer, buffer, len);
+
+    // name the parties by home identity when the traffic leaves for another system
+    if (!namePartiesForLink(outboundPeerBuffer, link.peerId, link.upstream, true)) {
+        if (logged) {
+            LogWarning(LOG_P25, "%s %u parties would need two different systems at the far end, not repeated, srcId = %u, dstId = %u",
+                link.upstream ? "UPSTREAM" : "PEER", link.peerId, srcId, dstId);
+        }
+        return false;
+    }
+
+    if (!link.upstream) {
+        if (!processTSDUTo(outboundPeerBuffer, link.peerId, duid)) {
+            return false;
+        }
+
+        m_network->writePeer(link.peerId, ssrc, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, len, pktSeq, streamId);
+        if (callStarted) {
+            TrafficNetwork::MetricsLogging::logCallForwarded(m_network, streamId, link.peerId);
+        }
+    }
+    else {
+        for (auto peer : m_network->m_host->m_peerNetworks) {
+            if (peer.second->getPeerId() != link.peerId) {
+                continue;
+            }
+
+            if (peer.second->isEnabled() && processTSDUToNeighbor(outboundPeerBuffer, peerId, link.peerId, duid)) {
+                // are we a replica peer?
+                if (peer.second->isReplica())
+                    peer.second->writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, len, pktSeq, streamId, false, 0U, ssrc);
+                else
+                    peer.second->writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, len, pktSeq, streamId);
+            }
+            break;
+        }
+    }
+
+    // SysView peers observe traffic without routing it
+    for (const auto& peer : m_network->peersSnapshot()) {
+        if (peer.second == nullptr || peer.first == peerId || peer.first == ssrc || (!link.upstream && peer.first == link.peerId)) {
+            continue;
+        }
+
+        if (peer.second->peerClass() == PEER_CONN_CLASS_SYSVIEW) {
+            m_network->writePeer(peer.first, ssrc, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, buffer, len, pktSeq, streamId);
+        }
+    }
+
+    if (m_debug) {
+        LogDebugEx(LOG_P25, "TagP25Data::routeToForeignUnit()", "ssrc = %u, srcPeer = %u, dstPeer = %u, upstream = %u, duid = $%02X, srcId = %u, dstId = %u, netId = $%05X, sysId = $%03X, len = %u, pktSeq = %u, streamId = %u",
+            ssrc, peerId, link.peerId, link.upstream, duid, srcId, dstId, netId, sysId, len, pktSeq, streamId);
+    }
+
+    return true;
 }
 
 /* Helper to determine if the peer is permitted for traffic. */
@@ -2154,11 +2542,14 @@ bool TagP25Data::isPeerPermitted(uint32_t peerId, lc::LC& control, DUID::E duid,
 /* Helper to validate the P25 call stream. */
 
 bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const p25::lc::TSBK* tsbk, uint8_t frameType, uint32_t streamId,
-    bool roamingSrc)
+    bool roamingSrc, bool roamingDst)
 {
     // promiscuous hub mode performs no ACL checking and will pass all traffic
     if (g_promiscuousHub)
         return true;
+
+    // call state is keyed apart for a destination named by its home identity
+    const uint64_t key = callKey(control, roamingDst);
 
     bool skipRidCheck = false;
     if ((control.getMFId() == MFG_MOT && control.getSrcId() == 0U) || control.getSrcId() > WUID_FNE) {
@@ -2212,7 +2603,7 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
 
             // is this a private call?
             auto it = std::find_if(m_statusPVCall.begin(), m_statusPVCall.end(), [&](StatusMapPair& x) {
-                if (x.second.dstId == control.getDstId()) {
+                if (x.first == key) {
                     if (x.second.activeCall)
                         return true;
                 }
@@ -2220,6 +2611,11 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
             });
             if (it != m_statusPVCall.end()) {
                 return true;
+            }
+
+            // a unit named by its home identity is never a talkgroup
+            if (roamingDst) {
+                return false;
             }
 
             // is this a group call?
@@ -2246,7 +2642,7 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
 
     // is the call stream rejected?
     m_rejectedCallStreams.lock(false);
-    std::vector<uint32_t> rejectedStreams = m_rejectedCallStreams[control.getDstId()];
+    std::vector<uint32_t> rejectedStreams = m_rejectedCallStreams[key];
     if (std::find(rejectedStreams.begin(), rejectedStreams.end(), streamId) != rejectedStreams.end()) {
         // report error event to metrics
         TrafficNetwork::MetricsLogging::logCallErrorEvent(m_network, peerId, streamId, control.getSrcId(), control.getDstId(), std::string(DB_ERRSTR_CALL_NOT_PERMITTED));
@@ -2269,7 +2665,7 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
     if ((control.getLCO() != LCO::PRIVATE) && !control.getGroup()) {
         // is this a private call? if so only repeat to the peer that registered the unit
         auto it = std::find_if(m_statusPVCall.begin(), m_statusPVCall.end(), [&](StatusMapPair& x) {
-            if (x.second.dstId == control.getDstId()) {
+            if (x.first == key) {
                 if (x.second.activeCall)
                     return true;
             }
@@ -2282,9 +2678,32 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
 
     // is this a private or telephone interconnect call?
     if ((!control.getGroup() && !telIntCall) || telIntCall || privateCallInProgress) {
-        if (!telIntCall && (!m_network->isUnitToUnitPeerAllowed(peerId) || !m_network->isUnitToUnitRouteAvailable(control.getDstId()))) {
-            m_network->writePeerICC(peerId, streamId, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25, NET_ICC::REJECT_TRAFFIC, control.getDstId());
-            return false;
+        if (!telIntCall) {
+            // a unit named by its home identity is reached through its SUID route or its home system link, never
+            //  by a bare Unit ID route or flooding
+            bool routeAvailable = false;
+            if (roamingDst) {
+                RoamingLink link;
+                routeAvailable = findForeignUnitLink(control.getNetId(), control.getSysId(), control.getDstId(), link) &&
+                    (link.upstream || m_network->isUnitToUnitPeerAllowed(link.peerId));
+                if (!routeAvailable && duid == DUID::LDU1) {
+                    LogWarning(LOG_P25, "PEER %u no route toward foreign destination $%05X.$%03X.$%06X, dropped, srcId = %u",
+                        peerId, control.getNetId(), control.getSysId(), control.getDstId(), control.getSrcId());
+                }
+            }
+            else {
+                routeAvailable = m_network->isUnitToUnitRouteAvailable(control.getDstId());
+            }
+
+            if (!m_network->isUnitToUnitPeerAllowed(peerId) || !routeAvailable) {
+                m_network->writePeerICC(peerId, streamId, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25, NET_ICC::REJECT_TRAFFIC, control.getDstId());
+                return false;
+            }
+        }
+
+        // a unit named by its home identity is authorized by its home system; this system's RID ACL does not apply
+        if (roamingDst) {
+            return true;
         }
 
         // is the destination ID a blacklisted ID?
@@ -2497,7 +2916,7 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
 /* Helper to write a grant packet. */
 
 bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstId,
-    uint8_t serviceOptions, bool grp, bool requestingPeer, uint32_t srcNetId, uint32_t srcSysId)
+    uint8_t serviceOptions, bool grp, bool requestingPeer, uint32_t netId, uint32_t sysId, uint8_t partyFlags, bool upstream)
 {
     bool emergency = ((serviceOptions & 0xFFU) & 0x80U) == 0x80U;           // Emergency Flag
     bool encryption = ((serviceOptions & 0xFFU) & 0x40U) == 0x40U;          // Encryption Flag
@@ -2537,7 +2956,7 @@ bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstI
                 iosp->toString().c_str(), iosp->getEmergency(), iosp->getEncrypted(), iosp->getPriority(), iosp->getGrpVchId(), iosp->getGrpVchNo(), iosp->getSrcId(), iosp->getDstId(), peerId);
         }
 
-        write_TSDU(peerId, iosp.get(), srcNetId, srcSysId);
+        write_TSDU(peerId, iosp.get(), netId, sysId, partyFlags, upstream);
     }
     else {
         std::unique_ptr<lc::tsbk::IOSP_UU_VCH> iosp = std::make_unique<lc::tsbk::IOSP_UU_VCH>();
@@ -2554,7 +2973,7 @@ bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstI
                 iosp->toString().c_str(), iosp->getEmergency(), iosp->getEncrypted(), iosp->getPriority(), iosp->getGrpVchId(), iosp->getGrpVchNo(), iosp->getSrcId(), iosp->getDstId(), peerId);
         }
 
-        write_TSDU(peerId, iosp.get(), srcNetId, srcSysId);
+        write_TSDU(peerId, iosp.get(), netId, sysId, partyFlags, upstream);
     }
 
     return true;
@@ -2604,7 +3023,7 @@ void TagP25Data::write_TSDU_Queue(uint32_t peerId, uint32_t srcId, uint32_t dstI
 
 /* Helper to write a network TSDU. */
 
-void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t srcNetId, uint32_t srcSysId)
+void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uint32_t sysId, uint8_t partyFlags, bool upstream)
 {
     uint8_t data[P25_TSDU_FRAME_LENGTH_BYTES];
     ::memset(data, 0x00U, P25_TSDU_FRAME_LENGTH_BYTES);
@@ -2636,12 +3055,11 @@ void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t srcNetId, 
     lc.setSrcId(tsbk->getSrcId());
     lc.setDstId(tsbk->getDstId());
 
-    // a roaming source is named by its home identity in the message header
-    uint8_t controlByte = 0U;
-    if (srcNetId != 0U || srcSysId != 0U) {
-        lc.setNetId(srcNetId);
-        lc.setSysId(srcSysId);
-        controlByte = NET_CTRL_SRC_SUID;
+    // a party that is a unit of another system is named by its home identity in the message header
+    uint8_t controlByte = partyFlags & (NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID);
+    if (controlByte != 0U) {
+        lc.setNetId(netId);
+        lc.setSysId(sysId);
     }
 
     uint32_t messageLength = 0U;
@@ -2652,8 +3070,25 @@ void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t srcNetId, 
 
     uint32_t streamId = m_network->createStreamId();
     if (peerId > 0U) {
-        m_network->writePeer(peerId, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength,
-            RTP_END_OF_CALL_SEQ, streamId);
+        // name the parties by home identity when the block leaves for another system
+        if (!namePartiesForLink(message.get(), peerId, upstream, isUnitAddressedTSBK(tsbk))) {
+            LogWarning(LOG_P25, "%s %u parties would need two different systems at the far end, TSDU not sent, lco = $%02X, srcId = %u, dstId = %u",
+                upstream ? "UPSTREAM" : "PEER", peerId, tsbk->getLCO(), tsbk->getSrcId(), tsbk->getDstId());
+            return;
+        }
+
+        if (upstream) {
+            for (auto peer : m_network->m_host->m_peerNetworks) {
+                if (peer.second->getPeerId() == peerId) {
+                    peer.second->writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength, RTP_END_OF_CALL_SEQ, streamId);
+                    break;
+                }
+            }
+        }
+        else {
+            m_network->writePeer(peerId, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength,
+                RTP_END_OF_CALL_SEQ, streamId);
+        }
     } else {
         // repeat traffic to the connected peers
         if (m_network->peerCount() > 0U) {
