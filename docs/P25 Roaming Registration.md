@@ -211,11 +211,11 @@ call control between systems"):
 - Data, telephone interconnect, status, message, call alert, and extended function requests are
   denied with `DENY_SYS_UNSUPPORTED_SVC`. Unit-to-unit voice requests are denied the same way when
   the FNE link did not negotiate unit call control.
-- An abbreviated Group Affiliation Request names only the group's System ID (TIA-102.AABC-D
-  6.1.9.1) and is not translated: the SU affiliates to the same-numbered local talkgroup, and the
-  host logs the group and site System IDs when they differ; the group is not registered with a group
-  home. Extended requests are translated, and registered, as described under "Groups homed in
-  other systems".
+- An abbreviated Group Affiliation Request names a group of the site's WACN by its System ID
+  (TIA-102.AABC-D 6.1.9.1). From a roaming SU, a System ID other than the site's names a group
+  homed in another system of this WACN; it is translated and registered like an extended request,
+  as described under "Groups homed in other systems". With the site's System ID it is a group of this
+  system.
 - PDU-borne SNDCP control data (for example context activation) and conventional data
   registration from a pool WUID are logged as denied. No local SNDCP state is created, nothing is
   forwarded, and no response is sent (both responses are FNE-owned).
@@ -256,8 +256,11 @@ is small, and the next request from the SU is answered with a Unit Registration 
 ## Groups homed in other systems
 
 An extended Group Affiliation Request names the group by its home WACN ID, System ID and Group ID
-(TIA-102.AABC-D 6.1.9.2). The site assigns the working talkgroup as follows (TIA-102.AABD-B 6.7),
-for any requesting SU:
+(TIA-102.AABC-D 6.1.9.2). An abbreviated request names a group of the site's WACN by its System ID
+(TIA-102.AABC-D 6.1.9.1); from a roaming SU, one whose System ID is not the site's names the group
+homed in that system of this WACN and is handled like an extended request for it. An abbreviated
+request from any other SU is a group of this system whatever its System ID, as before. The site
+assigns the working talkgroup as follows (TIA-102.AABD-B 6.7), for any requesting SU:
 
 1. A group homed in this system keeps its Group ID as the working talkgroup and is answered in the
    abbreviated format.
@@ -288,7 +291,23 @@ already registered is accepted at once. While a unit stays accepted, a group voi
 group is denied with `$53` (no network resources) unless the group is registered, `$31` when
 `g-access` allows emergency calls only and the request is not an emergency, `$F0` when `g-ecap`
 forbids an emergency request, and `$F1` when the request's protection does not match `g-sec`.
-`g-pri`, `g-rfhangt`, `g-agroup` and the remaining attributes are not applied at the site.
+
+An accepted response carries, as the Announcement Group Address, the working address of the group's
+`g-agroup` at this site, found by the same rules as a working talkgroup (Group ID for a group of
+this system, `roamingGroupMap`, otherwise the same number unless `roamingStrictGroups`). It is null
+(0) when the profile names no announcement group, when strict groups leave it without an address,
+or when that address is the group's own working talkgroup or serves another group homed elsewhere
+at this site. Any other response carries the site's `announcementGroup`. A Group Affiliation Query
+answer from a unit accepted on such a group is checked against the same address; while the group is
+not registered (its profile unknown) the address is not compared. The site has no
+announcement group call handling of its own: a call on that address is an ordinary group call, as
+for this system's announcement group.
+
+`g-pri` is not applied: the site denies a group voice request when no channel is free and has no
+group call queue to order. The grant's priority field carries the SU's requested service option
+priority (1 - 7), and no mapping from the 1 - 10 group priority is defined. `g-rfhangt` is not
+applied: the talkgroup hang time is one value from the configuration, and a voice channel learns
+nothing about the call but its talkgroup and source. The remaining attributes are not applied either.
 
 When the group home deregisters this system, or the group becomes unknown, disallowed or
 unsupported, the site removes each accepted unit's affiliation and sends a Group Affiliation Query;
