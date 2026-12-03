@@ -737,6 +737,12 @@ bool HostFNE::createMasterNetwork()
         }
         LogInfo("    P25 Roaming Unit-to-Unit Permission (u-ucall): %u", roamingConfig.unitProfile().unitCall);
         LogInfo("    P25 Roaming Unit Secure Capable (u-sec): %s", roamingConfig.unitProfile().secure ? "yes" : "no");
+
+        // unit-to-unit voice between systems is delivered to a site by private call routing; without it a call
+        // is set up and granted but its voice never reaches the site
+        if (roamingConfig.unitProfile().unitCall != 0U && !masterConf["privateCallRouting"]["enable"].as<bool>(false)) {
+            LogWarning(LOG_HOST, "P25 roaming unit-to-unit calls are permitted but privateCallRouting is disabled, unit-to-unit voice between systems will not reach this FNE's sites");
+        }
     }
 
     m_network->setP25RoamingConfig(roamingConfig);
