@@ -326,6 +326,31 @@ void FNETestHooks::playbackParrotFrame(TrafficNetwork& network, ParrotProtocol p
     }
 }
 
+/* Queues and plays one recorded P25 parrot message through the P25 call handler. */
+
+void FNETestHooks::playbackP25ParrotMessage(TrafficNetwork& network, uint32_t sourcePeerId,
+    const std::vector<uint8_t>& message, uint32_t sourceId, uint32_t talkgroupId)
+{
+    callhandler::TagP25Data::ParrotFrame frame{};
+    frame.buffer = new uint8_t[message.size()];
+    ::memcpy(frame.buffer, message.data(), message.size());
+    frame.bufferLen = static_cast<uint32_t>(message.size());
+    frame.pktSeq = 1U;
+    frame.streamId = 100U;
+    frame.peerId = sourcePeerId;
+    frame.srcId = sourceId;
+    frame.dstId = talkgroupId;
+    network.m_tagP25->m_parrotFrames.push_back(frame);
+    network.m_tagP25->playbackParrot();
+}
+
+/* Writes a network TSDU from the P25 call handler to every connected and upstream peer. */
+
+void FNETestHooks::writeP25BroadcastTSDU(TrafficNetwork& network, p25::lc::TSBK* tsbk)
+{
+    network.m_tagP25->write_TSDU(0U, tsbk);
+}
+
 /* Evaluates a call handler's peer-routing policy. */
 
 bool FNETestHooks::isPeerPermitted(TrafficNetwork& network, ParrotProtocol protocol,

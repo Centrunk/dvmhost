@@ -257,6 +257,22 @@ public:
     static void playbackParrotFrame(network::TrafficNetwork& network, ParrotProtocol protocol,
         uint32_t sourcePeerId, uint32_t sourceId, uint32_t talkgroupId);
     /**
+     * @brief Queues and plays one recorded P25 parrot message through the P25 call handler.
+     * @param network The TrafficNetwork instance.
+     * @param sourcePeerId Peer that originated the parrot message.
+     * @param message Complete P25 network message (header first) as recorded.
+     * @param sourceId Source subscriber ID.
+     * @param talkgroupId Destination talkgroup ID.
+     */
+    static void playbackP25ParrotMessage(network::TrafficNetwork& network, uint32_t sourcePeerId,
+        const std::vector<uint8_t>& message, uint32_t sourceId, uint32_t talkgroupId);
+    /**
+     * @brief Writes a network TSDU from the P25 call handler to every connected and upstream peer.
+     * @param network The TrafficNetwork instance.
+     * @param tsbk Trunking block to send.
+     */
+    static void writeP25BroadcastTSDU(network::TrafficNetwork& network, p25::lc::TSBK* tsbk);
+    /**
      * @brief Evaluates a call handler's peer-routing policy.
      * @param network The TrafficNetwork instance.
      * @param protocol Protocol handler to exercise.
