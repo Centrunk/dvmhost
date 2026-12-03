@@ -153,6 +153,7 @@ namespace network
         struct ServingRecord {
             roaming::SUID suid;                         //!< Roaming SU.
             RoamingLink link;                           //!< Link toward the serving host.
+            uint64_t requestSeq = 0U;                   //!< Arrival order of the Serving Registration that created the record.
         };
 
         /**
@@ -286,6 +287,7 @@ namespace network
             uint8_t subFunc = 0U;                       //!< Request sub-function.
             uint64_t suid = 0U;                         //!< Packed subject SUID.
             uint64_t startedMs = 0U;                    //!< Time the request was sent.
+            uint64_t requestSeq = 0U;                   //!< Arrival order of the request at this FNE.
         };
 
         /** @brief Deferred sends and host updates run after the service lock is released. */
@@ -302,6 +304,7 @@ namespace network
         std::unordered_map<uint64_t, HomeRecord> m_home;
         std::unordered_map<uint64_t, ServingRecord> m_serving;
         std::map<std::pair<uint64_t, uint32_t>, Pending> m_pending;
+        uint64_t m_requestSeq;
         std::mt19937 m_random;
 
         /**
