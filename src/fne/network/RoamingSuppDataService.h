@@ -29,6 +29,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(CATCH2_TEST_COMPILATION)
+class FNETestHooks;
+#endif
+
 namespace network
 {
     // ---------------------------------------------------------------------------
@@ -138,6 +142,9 @@ namespace network
      * @ingroup fne_network
      */
     class HOST_SW_API RoamingSuppDataService {
+#if defined(CATCH2_TEST_COMPILATION)
+        friend class ::FNETestHooks;
+#endif
     public:
         /**
          * @brief Initializes a new instance of the RoamingSuppDataService class.
@@ -177,25 +184,6 @@ namespace network
          * @param nowMs Current time in milliseconds.
          */
         void clock(uint64_t nowMs);
-        /**
-         * @brief Gets the number of open or lingering transactions.
-         * @returns size_t Transaction count.
-         */
-        size_t transactionCount() const;
-        /**
-         * @brief Gets this FNE's Group SD interest registration state for a group homed in another system.
-         * @param sgid Group.
-         * @param[out] state Registration state (SdInterestState::E); written only when an entry exists.
-         * @returns bool True if an entry exists; otherwise, false.
-         */
-        bool interestState(const roaming::SGID& sgid, uint8_t& state) const;
-        /**
-         * @brief Checks whether a serving RFSS holds a Group SD interest registration for a group homed here.
-         * @param sgid Group homed in this system.
-         * @param serving Serving RFSS.
-         * @returns bool True if registered; otherwise, false.
-         */
-        bool interestRegistered(const roaming::SGID& sgid, const roaming::RfssIdentity& serving) const;
 
     private:
         /**
@@ -319,7 +307,6 @@ namespace network
 
         typedef std::pair<uint64_t, uint32_t> HopKey;
         typedef std::tuple<uint64_t, uint32_t, uint8_t, uint64_t> TagKey;
-        typedef std::vector<std::function<void()>> ActionList;
 
         RoamingService* m_roaming;
         RoamingServiceHost* m_host;
@@ -514,6 +501,25 @@ namespace network
          * @returns roaming::RfssIdentity Serving RFSS identity, or all zero without a system identity.
          */
         roaming::RfssIdentity ownServing() const;
+        /**
+         * @brief Gets the number of open or lingering transactions.
+         * @returns size_t Transaction count.
+         */
+        size_t transactionCount() const;
+        /**
+         * @brief Gets this FNE's Group SD interest registration state for a group homed in another system.
+         * @param sgid Group.
+         * @param[out] state Registration state (SdInterestState::E); written only when an entry exists.
+         * @returns bool True if an entry exists; otherwise, false.
+         */
+        bool interestState(const roaming::SGID& sgid, uint8_t& state) const;
+        /**
+         * @brief Checks whether a serving RFSS holds a Group SD interest registration for a group homed here.
+         * @param sgid Group homed in this system.
+         * @param serving Serving RFSS.
+         * @returns bool True if registered; otherwise, false.
+         */
+        bool interestRegistered(const roaming::SGID& sgid, const roaming::RfssIdentity& serving) const;
     };
 } // namespace network
 

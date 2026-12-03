@@ -632,6 +632,15 @@ namespace network
              */
             static bool isGroup(uint8_t subFunc);
             /**
+             * @brief Gets the request sub-function a general response rejects: a GEN_RSP names it in byte 6.
+             * @param subFunc ROAMING sub-function of the received message.
+             * @param[in] data Message bytes.
+             * @param length Message length in bytes.
+             * @param[out] rejected Rejected request sub-function; written only on success.
+             * @returns bool True if the message is a complete GEN_RSP; otherwise, false.
+             */
+            static bool rejectedSubFunc(uint8_t subFunc, const uint8_t* data, uint32_t length, uint8_t& rejected);
+            /**
              * @brief Classifies a ROAMING sub-function as a site host's group mobility exchange with its own FNE (subject is
              *  an SGID; never relayed between FNEs).
              * @param subFunc ROAMING sub-function.

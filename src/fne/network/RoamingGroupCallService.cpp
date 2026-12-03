@@ -546,7 +546,7 @@ bool RoamingGroupCallService::grantRequest(uint32_t peerId, const SGID& sgid, co
         if (refusal != nullptr) {
             LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, PEER %u grant request denied (%s), sgid = $%05X.$%03X.$%04X, srcId = %u", peerId,
                 refusal, sgid.netId, sgid.sysId, sgid.groupId, talker.unitId);
-            queueDenied(actions, peerId, sgid, talker, true);
+            queueDenied(actions, peerId, sgid, talker);
         }
         else {
             taken = servingStart(actions, sgid, reg, req, ownRfss(netId, sysId), hasHome, homeLink, nowMs);
@@ -592,6 +592,10 @@ size_t RoamingGroupCallService::servingSegmentCount() const
     return m_serving.size();
 }
 
+// ---------------------------------------------------------------------------
+//  Private Class Members
+// ---------------------------------------------------------------------------
+
 /* Gets the number of segments this FNE relays as transit FNE. */
 
 size_t RoamingGroupCallService::transitSegmentCount() const
@@ -599,10 +603,6 @@ size_t RoamingGroupCallService::transitSegmentCount() const
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_transit.size();
 }
-
-// ---------------------------------------------------------------------------
-//  Private Class Members
-// ---------------------------------------------------------------------------
 
 /* Compares the precedence of two talk spurts or setups. */
 
@@ -714,12 +714,12 @@ void RoamingGroupCallService::queueResult(ActionList& actions, const RoamingLink
 
 /* Queues a host floor denial. */
 
-void RoamingGroupCallService::queueDenied(ActionList& actions, uint32_t peerId, const SGID& sgid, const SUID& talker, bool grantRequest,
+void RoamingGroupCallService::queueDenied(ActionList& actions, uint32_t peerId, const SGID& sgid, const SUID& talker,
     uint8_t reason) const
 {
     RoamingGroupCallHost* callHost = m_callHost;
-    actions.push_back([callHost, peerId, sgid, talker, grantRequest, reason]() {
-        callHost->groupFloorDenied(peerId, sgid, talker, grantRequest, reason);
+    actions.push_back([callHost, peerId, sgid, talker, reason]() {
+        callHost->groupFloorDenied(peerId, sgid, talker, reason);
     });
 }
 
@@ -1059,7 +1059,7 @@ uint8_t RoamingGroupCallService::homeArbitrate(ActionList& actions, HomeCall& ca
 
         // the interrupted talker is told; the other segments hear the old talk spurt end
         if (call.floorLocal) {
-            queueDenied(actions, call.floorPeerId, call.sgid, call.floor.talker, false, GroupPttDeny::PREEMPTED);
+            queueDenied(actions, call.floorPeerId, call.sgid, call.floor.talker, GroupPttDeny::PREEMPTED);
             m_denied[std::make_pair((uint64_t)call.floorPeerId, call.floor.streamId)] = nowMs;
         }
         else {
@@ -1358,7 +1358,7 @@ void RoamingGroupCallService::servingEndRequest(ActionList& actions, ServingSegm
     }
 
     if (deny) {
-        queueDenied(actions, req.peerId, seg.sgid, req.talker, req.grantRequest, reason);
+        queueDenied(actions, req.peerId, seg.sgid, req.talker, reason);
         if (!req.grantRequest) {
             m_denied[std::make_pair((uint64_t)req.peerId, req.voiceStreamId)] = nowMs;
         }
@@ -1383,7 +1383,7 @@ bool RoamingGroupCallService::servingStart(ActionList& actions, const SGID& sgid
         // one local talk spurt per group at a time; the group home arbitrates between systems
         LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, PEER %u floor request denied (another local talker), sgid = $%05X.$%03X.$%04X, srcId = %u",
             request.peerId, sgid.netId, sgid.sysId, sgid.groupId, request.talker.unitId);
-        queueDenied(actions, request.peerId, sgid, request.talker, request.grantRequest);
+        queueDenied(actions, request.peerId, sgid, request.talker);
         return false;
     }
 
@@ -1395,7 +1395,7 @@ bool RoamingGroupCallService::servingStart(ActionList& actions, const SGID& sgid
         if (!hasHomeLink) {
             LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, no link toward the group home, floor request denied, sgid = $%05X.$%03X.$%04X, srcId = %u",
                 sgid.netId, sgid.sysId, sgid.groupId, request.talker.unitId);
-            queueDenied(actions, request.peerId, sgid, request.talker, request.grantRequest);
+            queueDenied(actions, request.peerId, sgid, request.talker);
             return false;
         }
 
@@ -1667,7 +1667,7 @@ GroupVoiceRoute::E RoamingGroupCallService::homeVoice(const GroupVoiceFrame& fra
         if (reason != 0U) {
             LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, PEER %u talk spurt denied, reason = %u, sgid = $%05X.$%03X.$%04X, srcId = %u",
                 frame.ingress.peerId, reason, frame.sgid.netId, frame.sgid.sysId, frame.sgid.groupId, frame.talker.unitId);
-            queueDenied(actions, frame.ingress.peerId, frame.sgid, frame.talker, false, reason);
+            queueDenied(actions, frame.ingress.peerId, frame.sgid, frame.talker, reason);
             m_denied[deniedKey] = nowMs;
             return GroupVoiceRoute::DROP;
         }
@@ -1813,7 +1813,7 @@ GroupVoiceRoute::E RoamingGroupCallService::foreignVoice(const GroupVoiceFrame& 
     if (refusal != nullptr) {
         LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, PEER %u group voice denied (%s), sgid = $%05X.$%03X.$%04X, srcId = %u",
             frame.ingress.peerId, refusal, frame.sgid.netId, frame.sgid.sysId, frame.sgid.groupId, frame.talker.unitId);
-        queueDenied(actions, frame.ingress.peerId, frame.sgid, frame.talker, false);
+        queueDenied(actions, frame.ingress.peerId, frame.sgid, frame.talker);
         m_denied[deniedKey] = nowMs;
         return GroupVoiceRoute::DROP;
     }

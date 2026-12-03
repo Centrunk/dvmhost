@@ -1462,3 +1462,32 @@ bool FNETestHooks::enqueueOrderedFrame(TrafficNetwork& network, ParrotProtocol p
 
     return false;
 }
+
+/* Gets the number of open or lingering supplementary data transactions of a service. */
+
+size_t FNETestHooks::sdTransactionCount(const RoamingSuppDataService& sd)
+{
+    return sd.transactionCount();
+}
+
+/* Gets a service's Group SD interest registration state for a group homed in another system. */
+
+bool FNETestHooks::sdInterestState(const RoamingSuppDataService& sd, const network::roaming::SGID& sgid, uint8_t& state)
+{
+    return sd.interestState(sgid, state);
+}
+
+/* Checks whether a serving RFSS holds a Group SD interest registration at a service for a group homed there. */
+
+bool FNETestHooks::sdInterestRegistered(const RoamingSuppDataService& sd, const network::roaming::SGID& sgid,
+    const network::roaming::RfssIdentity& serving)
+{
+    return sd.interestRegistered(sgid, serving);
+}
+
+/* Gets the number of group call segments a service relays as transit FNE. */
+
+size_t FNETestHooks::groupCallTransitSegmentCount(const RoamingGroupCallService& calls)
+{
+    return calls.transitSegmentCount();
+}
