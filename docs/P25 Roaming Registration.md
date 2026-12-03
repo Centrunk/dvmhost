@@ -545,8 +545,10 @@ that has not registered the party answers `VCE_SU_NOT_REG_BY_CALLED_SERV`, also 
 
 Differences from BACA-B: the home deregisters the previous serving RFSS when it accepts the new
 registration (unit mobility), before the new segment is up, rather than after tearing down the old
-segment; the previous serving FNE then tears its segment down itself. Hosts do not yet take in-call
-roaming segments (see "Host behavior"), so a move ends the call until they do.
+segment; the previous serving FNE then tears its segment down itself. A host takes in-call roaming
+segments in both serving roles (see "In-call roaming at a host"); BACA-B 6.5.3.1 does not exempt the
+new serving RFSS from an availability check the call's preference asks for, but no ringing may be
+sent, and the host runs none.
 
 ### Host behavior
 
@@ -582,8 +584,8 @@ Calling serving (a Unit-to-Unit Voice Service Request with a roaming or foreign 
 Called serving (`ROAM_CALL_SETUP` with role called serving):
 
 1. A called SU not registered at this site answers `VCE_SU_NOT_REG_BY_CALLED_SERV`; a called SU in
-   a grant or another call answers `VCE_CALLED_SU_BUSY`; another role, or an in-call roaming
-   segment, answers `GEN_PROC_UNSUPPORTED`.
+   a grant or another call answers `VCE_CALLED_SU_BUSY`; another role answers
+   `GEN_PROC_UNSUPPORTED`. An in-call roaming segment follows the next section instead.
 2. Without the direct flag the host sends an answer request (extended, naming the caller by SUID,
    when the caller has no address here). Proceed continues; deny answers
    `VCE_CALLED_SU_REFUSE_CALL`; wait sends `ROAM_CALL_PROGRESS` ringing; no answer in 15 s answers
@@ -594,6 +596,27 @@ Called serving (`ROAM_CALL_SETUP` with role called serving):
 4. The grant is aired only on `ROAM_CALL_CONFIRM` with RF available; the reservation lasts 32 s.
    A release from the network ends the call and frees the channel; nothing is aired to the
    called SU when it comes before the grant.
+
+In-call roaming at a host (`ROAM_CALL_SETUP` with the in-call roaming flag and role called serving
+for a called SU that registered here, or calling serving for a calling SU that registered here):
+
+1. `GEN_PROC_UNSUPPORTED` when the link did not negotiate unit call control;
+   `VCE_SU_NOT_REG_BY_CALLED_SERV` when the moving SU is not registered at this site (an own unit by
+   its Unit ID, a roamer by its WUID), in either role; `VCE_CALLED_SU_BUSY` when either party with
+   an address here takes part in another call record, holds a grant no record of this call holds,
+   or is in a local availability check, in either role. A record this host holds for the same call
+   (same call ID and origin), in either role or on another segment, never makes a party busy.
+2. No availability check, no progress, and nothing aired to either unit while the segment is set up.
+   Success is answered with a voice channel reserved, RF available and the initial transmitter the
+   home chose; with no channel free the host waits up to 10 s and answers `VCE_NO_RF`.
+3. `ROAM_CALL_CONFIRM` with RF available grants the channel on air with the initial transmitter as
+   source (first to talk, TIA-102.AABD-B 7.3.6); no confirm is sent back in the calling role.
+4. The record keeps the FNE-chosen segment ID, apart from the IDs the host chooses for its own
+   setups. Afterwards the host is the called side (releases toward the calling side) or the
+   calling side (releases toward the called side, and takes a release toward the calling side on
+   that segment). A release before the confirm frees the reservation and airs nothing; a confirm
+   that does not come within 32 s sends `ROAM_CALL_RELEASE` (no response).
+5. As the previous serving host, a release with reason "roamed" is handled as any release.
 
 At either end, a voice channel released (or a reservation lapsing) sends `ROAM_CALL_RELEASE`
 (normal once connected, no response before). When both serving roles of one call are at one host
@@ -636,6 +659,12 @@ Host limitations:
   own units never use call control.
 - Call-controlled voice through an authoritative host acting as its own voice channel is not
   handled.
+- In-call roaming at a host is covered by unit tests only; no over-the-air move has been tested.
+  The SU is brought onto the call by an ordinary unit-to-unit grant after the confirm; whether
+  subscribers follow a grant for a call they were already in after re-registering is unverified.
+- When a party moves to the host that already serves the other party of the same call, the new
+  record does not share the voice channel the first one holds (it is held for the pair as first
+  named); it takes another free channel or answers `VCE_NO_RF`.
 - Network unit-to-unit voice reaching a voice channel is currently dropped before it is aired: the
   host builds the network link control without clearing its group flag for a private call, so the
   unit-to-unit permit check rejects it. This predates call control and affects calls between own
