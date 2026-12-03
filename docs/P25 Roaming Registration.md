@@ -335,8 +335,10 @@ home identity:
   one of this system's own units roaming there, and is unflagged and treated as a home unit
   (the RID ACL applies).
 
-Trunking signaling (TSDU) is not translated. Group calls are not set up through a group home
-system; which systems carry a group is decided by the talkgroup rules on each FNE.
+Trunking signaling (TSDU) is not translated. A group that has no serving registration from
+another system is carried by the talkgroup rules on each FNE. Once a group is registered by
+another system, its calls are set up through its group home (see "Group call control between
+systems") and the talkgroup rules no longer send it to other systems' FNE links.
 
 ## Group mobility between FNEs
 
@@ -480,6 +482,119 @@ Unit-to-unit voice that involves a roaming party is forwarded only along an esta
 in the direction of the talking party; any other such voice is dropped with one warning per
 stream. Unit-to-unit grant requests and voice channel grants or answers that involve a roaming
 party are no longer routed directly to the unit's FNE link; they are left to call control.
+
+## Group call control between systems
+
+Group calls for a group with serving registrations from other systems follow the TIA-102.BACA-B
+6.6 and 7 roles over the FNE ROAMING function: the group home FNE is the hub, every system that
+registered the group is a serving, and an FNE between them is a transit. Each serving's part of a
+call is a segment toward the home. ISSI SIP and RTP are not used; the roles travel as ROAMING
+messages and the voice as ordinary P25 frames. Group call control needs the same login
+negotiation as unit call control (`"unitCall": 1`); a peer without it never receives a group call
+message, and a peer that answers one with `GEN_PROC_UNSUPPORTED` is treated as unreachable.
+
+The home's own sites take part as the home's co-located serving. A group of this system with no
+serving registration from another system is routed exactly as before.
+
+### Messages
+
+| Sub-function | Value | Meaning |
+| --- | --- | --- |
+| `ROAM_GRP_CALL_SETUP` | `0x50` | Sets up a segment (serving to home, or home inviting a serving). |
+| `ROAM_GRP_CALL_RESULT` | `0x51` | Success or a `VCE_*` failure for a setup. |
+| `ROAM_GRP_PTT_REQUEST` | `0x52` | A serving asks the home for the floor for a talker. |
+| `ROAM_GRP_PTT_GRANT` | `0x53` | The home grants the floor. |
+| `ROAM_GRP_PTT_START` | `0x54` | The home announces a talk spurt to the other segments. |
+| `ROAM_GRP_PTT_DENY` | `0x55` | The home refuses or takes back the floor. |
+| `ROAM_GRP_PTT_END` | `0x56` | A talk spurt ended. |
+| `ROAM_GRP_PTT_WAIT` | `0x57` | The home holds the request back. |
+| `ROAM_GRP_CALL_RELEASE` | `0x58` | Ends one segment or the whole call. |
+
+Every message starts with version, hop count, segment ID, call ID, the full SGID and the serving
+RFSS identity (23 bytes). A setup and its result add the originating RFSS; a setup adds the
+confirmed and RF-available flags and the service options (emergency `0x80`, protected `0x40`,
+priority level in the low three bits). The PTT messages add the talker by full SUID and the
+stream ID that will carry its voice; a PTT start or end may name an all-zero talker when it is
+not known. A release adds its scope (segment `0`, call `1`) and a reason. Lengths are fixed per
+message (25 to 36 bytes); a message of any other length, a zero segment, call or Group ID, an
+invalid identity or reserved service option bits is dropped.
+
+### Group home
+
+- A setup from a serving the home has not registered for the group is answered
+  `VCE_SG_NOT_REG`; a group not homed here `VCE_SG_UNKNOWN`. A protected or clear call the
+  group's g-sec does not allow is answered `VCE_CANNOT_PROTECT_AUDIO` or
+  `VCE_CANNOT_UNPROTECT_AUDIO`.
+- The first segment creates the call and the home invites every other registered serving,
+  including servings that register while the call is up. A serving that answers
+  `VCE_SG_UNKNOWN` is removed from the group's serving list.
+- The floor is granted at once to the first request. A busy floor is taken over by an emergency
+  request over a non-emergency talker; otherwise g-intmode decides: `0` never interrupts, `1`
+  interrupts only for a higher priority level, `2` always interrupts. A request g-sec, g-access or
+  g-ecap does not allow is denied. On a grant every other segment receives a PTT start and the
+  voice; it is never sent back to the talker's segment.
+- Tgchhangtime (30 s) is restarted by voice; expiry releases every segment. A serving that leaves
+  ends only its own segment.
+- When the home's invitation and a serving's setup cross, the home's call wins unless the
+  serving's setup is an emergency or of higher priority; the loser receives
+  `VCE_COLLIDING_CALL`.
+
+### Serving
+
+- A talker's first voice frame is not forwarded. The FNE checks that it holds the group's
+  registration and applies g-access, g-ecap and g-sec, then sets up the segment toward the group
+  home (confirmed when g-ccsetupT is not zero, RF always reported available) and sends a PTT
+  request with the talker's full SUID.
+- The request is repeated every 500 ms until a grant, deny or wait. With no answer after 1 s the
+  talker is denied. A wait holds the request for up to 5 s before it is sent again.
+- Voice is forwarded only after the grant. A deny, a home that cannot be reached, or a setup that
+  is not answered in 5 s denies the talker through the grant denial path (TDU with
+  `GRANT_DEMAND | GRANT_DENIAL`); there is no local-only fallback.
+- `VCE_SG_NOT_REG` or `VCE_SG_UNKNOWN` makes the FNE treat the group as unregistered and send a
+  new serving registration.
+- PTT starts and voice from the home are delivered to this FNE's host peers that reported the
+  group, and to their voice channels.
+- A segment ends when the registration goes away, no host holds the group, or it is idle for
+  40 s. Only one local talk spurt per group is set up at a time.
+
+### Transit
+
+A transit FNE forwards the messages between the home link and the serving link, decrementing the
+hop count, and forwards voice only on the stream announced by the home's grant (toward the home)
+or PTT start (toward the serving). A setup toward a serving with no link is answered
+`VCE_SG_UNKNOWN`; a setup with no link toward the home is dropped. A link going down releases the
+segment on the other side.
+
+### Voice on the network
+
+Group voice for a group homed in another system flows only on established segments, matched by
+the stream ID a PTT grant or start announced; any other such voice is dropped with one warning per
+stream.
+
+| Path | Destination fields | Source fields |
+| --- | --- | --- |
+| Own group to own site | Local talkgroup, unflagged | Talker unflagged when a unit of this system; flagged `NET_CTRL_SRC_SUID` with its home identity otherwise |
+| Any group on an FNE link, or a group homed elsewhere | `NET_CTRL_DST_SUID` (`0x08`): talkgroup is the Group ID, header System ID and WACN ID are the group's home | Flagged with the talker's home identity when it is a unit of the group's system; an own unit unflagged; toward a site, a third-system talker is sent as source 0 |
+
+Hosts still send and receive group voice for a group of this system as the local talkgroup, with a
+roaming talker flagged `NET_CTRL_SRC_SUID`; that path is unchanged. The host side for a group homed
+in another system (a host sending with `NET_CTRL_DST_SUID`, and a grant request for such a group)
+is not yet hooked up.
+
+### Not implemented
+
+| Item | TIA-102.BACA-B | Behavior instead |
+| --- | --- | --- |
+| Heartbeat | 7.8.1, 7.9.10 | No heartbeat; segments idle for 40 s (four heartbeat periods) end. |
+| Mute and unmute | 7.9.8, 7.9.9 | Not supported. |
+| Losing audio | 7.9.1 | Voice before the grant is dropped, not kept. |
+| Tgchstartconfirmed | 6.6.1 | The confirmed flag is carried; confirmed calls are handled like unconfirmed ones. |
+| RF availability updates | 6.6 | RF is always reported available. |
+| Vocoder modes | 7.7 | Not negotiated. |
+| Election time | 7.9.1 | Telection is 0; the first request is granted. |
+| TEndLoss, TFirstPacketTime | 7.9.7 | A granted talk spurt with no voice for 5 s, or 1 s after its last voice, ends. |
+| g-eprempt | 7.9.1 | Emergency always takes over a non-emergency talker. |
+| RequestTimeout | 7.10.1 | A request unanswered after 1 s is denied, not granted. |
 
 ## Behavior changes regardless of `allowRoaming`
 
