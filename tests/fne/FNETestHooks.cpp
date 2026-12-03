@@ -124,6 +124,25 @@ void FNETestHooks::capturePeerWriteData(TrafficNetwork& network, std::vector<Pee
     };
 }
 
+/* Processes a P25 network message through the P25 call handler, as if received from a peer. */
+
+bool FNETestHooks::processP25Frame(TrafficNetwork& network, const std::vector<uint8_t>& message, uint32_t peerId,
+    uint32_t streamId, bool fromUpstream)
+{
+    return network.m_tagP25->processFrame(message.data(), static_cast<uint32_t>(message.size()), peerId, peerId, 1U, streamId, fromUpstream);
+}
+
+/* Marks a link in the P25 roaming service as up. */
+
+void FNETestHooks::roamingLinkUp(TrafficNetwork& network, uint32_t peerId, bool upstream, bool fne,
+    uint32_t netId, uint32_t sysId)
+{
+    RoamingLink link;
+    link.peerId = peerId;
+    link.upstream = upstream;
+    network.m_roaming->linkUp(link, true, fne, netId, sysId);
+}
+
 /* Clears the test peer-write capture callback. */
 
 void FNETestHooks::clearPeerWriteCapture(TrafficNetwork& network)
