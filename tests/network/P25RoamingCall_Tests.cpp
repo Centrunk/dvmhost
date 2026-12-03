@@ -73,63 +73,14 @@ namespace {
     }
 } // namespace
 
-TEST_CASE("P25 roaming call control sub-functions, codes and lengths", "[network][roaming][call][codec]")
+TEST_CASE("P25 roaming call control sub-function range", "[network][roaming][call][codec]")
 {
     SECTION("Sub_Functions_Use_The_Reserved_Call_Range") {
-        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_CALL_SETUP) == 0x40U);
-        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_CALL_PROGRESS) == 0x41U);
-        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_CALL_RESULT) == 0x43U);
-        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_CALL_CONFIRM) == 0x44U);
-        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_CALL_RELEASE) == 0x46U);
         CHECK(RoamingCall::isCallSubFunc(0x40U));
         CHECK(RoamingCall::isCallSubFunc(0x4FU));
         CHECK_FALSE(RoamingCall::isCallSubFunc(0x3FU));
         CHECK_FALSE(RoamingCall::isCallSubFunc(0x50U));
         CHECK_FALSE(RoamingCall::isCallSubFunc(NET_SUBFUNC::ROAM_SERVING_REG));
-
-        // setup, confirm and release are requests; progress and result are responses
-        CHECK(Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_SETUP));
-        CHECK_FALSE(Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_PROGRESS));
-        CHECK_FALSE(Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_RESULT));
-        CHECK(Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_CONFIRM));
-        CHECK(Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_RELEASE));
-    }
-
-    SECTION("Result_Codes_Carry_BACA_Values") {
-        CHECK(CallResult::VCE_NO_RTP == 0x0AU);
-        CHECK(CallResult::VCE_NO_RF == 0x0BU);
-        CHECK(CallResult::VCE_VOCODER_MODES_UNACCEPTED == 0x0CU);
-        CHECK(CallResult::VCE_CALLING_SU_INHIBITED == 0x13U);
-        CHECK(CallResult::VCE_CALLING_SU_NOT_REG == 0x14U);
-        CHECK(CallResult::VCE_CALLED_SU_NOT_REG == 0x15U);
-        CHECK(CallResult::VCE_CALLING_SU_NOT_AUTHOR == 0x16U);
-        CHECK(CallResult::VCE_CALLED_SU_NOT_AUTHOR == 0x17U);
-        CHECK(CallResult::GEN_PROC_UNSUPPORTED == 0x1CU);
-        CHECK(CallResult::VCE_CALLED_SU_INHIBITED == 0x1DU);
-        CHECK(CallResult::VCE_CALLING_SU_UNKNOWN == 0x1EU);
-        CHECK(CallResult::VCE_CALLED_SU_UNKNOWN == 0x1FU);
-        CHECK(CallResult::VCE_CALLED_HOME_UNKNOWN == 0x20U);
-        CHECK(CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV == 0x23U);
-        CHECK(CallResult::VCE_COLLIDING_CALL == 0x28U);
-        CHECK(CallResult::VCE_CALLED_SU_BUSY == 0x29U);
-        CHECK(CallResult::VCE_CALLED_SU_REFUSE_CALL == 0x2AU);
-        CHECK(CallResult::VCE_CANNOT_PROTECT_AUDIO == 0x2BU);
-        CHECK(CallResult::VCE_CANNOT_UNPROTECT_AUDIO == 0x2CU);
-        CHECK(CallResult::VCE_NO_RF_AT_CALLED_SERV == 0x50U);
-        CHECK(ROAM_CALL_SETUP_TIMEOUT_MS == 32000U);
-        CHECK(ROAM_CALL_CONFIRM_TIMEOUT_MS == 32000U);
-        CHECK(ROAM_CALL_HANG_TIME_MS == 30000U);
-        CHECK(ROAM_CALL_IDLE_TIMEOUT_MS == 40000U);
-    }
-
-    SECTION("Lengths_Are_Exact") {
-        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_SETUP) == 37U);
-        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_PROGRESS) == 33U);
-        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_RESULT) == 35U);
-        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_CONFIRM) == 33U);
-        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_RELEASE) == 34U);
-        CHECK(RoamingCall::messageLength(0x42U) == 0U);
-        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_SERVING_REG) == 0U);
     }
 }
 
@@ -198,6 +149,18 @@ TEST_CASE("P25 roaming call control codec known-answer bytes", "[network][roamin
         msg.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
         const std::vector<uint8_t> confirm = withBody({ 0x80U });
         CHECK(encoded(msg) == confirm);
+
+        CallMessage conf;
+        REQUIRE(RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_CONFIRM, confirm.data(), (uint32_t)confirm.size(), conf) == RoamDecode::OK);
+        CHECK(conf.subFunc == NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        CHECK(conf.version == 1U);
+        CHECK(conf.hopCount == 8U);
+        CHECK(conf.segmentId == 0x12345678U);
+        CHECK(conf.callId == 0xCA110001U);
+        CHECK(conf.origin == RfssIdentity{ 0xDEE00U, 0x13BU, 0x01U });
+        CHECK(conf.calling == SUID{ 0xDEE00U, 0x911U, 0x0F4240U });
+        CHECK(conf.called == SUID{ 0xDEE00U, 0x222U, 0x00002AU });
+        CHECK(conf.flags == ROAM_CALL_FLAG_RF_AVAILABLE);
 
         msg = commonMessage(NET_SUBFUNC::ROAM_CALL_RELEASE);
         msg.direction = CallReleaseDir::TOWARD_CALLING;

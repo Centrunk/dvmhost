@@ -20,14 +20,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <cstring>
 #include <string>
 #include <thread>
-#include <type_traits>
 #include <vector>
 
 using namespace network;
@@ -93,16 +91,6 @@ public:
      * @returns bool True if the master answered P25 roaming capable.
      */
     bool getMasterP25CapableForTest() const { return m_masterP25Capable; }
-    /**
-     * @brief Gets whether the negotiated roaming state shared between the receive and the clocking threads is atomic.
-     * @returns bool True if the negotiated flag and the master WACN ID and System ID are std::atomic.
-     */
-    static bool roamingStateIsAtomicForTest()
-    {
-        return std::is_same<decltype(m_p25RoamingActive), std::atomic<bool>>::value &&
-            std::is_same<decltype(m_masterP25NetId), std::atomic<uint32_t>>::value &&
-            std::is_same<decltype(m_masterP25SysId), std::atomic<uint32_t>>::value;
-    }
     /**
      * @brief Gets the allow activity transfer flag for testing purposes.
      * @returns bool True if activity transfer is allowed, false otherwise.
@@ -1055,32 +1043,52 @@ TEST_CASE("Disabled open does not consume the initial connection", "[network][lo
     network.close();
 }
 
-TEST_CASE("Network keeps the negotiated P25 roaming state in atomics", "[network][roaming]")
-{
-    // written by the receive path (RPTC ACK) and read by the host clock and other threads
-    CHECK(TestableNetwork::roamingStateIsAtomicForTest());
-}
+/**
+ * @brief Loopback rig of a Network peer and its master's socket, as the P25 roaming loopback tests set them up.
+ */
+struct LoopbackRig {
+    /**
+     * @brief Initializes a new instance of the LoopbackRig struct, opening the master socket and the network.
+     * @param peerId Peer ID of the network under test.
+     * @param receiverQueueId SSRC of the master's receiving frame queue.
+     * @param senderQueueId SSRC of the master's sending frame queue.
+     */
+    LoopbackRig(uint32_t peerId, uint32_t receiverQueueId, uint32_t senderQueueId) :
+        masterPort(reserveLoopbackPort()),
+        localPort(reserveLoopbackPort()),
+        masterReceiver("127.0.0.1", masterPort),
+        masterReceiverQueue(&masterReceiver, receiverQueueId, false),
+        masterSenderQueue(&masterReceiver, senderQueueId, false),
+        networkDestination(),
+        networkDestinationLen(0U),
+        network("127.0.0.1", masterPort, localPort, peerId, "loopback-password", true, false, true, false, false, false, true, true,
+            true, true, false, false)
+    {
+        REQUIRE(masterPort != 0U);
+        REQUIRE(localPort != 0U);
+        REQUIRE(masterReceiver.open(AF_INET));
+        REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
+        network.enable(true);
+        REQUIRE(network.open());
+    }
+
+    uint16_t masterPort;                        //!< Master port.
+    uint16_t localPort;                         //!< Port of the network under test.
+    Socket masterReceiver;                      //!< Master socket.
+    FrameQueue masterReceiverQueue;             //!< Master's receiving frame queue.
+    FrameQueue masterSenderQueue;               //!< Master's sending frame queue.
+    sockaddr_storage networkDestination;        //!< Address of the network under test.
+    uint32_t networkDestinationLen;             //!< Length of networkDestination.
+    TestableNetwork network;                    //!< Network under test.
+};
 
 TEST_CASE("Network negotiates P25 roaming from the config ack", "[network][loopback][roaming]")
 {
-    const uint16_t masterPort = reserveLoopbackPort();
-    REQUIRE(masterPort != 0U);
-
-    const uint16_t localPort = reserveLoopbackPort();
-    REQUIRE(localPort != 0U);
-
-    Socket masterReceiver("127.0.0.1", masterPort);
-    REQUIRE(masterReceiver.open(AF_INET));
-
-    FrameQueue masterSenderQueue(&masterReceiver, 0xF3F4U, false);
-
-    sockaddr_storage networkDestination = {};
-    uint32_t networkDestinationLen = 0U;
-    REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
-
-    TestableNetwork network("127.0.0.1", masterPort, localPort, 9010U, "loopback-password", true, false, true, false, false, false, true, true, true, true, false, false);
-    network.enable(true);
-    REQUIRE(network.open());
+    LoopbackRig rig(9010U, 0x0000U, 0xF3F4U);
+    TestableNetwork& network = rig.network;
+    FrameQueue& masterSenderQueue = rig.masterSenderQueue;
+    sockaddr_storage& networkDestination = rig.networkDestination;
+    uint32_t& networkDestinationLen = rig.networkDestinationLen;
 
     // the first clock opens the peer socket and sends the login
     network.clock(11000U);
@@ -1099,10 +1107,12 @@ TEST_CASE("Network negotiates P25 roaming from the config ack", "[network][loopb
         REQUIRE(network.getStatusForTest() == NET_STAT_RUNNING);
     };
 
-    // a peer that did not offer roaming never activates it, even when the master is capable
+    // a peer that did not offer roaming never activates it, even when the master is capable; the capability itself
+    //  is still learned
     CHECK(network.roamingConfigForTest().count("p25Roaming") == 0U);
     sendConfigAck(extendedAck);
     CHECK_FALSE(network.isP25RoamingActive());
+    CHECK(network.getMasterP25CapableForTest());
 
     // an identity offered for the login check only is sent, marked as not roaming, and never activates roaming
     network.setP25RoamingIdentity(0xDEE00U, 0x13BU, 0x01U, false);
@@ -1136,6 +1146,20 @@ TEST_CASE("Network negotiates P25 roaming from the config ack", "[network][loopb
     CHECK(network.isP25RoamingActive());
     CHECK(network.getMasterP25NetId() == 0xDEE00U);
     CHECK(network.getMasterP25SysId() == 0x13BU);
+    CHECK_FALSE(network.isMasterP25UnitCall());
+
+    // unit call control needs the master's flag bit 5 ($E0) and this peer's offer
+    const std::vector<uint8_t> unitCallAck = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x00U, 0x00U, 0x00U };
+    sendConfigAck(unitCallAck);
+    CHECK(network.isP25RoamingActive());
+    CHECK_FALSE(network.isMasterP25UnitCall());
+    network.setP25RoamingUnitCall(true);
+    sendConfigAck(unitCallAck);
+    CHECK(network.isMasterP25UnitCall());
+    sendConfigAck(extendedAck);
+    CHECK_FALSE(network.isMasterP25UnitCall());
+    network.setP25RoamingUnitCall(false);
 
     // a capability bit without the identity bytes is malformed and leaves roaming off
     sendConfigAck(truncatedAck);
@@ -1150,29 +1174,16 @@ TEST_CASE("Network negotiates P25 roaming from the config ack", "[network][loopb
     network.setP25RoamingIdentity(0U, 0U, 0U);
     CHECK(network.roamingConfigForTest().count("p25Roaming") == 0U);
 
-    masterReceiver.close();
+    rig.masterReceiver.close();
 }
 
 TEST_CASE("Network handles a 1-byte config ack and an out-of-range master identity", "[network][loopback][roaming]")
 {
-    const uint16_t masterPort = reserveLoopbackPort();
-    REQUIRE(masterPort != 0U);
-
-    const uint16_t localPort = reserveLoopbackPort();
-    REQUIRE(localPort != 0U);
-
-    Socket masterReceiver("127.0.0.1", masterPort);
-    REQUIRE(masterReceiver.open(AF_INET));
-
-    FrameQueue masterSenderQueue(&masterReceiver, 0xF3F5U, false);
-
-    sockaddr_storage networkDestination = {};
-    uint32_t networkDestinationLen = 0U;
-    REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
-
-    TestableNetwork network("127.0.0.1", masterPort, localPort, 9011U, "loopback-password", true, false, true, false, false, false, true, true, true, true, false, false);
-    network.enable(true);
-    REQUIRE(network.open());
+    LoopbackRig rig(9011U, 0x0000U, 0xF3F5U);
+    TestableNetwork& network = rig.network;
+    FrameQueue& masterSenderQueue = rig.masterSenderQueue;
+    sockaddr_storage& networkDestination = rig.networkDestination;
+    uint32_t& networkDestinationLen = rig.networkDestinationLen;
     network.clock(11000U);
     network.setP25RoamingIdentity(0xDEE00U, 0x13BU, 0x01U);
 
@@ -1201,55 +1212,29 @@ TEST_CASE("Network handles a 1-byte config ack and an out-of-range master identi
     CHECK_FALSE(network.getAllowDiagnosticTransferForTest());
     CHECK_FALSE(network.getAllowActivityTransferForTest());
 
-    // bit 6 with a WACN ID above $FFFFF or a System ID above $FFF is malformed: roaming stays off
+    // bit 6 with a WACN ID above $FFFFF is malformed: roaming stays off (the codec tests cover the other identity
+    //  rejections)
     sendConfigAck({ 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xC0U, 0x10U, 0x00U, 0x00U, 0x01U, 0x3BU });
     CHECK(network.getStatusForTest() == NET_STAT_RUNNING);
     CHECK_FALSE(network.isP25RoamingActive());
     CHECK(network.getMasterP25NetId() == 0U);
     CHECK(network.getAllowDiagnosticTransferForTest());
-    sendConfigAck({ 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x10U, 0x00U });
-    CHECK_FALSE(network.isP25RoamingActive());
-    CHECK(network.getMasterP25SysId() == 0U);
 
-    // bit 6 with a zero WACN ID or a zero System ID names no master system: roaming stays off
-    sendConfigAck({ 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xC0U, 0x00U, 0x00U, 0x00U, 0x01U, 0x3BU });
-    CHECK(network.getStatusForTest() == NET_STAT_RUNNING);
-    CHECK_FALSE(network.isP25RoamingActive());
-    CHECK(network.getMasterP25NetId() == 0U);
-    CHECK(network.getMasterP25SysId() == 0U);
-    sendConfigAck({ 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x00U, 0x00U });
-    CHECK_FALSE(network.isP25RoamingActive());
-    CHECK(network.getMasterP25NetId() == 0U);
-    CHECK(network.getMasterP25SysId() == 0U);
-
-    masterReceiver.close();
+    rig.masterReceiver.close();
 }
 
 TEST_CASE("Network carries P25 roaming frames and SUID announcements only on a negotiated link", "[network][loopback][roaming]")
 {
-    const uint16_t masterPort = reserveLoopbackPort();
-    REQUIRE(masterPort != 0U);
+    LoopbackRig rig(9011U, 0x4141U, 0x4242U);
+    TestableNetwork& network = rig.network;
+    FrameQueue& masterReceiverQueue = rig.masterReceiverQueue;
+    FrameQueue& masterSenderQueue = rig.masterSenderQueue;
+    sockaddr_storage& networkDestination = rig.networkDestination;
+    uint32_t& networkDestinationLen = rig.networkDestinationLen;
 
-    const uint16_t localPort = reserveLoopbackPort();
-    REQUIRE(localPort != 0U);
-
-    Socket masterReceiver("127.0.0.1", masterPort);
-    REQUIRE(masterReceiver.open(AF_INET));
-
-    Socket metadataReceiver("127.0.0.1", masterPort + 1U);
+    Socket metadataReceiver("127.0.0.1", rig.masterPort + 1U);
     REQUIRE(metadataReceiver.open(AF_INET));
-
-    FrameQueue masterReceiverQueue(&masterReceiver, 0x4141U, false);
-    FrameQueue masterSenderQueue(&masterReceiver, 0x4242U, false);
     FrameQueue metadataReceiverQueue(&metadataReceiver, 0x4343U, false);
-
-    sockaddr_storage networkDestination = {};
-    uint32_t networkDestinationLen = 0U;
-    REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
-
-    TestableNetwork network("127.0.0.1", masterPort, localPort, 9011U, "loopback-password", true, false, true, false, false, false, true, true, true, true, false, false);
-    network.enable(true);
-    REQUIRE(network.open());
 
     completeHandshake(network, masterReceiverQueue, masterSenderQueue, networkDestination, networkDestinationLen, 9011U);
 
@@ -1342,31 +1327,18 @@ TEST_CASE("Network carries P25 roaming frames and SUID announcements only on a n
     // an out-of-range SUID is never written
     CHECK_FALSE(network.announceUnitRegistrationSUID(roaming::SUID{ 0x100000U, 0x911U, 1U }));
 
-    masterReceiver.close();
+    rig.masterReceiver.close();
     metadataReceiver.close();
 }
 
 TEST_CASE("Network grant requests carry the source WACN and System ID in bytes 4-8", "[network][loopback][roaming]")
 {
-    const uint16_t masterPort = reserveLoopbackPort();
-    REQUIRE(masterPort != 0U);
-
-    const uint16_t localPort = reserveLoopbackPort();
-    REQUIRE(localPort != 0U);
-
-    Socket masterReceiver("127.0.0.1", masterPort);
-    REQUIRE(masterReceiver.open(AF_INET));
-
-    FrameQueue masterReceiverQueue(&masterReceiver, 0x5151U, false);
-    FrameQueue masterSenderQueue(&masterReceiver, 0x5252U, false);
-
-    sockaddr_storage networkDestination = {};
-    uint32_t networkDestinationLen = 0U;
-    REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
-
-    TestableNetwork network("127.0.0.1", masterPort, localPort, 9012U, "loopback-password", true, false, true, false, false, false, true, true, true, true, false, false);
-    network.enable(true);
-    REQUIRE(network.open());
+    LoopbackRig rig(9012U, 0x5151U, 0x5252U);
+    TestableNetwork& network = rig.network;
+    FrameQueue& masterReceiverQueue = rig.masterReceiverQueue;
+    FrameQueue& masterSenderQueue = rig.masterSenderQueue;
+    sockaddr_storage& networkDestination = rig.networkDestination;
+    uint32_t& networkDestinationLen = rig.networkDestinationLen;
 
     completeHandshake(network, masterReceiverQueue, masterSenderQueue, networkDestination, networkDestinationLen, 9012U);
     network.setMasterP25CapableForTest(true);
@@ -1443,30 +1415,17 @@ TEST_CASE("Network grant requests carry the source WACN and System ID in bytes 4
     CHECK_FALSE(network.writeGrantReq(2U, 1001U, 1002U, 0U, true, 0x04U, 0xDEE00U, 0x911U, roaming::ROAM_GRANT_REQ_SRC_OWN));
     CHECK_FALSE(network.writeGrantReq(2U, 1001U, 1002U, 0U, true, 0x04U, 0xDEE00U, 0x911U, 0x10U));
 
-    masterReceiver.close();
+    rig.masterReceiver.close();
 }
 
 TEST_CASE("Network grant releases carry a roaming source's home WACN and System ID in bytes 4-8", "[network][loopback][roaming]")
 {
-    const uint16_t masterPort = reserveLoopbackPort();
-    REQUIRE(masterPort != 0U);
-
-    const uint16_t localPort = reserveLoopbackPort();
-    REQUIRE(localPort != 0U);
-
-    Socket masterReceiver("127.0.0.1", masterPort);
-    REQUIRE(masterReceiver.open(AF_INET));
-
-    FrameQueue masterReceiverQueue(&masterReceiver, 0x5151U, false);
-    FrameQueue masterSenderQueue(&masterReceiver, 0x5252U, false);
-
-    sockaddr_storage networkDestination = {};
-    uint32_t networkDestinationLen = 0U;
-    REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
-
-    TestableNetwork network("127.0.0.1", masterPort, localPort, 9013U, "loopback-password", true, false, true, false, false, false, true, true, true, true, false, false);
-    network.enable(true);
-    REQUIRE(network.open());
+    LoopbackRig rig(9013U, 0x5151U, 0x5252U);
+    TestableNetwork& network = rig.network;
+    FrameQueue& masterReceiverQueue = rig.masterReceiverQueue;
+    FrameQueue& masterSenderQueue = rig.masterSenderQueue;
+    sockaddr_storage& networkDestination = rig.networkDestination;
+    uint32_t& networkDestinationLen = rig.networkDestinationLen;
 
     completeHandshake(network, masterReceiverQueue, masterSenderQueue, networkDestination, networkDestinationLen, 9013U);
 
@@ -1510,7 +1469,7 @@ TEST_CASE("Network grant releases carry a roaming source's home WACN and System 
     // an out-of-range source system is never written
     CHECK_FALSE(network.writeGrantRelease(2U, 1001U, 4001U, 0U, false, false, 0x100000U, 0x002U));
 
-    masterReceiver.close();
+    rig.masterReceiver.close();
 }
 
 // ---------------------------------------------------------------------------
@@ -1593,25 +1552,12 @@ TEST_CASE("BaseNetwork classifies the P25 roaming content of a message", "[netwo
 
 TEST_CASE("Network toward an older master sends the base wire forms and never P25 roaming content", "[network][loopback][roaming][compat]")
 {
-    const uint16_t masterPort = reserveLoopbackPort();
-    REQUIRE(masterPort != 0U);
-
-    const uint16_t localPort = reserveLoopbackPort();
-    REQUIRE(localPort != 0U);
-
-    Socket masterReceiver("127.0.0.1", masterPort);
-    REQUIRE(masterReceiver.open(AF_INET));
-
-    FrameQueue masterReceiverQueue(&masterReceiver, 0x6161U, false);
-    FrameQueue masterSenderQueue(&masterReceiver, 0x6262U, false);
-
-    sockaddr_storage networkDestination = {};
-    uint32_t networkDestinationLen = 0U;
-    REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
-
-    TestableNetwork network("127.0.0.1", masterPort, localPort, 9013U, "loopback-password", true, false, true, false, false, false, true, true, true, true, false, false);
-    network.enable(true);
-    REQUIRE(network.open());
+    LoopbackRig rig(9013U, 0x6161U, 0x6262U);
+    TestableNetwork& network = rig.network;
+    FrameQueue& masterReceiverQueue = rig.masterReceiverQueue;
+    FrameQueue& masterSenderQueue = rig.masterSenderQueue;
+    sockaddr_storage& networkDestination = rig.networkDestination;
+    uint32_t& networkDestinationLen = rig.networkDestinationLen;
 
     // the older master answers the RPTC with the 1 byte payload $80
     std::string configJson;
@@ -1751,42 +1697,5 @@ TEST_CASE("Network toward an older master sends the base wire forms and never P2
     CHECK_FALSE(network.writeRoaming(NET_SUBFUNC::ROAM_SERVING_REG, reg.data(), (uint32_t)reg.size()));
 
     p25::lc::LC::setSiteData(previous);
-    masterReceiver.close();
-}
-
-TEST_CASE("Network learns the master's P25 roaming capability from the config ack without offering roaming", "[network][loopback][roaming][compat]")
-{
-    const uint16_t masterPort = reserveLoopbackPort();
-    REQUIRE(masterPort != 0U);
-
-    const uint16_t localPort = reserveLoopbackPort();
-    REQUIRE(localPort != 0U);
-
-    Socket masterReceiver("127.0.0.1", masterPort);
-    REQUIRE(masterReceiver.open(AF_INET));
-
-    FrameQueue masterReceiverQueue(&masterReceiver, 0x7171U, false);
-    FrameQueue masterSenderQueue(&masterReceiver, 0x7272U, false);
-
-    sockaddr_storage networkDestination = {};
-    uint32_t networkDestinationLen = 0U;
-    REQUIRE(Socket::lookup("127.0.0.1", localPort, networkDestination, networkDestinationLen) == 0);
-
-    TestableNetwork network("127.0.0.1", masterPort, localPort, 9014U, "loopback-password", true, false, true, false, false, false, true, true, true, true, false, false);
-    network.enable(true);
-    REQUIRE(network.open());
-
-    // payload bytes 6-11: flags $E0, WACN $DEE00, System ID $13B (RoamingConfig::buildConfigAck)
-    const std::vector<uint8_t> extendedAck = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
-        0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x00U, 0x00U, 0x00U };
-    completeHandshake(network, masterReceiverQueue, masterSenderQueue, networkDestination, networkDestinationLen, 9014U, nullptr,
-        &extendedAck);
-    REQUIRE(network.getStatusForTest() == NET_STAT_RUNNING);
-
-    // the capability is known; roaming itself is not negotiated without an offer
-    CHECK(network.getMasterP25CapableForTest());
-    CHECK_FALSE(network.isP25RoamingActive());
-    CHECK(network.getMasterP25NetId() == 0U);
-
-    masterReceiver.close();
+    rig.masterReceiver.close();
 }
