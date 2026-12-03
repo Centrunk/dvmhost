@@ -199,7 +199,8 @@ without user action.
 
 Roaming SUs are authorized by their home system. Group voice is carried to the network under the
 SU's home identity (see "Group voice"), within this system and across FNE links to other systems;
-unit-to-unit mobility across systems is not yet supported:
+unit-to-unit calls with a roaming or foreign party are set up by call control (see "Unit-to-unit
+call control between systems"):
 
 - Group affiliation, location registration, and de-registration are processed locally. A roamer
   registered through its home is announced to the FNE by SUID (group affiliations name the local
@@ -207,8 +208,9 @@ unit-to-unit mobility across systems is not yet supported:
   validity timer.
 - Over-the-air verification across two DVM systems needs a second system configured with its own
   System ID and an APX; until then the in-process multi-FNE harness is the cross-system proof.
-- Data, unit-to-unit, telephone interconnect, status, message, call alert, and extended
-  function requests are denied with `DENY_SYS_UNSUPPORTED_SVC`.
+- Data, telephone interconnect, status, message, call alert, and extended function requests are
+  denied with `DENY_SYS_UNSUPPORTED_SVC`. Unit-to-unit voice requests are denied the same way when
+  the FNE link did not negotiate unit call control.
 - An abbreviated Group Affiliation Request names only the group's System ID (TIA-102.AABC-D
   6.1.9.1) and is not translated: the SU affiliates to the same-numbered local talkgroup, and the
   host logs the group and site System IDs when they differ; the group is not registered with a group
@@ -226,9 +228,10 @@ unit-to-unit mobility across systems is not yet supported:
   responses from a roaming SU are ignored (logged only in verbose mode).
 - A request from an unassigned pool WUID (including the responses above) is answered with a
   Unit Registration Command.
-- Unit-addressed requests from Home SUs to a pool WUID (unit-to-unit voice and answer, call
-  alert, status and message updates, radio monitor) are denied with `DENY_SYS_UNSUPPORTED_SVC`
-  and are not mirrored to the network. Acknowledgement, status query, and extended function
+- Unit-addressed requests from Home SUs to a pool WUID (call alert, status and message updates,
+  radio monitor) are denied with `DENY_SYS_UNSUPPORTED_SVC` and are not mirrored to the network.
+  A unit-to-unit voice request to a pool WUID goes to call control, and is denied the same way
+  without it. Acknowledgement, status query, and extended function
   responses addressed to a pool WUID are consumed locally and not forwarded. Unit-to-unit voice
   and PDUs (including the source of an extended-address PDU) that carry a pool WUID are not
   written to the network, and periodic registration and affiliation announcements omit pool
@@ -429,9 +432,8 @@ home's queries and deregistrations reach it.
 
 Unit-to-unit calls with a roaming party follow the TIA-102.BACA-B 6.5 roles (calling serving,
 calling home, called home, called serving) over the FNE ROAMING function. Every FNE on the path
-keeps a record per call; when roles share an FNE they collapse into one record. The FNE side and
-the wire messages are implemented; the host side is not yet hooked up, so hosts still deny
-unit-to-unit requests from roaming SUs (see "Current limitations").
+keeps a record per call; when roles share an FNE they collapse into one record. A control channel
+host is the calling serving and the called serving end (see "Host behavior").
 
 ### Unit service profile
 
@@ -482,6 +484,99 @@ Unit-to-unit voice that involves a roaming party is forwarded only along an esta
 in the direction of the talking party; any other such voice is dropped with one warning per
 stream. Unit-to-unit grant requests and voice channel grants or answers that involve a roaming
 party are no longer routed directly to the unit's FNE link; they are left to call control.
+
+### Host behavior
+
+A control channel host offers unit call control with its roaming offer at login. A call with a
+roaming SU here (WUID), or a unit of another system, uses call control; a call between two own
+units keeps the local availability check and grant path unchanged. Hosts never send unit-to-unit
+grants, grant requests, or answer requests or responses naming a roaming or foreign unit to the
+network, and a network grant or answer block naming one is not aired.
+
+Calling serving (a Unit-to-Unit Voice Service Request with a roaming or foreign party):
+
+1. The request is denied on air when the link did not negotiate unit call control
+   (`DENY_SYS_UNSUPPORTED_SVC`), when the calling roamer was admitted without its home's answer
+   (`DENY_REQ_UNIT_NOT_REG_HOME`), when protection is asked for and its profile says u-sec is off
+   (`DENY_PROTECT_OPTION_NOT_VALID`), or when a call between the same units is being set up
+   (`DENY_SVC_IN_USE`). u-ucall is checked by the calling home, not here.
+2. `ROAM_CALL_SETUP` is sent with role calling serving. Direct call follows the roamer's
+   u-prefsetup; for an own caller it follows `unitToUnitAvailCheck`. Emergency and protection come
+   from the service options; priority is u-upri when stated, else the service-options priority.
+   The SU receives ACK_RSP_FNE.
+3. Ringing and RF temporarily unavailable at the called site are aired as QUE_RSP (`$2F` target
+   queued, `$40` channel resources unavailable). A failure result is aired as DENY_RSP (table
+   below); `VCE_CALLING_SU_NOT_REG` and `VCE_CALLING_SU_UNKNOWN` also send a Unit Registration
+   Command.
+4. On success the host waits up to 10 s for a voice channel (QUE_RSP `$40` once), grants it with
+   the first talker named by the result as source, then sends `ROAM_CALL_CONFIRM` with RF
+   available. No channel in time: DENY_RSP `$54` and `ROAM_CALL_RELEASE` (cancel).
+5. A Cancel Service Request, or 32 s with no result: `ROAM_CALL_RELEASE` (cancel); the timeout also
+   airs DENY_RSP `$50`. A release from the network during setup airs DENY_RSP (`$52` normal or
+   cancel, `$50` hang time or no response, `$27` roamed, `$53` otherwise). A general response
+   rejecting the setup airs `DENY_SYS_UNSUPPORTED_SVC`.
+
+Called serving (`ROAM_CALL_SETUP` with role called serving):
+
+1. A called SU not registered at this site answers `VCE_SU_NOT_REG_BY_CALLED_SERV`; a called SU in
+   a grant or another call answers `VCE_CALLED_SU_BUSY`; another role, or an in-call roaming
+   segment, answers `GEN_PROC_UNSUPPORTED`.
+2. Without the direct flag the host sends an answer request (extended, naming the caller by SUID,
+   when the caller has no address here). Proceed continues; deny answers
+   `VCE_CALLED_SU_REFUSE_CALL`; wait sends `ROAM_CALL_PROGRESS` ringing; no answer in 15 s answers
+   `VCE_CALLED_SU_BUSY`. A direct call skips the check.
+3. Success is answered only with a voice channel reserved, with RF available and the first talker.
+   With no channel free the host sends progress (RF temporarily unavailable) once and waits up to
+   10 s, then answers `VCE_NO_RF`.
+4. The grant is aired only on `ROAM_CALL_CONFIRM` with RF available; the reservation lasts 32 s.
+   A release from the network ends the call and frees the channel; nothing is aired to the
+   called SU when it comes before the grant.
+
+At either end, a voice channel released (or a reservation lapsing) sends `ROAM_CALL_RELEASE`
+(normal once connected, no response before). When both serving roles of one call are at one host
+they share one voice channel. A request from either party during an established call reuses its
+voice channel with the requester as talker.
+
+| Result | DENY_RSP reason |
+| --- | --- |
+| `VCE_NO_RTP` | `$53` no network resources |
+| `VCE_NO_RF`, `VCE_NO_RF_AT_CALLED_SERV` | `$54` no RF resources |
+| `VCE_CALLING_SU_INHIBITED`, `VCE_CALLING_SU_NOT_AUTHOR` | `$11` requester not authorized |
+| `VCE_CALLING_SU_NOT_REG` | `$12` requester not registered with home |
+| `VCE_CALLING_SU_UNKNOWN` | `$10` requester not valid |
+| `VCE_CALLED_SU_NOT_REG` | `$25` target not registered with home |
+| `VCE_CALLED_SU_INHIBITED`, `VCE_CALLED_SU_NOT_AUTHOR` | `$21` target not authorized |
+| `VCE_CALLED_SU_UNKNOWN` | `$20` target not valid |
+| `VCE_CALLED_HOME_UNKNOWN` | `$26` target home unknown |
+| `VCE_SU_NOT_REG_BY_CALLED_SERV`, `VCE_CALLED_SU_BUSY` | `$27` target currently unavailable |
+| `VCE_COLLIDING_CALL` | `$55` service already being initiated |
+| `VCE_CALLED_SU_REFUSE_CALL` | `$2F` target refused |
+| `VCE_CANNOT_PROTECT_AUDIO`, `VCE_CANNOT_UNPROTECT_AUDIO` | `$F1` protection option not valid |
+| `VCE_VOCODER_MODES_UNACCEPTED`, `GEN_PROC_UNSUPPORTED`, other | `$FF` service unsupported |
+
+Inhibited, busy, not registered by the called serving, and vocoder results have no exact deny code
+and use the closest one.
+
+On the voice channel the permit names both parties. RF voice is written with the talker's home
+Unit ID, flagged `NET_CTRL_SRC_SUID` with its home system when it is a unit of another system, and
+the listener's home Unit ID, flagged `NET_CTRL_DST_SUID` only when it is a unit of another system
+and the talker is not of a different one (the header carries one system). Network voice to a
+roaming SU here is accepted by its home Unit ID and aired to its WUID; a source of another system
+with no address here is aired as source address 0 (its identity goes in the explicit source
+field).
+
+Host limitations:
+
+- Half duplex only: full duplex is never requested and a full duplex result is cleared, because
+  the trunking blocks carry no duplex option.
+- An own unit roaming in another system is not reachable from the local path; calls between two
+  own units never use call control.
+- Call-controlled voice through an authoritative host acting as its own voice channel is not
+  handled.
+- Network unit-to-unit voice reaching a voice channel is currently dropped before it is aired: the
+  host builds the network link control without clearing its group flag for a private call, so the
+  unit-to-unit permit check rejects it. This predates call control and affects calls between own
+  units as well; only the permit and naming checks above are covered by tests.
 
 ## Group call control between systems
 
