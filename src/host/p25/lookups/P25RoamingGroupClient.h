@@ -77,10 +77,12 @@ namespace p25
             void setSender(std::function<bool(uint8_t, const uint8_t*, uint32_t)>&& sender);
             /**
              * @brief Sets the callback that answers a pending affiliation on air. It is called without the client's lock.
-             * @param callback Callback taking the WUID, local talkgroup, SGID and group status
-             *  (network::roaming::RoamGroupStatus::E); returns true if the unit was accepted on air.
+             * @param callback Callback taking the WUID, local talkgroup, SGID, group status
+             *  (network::roaming::RoamGroupStatus::E) and group service profile (all defaults unless REGISTERED); returns
+             *  true if the unit was accepted on air.
              */
-            void setOutcomeCallback(std::function<bool(uint32_t, uint32_t, const network::roaming::SGID&, uint8_t)>&& callback);
+            void setOutcomeCallback(std::function<bool(uint32_t, uint32_t, const network::roaming::SGID&, uint8_t,
+                const network::roaming::GroupServiceProfile&)>&& callback);
             /**
              * @brief Sets the callback that releases an accepted affiliation whose group registration ended. It is called
              *  without the client's lock.
@@ -135,6 +137,14 @@ namespace p25
              * @returns bool True if the client holds the group and the FNE answered for it; otherwise, false.
              */
             bool groupStatus(const network::roaming::SGID& sgid, uint8_t& status) const;
+            /**
+             * @brief Checks whether a local talkgroup already serves, at this site, a group homed in another system other
+             *  than the named one (accepted or pending).
+             * @param wgid Local talkgroup.
+             * @param sgid Group that may use the talkgroup.
+             * @returns bool True if another group homed elsewhere holds the talkgroup; otherwise, false.
+             */
+            bool servesOtherGroup(uint32_t wgid, const network::roaming::SGID& sgid) const;
 
             /**
              * @brief Processes a ROAM_HOST_GRP_AFFIL_RSP, ROAM_HOST_GRP_STATUS or ROAM_GEN_RSP from the FNE.
@@ -192,7 +202,7 @@ namespace p25
             std::mt19937 m_random;
             std::function<bool(network::roaming::RfssIdentity&)> m_provider;
             std::function<bool(uint8_t, const uint8_t*, uint32_t)> m_sender;
-            std::function<bool(uint32_t, uint32_t, const network::roaming::SGID&, uint8_t)> m_outcome;
+            std::function<bool(uint32_t, uint32_t, const network::roaming::SGID&, uint8_t, const network::roaming::GroupServiceProfile&)> m_outcome;
             std::function<void(uint32_t, uint32_t, const network::roaming::SGID&, uint8_t)> m_lost;
             std::function<bool(uint32_t, uint32_t, const network::roaming::SUID&)> m_holds;
 

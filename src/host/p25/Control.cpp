@@ -307,8 +307,9 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_roamingGroupClient->setSender([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
         return m_network != nullptr && m_network->writeRoaming((network::NET_SUBFUNC::ENUM)subFunc, data, length);
     });
-    m_roamingGroupClient->setOutcomeCallback([this](uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status) {
-        return m_control->processRoamingGroupOutcome(wuid, wgid, sgid, status);
+    m_roamingGroupClient->setOutcomeCallback([this](uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status,
+        const network::roaming::GroupServiceProfile& profile) {
+        return m_control->processRoamingGroupOutcome(wuid, wgid, sgid, status, profile);
     });
     m_roamingGroupClient->setLostCallback([this](uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status) {
         m_control->processRoamingGroupLost(wuid, wgid, sgid, status);

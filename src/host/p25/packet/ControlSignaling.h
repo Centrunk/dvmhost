@@ -526,12 +526,13 @@ namespace p25
              *  A group homed elsewhere is answered in the extended format, naming the group by its home identity.
              * @param grpSysId Home System ID of a group homed in another system.
              * @param groupId Group ID within the group's home system.
-             * @param groupRegistered Flag indicating the FNE holds a registration of a group homed elsewhere; without it
-             *  such a group is reported to the FNE and answered when the FNE gives its status.
+             * @param[in] groupProfile Group service profile of a group homed elsewhere whose registration the FNE holds
+             *  (not owned); nullptr when not registered, in which case such a group is reported to the FNE and answered
+             *  when the FNE gives its status.
              * @returns uint8_t Grant response code, or GRP_AFF_RSP_PENDING when the answer waits for the FNE.
              */
             uint8_t writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstId, uint32_t grpNetId = 0U, uint32_t grpSysId = 0U,
-                uint32_t groupId = 0U, bool groupRegistered = false);
+                uint32_t groupId = 0U, const network::roaming::GroupServiceProfile* groupProfile = nullptr);
             /**
              * @brief Reports an affiliation to a group homed in another system that passed this site's checks, and answers it
              *  at once when the group is already registered, refused, or cannot be reported.
@@ -549,9 +550,11 @@ namespace p25
              * @param wgid Working talkgroup at this site.
              * @param sgid Group homed in another system.
              * @param status Group status (network::roaming::RoamGroupStatus::E).
+             * @param profile Group service profile (all defaults unless REGISTERED).
              * @returns bool True if the affiliation was accepted on air; otherwise, false.
              */
-            bool processRoamingGroupOutcome(uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status);
+            bool processRoamingGroupOutcome(uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status,
+                const network::roaming::GroupServiceProfile& profile);
             /**
              * @brief Releases an accepted affiliation to a group homed in another system whose registration ended, and
              *  queries the unit's group affiliation.
@@ -585,9 +588,20 @@ namespace p25
              * @param grpSysId Home System ID of the group.
              * @param groupId Group ID within the group's home system.
              * @param response Affiliation response (ResponseCode).
+             * @param[in] groupProfile Group service profile of the registered group (not owned); an accepted affiliation
+             *  with one announces the group's own announcement group, any other response this site's.
              */
             void writeRF_TSDU_Grp_Aff_Rsp_Ext(uint32_t srcId, uint32_t dstId, uint32_t grpNetId, uint32_t grpSysId,
-                uint32_t groupId, uint8_t response);
+                uint32_t groupId, uint8_t response, const network::roaming::GroupServiceProfile* groupProfile = nullptr);
+            /**
+             * @brief Finds the address this site announces as the announcement group of a group homed in another system.
+             * @param profile Group service profile from the group home.
+             * @param groupWgid Working talkgroup of the group the profile belongs to.
+             * @returns uint32_t Working address of the announcement group at this site, or 0 (null) when the group has
+             *  none, when no local address may serve it, or when its local address is the group's own or serves another
+             *  group homed elsewhere.
+             */
+            uint32_t roamingAnnouncementGroup(const network::roaming::GroupServiceProfile& profile, uint32_t groupWgid) const;
             /**
              * @brief Helper to write a unit registration response packet.
              * @param srcId Source radio ID.

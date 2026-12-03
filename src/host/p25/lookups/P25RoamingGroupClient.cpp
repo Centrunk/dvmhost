@@ -71,7 +71,7 @@ void P25RoamingGroupClient::setSender(std::function<bool(uint8_t, const uint8_t*
 
 /* Sets the callback that answers a pending affiliation on air. */
 
-void P25RoamingGroupClient::setOutcomeCallback(std::function<bool(uint32_t, uint32_t, const SGID&, uint8_t)>&& callback)
+void P25RoamingGroupClient::setOutcomeCallback(std::function<bool(uint32_t, uint32_t, const SGID&, uint8_t, const GroupServiceProfile&)>&& callback)
 {
     m_outcome = callback;
 }
@@ -235,6 +235,20 @@ bool P25RoamingGroupClient::groupStatus(const SGID& sgid, uint8_t& status) const
 
     status = group->second.status;
     return true;
+}
+
+/* Checks whether a local talkgroup already serves another group homed in another system. */
+
+bool P25RoamingGroupClient::servesOtherGroup(uint32_t wgid, const SGID& sgid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& entry : m_units) {
+        if (entry.second.wgid == wgid && !(entry.second.sgid == sgid)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /* Processes a ROAMING message from the FNE. */
@@ -545,7 +559,7 @@ void P25RoamingGroupClient::deliver(std::vector<Delivery>& outcomes, std::vector
     for (Delivery& d : outcomes) {
         bool accepted = false;
         if (m_outcome != nullptr) {
-            accepted = m_outcome(d.unit.wuid, d.unit.wgid, d.unit.sgid, d.status);
+            accepted = m_outcome(d.unit.wuid, d.unit.wgid, d.unit.sgid, d.status, d.profile);
         }
 
         ActionList actions;
