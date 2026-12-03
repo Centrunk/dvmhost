@@ -190,6 +190,21 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         return false;
     }
 
+    // voice from a site (or one of its voice channels) carries a roaming source only while the SU's home has accepted
+    //  its registration through this FNE from that site; traffic from another system's FNE link is that system's to
+    //  admit
+    if (roamingSrc && !groupCallLocal && !fromUpstream &&
+        (duid == DUID::LDU1 || duid == DUID::LDU2 || duid == DUID::TDU || duid == DUID::TDULC)) {
+        uint32_t linkNetId = 0U, linkSysId = 0U;
+        if (!isForeignSystemLink(peerId, false, linkNetId, linkSysId) && !isRoamerRegisteredBehind(peerId, netId, sysId, srcId)) {
+            if (duid == DUID::LDU1) {
+                LogWarning(LOG_P25, "PEER %u roaming source $%05X.$%03X.$%06X not registered behind this peer, dropped, dstId = %u",
+                    peerId, netId, sysId, srcId, dstId);
+            }
+            return false;
+        }
+    }
+
     if (roamingDst) {
         // a destination named by home identity is a unit; group voice never carries it
         if ((duid == DUID::LDU1 || duid == DUID::LDU2) && (controlByte & NET_CTRL_U2U) != NET_CTRL_U2U) {
@@ -1219,6 +1234,13 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
             }
         }
     }
+    // a roaming source is authorized by its home, so the requesting site's word is not enough: its home must have
+    //  accepted the registration through this FNE from the site (or link) asking
+    else if (!isRoamerRegisteredBehind(peerId, netId, sysId, srcId)) {
+        LogWarning(LOG_P25, "PEER %u grant request for a roaming source not registered behind this peer, denied, srcId = %u, dstId = %u, netId = $%05X, sysId = $%03X",
+            peerId, srcId, dstId, netId, sysId);
+        return false;
+    }
 
     if (!unitToUnit) {
         lookups::TalkgroupRuleGroupVoice tg = m_network->m_tidLookup->find(dstId);
@@ -2232,6 +2254,26 @@ bool TagP25Data::isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint3
     }
 
     return false;
+}
+
+/* Helper to determine if a roaming SU is registered through this FNE behind the downstream link a message arrived on. */
+
+bool TagP25Data::isRoamerRegisteredBehind(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t unitId) const
+{
+    // the serving record names the link the home-accepted Serving Registration arrived on, which is the control
+    //  channel host of the site (or a downstream FNE); a voice channel belongs to the site of its control channel
+    uint32_t sitePeerId = peerId;
+    TrafficNetwork::PeerConnectionPtr connection = m_network->findPeer(peerId);
+    if (connection != nullptr && connection->ccPeerId() > 0U)
+        sitePeerId = connection->ccPeerId();
+
+    roaming::SUID suid;
+    suid.netId = netId;
+    suid.sysId = sysId;
+    suid.unitId = unitId;
+
+    RoamingService::ServingRecord record;
+    return m_network->m_roaming->servingRecord(suid, record) && !record.link.upstream && record.link.peerId == sitePeerId;
 }
 
 /* Helper to determine if a link reaches another P25 system over an FNE link that negotiated P25 roaming. */

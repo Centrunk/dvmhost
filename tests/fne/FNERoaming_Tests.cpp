@@ -139,6 +139,59 @@ namespace {
         packet.insert(packet.end(), json.begin(), json.end());
         return packet;
     }
+
+    /**
+     * @brief Registers a roamer through the FNE as the mobility service does in production: the site host's Serving
+     *  Registration is relayed toward the roamer's home over an FNE link to that system, and the home accepts it.
+     * @param traffic FNE traffic network (roaming identity already set).
+     * @param sitePeerId Control channel host the roamer registered at (linked up as a host unless the link is
+     *  already up), or a downstream FNE relaying the registration.
+     * @param homePeerId Downstream FNE link toward the roamer's home system (linked up unless already up).
+     * @param suid Roamer.
+     * @param txnId Transaction ID the host uses.
+     */
+    void serveRoamer(network::TrafficNetwork& traffic, uint32_t sitePeerId, uint32_t homePeerId, const SUID& suid, uint32_t txnId)
+    {
+        uint32_t netId = 0U, sysId = 0U;
+        REQUIRE(traffic.roaming()->identity(netId, sysId));
+
+        const RoamingLink site = { sitePeerId, false };
+        const RoamingLink home = { homePeerId, false };
+        if (!traffic.roaming()->isLinkCapable(site)) {
+            traffic.roaming()->linkUp(site, true, false, netId, sysId);
+        }
+        if (!traffic.roaming()->isLinkCapable(home)) {
+            traffic.roaming()->linkUp(home, true, true, suid.netId, suid.sysId);
+        }
+
+        auto deliver = [&](const RoamingLink& from, const RoamingMessage& msg) {
+            uint8_t buffer[MSG_ROAM_MAX_LEN];
+            const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
+            REQUIRE(length > 0U);
+            traffic.roaming()->process(from, msg.subFunc, buffer, length, 0U);
+        };
+
+        RoamingMessage reg;
+        reg.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG;
+        reg.txnId = txnId;
+        reg.suid = suid;
+        reg.serving = RfssIdentity{ netId, sysId, 0x01U };
+        reg.presence = RoamPresence::CONFIRMED;
+        deliver(site, reg);
+
+        RoamingMessage accepted;
+        accepted.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+        accepted.txnId = txnId;
+        accepted.suid = suid;
+        accepted.result = RoamResult::SUCCESS;
+        accepted.expires = ROAM_DEFAULT_EXPIRES;
+        accepted.access = RoamAccess::FULL;
+        deliver(home, accepted);
+
+        RoamingService::ServingRecord record;
+        REQUIRE(traffic.roaming()->servingRecord(suid, record));
+        REQUIRE(record.link == site);
+    }
 } // namespace
 
 TEST_CASE("FNE P25 roaming configuration loads and validates the system identity", "[fne][roaming][config]")
@@ -538,6 +591,9 @@ TEST_CASE("FNE grants a group call to a roaming source named by its home identit
             rule.config(config);
             harness.talkgroups.addEntry(rule);
         }
+        if (netId != 0U) {
+            serveRoamer(harness.traffic, SOURCE_PEER, 3001U, SUID{ netId, sysId, UNIT_ID }, 0x7001U);
+        }
 
         std::vector<uint8_t> packet = grantRequest(UNIT_ID, TALKGROUP, netId, sysId);
         packet[19U] = 0x00U;                                                        // group
@@ -602,6 +658,7 @@ TEST_CASE("FNE releases the group grant of a roaming source named by its home id
         network::FNEPeerConnection& site = FNETestHooks::addPeer(harness.traffic, SOURCE_PEER, network::NET_STAT_RUNNING, true);
         site.p25RoamingCapable(true);
         harness.talkgroups.addEntry(TALKGROUP, 0U, true);
+        serveRoamer(harness.traffic, SOURCE_PEER, 3001U, SUID{ 0xDEE00U, 0x911U, UNIT_ID }, 0x7001U);
 
         std::vector<uint8_t> request = grantRequest(UNIT_ID, TALKGROUP, 0xDEE00U, 0x911U);
         request[19U] = 0x00U;                                                       // group
@@ -625,6 +682,131 @@ TEST_CASE("FNE releases the group grant of a roaming source named by its home id
     CHECK(run(true, release(UNIT_ID, 0xDEE00U, 0x911U, true)));
 }
 
+TEST_CASE("FNE grants a roaming source only while its home accepted the registration through this FNE from the requesting link", "[fne][roaming][grant][admission]")
+{
+    constexpr uint32_t SITE_A = 1001U;
+    constexpr uint32_t SITE_B = 1002U;
+    constexpr uint32_t HOME_FNE = 3001U;                                            // FNE link to DEE00.911, the roamer's home
+    constexpr uint32_t TRANSIT_FNE = 3002U;                                         // FNE link to DEE00.222 relaying for its sites
+    constexpr uint32_t TALKGROUP = 500U;
+    constexpr uint32_t UNIT_ID = 0x00235BU;
+    const SUID roamer = { 0xDEE00U, 0x911U, UNIT_ID };
+
+    // registeredBehind: link the home accepted the roamer's registration from (0 = never registered)
+    auto run = [&](uint32_t registeredBehind, uint32_t requestPeer, uint32_t netId, uint32_t sysId) {
+        RoamingFNEHarness harness;
+        harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+        FNETestHooks::addPeer(harness.traffic, SITE_A, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+        FNETestHooks::addPeer(harness.traffic, SITE_B, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+        FNETestHooks::addPeer(harness.traffic, TRANSIT_FNE, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+        FNETestHooks::roamingLinkUp(harness.traffic, SITE_A, false, false, 0xDEE00U, 0x13BU);
+        FNETestHooks::roamingLinkUp(harness.traffic, SITE_B, false, false, 0xDEE00U, 0x13BU);
+        FNETestHooks::roamingLinkUp(harness.traffic, TRANSIT_FNE, false, true, 0xDEE00U, 0x222U);
+        harness.talkgroups.addEntry(TALKGROUP, 0U, true);
+        // the same Unit ID is disabled in this system's RID ACL; naming it by a foreign home must not get around that
+        harness.radios.addEntry(UNIT_ID, false, "disabled local unit");
+        if (registeredBehind != 0U) {
+            serveRoamer(harness.traffic, registeredBehind, HOME_FNE, roamer, 0x7001U);
+        }
+
+        std::vector<uint8_t> packet = grantRequest(UNIT_ID, TALKGROUP, netId, sysId);
+        packet[19U] = 0x00U;                                                        // group
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REQ, network::NET_SUBFUNC::NOP, requestPeer, packet);
+        return FNETestHooks::isGranted(harness.traffic, TALKGROUP);
+    };
+
+    // a site naming a Unit ID by a foreign home the FNE holds no registration for gets no grant
+    CHECK_FALSE(run(0U, SITE_A, roamer.netId, roamer.sysId));
+
+    // the roamer registered through this FNE from the asking site is granted
+    CHECK(run(SITE_A, SITE_A, roamer.netId, roamer.sysId));
+
+    // a registration behind one site does not admit the same SUID from another site
+    CHECK_FALSE(run(SITE_A, SITE_B, roamer.netId, roamer.sysId));
+
+    // a registration relayed through this FNE by a downstream FNE admits the roamer from that FNE link only
+    CHECK(run(TRANSIT_FNE, TRANSIT_FNE, roamer.netId, roamer.sysId));
+    CHECK_FALSE(run(TRANSIT_FNE, SITE_A, roamer.netId, roamer.sysId));
+    CHECK_FALSE(run(SITE_A, TRANSIT_FNE, roamer.netId, roamer.sysId));
+
+    // the own unit keeps the RID ACL check
+    CHECK_FALSE(run(SITE_A, SITE_A, 0U, 0U));
+}
+
+TEST_CASE("FNE repeats a roaming source's voice from a site only while its home accepted the registration through this FNE from that site", "[fne][roaming][traffic][admission]")
+{
+    constexpr uint32_t SITE_A = 1001U;
+    constexpr uint32_t VC_A = 1011U;                                                // voice channel of SITE_A
+    constexpr uint32_t SITE_B = 1002U;                                              // conventional host, no control channel
+    constexpr uint32_t LISTENER = 1003U;
+    constexpr uint32_t HOME_FNE = 3001U;                                            // FNE link to DEE00.911, the roamer's home
+    constexpr uint32_t TALKGROUP = 500U;
+    constexpr uint32_t UNIT_ID = 0x00235BU;
+    const SUID roamer = { 0xDEE00U, 0x911U, UNIT_ID };
+
+    // P25 network LDU1 message: 24-octet header, frame type in octet 180
+    auto ldu1 = [&](uint8_t controlByte, uint32_t netId, uint32_t sysId) {
+        std::vector<uint8_t> message(204U, 0x00U);
+        ::memcpy(message.data(), "P25D", 4U);
+        SET_UINT24(UNIT_ID, message.data(), 5U);
+        SET_UINT24(TALKGROUP, message.data(), 8U);
+        SET_UINT16(sysId, message.data(), 11U);
+        message[14U] = controlByte;
+        SET_UINT24(netId, message.data(), 16U);
+        message[22U] = 0x05U;                                                       // DUID, LDU1
+        message[23U] = 0xB4U;
+        return message;
+    };
+
+    // registeredBehind: link the home accepted the roamer's registration from (0 = never registered)
+    auto repeated = [&](uint32_t registeredBehind, uint32_t fromPeer, const std::vector<uint8_t>& message) {
+        RoamingFNEHarness harness;
+        harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+        FNETestHooks::addPeer(harness.traffic, SITE_A, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+        FNETestHooks::addPeer(harness.traffic, VC_A, network::NET_STAT_RUNNING, true).ccPeerId(SITE_A);
+        FNETestHooks::addPeer(harness.traffic, SITE_B, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+        FNETestHooks::addPeer(harness.traffic, LISTENER, network::NET_STAT_RUNNING, true).p25HomeIdentity(true);
+        FNETestHooks::addPeer(harness.traffic, HOME_FNE, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+        FNETestHooks::roamingLinkUp(harness.traffic, SITE_A, false, false, 0xDEE00U, 0x13BU);
+        FNETestHooks::roamingLinkUp(harness.traffic, SITE_B, false, false, 0xDEE00U, 0x13BU);
+        FNETestHooks::roamingLinkUp(harness.traffic, HOME_FNE, false, true, 0xDEE00U, 0x911U);
+        harness.talkgroups.addEntry(TALKGROUP, 0U, true);
+        // the same Unit ID is disabled in this system's RID ACL; naming it by a foreign home must not get around that
+        harness.radios.addEntry(UNIT_ID, false, "disabled local unit");
+        if (registeredBehind != 0U) {
+            serveRoamer(harness.traffic, registeredBehind, HOME_FNE, roamer, 0x7001U);
+        }
+
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::processP25Frame(harness.traffic, message, fromPeer, 0x1001U);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        return std::any_of(writes.begin(), writes.end(), [&](const FNETestHooks::PeerWrite& write) {
+            return write.peerId == LISTENER && write.data.size() >= 24U && write.data[22U] == 0x05U;
+        });
+    };
+
+    const std::vector<uint8_t> flagged = ldu1(network::NET_CTRL_SRC_SUID, roamer.netId, roamer.sysId);
+
+    // a site naming a Unit ID by a foreign home the FNE holds no registration for is not repeated (conventional
+    //  host path: no grant request precedes the voice)
+    CHECK_FALSE(repeated(0U, SITE_B, flagged));
+    CHECK_FALSE(repeated(0U, SITE_A, flagged));
+
+    // the roamer registered behind the site is repeated, from its control channel host, its voice channels, or a
+    //  conventional host it registered at
+    CHECK(repeated(SITE_A, SITE_A, flagged));
+    CHECK(repeated(SITE_A, VC_A, flagged));
+    CHECK(repeated(SITE_B, SITE_B, flagged));
+
+    // a registration behind one site does not admit the same SUID from another site
+    CHECK_FALSE(repeated(SITE_A, SITE_B, flagged));
+    CHECK_FALSE(repeated(SITE_B, VC_A, flagged));
+
+    // a unit of the other system arriving over that system's FNE link is that system's to admit
+    CHECK(repeated(0U, HOME_FNE, ldu1(0x00U, 0U, 0U)));
+}
+
 TEST_CASE("FNE names traffic sources by home identity across a link to another system", "[fne][roaming][traffic]")
 {
     constexpr uint32_t SITE_PEER = 1001U;
@@ -646,6 +828,7 @@ TEST_CASE("FNE names traffic sources by home identity across a link to another s
     FNETestHooks::roamingLinkUp(harness.traffic, NEIGHBOR_PEER, false, true, 0xDEE00U, 0x911U);
     harness.talkgroups.addEntry(TALKGROUP, 0U, true);
     harness.radios.addEntry(HOME_UNIT, true, "home unit");
+    serveRoamer(harness.traffic, SITE_PEER, NEIGHBOR_PEER, SUID{ 0xDEE00U, 0x911U, FOREIGN_UNIT }, 0x7001U);
 
     // P25 network LDU1 message: 24-octet header, frame type in octet 180
     auto ldu1 = [&](uint32_t srcId, uint32_t netId, uint32_t sysId, uint8_t controlByte) {
@@ -2823,6 +3006,7 @@ TEST_CASE("FNE never sends P25 roaming traffic to an older host or FNE and repea
     FNETestHooks::roamingLinkUp(harness.traffic, NEW_FNE, false, true, 0xDEE00U, 0x911U);
     harness.talkgroups.addEntry(TALKGROUP, 0U, true);
     harness.radios.addEntry(HOME_UNIT, true, "home unit");
+    serveRoamer(harness.traffic, SITE_PEER, NEW_FNE, SUID{ 0xDEE00U, 0x911U, ROAMER }, 0x7001U);
 
     // P25 network LDU1 message in the base layout: 24-octet header, frame type in octet 180
     auto ldu1 = [&](uint32_t srcId, uint32_t netId, uint32_t sysId, uint8_t controlByte) {
