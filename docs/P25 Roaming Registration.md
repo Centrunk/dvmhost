@@ -1338,24 +1338,30 @@ Upgrade the FNEs first, then the control channel hosts, then the voice channel, 
 DVRS hosts. Turn on `allowRoaming` and the FNE `system` identity only after every peer on the path
 has been upgraded. Until then the feature stays off on links that carry older peers.
 
-## Behavior changes regardless of `allowRoaming`
+## Behavior changes on air
 
-These follow the standard but are visible on air even with roaming disabled:
+Visible on air even with roaming disabled:
 
-- An SU from a different WACN whose System ID matches the site was previously accepted; it is now
-  denied with the extended-format response.
-- A REG_DENY for a different System ID now carries the SU's own System ID and Source Address
-  `$000000` (previously the site System ID and the Unit ID) and no longer triggers automatic
-  inhibit.
 - LOC_REG_RSP now carries the site's Site ID in its Site ID octet, which previously held the System
   ID (its low byte; a System ID above `$0FF` also carried its upper bits into the RFSS ID octet).
   This changes the on-air bytes at every site and is not specific to roaming.
+
+With `allowRoaming` disabled, unit registration and de-registration are otherwise handled as
+before, including for an SU that presents another WACN ID or System ID.
+
+With `allowRoaming` enabled:
+
+- An SU from a different WACN, which was previously accepted when its System ID matched the site,
+  is denied with the extended-format response.
+- A REG_DENY to an SU of another System ID carries the SU's own System ID and Source Address
+  `$000000` (previously the site System ID and the Unit ID). The site's RID ACL and automatic
+  inhibit are not applied to it.
 - A U_DE_REG_REQ whose WACN ID or System ID differs from the site no longer de-registers the Home
   SU that has the same Unit ID. It is applied only to a registered roaming SU with that SUID, and
   is otherwise logged and ignored.
-- With `allowRoaming` enabled, a roaming SU is now authorized by its home system. Without a reachable
-  home (no FNE identity, a standalone host, or an FNE link without P25 roaming) it is denied by default;
-  set `roamingAllowUnverified: true` to admit it locally, which now answers REG_FAIL (the AABD code for
+- A roaming SU is authorized by its home system. Without a reachable home (no FNE identity, a
+  standalone host, or an FNE link without P25 roaming) it is denied by default; set
+  `roamingAllowUnverified: true` to admit it locally, which answers REG_FAIL (the AABD code for
   unverified local admission) instead of REG_ACCEPT.
 - A roaming SU that passes the local checks always receives ACK_RSP_FNE, even with `ackRequests: false`,
   because its answer waits for the home system.

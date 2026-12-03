@@ -354,8 +354,11 @@ protocols:
         roamingAllowUnverified: false
         # Groups homed in other systems that are served on a local talkgroup (list of WACN.SYSID.GROUPID=TGID
         #   entries, e.g. "BB801.2A5.01F4=500": the group's home WACN ID, System ID and Group ID in hex, and the
-        #   local talkgroup in decimal, 1 - 65534). Applies to extended group affiliation requests; an invalid
-        #   list is ignored whole.
+        #   local talkgroup in decimal, 1 - 65534). Used only with allowRoaming. Applies to extended group
+        #   affiliation requests and to abbreviated requests from roaming SUs naming another System ID. On a host
+        #   without a control channel (conventional or DVRS), a mapped talkgroup is sent to the network as its
+        #   group and the host holds every mapped group at the FNE without an affiliated unit. An invalid list is
+        #   ignored whole.
         roamingGroupMap: []
         # Flag indicating whether an extended group affiliation request for a group that is neither homed in this
         #   system nor listed in roamingGroupMap is refused. When false, the group is served on the same-numbered local
