@@ -222,6 +222,66 @@ TEST_CASE("FNE P25 roaming configuration loads and validates the system identity
     CHECK_FALSE(RoamingConfig::parseHex("123456789", 0xFFFFFFFFU, value));
 }
 
+TEST_CASE("FNE P25 roaming configuration loads the systems allowed to register this system's talkgroups", "[fne][roaming][config][group]")
+{
+    RoamingConfig config;
+    const std::string base = "systemIdentityEnforcement: true\np25NetId: DEE00\np25SysId: 911\n";
+    const std::string key = "p25RoamingGroupSystems:\n";
+
+    // absent: no system is allowed
+    REQUIRE(loadFrom(base, config) == RoamingConfigLoad::OK);
+    CHECK(config.groupSystems().empty());
+
+    REQUIRE(loadFrom(base + key +
+        "  - netId: DEE00\n    sysId: 13B\n    talkgroups:\n      - 4001\n      - 65535\n"
+        "  - netId: \"0xDEE01\"\n    sysId: 1\n    talkgroups:\n      - 1\n", config) == RoamingConfigLoad::OK);
+    REQUIRE(config.groupSystems().size() == 2U);
+    CHECK(config.groupSystems()[0U].netId == 0xDEE00U);
+    CHECK(config.groupSystems()[0U].sysId == 0x13BU);
+    CHECK(config.groupSystems()[0U].talkgroups == std::vector<uint32_t>({ 4001U, 65535U }));
+    CHECK(config.groupSystems()[1U].netId == 0xDEE01U);
+    CHECK(config.groupSystems()[1U].talkgroups == std::vector<uint32_t>({ 1U }));
+    CHECK(config.enabled());
+
+    // the form shown in configs/fne-config.example.yml
+    REQUIRE(loadFrom(base + key + "    - netId: \"DEE00\"\n      sysId: \"13B\"\n      talkgroups:\n          - 1\n          - 2\n", config) ==
+        RoamingConfigLoad::OK);
+    REQUIRE(config.groupSystems().size() == 1U);
+    CHECK(config.groupSystems()[0U].sysId == 0x13BU);
+    CHECK(config.groupSystems()[0U].talkgroups == std::vector<uint32_t>({ 1U, 2U }));
+
+    // a malformed entry fails startup
+    const std::vector<std::string> bad = {
+        key + "  netId: DEE00\n",                                                         // not a sequence
+        key + "  - 4001\n",                                                               // entry not a map
+        key + "  - sysId: 13B\n    talkgroups:\n      - 4001\n",                          // no netId
+        key + "  - netId: DEE00\n    talkgroups:\n      - 4001\n",                        // no sysId
+        key + "  - netId: DEE00\n    sysId: XYZ\n    talkgroups:\n      - 4001\n",        // bad hex
+        key + "  - netId: DEE00\n    sysId: 0\n    talkgroups:\n      - 4001\n",          // System ID 0
+        key + "  - netId: BEE00\n    sysId: 13B\n    talkgroups:\n      - 4001\n",        // protected WACN
+        key + "  - netId: BEEFF\n    sysId: 13B\n    talkgroups:\n      - 4001\n",        // protected WACN
+        key + "  - netId: DEE00\n    sysId: 911\n    talkgroups:\n      - 4001\n",        // this system
+        key + "  - netId: DEE00\n    sysId: 13B\n",                                       // no talkgroups
+        key + "  - netId: DEE00\n    sysId: 13B\n    talkgroups: 4001\n",                 // talkgroups not a list
+        key + "  - netId: DEE00\n    sysId: 13B\n    talkgroups:\n      - 0\n",           // Group ID 0
+        key + "  - netId: DEE00\n    sysId: 13B\n    talkgroups:\n      - 65536\n",       // above 16 bits
+        key + "  - netId: DEE00\n    sysId: 13B\n    talkgroups:\n      - 0x0FA1\n",      // not decimal
+        key + "  - netId: DEE00\n    sysId: 13B\n    talkgroups:\n      - 4001\n"
+              "  - netId: DEE00\n    sysId: 13B\n    talkgroups:\n      - 4002\n"         // listed twice
+    };
+    for (const std::string& entry : bad) {
+        INFO(entry);
+        CHECK(loadFrom(base + entry, config) == RoamingConfigLoad::INVALID_GROUP_SYSTEMS);
+        CHECK_FALSE(config.enabled());
+        CHECK(config.groupSystems().empty());
+    }
+
+    // ignored while roaming is disabled
+    CHECK(loadFrom("systemIdentityEnforcement: true\np25NetId: DEE00\n" + key + "  - 4001\n", config) == RoamingConfigLoad::OK);
+    CHECK(config.groupSystems().empty());
+    CHECK(loadFrom(key + "  - 4001\n", config) == RoamingConfigLoad::OK);
+}
+
 TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[fne][roaming][login]")
 {
     const RoamingConfig config = configFor(0xDEE00U, 0x13BU);
@@ -857,6 +917,78 @@ TEST_CASE("FNE dispatches ROAMING frames to the mobility service on negotiated l
     // peer teardown drops the link
     FNETestHooks::teardownPeer(harness.traffic, 2001U);
     CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(fne13B));
+}
+
+TEST_CASE("FNE homes a group from its talkgroup rules and maps only the strapping into the group service profile", "[fne][roaming][dispatch][group]")
+{
+    RoamingFNEHarness harness;
+    RoamingConfig config;
+    REQUIRE(loadFrom("systemIdentityEnforcement: true\np25NetId: DEE00\np25SysId: 911\np25RoamingGroupSystems:\n"
+        "  - netId: DEE00\n    sysId: 13B\n    talkgroups:\n      - 4001\n      - 4002\n      - 4003\n      - 4004\n", config) == RoamingConfigLoad::OK);
+    harness.traffic.setP25RoamingConfig(config);
+    harness.talkgroups.addEntry(4001U, 0U, true, false, false, lookups::TG_STRAPPING_STRAPPED);
+    harness.talkgroups.addEntry(4002U, 0U, true, false, false, lookups::TG_STRAPPING_CLEAR);
+    harness.talkgroups.addEntry(4003U, 0U, true, false, false, lookups::TG_STRAPPING_SELECTABLE);
+    harness.talkgroups.addEntry(4004U, 0U, false, false, false, lookups::TG_STRAPPING_STRAPPED);       // inactive
+
+    FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    harness.traffic.roaming()->linkUp(RoamingLink{ 2001U, false }, true, true, 0xDEE00U, 0x13BU);
+    std::vector<FNETestHooks::PeerWrite> writes;
+    FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+
+    // GRP_SERVING_REG $DEE00.$911.<group> from $DEE00.$13B RFSS 0; answer: result at 13, presence at 18-19, g-sec at 36
+    auto reg = [&](uint16_t groupId) {
+        const std::vector<uint8_t> bytes = { 0x01U, 0x08U, 0x00U, 0x00U, 0x10U, (uint8_t)(groupId & 0xFFU), 0x0DU, 0xEEU, 0x00U, 0x09U,
+            0x11U, (uint8_t)(groupId >> 8), (uint8_t)(groupId & 0xFFU), 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U };
+        writes.clear();
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_GRP_SERVING_REG, 2001U, bytes);
+        REQUIRE(writes.size() == 1U);
+        CHECK(writes[0U].subFunction == network::NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP);
+        return writes[0U].data;
+    };
+
+    std::vector<uint8_t> rsp = reg(4001U);
+    REQUIRE(rsp.size() == MSG_ROAM_GRP_SERVING_REG_RSP_LEN);
+    CHECK(rsp[13U] == RoamResult::SUCCESS);
+    CHECK(rsp[18U] == 0x01U);
+    CHECK(rsp[19U] == 0x00U);
+    CHECK(rsp[36U] == ROAM_GSP_SEC_SECURE);
+
+    rsp = reg(4002U);
+    REQUIRE(rsp.size() == MSG_ROAM_GRP_SERVING_REG_RSP_LEN);
+    CHECK(rsp[18U] == 0x01U);
+    CHECK(rsp[36U] == ROAM_GSP_SEC_CLEAR);
+
+    // selectable: every attribute absent
+    rsp = reg(4003U);
+    REQUIRE(rsp.size() == MSG_ROAM_GRP_SERVING_REG_RSP_LEN);
+    CHECK(rsp[13U] == RoamResult::SUCCESS);
+    CHECK(rsp[18U] == 0x00U);
+    CHECK(rsp[19U] == 0x00U);
+    CHECK(rsp[36U] == 0x00U);
+
+    // an inactive or missing rule does not home the group
+    rsp = reg(4004U);
+    REQUIRE(rsp.size() == MSG_ROAM_GRP_SERVING_REG_RSP_LEN);
+    CHECK(rsp[13U] == RoamResult::MME_SG_UNKNOWN);
+    rsp = reg(4005U);
+    REQUIRE(rsp.size() == MSG_ROAM_GRP_SERVING_REG_RSP_LEN);
+    CHECK(rsp[13U] == RoamResult::MME_SG_UNKNOWN);
+
+    REQUIRE(harness.traffic.roaming()->groupHomeRecords().size() == 3U);
+    CHECK(harness.traffic.roaming()->isGroupServingLink(SGID{ 0xDEE00U, 0x911U, 4001U }, RoamingLink{ 2001U, false }));
+
+    // the rule turning inactive deregisters the serving RFSS at the next revalidation
+    lookups::TalkgroupRuleGroupVoice rule = harness.talkgroups.find(4001U, 0U);
+    lookups::TalkgroupRuleConfig ruleConfig = rule.config();
+    ruleConfig.active(false);
+    rule.config(ruleConfig);
+    harness.talkgroups.addEntry(rule);
+    writes.clear();
+    harness.traffic.roaming()->revalidateHomeRecords(0U);
+    REQUIRE(writes.size() == 1U);
+    CHECK(writes[0U].subFunction == network::NET_SUBFUNC::ROAM_GRP_HOME_DEREG);
+    CHECK(harness.traffic.roaming()->groupHomeRecords().size() == 2U);
 }
 
 TEST_CASE("FNE ignores unit registrations from a neighbor FNE for the home-site deregistration", "[fne][roaming][dispatch]")
