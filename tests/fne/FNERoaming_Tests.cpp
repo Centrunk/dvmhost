@@ -1048,7 +1048,7 @@ TEST_CASE("FNE accepts SUID announcements only from roaming-capable peers", "[fn
     auto announce = [&](uint32_t peerId, network::NET_SUBFUNC::ENUM subFunc, const std::vector<uint8_t>& payload) {
         FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata, network::NET_FUNC::ANNOUNCE, subFunc, peerId, payload);
     };
-    SuidRegistrationTable::Entry entry;
+    fne_lookups::ForeignAffiliationLookup::Entry entry;
 
     // a peer that did not negotiate roaming is ignored
     announce(2002U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes);
@@ -1130,7 +1130,7 @@ TEST_CASE("FNE accepts SUID announcements only from roaming-capable peers", "[fn
     CHECK(FNETestHooks::findSuidRegistration(harness.traffic, third, entry));
 
     // the table itself refuses peer 0 and an out-of-range WACN ID (the wire decoder never produces either)
-    SuidRegistrationTable table;
+    fne_lookups::ForeignAffiliationLookup table;
     CHECK_FALSE(table.registerUnit(roamer, 0U));
     CHECK_FALSE(table.registerUnit(SUID{ 0x100000U, 0x911U, 1U }, 2001U));
 }
@@ -1150,7 +1150,7 @@ TEST_CASE("FNE drops a foreign SU's route behind its old peer when another peer'
     auto announce = [&](uint32_t peerId, network::NET_SUBFUNC::ENUM subFunc, const std::vector<uint8_t>& payload) {
         FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata, network::NET_FUNC::ANNOUNCE, subFunc, peerId, payload);
     };
-    SuidRegistrationTable::Entry entry;
+    fne_lookups::ForeignAffiliationLookup::Entry entry;
 
     // an affiliation (single or snapshot) from another peer takes the SU over: the registration behind the old peer
     //  and its route end, so no route is left that the old peer's deregistration or teardown could no longer remove

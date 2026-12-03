@@ -48,7 +48,7 @@
 #include "fne/network/SubscriberOperationStore.h"
 #include "fne/network/UnitRouteRegistry.h"
 #include "fne/network/RoamingConfig.h"
-#include "fne/network/SuidRegistrationTable.h"
+#include "fne/lookups/ForeignAffiliationLookup.h"
 #include "fne/network/RoamingService.h"
 #include "fne/network/RoamingCallService.h"
 #include "fne/network/RoamingGroupCallService.h"
@@ -506,7 +506,7 @@ namespace network
         mutable std::mutex m_affiliationUpdateMutex;
         UnitRouteRegistry m_unitRouteRegistry;
         RoamingConfig m_roamingConfig;
-        SuidRegistrationTable m_suidRegistrations;
+        fne_lookups::ForeignAffiliationLookup m_foreignAffiliations;
 
         /**
          * @brief Connects the RoamingService to this network's peers, upstream links, routes and RID ACL.

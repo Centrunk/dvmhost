@@ -1344,9 +1344,9 @@ void FNETestHooks::dispatchMetadata(TrafficNetwork& network, MetadataNetwork& me
 
 /* Looks up a foreign (SUID) registration entry. */
 
-bool FNETestHooks::findSuidRegistration(TrafficNetwork& network, const roaming::SUID& suid, SuidRegistrationTable::Entry& entry)
+bool FNETestHooks::findSuidRegistration(TrafficNetwork& network, const roaming::SUID& suid, fne_lookups::ForeignAffiliationLookup::Entry& entry)
 {
-    return network.m_suidRegistrations.find(suid, entry);
+    return network.m_foreignAffiliations.find(suid, entry);
 }
 
 /* Resolves the peer holding a bare Unit ID route. */
@@ -1368,8 +1368,8 @@ uint32_t FNETestHooks::findSuidRoute(TrafficNetwork& network, const roaming::SUI
 void FNETestHooks::addSuidAffiliation(TrafficNetwork& network, uint32_t peerId, const roaming::SUID& suid, uint32_t talkgroup)
 {
     uint32_t previousPeerId = 0U;
-    network.m_suidRegistrations.registerUnit(suid, peerId);
-    network.m_suidRegistrations.affiliate(suid, peerId, talkgroup, previousPeerId);
+    network.m_foreignAffiliations.registerUnit(suid, peerId);
+    network.m_foreignAffiliations.affiliate(suid, peerId, talkgroup, previousPeerId);
 }
 
 /* Registers a foreign SU behind a peer and points its SUID route at that peer. */
@@ -1377,7 +1377,7 @@ void FNETestHooks::addSuidAffiliation(TrafficNetwork& network, uint32_t peerId, 
 void FNETestHooks::registerSuidUnit(TrafficNetwork& network, uint32_t peerId, const roaming::SUID& suid)
 {
     const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    network.m_suidRegistrations.registerUnit(suid, peerId);
+    network.m_foreignAffiliations.registerUnit(suid, peerId);
     network.m_unitRouteRegistry.updateSuid(suid, peerId, peerId, now);
 }
 

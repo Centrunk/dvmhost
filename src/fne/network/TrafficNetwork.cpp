@@ -117,7 +117,7 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_affiliationUpdateMutex(),
     m_unitRouteRegistry(),
     m_roamingConfig(),
-    m_suidRegistrations(),
+    m_foreignAffiliations(),
     m_roamingHost(nullptr),
     m_roaming(nullptr),
     m_roamingCall(nullptr),
@@ -2115,11 +2115,11 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
             }
 
             if (subFunc == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID) {
-                m_suidRegistrations.registerUnit(entry.suid, peerId);
+                m_foreignAffiliations.registerUnit(entry.suid, peerId);
                 m_unitRouteRegistry.updateSuid(entry.suid, peerId, ssrc, now);
             }
             else if (subFunc == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID) {
-                if (m_suidRegistrations.deregisterUnit(entry.suid, peerId)) {
+                if (m_foreignAffiliations.deregisterUnit(entry.suid, peerId)) {
                     m_unitRouteRegistry.eraseSuid(entry.suid, peerId);
                 }
             }
@@ -2128,7 +2128,7 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
                 //  peer; that peer's route goes with it, as the old peer can no longer deregister an SU it no
                 //  longer owns
                 uint32_t previousPeerId = 0U;
-                m_suidRegistrations.affiliate(entry.suid, peerId, entry.talkgroup, previousPeerId);
+                m_foreignAffiliations.affiliate(entry.suid, peerId, entry.talkgroup, previousPeerId);
                 if (previousPeerId != 0U) {
                     m_unitRouteRegistry.eraseSuid(entry.suid, previousPeerId);
                 }
@@ -2157,7 +2157,7 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
                 }
             }
 
-            const std::vector<roaming::SUID> removed = m_suidRegistrations.replacePeerRegistrations(peerId, regs);
+            const std::vector<roaming::SUID> removed = m_foreignAffiliations.replacePeerRegistrations(peerId, regs);
             for (const roaming::SUID& suid : removed) {
                 m_unitRouteRegistry.eraseSuid(suid, peerId);
             }
@@ -2185,8 +2185,8 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
             }
 
             // an SU the snapshot moved from another peer loses its registration and route behind that peer
-            const std::vector<SuidRegistrationTable::Entry> moved = m_suidRegistrations.replacePeerAffiliations(peerId, affs);
-            for (const SuidRegistrationTable::Entry& previous : moved) {
+            const std::vector<fne_lookups::ForeignAffiliationLookup::Entry> moved = m_foreignAffiliations.replacePeerAffiliations(peerId, affs);
+            for (const fne_lookups::ForeignAffiliationLookup::Entry& previous : moved) {
                 m_unitRouteRegistry.eraseSuid(previous.suid, previous.peerId);
             }
             return true;
@@ -2277,7 +2277,7 @@ void TrafficNetwork::erasePeer(uint32_t peerId)
 
     // cleanup foreign (SUID) registrations and their routes; erasePeerAffiliations() only removes this peer's own
     // (bare Unit ID) routes, and only when the peer has an affiliation lookup
-    const std::vector<roaming::SUID> foreignUnits = m_suidRegistrations.erasePeer(peerId);
+    const std::vector<roaming::SUID> foreignUnits = m_foreignAffiliations.erasePeer(peerId);
     for (const roaming::SUID& suid : foreignUnits) {
         m_unitRouteRegistry.eraseSuid(suid, peerId);
     }
@@ -2512,8 +2512,8 @@ uint32_t TrafficNetwork::RoamingSuppDataAdapter::localGroupAffiliation(uint32_t 
 {
     // a roamer's local affiliation is held with its SUID registration, never by its Unit ID
     if (!own) {
-        SuidRegistrationTable::Entry entry;
-        if (m_network->m_suidRegistrations.find(suid, entry) && entry.registered && entry.peerId == peerId) {
+        fne_lookups::ForeignAffiliationLookup::Entry entry;
+        if (m_network->m_foreignAffiliations.find(suid, entry) && entry.registered && entry.peerId == peerId) {
             return entry.talkgroup;
         }
         return 0U;
