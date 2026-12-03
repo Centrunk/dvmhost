@@ -755,11 +755,37 @@ void HostTestHooks::p25WriteTerminator(p25::Control& control, const p25::lc::LC&
 
 void HostTestHooks::p25ExpireCallTermination(p25::Control& control, uint32_t srcId, uint32_t dstId)
 {
-    control.m_rfCallTermSrcId = srcId;
-    control.m_rfCallTermDstId = dstId;
-    control.m_rfVoiceCallTermTimeout.start();
+    p25ArmCallTermination(control, srcId, dstId);
+    p25RunOutCallTermination(control);
+}
+
+/* Arms the RF voice call termination timer for a finished call as the RF terminator does. */
+
+void HostTestHooks::p25ArmCallTermination(p25::Control& control, uint32_t srcId, uint32_t dstId)
+{
+    control.startCallTermination(srcId, dstId);
+}
+
+/* Runs an armed RF voice call termination timer out and clocks the controller. */
+
+void HostTestHooks::p25RunOutCallTermination(p25::Control& control)
+{
     control.m_rfVoiceCallTermTimeout.clock(0x7FFFFFFFU);
     control.clock();
+}
+
+/* Writes a received RF TDULC to the air and the network. */
+
+void HostTestHooks::p25WriteRFTDULC(p25::Control& control, p25::lc::TDULC* lc)
+{
+    control.m_control->writeRF_TDULC(lc, false);
+}
+
+/* Releases a network-made grant toward the network as the grant release callback does. */
+
+void HostTestHooks::p25WriteNetworkGrantRelease(p25::Control& control, uint32_t srcId, uint32_t dstId, bool unitToUnit)
+{
+    control.writeNetworkGrantRelease(srcId, dstId, 0U, unitToUnit);
 }
 
 /* Writes an RF PDU block to the network using the given data header. */

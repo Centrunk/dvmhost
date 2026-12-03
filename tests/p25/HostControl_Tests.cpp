@@ -614,6 +614,18 @@ public:
     };
 
     /**
+     * @brief One captured grant release.
+     * @ingroup host_p25
+     */
+    struct GrantReleaseWrite {
+        uint32_t srcId = 0U;                    //!< Source radio ID (home Unit ID when the system is given).
+        uint32_t dstId = 0U;                    //!< Destination ID.
+        bool unitToUnit = false;                //!< Flag indicating an individual-call grant.
+        uint32_t netId = 0U;                    //!< Source home WACN ID (0 = own system).
+        uint32_t sysId = 0U;                    //!< Source home System ID (0 = own system).
+    };
+
+    /**
      * @brief Initializes a new instance of the P25TestNetwork class.
      * @param localPort The local port number.
      * @param peerId The peer ID.
@@ -636,6 +648,10 @@ public:
         m_tduWriteCount(0U),
         m_lastTDULC(),
         m_lastTDUControlByte(0U),
+        m_tdulcWriteCount(0U),
+        m_lastTDULCWriteLC(),
+        m_lastTDULCControlByte(0U),
+        m_grantReleases(),
         m_pduWriteCount(0U),
         m_roamingWrites(),
         m_announcedSuids(),
@@ -1185,6 +1201,74 @@ public:
     uint8_t lastTDUControlByte() const { return m_lastTDUControlByte; }
 
     /**
+     * @brief Records a P25 TDULC write before sending it.
+     * @param control Link control for the TDULC message header.
+     * @param data Encoded TDULC data.
+     * @param controlByte Network control byte.
+     * @returns bool True, if the frame was sent; otherwise, false.
+     */
+    bool writeP25TDULC(const p25::lc::LC& control, const uint8_t* data, const uint8_t controlByte = 0U) override
+    {
+        ++m_tdulcWriteCount;
+        m_lastTDULCWriteLC = control;
+        m_lastTDULCControlByte = controlByte;
+        return network::Network::writeP25TDULC(control, data, controlByte);
+    }
+
+    /** @brief Gets the number of P25 TDULC writes. */
+    uint32_t tdulcWriteCount() const { return m_tdulcWriteCount; }
+
+    /** @brief Gets the message header link control from the last P25 TDULC write. */
+    const p25::lc::LC& lastTDULCWriteLC() const { return m_lastTDULCWriteLC; }
+
+    /** @brief Gets the network control byte from the last P25 TDULC write. */
+    uint8_t lastTDULCControlByte() const { return m_lastTDULCControlByte; }
+
+    /**
+     * @brief Builds the network message a TDULC write produces and returns its 24-byte header.
+     * @param control Link control for the TDULC message header.
+     * @param controlByte Network control byte.
+     * @returns std::vector<uint8_t> Message header octets.
+     */
+    std::vector<uint8_t> tdulcHeader(const p25::lc::LC& control, uint8_t controlByte)
+    {
+        uint8_t data[p25::defines::P25_TDULC_FRAME_LENGTH_BYTES] = { 0U };
+        uint32_t length = 0U;
+        UInt8Array message = createP25_TDULCMessage(length, control, data, controlByte);
+        REQUIRE(message != nullptr);
+        REQUIRE(length >= 24U);
+        return std::vector<uint8_t>(message.get(), message.get() + 24U);
+    }
+
+    /**
+     * @brief Records a grant release before sending it.
+     * @param mode Digital mode owning the grant.
+     * @param srcId Source radio ID.
+     * @param dstId Destination ID.
+     * @param slot Slot number.
+     * @param unitToUnit Flag indicating an individual-call grant.
+     * @param failed Flag indicating local RF grant commit failed.
+     * @param srcNetId Home WACN ID of a source named by its home identity.
+     * @param srcSysId Home System ID of a source named by its home identity.
+     * @returns bool True if the release was sent; otherwise, false.
+     */
+    bool writeGrantRelease(const uint8_t mode, const uint32_t srcId, const uint32_t dstId, const uint8_t slot,
+        const bool unitToUnit, const bool failed = false, const uint32_t srcNetId = 0U, const uint32_t srcSysId = 0U) override
+    {
+        GrantReleaseWrite write;
+        write.srcId = srcId;
+        write.dstId = dstId;
+        write.unitToUnit = unitToUnit;
+        write.netId = srcNetId;
+        write.sysId = srcSysId;
+        m_grantReleases.push_back(write);
+        return network::Network::writeGrantRelease(mode, srcId, dstId, slot, unitToUnit, failed, srcNetId, srcSysId);
+    }
+
+    /** @brief Gets every grant release in order. */
+    const std::vector<GrantReleaseWrite>& grantReleases() const { return m_grantReleases; }
+
+    /**
      * @brief Builds the network message an LDU1 write produces and returns its 24-byte header.
      * @param control Link control for the LDU1.
      * @param controlByte Network control byte.
@@ -1292,6 +1376,10 @@ private:
     uint32_t m_tduWriteCount;
     p25::lc::LC m_lastTDULC;
     uint8_t m_lastTDUControlByte;
+    uint32_t m_tdulcWriteCount;
+    p25::lc::LC m_lastTDULCWriteLC;
+    uint8_t m_lastTDULCControlByte;
+    std::vector<GrantReleaseWrite> m_grantReleases;
     uint32_t m_pduWriteCount;
     std::vector<RoamingWrite> m_roamingWrites;
     std::vector<network::roaming::SUID> m_announcedSuids;
@@ -4274,6 +4362,182 @@ TEST_CASE("P25 voice and data network guards suppress roaming WUIDs", "[p25][hos
         header.setSrcLLId(1001U);
         HostTestHooks::p25WriteDataNetwork(*harness.m_control, header, true);
         CHECK(harness.network()->pduWriteCount() == before);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 RF TDULC from a roamer reaches the network named by its home identity", "[p25][host][roaming][tdulc]")
+{
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const uint16_t localPort = reserveLoopbackPort();
+    REQUIRE(localPort != 0U);
+    P25HostHarness harness(true, true, localPort, 1U, false, false, true);
+    harness.network()->activateForTest();
+    prepareRoaming(harness, true, {});
+
+    const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1001U);
+    REQUIRE(wuid == 9000000U);
+
+    SECTION("Group_Terminator_Names_The_Roamer") {
+        p25::lc::tdulc::LC_GROUP tdulc;
+        tdulc.setSrcId(wuid);
+        tdulc.setDstId(4001U);
+
+        const uint32_t before = harness.network()->tdulcWriteCount();
+        HostTestHooks::p25WriteRFTDULC(*harness.m_control, &tdulc);
+        REQUIRE(harness.network()->tdulcWriteCount() == before + 1U);
+        const p25::lc::LC& lc = harness.network()->lastTDULCWriteLC();
+        CHECK(lc.getSrcId() == 1001U);
+        CHECK(lc.getDstId() == 4001U);
+        CHECK(lc.getNetId() == 0xBB800U);
+        CHECK(lc.getSysId() == 0x002U);
+        CHECK(harness.network()->lastTDULCControlByte() == network::NET_CTRL_SRC_SUID);
+
+        // message header: Unit ID in 5-7, home System ID in 11-12, flag in 14, home WACN ID in 16-18, DUID in 22
+        const std::vector<uint8_t> header = harness.network()->tdulcHeader(lc, harness.network()->lastTDULCControlByte());
+        const uint8_t expected[24U] = {
+            'P', '2', '5', 'D', (uint8_t)p25::defines::LCO::GROUP, 0x00U, 0x03U, 0xE9U, 0x00U, 0x0FU, 0xA1U, 0x00U,
+            0x02U, 0x00U, 0x04U, 0x00U, 0x0BU, 0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, (uint8_t)p25::defines::DUID::TDULC,
+            (uint8_t)p25::defines::P25_TDULC_FRAME_LENGTH_BYTES };
+        for (uint32_t i = 0U; i < 24U; i++) {
+            INFO("byte " << i);
+            CHECK(header[i] == expected[i]);
+        }
+    }
+
+    SECTION("Private_Terminator_Names_The_Roamer") {
+        p25::lc::tdulc::LC_PRIVATE tdulc;
+        tdulc.setSrcId(wuid);
+        tdulc.setDstId(1002U);
+
+        const uint32_t before = harness.network()->tdulcWriteCount();
+        HostTestHooks::p25WriteRFTDULC(*harness.m_control, &tdulc);
+        REQUIRE(harness.network()->tdulcWriteCount() == before + 1U);
+        CHECK(harness.network()->lastTDULCWriteLC().getSrcId() == 1001U);
+        CHECK(harness.network()->lastTDULCWriteLC().getDstId() == 1002U);
+        CHECK(harness.network()->lastTDULCWriteLC().getSysId() == 0x002U);
+        CHECK(harness.network()->lastTDULCControlByte() == network::NET_CTRL_SRC_SUID);
+    }
+
+    SECTION("Unnamed_Pool_WUID_Never_Leaves_The_Site") {
+        p25::lc::tdulc::LC_GROUP tdulc;
+        tdulc.setSrcId(wuid + 1U);
+        tdulc.setDstId(4001U);
+
+        const uint32_t before = harness.network()->tdulcWriteCount();
+        HostTestHooks::p25WriteRFTDULC(*harness.m_control, &tdulc);
+        CHECK(harness.network()->tdulcWriteCount() == before);
+    }
+
+    SECTION("Own_Unit_And_Call_Termination_Stay_As_Received") {
+        p25::lc::tdulc::LC_GROUP group;
+        group.setSrcId(1002U);
+        group.setDstId(4001U);
+        HostTestHooks::p25WriteRFTDULC(*harness.m_control, &group);
+        CHECK(harness.network()->lastTDULCWriteLC().getSrcId() == 1002U);
+        CHECK(harness.network()->lastTDULCControlByte() == 0x00U);
+
+        // a call termination names no source and carries the site's own system in the header
+        p25::lc::tdulc::LC_CALL_TERM term;
+        term.setDstId(4001U);
+        const uint32_t before = harness.network()->tdulcWriteCount();
+        HostTestHooks::p25WriteRFTDULC(*harness.m_control, &term);
+        REQUIRE(harness.network()->tdulcWriteCount() == before + 1U);
+        CHECK(harness.network()->lastTDULCWriteLC().getSrcId() == 0U);
+        CHECK(harness.network()->lastTDULCControlByte() == 0x00U);
+        const std::vector<uint8_t> header = harness.network()->tdulcHeader(harness.network()->lastTDULCWriteLC(), 0x00U);
+        CHECK(header[11U] == 0x00U);
+        CHECK(header[12U] == 0x01U);
+        CHECK(header[14U] == 0x00U);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 call termination timer names a roamer as known when the call ended", "[p25][host][roaming][call-termination]")
+{
+    using network::roaming::SUID;
+    const SUID roamer = { 0xBB800U, 0x002U, 1001U };
+
+    // a voice channel knows the roamer only through its permit
+    const uint16_t localPort = reserveLoopbackPort();
+    REQUIRE(localPort != 0U);
+    P25HostHarness voice(false, true, localPort, 2U, false, false, true);
+    voice.network()->activateForTest();
+    voice.m_control->permittedTG(4001U);
+    voice.m_control->permittedRoamingSource(9000005U, roamer, 9000000U, 9000010U);
+
+    SECTION("Unpermit_Before_The_Timer_Runs_Out") {
+        HostTestHooks::p25ArmCallTermination(*voice.m_control, 9000005U, 4001U);
+
+        // the control channel releases the grant and withdraws the permit before the timer runs out
+        voice.m_control->permittedTG(0U);
+        SUID found;
+        REQUIRE_FALSE(voice.m_control->roamingSource(9000005U, found));
+
+        const uint32_t before = voice.network()->tduWriteCount();
+        HostTestHooks::p25RunOutCallTermination(*voice.m_control);
+        REQUIRE(voice.network()->tduWriteCount() == before + 1U);
+        CHECK(voice.network()->lastTDULC().getSrcId() == 1001U);
+        CHECK(voice.network()->lastTDULC().getNetId() == 0xBB800U);
+        CHECK(voice.network()->lastTDULC().getSysId() == 0x002U);
+        CHECK(voice.network()->lastTDULC().getDstId() == 4001U);
+        CHECK(voice.network()->lastTDUControlByte() == network::NET_CTRL_SRC_SUID);
+    }
+
+    SECTION("Unnamed_Pool_WUID_Stays_Unsent_After_A_New_Permit") {
+        HostTestHooks::p25ArmCallTermination(*voice.m_control, 9000006U, 4001U);
+        voice.m_control->permittedTG(0U);
+
+        const uint32_t before = voice.network()->tduWriteCount();
+        HostTestHooks::p25RunOutCallTermination(*voice.m_control);
+        CHECK(voice.network()->tduWriteCount() == before);
+    }
+}
+
+TEST_CASE("P25 grant release names a roaming source by the identity the network granted it under", "[p25][host][roaming][grant]")
+{
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const uint16_t localPort = reserveLoopbackPort();
+    REQUIRE(localPort != 0U);
+
+    // a control channel that leaves grant decisions to the network
+    P25HostHarness harness(false, true, localPort, 1U, false, false, true);
+    harness.network()->activateForTest();
+    prepareRoaming(harness, true, {});
+
+    p25::lookups::P25WuidLookup::SUID suid;
+    suid.netId = 0xBB800U;
+    suid.sysId = 0x002U;
+    suid.unitId = 1001U;
+    const uint32_t wuid = HostTestHooks::p25WuidLookup(*harness.m_control)->allocate(suid);
+    REQUIRE(wuid != 0U);
+
+    SECTION("Roaming_Source") {
+        HostTestHooks::p25WriteNetworkGrantRelease(*harness.m_control, wuid, 4001U, false);
+
+        REQUIRE(harness.network()->grantReleases().size() == 1U);
+        const P25TestNetwork::GrantReleaseWrite& rel = harness.network()->grantReleases()[0U];
+        CHECK(rel.srcId == 1001U);
+        CHECK(rel.dstId == 4001U);
+        CHECK_FALSE(rel.unitToUnit);
+        CHECK(rel.netId == 0xBB800U);
+        CHECK(rel.sysId == 0x002U);
+    }
+
+    SECTION("Own_Unit") {
+        HostTestHooks::p25WriteNetworkGrantRelease(*harness.m_control, 1002U, 4001U, false);
+
+        REQUIRE(harness.network()->grantReleases().size() == 1U);
+        CHECK(harness.network()->grantReleases()[0U].srcId == 1002U);
+        CHECK(harness.network()->grantReleases()[0U].netId == 0U);
+        CHECK(harness.network()->grantReleases()[0U].sysId == 0U);
+    }
+
+    SECTION("Unnamed_Pool_WUID") {
+        HostTestHooks::p25WriteNetworkGrantRelease(*harness.m_control, wuid + 1U, 4001U, false);
+        CHECK(harness.network()->grantReleases().empty());
     }
 
     p25::lc::TSBK::setSiteData(previous);

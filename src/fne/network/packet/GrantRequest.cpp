@@ -156,5 +156,28 @@ void TrafficNetwork::PacketHandler::grantRelease(TrafficNetwork* network, NetPac
     const bool unitToUnit = (req->buffer[19U] & 0x80U) == 0x80U;
     const bool failed = (req->buffer[21U] & NET_GRANT_RELEASE_FAILED) == NET_GRANT_RELEASE_FAILED;
 
+    // bytes 4-8 carry a roaming source's home WACN ID and System ID as in the grant request (zero from own units and
+    //  older peers); the grant was stored under the source's home Unit ID
+    uint32_t srcNetId = 0U;
+    uint32_t srcSysId = 0U;
+    const uint32_t length = static_cast<uint32_t>(req->length);
+    if (length >= roaming::ROAM_GRANT_REQ_LEN && !roaming::Roaming::decodeGrantSource(req->buffer, length, srcNetId, srcSysId)) {
+        LogWarning(LOG_MASTER, "PEER %u (%s) malformed grant release, length = %d, dropped", peerId,
+            connection->identWithQualifier().c_str(), req->length);
+        return;
+    }
+
+    const bool ownSystem = (srcNetId == 0U && srcSysId == 0U) ||
+        (network->m_roamingConfig.enabled() && srcNetId == network->m_roamingConfig.netId() &&
+         srcSysId == network->m_roamingConfig.sysId());
+    if (!ownSystem) {
+        // only a group grant is ever stored for a roaming source, and only from a link that negotiated P25 roaming
+        if (!network->m_roamingConfig.enabled() || !connection->p25RoamingCapable() || unitToUnit) {
+            LogWarning(LOG_MASTER, "PEER %u (%s) grant release for a roaming source ($%05X.$%03X) not held, dropped, srcId = %u, dstId = %u, u2u = %u",
+                peerId, connection->identWithQualifier().c_str(), srcNetId, srcSysId, srcId, dstId, unitToUnit);
+            return;
+        }
+    }
+
     network->processGrantRelease(srcId, dstId, unitToUnit, peerId, failed);
 }

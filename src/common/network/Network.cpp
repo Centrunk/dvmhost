@@ -149,9 +149,9 @@ bool Network::writeGrantReq(const uint8_t mode, const uint32_t srcId, const uint
 /* Releases a grant previously assigned by the connected FNE. */
 
 bool Network::writeGrantRelease(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
-    const uint8_t slot, const bool unitToUnit, const bool failed)
+    const uint8_t slot, const bool unitToUnit, const bool failed, const uint32_t srcNetId, const uint32_t srcSysId)
 {
-    return BaseNetwork::writeGrantRelease(mode, srcId, dstId, slot, unitToUnit, failed);
+    return BaseNetwork::writeGrantRelease(mode, srcId, dstId, slot, unitToUnit, failed, srcNetId, srcSysId);
 }
 
 /* Determines whether the connected FNE can currently own grant decisions. */

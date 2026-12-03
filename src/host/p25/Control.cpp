@@ -153,6 +153,9 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_ccPacketInterval(1000U, 0U, 15U),
     m_dataChKeepAlive(1000U, 0U, 15U),
     m_dataChPermitHold(1000U, DATA_CH_PERMIT_HOLD_TIMEOUT),
+    m_rfCallTermSrcSuid(),
+    m_rfCallTermSrcRoaming(false),
+    m_rfCallTermSrcUnnamed(false),
     m_rfVoiceCallTermTimeout(1000U, VOICE_CALL_TERM_TIMEOUT),
     m_interval(),
     m_hangCount(3U * 8U),
@@ -654,7 +657,7 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
         const bool networkGrant = m_affiliations->isNetGranted(dstId);
         const bool unitToUnit = !m_affiliations->isGroup(dstId);
         if (!m_authoritative && networkGrant && m_network != nullptr) {
-            m_network->writeGrantRelease(modem::DVM_STATE::STATE_P25, srcId, dstId, slot, unitToUnit);
+            writeNetworkGrantRelease(srcId, dstId, slot, unitToUnit);
         }
 
         m_control->m_telIntGrants.erase(dstId);
@@ -1288,16 +1291,16 @@ void Control::clock()
 
         uint8_t controlByte = 0x00U;
 
-        // the network knows a roaming SU by its home identity; a pool WUID never leaves the site
+        // the network knows a roaming SU by its home identity, as captured when the call ended; a pool WUID never
+        //  leaves the site
         bool sendTerminator = true;
-        network::roaming::SUID suid;
-        if (roamingSource(m_rfCallTermSrcId, suid)) {
-            lc.setSrcId(suid.unitId);
-            lc.setNetId(suid.netId);
-            lc.setSysId(suid.sysId);
+        if (m_rfCallTermSrcRoaming) {
+            lc.setSrcId(m_rfCallTermSrcSuid.unitId);
+            lc.setNetId(m_rfCallTermSrcSuid.netId);
+            lc.setSysId(m_rfCallTermSrcSuid.sysId);
             controlByte |= network::NET_CTRL_SRC_SUID;
         }
-        else if (isRoamingWuid(m_rfCallTermSrcId)) {
+        else if (m_rfCallTermSrcUnnamed) {
             sendTerminator = false;
         }
 
@@ -1306,6 +1309,9 @@ void Control::clock()
 
         m_rfCallTermDstId = 0U;
         m_rfCallTermSrcId = 0U;
+        m_rfCallTermSrcSuid = network::roaming::SUID();
+        m_rfCallTermSrcRoaming = false;
+        m_rfCallTermSrcUnnamed = false;
     }
 
     if (m_networkWatchdog.isRunning()) {
@@ -2395,6 +2401,8 @@ void Control::processFrameLoss(RPT_RF_LOSS_TYPE type)
         m_rfVoiceCallTermTimeout.stop();
         m_rfCallTermSrcId = 0U;
         m_rfCallTermDstId = 0U;
+        m_rfCallTermSrcRoaming = false;
+        m_rfCallTermSrcUnnamed = false;
 
         m_tailOnIdle = true;
 
@@ -2522,6 +2530,26 @@ void Control::processInCallCtrl(network::NET_ICC::ENUM command, uint32_t dstId)
 
     default:
         break;
+    }
+}
+
+/* Helper to release a grant the network made, naming its source as the network granted it. */
+
+void Control::writeNetworkGrantRelease(uint32_t srcId, uint32_t dstId, uint8_t slot, bool unitToUnit)
+{
+    if (m_network == nullptr) {
+        return;
+    }
+
+    // the network holds a group grant for a roaming SU under its home identity; a pool WUID never leaves the site
+    //  (unit-to-unit calls with roaming parties are released by unit call control)
+    network::roaming::SUID suid;
+    if (!unitToUnit && roamingSource(srcId, suid)) {
+        m_network->writeGrantRelease(modem::DVM_STATE::STATE_P25, suid.unitId, dstId, slot, false, false,
+            suid.netId, suid.sysId);
+    }
+    else if (unitToUnit || !isRoamingWuid(srcId)) {
+        m_network->writeGrantRelease(modem::DVM_STATE::STATE_P25, srcId, dstId, slot, unitToUnit);
     }
 }
 
@@ -2750,6 +2778,22 @@ void Control::writeRF_TDU(bool noNetwork, bool imm)
 
         addFrame(data, P25_TDU_FRAME_LENGTH_BYTES + 2U, false, imm);
     }
+}
+
+/* Arms the RF voice call termination timer for a finished call. */
+
+void Control::startCallTermination(uint32_t srcId, uint32_t dstId)
+{
+    m_rfCallTermDstId = dstId;
+    m_rfCallTermSrcId = srcId;
+
+    // a voice channel knows a roamer only through its permit, which the control channel may withdraw before the
+    //  timer runs out; keep the home identity known now
+    m_rfCallTermSrcSuid = network::roaming::SUID();
+    m_rfCallTermSrcRoaming = roamingSource(srcId, m_rfCallTermSrcSuid);
+    m_rfCallTermSrcUnnamed = !m_rfCallTermSrcRoaming && isRoamingWuid(srcId);
+
+    m_rfVoiceCallTermTimeout.start();
 }
 
 /* (RPC Handler) Permits a TGID on a non-authoritative host. */
