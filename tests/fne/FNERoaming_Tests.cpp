@@ -598,6 +598,55 @@ TEST_CASE("FNE grants a group call to a roaming source named by its home identit
     CHECK(run(true, true, 0xDEE00U, 0x911U).empty());
 }
 
+TEST_CASE("FNE releases the group grant of a roaming source named by its home identity", "[fne][roaming][grant]")
+{
+    constexpr uint32_t SOURCE_PEER = 1001U;
+    constexpr uint32_t TALKGROUP = 500U;
+    constexpr uint32_t UNIT_ID = 0x00235BU;
+    constexpr uint32_t POOL_WUID = 9000000U;
+
+    // GRANT_REL bytes as a host writes them: home WACN ID in 4-6, home System ID in 7-8, source in 11-13,
+    //  destination in 15-17, unit-to-unit flag in 19, mode in 20
+    auto release = [](uint32_t srcId, uint32_t netId, uint32_t sysId, bool unitToUnit) {
+        std::vector<uint8_t> packet(ROAM_GRANT_REQ_LEN, 0x00U);
+        SET_UINT24(netId, packet.data(), 4U);
+        SET_UINT16(sysId, packet.data(), 7U);
+        SET_UINT24(srcId, packet.data(), 11U);
+        SET_UINT24(TALKGROUP, packet.data(), 15U);
+        packet[19U] = unitToUnit ? 0x80U : 0x00U;
+        packet[20U] = 2U;                                                           // DVM_STATE::STATE_P25
+        return packet;
+    };
+
+    auto run = [&](bool capable, const std::vector<uint8_t>& rel) {
+        RoamingFNEHarness harness;
+        harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+        network::FNEPeerConnection& site = FNETestHooks::addPeer(harness.traffic, SOURCE_PEER, network::NET_STAT_RUNNING, true);
+        site.p25RoamingCapable(true);
+        harness.talkgroups.addEntry(TALKGROUP, 0U, true);
+
+        std::vector<uint8_t> request = grantRequest(UNIT_ID, TALKGROUP, 0xDEE00U, 0x911U);
+        request[19U] = 0x00U;                                                       // group
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REQ, network::NET_SUBFUNC::NOP, SOURCE_PEER, request);
+        REQUIRE(FNETestHooks::isGranted(harness.traffic, TALKGROUP));
+
+        site.p25RoamingCapable(capable);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REL, network::NET_SUBFUNC::NOP, SOURCE_PEER, rel);
+        return FNETestHooks::isGranted(harness.traffic, TALKGROUP);
+    };
+
+    // the release naming the source by its home identity frees the grant stored under the home Unit ID
+    CHECK_FALSE(run(true, release(UNIT_ID, 0xDEE00U, 0x911U, false)));
+
+    // a pool WUID is not the identity the grant was stored under
+    CHECK(run(true, release(POOL_WUID, 0U, 0U, false)));
+
+    // a roaming source from a link that does not negotiate P25 roaming, or on a unit-to-unit release, names no
+    //  grant this FNE holds
+    CHECK(run(false, release(UNIT_ID, 0xDEE00U, 0x911U, false)));
+    CHECK(run(true, release(UNIT_ID, 0xDEE00U, 0x911U, true)));
+}
+
 TEST_CASE("FNE names traffic sources by home identity across a link to another system", "[fne][roaming][traffic]")
 {
     constexpr uint32_t SITE_PEER = 1001U;
@@ -710,6 +759,113 @@ TEST_CASE("FNE names traffic sources by home identity across a link to another s
 
         harness.radios.addEntry(HOME_UNIT, false, "home unit");
         CHECK(find(run(ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID), SITE_PEER, 0x1007U), PLAIN_PEER) == nullptr);
+    }
+}
+
+TEST_CASE("FNE names parties per link on TSDUs and parrot playback sent to every peer", "[fne][roaming][traffic]")
+{
+    constexpr uint32_t SITE_PEER = 1001U;
+    constexpr uint32_t NEIGHBOR_PEER = 3001U;
+    constexpr uint32_t TALKGROUP = 500U;
+    constexpr uint32_t HOME_UNIT = 2001U;
+    constexpr uint32_t HOME_UNIT_2 = 2002U;
+    constexpr uint32_t FOREIGN_UNIT = 0x00235BU;
+
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+    FNETestHooks::addPeer(harness.traffic, SITE_PEER, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    FNETestHooks::addPeer(harness.traffic, NEIGHBOR_PEER, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    FNETestHooks::roamingLinkUp(harness.traffic, SITE_PEER, false, false, 0xDEE00U, 0x13BU);
+    FNETestHooks::roamingLinkUp(harness.traffic, NEIGHBOR_PEER, false, true, 0xDEE00U, 0x911U);
+    harness.talkgroups.addEntry(TALKGROUP, 0U, true);
+
+    auto find = [](const std::vector<FNETestHooks::PeerWrite>& writes, uint32_t peerId) -> const FNETestHooks::PeerWrite* {
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == peerId && write.data.size() >= 24U)
+                return &write;
+        }
+        return nullptr;
+    };
+
+    SECTION("TSDU_To_Every_Peer_Names_Own_Units_Toward_The_Other_System") {
+        p25::lc::tsbk::IOSP_STS_UPDT iosp;
+        iosp.setSrcId(HOME_UNIT);
+        iosp.setDstId(HOME_UNIT_2);
+        iosp.setStatus(0x0101U);
+
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::writeP25BroadcastTSDU(harness.traffic, &iosp);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+
+        // the other system receives both units named by this system's identity: flags in octet 14, System ID in
+        //  octets 11-12, WACN ID in octets 16-18
+        const FNETestHooks::PeerWrite* neighbor = find(writes, NEIGHBOR_PEER);
+        REQUIRE(neighbor != nullptr);
+        CHECK(neighbor->data[11U] == 0x01U);
+        CHECK(neighbor->data[12U] == 0x3BU);
+        CHECK(neighbor->data[14U] == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
+        CHECK(neighbor->data[16U] == 0x0DU);
+        CHECK(neighbor->data[17U] == 0xEEU);
+        CHECK(neighbor->data[18U] == 0x00U);
+
+        // a site of this system receives the units as plain own units
+        const FNETestHooks::PeerWrite* site = find(writes, SITE_PEER);
+        REQUIRE(site != nullptr);
+        CHECK(site->data[14U] == 0x00U);
+    }
+
+    // P25 network LDU1 message: 24-octet header, frame type in octet 180
+    auto ldu1 = [&](uint32_t srcId, uint32_t netId, uint32_t sysId, uint8_t controlByte) {
+        std::vector<uint8_t> message(204U, 0x00U);
+        ::memcpy(message.data(), "P25D", 4U);
+        message[4U] = 0x00U;                                                        // LCO, group voice
+        SET_UINT24(srcId, message.data(), 5U);
+        SET_UINT24(TALKGROUP, message.data(), 8U);
+        SET_UINT16(sysId, message.data(), 11U);
+        message[14U] = controlByte;
+        SET_UINT24(netId, message.data(), 16U);
+        message[22U] = 0x05U;                                                       // DUID, LDU1
+        message[23U] = 0xB4U;
+        return message;
+    };
+
+    auto playback = [&](const std::vector<uint8_t>& message, uint32_t srcId) {
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::playbackP25ParrotMessage(harness.traffic, SITE_PEER, message, srcId, TALKGROUP);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        return writes;
+    };
+
+    SECTION("Parrot_Playback_Names_An_Own_Talker_Toward_The_Other_System") {
+        const std::vector<FNETestHooks::PeerWrite> writes = playback(ldu1(HOME_UNIT, 0U, 0U, 0x00U), HOME_UNIT);
+
+        const FNETestHooks::PeerWrite* neighbor = find(writes, NEIGHBOR_PEER);
+        REQUIRE(neighbor != nullptr);
+        CHECK(neighbor->data[11U] == 0x01U);
+        CHECK(neighbor->data[12U] == 0x3BU);
+        CHECK(neighbor->data[14U] == network::NET_CTRL_SRC_SUID);
+        CHECK(neighbor->data[16U] == 0x0DU);
+        CHECK(neighbor->data[17U] == 0xEEU);
+
+        const FNETestHooks::PeerWrite* site = find(writes, SITE_PEER);
+        REQUIRE(site != nullptr);
+        CHECK(site->data[14U] == 0x00U);
+    }
+
+    SECTION("Parrot_Playback_Keeps_A_Roaming_Talker_Named_By_Its_Home_Identity") {
+        const std::vector<FNETestHooks::PeerWrite> writes = playback(ldu1(FOREIGN_UNIT, 0xDEE00U, 0x911U, network::NET_CTRL_SRC_SUID),
+            FOREIGN_UNIT);
+
+        for (uint32_t peerId : { SITE_PEER, NEIGHBOR_PEER }) {
+            INFO("peer " << peerId);
+            const FNETestHooks::PeerWrite* write = find(writes, peerId);
+            REQUIRE(write != nullptr);
+            CHECK(write->data[11U] == 0x09U);
+            CHECK(write->data[12U] == 0x11U);
+            CHECK(write->data[14U] == network::NET_CTRL_SRC_SUID);
+        }
     }
 }
 

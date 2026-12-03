@@ -1416,8 +1416,11 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
 
                                 const bool granted = writeRF_TSDU_Grant(srcId, dstId, serviceOptions, group, true);
                                 if (!granted && m_p25->m_network != nullptr) {
-                                    // the network's own identities are returned; a WUID never leaves the site
-                                    m_p25->m_network->writeGrantRelease(modem::DVM_STATE::STATE_P25, tsbk->getSrcId(), tsbk->getDstId(), 0U, !group, true);
+                                    // the network's own identities are returned, a roaming source with its home system; a
+                                    //  WUID never leaves the site
+                                    const bool roamingSrc = m_p25->m_netSourceRoaming;
+                                    m_p25->m_network->writeGrantRelease(modem::DVM_STATE::STATE_P25, tsbk->getSrcId(), tsbk->getDstId(), 0U, !group, true,
+                                        roamingSrc ? m_p25->m_netSourceSuid.netId : 0U, roamingSrc ? m_p25->m_netSourceSuid.sysId : 0U);
                                 }
                             }
                         }
@@ -2334,7 +2337,48 @@ void ControlSignaling::writeNetworkRF(lc::TDULC* tduLc, const uint8_t* data, boo
     lc.setSrcId(tduLc->getSrcId());
     lc.setDstId(tduLc->getDstId());
 
-    m_p25->m_network->writeP25TDULC(lc, data);
+    // the network knows a roaming SU by its home identity, as on the voice path; a pool WUID never leaves the site.
+    //  A terminator that names no source (such as call termination) is sent as received.
+    uint8_t controlByte = 0U;
+    const uint32_t srcId = tduLc->getSrcId();
+    const uint32_t dstId = tduLc->getDstId();
+    if (srcId != 0U) {
+        if (tduLc->getLCO() == LCO::PRIVATE) {
+            UnitNaming naming;
+            if (m_p25->rfUnitVoiceNaming(srcId, dstId, naming)) {
+                lc.setSrcId(naming.srcId);
+                lc.setDstId(naming.dstId);
+                if (naming.controlFlags != 0U) {
+                    lc.setNetId(naming.netId);
+                    lc.setSysId(naming.sysId);
+                }
+
+                controlByte = naming.controlFlags;
+            }
+            else {
+                const UnitParty& permitSrc = m_p25->m_permittedSrcParty;
+                const UnitParty& permitDst = m_p25->m_permittedDstParty;
+                const bool plainUnits = !m_p25->isRoamingWuid(srcId) && !m_p25->isRoamingWuid(dstId) &&
+                    !permitSrc.foreign && !permitSrc.wuid && !permitDst.foreign && !permitDst.wuid;
+                if (!plainUnits)
+                    return;
+            }
+        }
+        else {
+            network::roaming::SUID suid;
+            if (m_p25->roamingSource(srcId, suid)) {
+                lc.setSrcId(suid.unitId);
+                lc.setNetId(suid.netId);
+                lc.setSysId(suid.sysId);
+                controlByte = network::NET_CTRL_SRC_SUID;
+            }
+            else if (m_p25->isRoamingWuid(srcId)) {
+                return;
+            }
+        }
+    }
+
+    m_p25->m_network->writeP25TDULC(lc, data, controlByte);
     if (autoReset)
         m_p25->m_network->resetP25();
 }

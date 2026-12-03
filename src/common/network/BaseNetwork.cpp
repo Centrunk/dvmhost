@@ -143,13 +143,19 @@ bool BaseNetwork::writeGrantReq(const uint8_t mode, const uint32_t srcId, const 
 /* Writes a grant release to the network. */
 
 bool BaseNetwork::writeGrantRelease(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
-    const uint8_t slot, const bool unitToUnit, const bool failed)
+    const uint8_t slot, const bool unitToUnit, const bool failed, const uint32_t srcNetId, const uint32_t srcSysId)
 {
     if (m_status != NET_STAT_RUNNING && m_status != NET_STAT_MST_RUNNING)
         return false;
 
     uint8_t buffer[MSG_HDR_SIZE];
     ::memset(buffer, 0x00U, MSG_HDR_SIZE);
+
+    // bytes 4-8 carry the source radio's home WACN ID and System ID as in the grant request; zero means own system
+    //  (older peers ignore them)
+    if (!roaming::Roaming::encodeGrantSource(buffer, srcNetId, srcSysId)) {
+        return false;
+    }
 
     SET_UINT24(srcId, buffer, 11U);
     SET_UINT24(dstId, buffer, 15U);
@@ -978,7 +984,7 @@ bool BaseNetwork::writeP25TSDU(const p25::lc::LC& control, const uint8_t* data, 
 
 /* Writes P25 TDULC frame data to the network. */
 
-bool BaseNetwork::writeP25TDULC(const p25::lc::LC& control, const uint8_t* data)
+bool BaseNetwork::writeP25TDULC(const p25::lc::LC& control, const uint8_t* data, const uint8_t controlByte)
 {
     if (m_status != NET_STAT_RUNNING && m_status != NET_STAT_MST_RUNNING)
         return false;
@@ -988,7 +994,7 @@ bool BaseNetwork::writeP25TDULC(const p25::lc::LC& control, const uint8_t* data)
     }
 
     uint32_t messageLength = 0U;
-    UInt8Array message = createP25_TDULCMessage(messageLength, control, data);
+    UInt8Array message = createP25_TDULCMessage(messageLength, control, data, controlByte);
     if (message == nullptr) {
         return false;
     }
@@ -1693,7 +1699,7 @@ UInt8Array BaseNetwork::createP25_TSDUMessage(uint32_t& length, const p25::lc::L
 
 /* Creates an P25 TDULC frame message. */
 
-UInt8Array BaseNetwork::createP25_TDULCMessage(uint32_t& length, const p25::lc::LC& control, const uint8_t* data)
+UInt8Array BaseNetwork::createP25_TDULCMessage(uint32_t& length, const p25::lc::LC& control, const uint8_t* data, const uint8_t controlByte)
 {
     using namespace p25::defines;
     assert(data != nullptr);
@@ -1703,7 +1709,7 @@ UInt8Array BaseNetwork::createP25_TDULCMessage(uint32_t& length, const p25::lc::
 
     // construct P25 message header
     p25::data::LowSpeedData lsd = p25::data::LowSpeedData();
-    createP25_MessageHdr(buffer, DUID::TDULC, control, lsd, FrameType::TERMINATOR);
+    createP25_MessageHdr(buffer, DUID::TDULC, control, lsd, FrameType::TERMINATOR, controlByte);
 
     // pack raw P25 TSDU bytes
     ::memcpy(buffer + 24U, data, P25_TDULC_FRAME_LENGTH_BYTES);

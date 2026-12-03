@@ -495,10 +495,14 @@ namespace network
          * @param slot DMR or P25 Phase 2 slot number, or zero when not applicable.
          * @param unitToUnit Flag indicating an individual-call grant.
          * @param failed Flag indicating local RF grant commit failed.
+         * @param srcNetId Home WACN ID in bytes 4-6 of a source named by its home identity (0 = own system), laid
+         *  out as in the grant request.
+         * @param srcSysId Home System ID in bytes 7-8 of a source named by its home identity (0 = own system).
          * @returns bool True if the grant release was sent; otherwise false.
          */
         bool writeGrantRelease(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
-            const uint8_t slot, const bool unitToUnit, const bool failed = false);
+            const uint8_t slot, const bool unitToUnit, const bool failed = false,
+            const uint32_t srcNetId = 0U, const uint32_t srcSysId = 0U);
 
         /**
          * @brief Writes a enc. key request to the network.
@@ -968,9 +972,10 @@ namespace network
          * @brief Writes P25 TDULC frame data to the network.
          * @param[in] control Instance of p25::lc::LC containing link control data.
          * @param[in] data Buffer containing P25 TDULC data to send.
+         * @param[in] controlByte DVM control byte.
          * @returns bool True, if message was sent, otherwise false.
          */
-        virtual bool writeP25TDULC(const p25::lc::LC& control, const uint8_t* data);
+        virtual bool writeP25TDULC(const p25::lc::LC& control, const uint8_t* data, const uint8_t controlByte = 0U);
         /**
          * @brief Writes P25 PDU frame data to the network.
          * @param[in] dataHeader Instance of p25::data::DataHeader containing PDU header data.
@@ -1303,9 +1308,10 @@ namespace network
          * @param[out] length Length of network message buffer.
          * @param[in] control Instance of p25::lc::LC containing link control data.
          * @param[in] data Buffer containing P25 TDULC data to send.
+         * @param[in] controlByte DVM control byte.
          * @returns UInt8Array Buffer containing the built network message.
          */
-        UInt8Array createP25_TDULCMessage(uint32_t& length, const p25::lc::LC& control, const uint8_t* data);
+        UInt8Array createP25_TDULCMessage(uint32_t& length, const p25::lc::LC& control, const uint8_t* data, const uint8_t controlByte);
 
         /**
          * @brief Creates an P25 PDU frame message.
