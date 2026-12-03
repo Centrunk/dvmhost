@@ -20,6 +20,7 @@
 #include "common/Utils.h"
 #include "p25/Control.h"
 #include "p25/packet/UnitCallControl.h"
+#include "p25/packet/GroupCallControl.h"
 #include "common/network/P25RoamingCall.h"
 #include "modem/ModemV24.h"
 #include "HostMain.h"
@@ -132,12 +133,15 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_permittedRoamSuid(),
     m_permittedSrcParty(),
     m_permittedDstParty(),
+    m_permittedGroup(),
     m_roamPoolHintStart(0U),
     m_roamPoolHintEnd(0U),
     m_netSourceRoaming(false),
     m_netSourceSuid(),
     m_netDstRoaming(false),
     m_netDstSuid(),
+    m_netDstGroup(false),
+    m_netDstGroupSgid(),
     m_tailOnIdle(false),
     m_ccRunning(false),
     m_ccPrevRunning(false),
@@ -245,8 +249,25 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
             const uint32_t hdrNetId = GET_UINT24(data, 16U);
             const uint32_t hdrSysId = GET_UINT16(data, 11U);
 
+            // a group homed in another system is named by its Group ID with its home system; it is admitted as the
+            //  talkgroup this site serves it on, and dropped when this site does not serve it
+            uint32_t tgId = dstId;
+            const bool dstGroup = dstSuid && data[4U] == LCO::GROUP && (data[14U] & network::NET_CTRL_U2U) == 0U;
+            if (dstGroup) {
+                network::roaming::SGID sgid;
+                sgid.netId = hdrNetId;
+                sgid.sysId = hdrSysId;
+                sgid.groupId = dstId;
+                if (!roamingGroupHeld(sgid, tgId)) {
+                    if (m_debug)
+                        LogDebug(LOG_NET, "P25 packet denial, group $%05X.$%03X.$%04X not served here", hdrNetId, hdrSysId, dstId);
+                    return network::Network::RX_PACKET_PREPROCESS_RESULT::DROP;
+                }
+            }
+
             // enforce the permitted destination for non-authoritative hosts
-            if (!m_authoritative && m_permittedDstId != 0U && !isPermittedNetworkTarget(dstId, dstSuid, hdrSrcSuid, hdrNetId, hdrSysId)) {
+            if (!m_authoritative && m_permittedDstId != 0U && (dstGroup ? tgId != m_permittedDstId :
+                !isPermittedNetworkTarget(dstId, dstSuid, hdrSrcSuid, hdrNetId, hdrSysId))) {
                 if (m_debug)
                     LogDebug(LOG_NET, "[NON-AUTHORITATIVE] P25 packet denial, destination rejection, dstId = %u, permittedDstId = %u",
                         dstId, m_permittedDstId);
@@ -265,7 +286,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
 
             // enforce talkgroup or source ID access control
             if (data[4U] == LCO::GROUP) {
-                if (!acl::AccessControl::validateTGId(dstId) || (!srcSuid && !acl::AccessControl::validateTGAccess(srcId, dstId))) {
+                if (!acl::AccessControl::validateTGId(tgId) || (!srcSuid && !acl::AccessControl::validateTGAccess(srcId, tgId))) {
                     if (m_debug)
                         LogDebug(LOG_NET, "P25 packet denial, TGID/RID admission rejection, srcId = %u, dstId = %u",
                             srcId, dstId);
@@ -656,7 +677,11 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
     m_affiliations->setReleaseGrantCallback([=](uint32_t chNo, uint32_t srcId, uint32_t dstId, uint8_t slot) {
         const bool networkGrant = m_affiliations->isNetGranted(dstId);
         const bool unitToUnit = !m_affiliations->isGroup(dstId);
-        if (!m_authoritative && networkGrant && m_network != nullptr) {
+
+        // a grant for a group homed in another system is never released as this system's same-numbered talkgroup;
+        //  the FNE ends the group's talk spurt from the voice itself
+        const bool foreignGroup = !unitToUnit && m_control->m_groupCall->grantReleased(dstId);
+        if (!m_authoritative && networkGrant && m_network != nullptr && !foreignGroup) {
             writeNetworkGrantRelease(srcId, dstId, slot, unitToUnit);
         }
 
@@ -1623,6 +1648,7 @@ void Control::permittedTG(uint32_t dstId, bool dataPermit, bool telInt, uint32_t
     // every permit names its own roaming source
     m_permittedRoamWuid = 0U;
     m_permittedRoamSuid = network::roaming::SUID();
+    m_permittedGroup = network::roaming::SGID();
     m_permittedU2U = (dstId != 0U) && unitToUnit;
     m_permittedTelInt = (dstId != 0U) && telInt;
 
@@ -1953,9 +1979,14 @@ void Control::processNetwork()
         return;
     }
 
+    // a grant denial for a group homed in another system may name this host's RF talker, whose transmission it stops
+    const uint8_t denialFlags = network::NET_CTRL_GRANT_DEMAND | network::NET_CTRL_GRANT_DENIAL | network::NET_CTRL_DST_SUID;
+    const bool groupDenial = length > 22U && buffer[22U] == DUID::TDU && buffer[4U] == LCO::GROUP &&
+        (buffer[14U] & (denialFlags | network::NET_CTRL_U2U)) == denialFlags;
+
     if (m_netState != RS_NET_DATA) {
         // don't process network frames if the RF modem isn't in a listening state
-        if (m_rfState != RS_RF_LISTENING && m_netState == RS_NET_IDLE) {
+        if (m_rfState != RS_RF_LISTENING && m_netState == RS_NET_IDLE && !groupDenial) {
             m_networkWatchdog.start();
             return;
         }
@@ -2055,9 +2086,41 @@ void Control::processNetwork()
         srcId = networkSourceToAir(suid);
     }
 
+    // a group named by its home identity (a group homed in another system) is aired on the talkgroup this site serves
+    //  it on, and only while this site serves it; group voice and its grant and denial blocks carry the group LCO
+    m_netDstGroup = false;
+    m_netDstGroupSgid = network::roaming::SGID();
+    const bool dstSuidGroup = (buffer[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID && !unitToUnit &&
+        lco == LCO::GROUP && (duid != DUID::TSDU || MFId == MFG_STANDARD);
+    if (dstSuidGroup) {
+        network::roaming::SGID sgid;
+        sgid.netId = netId;
+        sgid.sysId = sysId;
+        sgid.groupId = dstId;
+
+        uint32_t wgid = 0U;
+        if (!roamingGroupHeld(sgid, wgid)) {
+            if (m_debug) {
+                LogDebug(LOG_NET, "P25, network traffic to group $%05X.$%03X.$%04X, not served at this site, ignored", netId, sysId, dstId);
+            }
+            return;
+        }
+
+        m_netDstGroup = true;
+        m_netDstGroupSgid = sgid;
+        dstId = wgid;
+
+        // the header system names the group's home; an unflagged source is a unit of this system, or 0 for a talker
+        //  of a third system
+        if (!m_netSourceRoaming) {
+            netId = lc::LC::getSiteData().netId();
+            sysId = lc::LC::getSiteData().sysId();
+        }
+    }
+
     // a unit destination named by its home identity is shown by the address it has here; 0 when it has none
     m_netDstRoaming = false;
-    if ((buffer[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID) {
+    if (!dstSuidGroup && (buffer[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID) {
         network::roaming::SUID suid;
         suid.netId = netId;
         suid.sysId = sysId;
@@ -2211,11 +2274,24 @@ void Control::processNetwork()
 
             m_networkWatchdog.start();
 
+            // the FNE sends no grant for a talk spurt of a group homed in another system; a dedicated control channel
+            //  grants a voice channel to it as to network traffic
+            if (m_netDstGroup && duid == DUID::LDU1 && m_enableControl && m_dedicatedControl) {
+                const bool encrypted = frameType == FrameType::HDU_VALID && control.getAlgId() != ALGO_UNENCRYPT;
+                m_control->m_groupCall->processInboundVoice(srcId, dstId, m_netDstGroupSgid, encrypted ? 0x40U : 0x00U);
+            }
+
             m_voice->processNetwork(data.get(), frameLength, control, lsd, duid, frameType);
             break;
 
         case DUID::TDU:
         case DUID::TDULC:
+            // a grant denial for a group homed in another system ends the talker's request and stops the talker here
+            if (m_netDstGroup && duid == DUID::TDU && grantDemand && grantDenial) {
+                m_control->m_groupCall->processDenied(srcId, dstId);
+                return;
+            }
+
             // is this an TDU with a grant demand?
             if (duid == DUID::TDU && m_enableControl && grantDemand) {
                 // if we're non-dedicated control, and if we're not in a listening or idle state, ignore any grant
@@ -2833,7 +2909,29 @@ void Control::RPC_permittedTG(json::object& req, json::object& reply)
 
     // LogDebugEx(LOG_P25, "Control::RPC_permittedTG()", "callback, dstId = %u, dataPermit = %u", dstId, dataPermit);
 
+    // a group homed in another system is named by its home identity, which its voice crosses the network by; a
+    //  malformed identity refuses the permit rather than serving the talkgroup as this system's own
+    network::roaming::SGID group;
+    const bool groupKeys = req["roamGrpNetId"].is<int>() || req["roamGrpSysId"].is<int>() || req["roamGrpId"].is<int>();
+    if (groupKeys) {
+        if (!req["roamGrpNetId"].is<int>() || !req["roamGrpSysId"].is<int>() || !req["roamGrpId"].is<int>()) {
+            g_RPC->defaultResponse(reply, "group home identity is incomplete", network::NetRPC::INVALID_ARGS);
+            return;
+        }
+
+        group.netId = req["roamGrpNetId"].get<uint32_t>();
+        group.sysId = req["roamGrpSysId"].get<uint32_t>();
+        group.groupId = req["roamGrpId"].get<uint32_t>();
+        const bool ownSystem = group.netId == m_siteData.netId() && group.sysId == m_siteData.sysId();
+        if (dstId == 0U || unitToUnit || telInt || ownSystem || !network::roaming::SUID::validIdentity(group.netId, group.sysId) ||
+            group.groupId == 0U || group.groupId > network::roaming::ROAM_MAX_GROUP_ID) {
+            g_RPC->defaultResponse(reply, "group home identity is not valid", network::NetRPC::INVALID_ARGS);
+            return;
+        }
+    }
+
     permittedTG(dstId, dataPermit, telInt, srcId, unitToUnit);
+    m_permittedGroup = group;
 
     // the control channel names the roaming source of the call and its WUID pool
     if (req["roamPoolStart"].is<int>() && req["roamPoolEnd"].is<int>()) {
@@ -3678,6 +3776,133 @@ bool Control::isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, bool srcSui
     }
 
     return false;
+}
+
+/* Finds the local talkgroup a group homed in another system is served on at this site. */
+
+bool Control::roamingGroupHeld(const network::roaming::SGID& sgid, uint32_t& wgid) const
+{
+    using namespace network::roaming;
+
+    if (!SUID::validIdentity(sgid.netId, sgid.sysId) || sgid.groupId == 0U || sgid.groupId > ROAM_MAX_GROUP_ID) {
+        return false;
+    }
+
+    // a group of this system is never named by its home identity toward its own sites
+    if (sgid.netId == m_siteData.netId() && sgid.sysId == m_siteData.sysId()) {
+        return false;
+    }
+
+    if (m_permittedDstId != 0U && m_permittedGroup.groupId != 0U && m_permittedGroup == sgid) {
+        wgid = m_permittedDstId;
+        return true;
+    }
+
+    if (m_roamingGroupClient->heldGroup(sgid, wgid)) {
+        return true;
+    }
+
+    // a host without control learns no registration; it knows a group only by the configured map
+    if (!m_enableControl) {
+        return resolveRoamingGroup(sgid.netId, sgid.sysId, sgid.groupId, wgid);
+    }
+
+    return false;
+}
+
+/* Finds the group homed in another system the roamingGroupMap assigns to a local talkgroup. */
+
+bool Control::mappedRoamingGroup(uint32_t wgid, network::roaming::SGID& sgid) const
+{
+    for (const auto& entry : m_roamingGroupMap) {
+        if (entry.second != wgid) {
+            continue;
+        }
+
+        // unpack roamingGroupKey()
+        sgid.netId = (uint32_t)((entry.first >> 28) & 0xFFFFFU);
+        sgid.sysId = (uint32_t)((entry.first >> 16) & 0xFFFU);
+        sgid.groupId = (uint32_t)(entry.first & 0xFFFFU);
+        return true;
+    }
+
+    return false;
+}
+
+/* Finds the group homed in another system that group voice from RF on a local talkgroup belongs to. */
+
+bool Control::foreignGroupOf(uint32_t srcId, uint32_t dstId, network::roaming::SGID& sgid) const
+{
+    using namespace network::roaming;
+
+    if (dstId == 0U) {
+        return false;
+    }
+
+    // a voice channel knows the group from its permit
+    if (m_permittedDstId == dstId && m_permittedGroup.groupId != 0U) {
+        sgid = m_permittedGroup;
+        return true;
+    }
+
+    if (m_control->m_groupCall->foreignGrant(dstId, sgid)) {
+        return true;
+    }
+
+    uint8_t status = RoamGroupStatus::REGISTERING;
+    GroupServiceProfile profile;
+    if (m_roamingGroupClient->acceptedGroup(srcId, dstId, sgid, status, profile)) {
+        return true;
+    }
+
+    return mappedRoamingGroup(dstId, sgid);
+}
+
+/* Names group voice from RF for the network. */
+
+bool Control::rfGroupVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& naming, bool& foreign) const
+{
+    foreign = false;
+
+    network::roaming::SGID sgid;
+    if (!foreignGroupOf(srcId, dstId, sgid)) {
+        return true;
+    }
+
+    foreign = true;
+    naming = UnitNaming();
+    naming.dstId = sgid.groupId;
+    naming.netId = sgid.netId;
+    naming.sysId = sgid.sysId;
+    naming.controlFlags = network::NET_CTRL_DST_SUID;
+
+    // the talker is flagged only as a roaming SU of the group's own system; a unit of a third system cannot be named
+    network::roaming::SUID suid;
+    if (roamingSource(srcId, suid)) {
+        if (suid.netId != sgid.netId || suid.sysId != sgid.sysId) {
+            return false;
+        }
+
+        naming.srcId = suid.unitId;
+        naming.controlFlags |= network::NET_CTRL_SRC_SUID;
+        return true;
+    }
+
+    if (isRoamingWuid(srcId)) {
+        return false;
+    }
+
+    naming.srcId = srcId;
+    return true;
+}
+
+/* Stops this host's RF talker when the network denies it in call. */
+
+void Control::rejectRFTalker(uint32_t srcId, uint32_t dstId)
+{
+    if (m_rfState == RS_RF_AUDIO && m_voice->m_rfLC.getSrcId() == srcId && m_voice->m_rfLC.getDstId() == dstId) {
+        processInCallCtrl(network::NET_ICC::REJECT_TRAFFIC, dstId);
+    }
 }
 
 /* Names the parties of unit-to-unit voice from RF for the network. */

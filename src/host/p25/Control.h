@@ -76,6 +76,7 @@ namespace p25
     namespace packet { class HOST_SW_API Data; }
     namespace packet { class HOST_SW_API Trunk; }
     namespace packet { class HOST_SW_API UnitCallControl; }
+    namespace packet { class HOST_SW_API GroupCallControl; }
     namespace lookups { class HOST_SW_API P25AffiliationLookup; }
 
     // ---------------------------------------------------------------------------
@@ -347,6 +348,7 @@ namespace p25
         packet::Data* m_data;
         friend class packet::ControlSignaling;
         friend class packet::UnitCallControl;
+        friend class packet::GroupCallControl;
         packet::ControlSignaling* m_control;
         friend class lookups::P25AffiliationLookup;
 
@@ -427,6 +429,7 @@ namespace p25
         network::roaming::SUID m_permittedRoamSuid;
         UnitParty m_permittedSrcParty;
         UnitParty m_permittedDstParty;
+        network::roaming::SGID m_permittedGroup;
         uint32_t m_roamPoolHintStart;
         uint32_t m_roamPoolHintEnd;
 
@@ -434,6 +437,8 @@ namespace p25
         network::roaming::SUID m_netSourceSuid;
         bool m_netDstRoaming;
         network::roaming::SUID m_netDstSuid;
+        bool m_netDstGroup;
+        network::roaming::SGID m_netDstGroupSgid;
 
         bool m_tailOnIdle;
         bool m_ccRunning;
@@ -792,6 +797,52 @@ namespace p25
          *  own unit, or as a unit of another system when the source of yet another system is flagged.
          */
         bool isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, bool srcSuid, uint32_t netId, uint32_t sysId) const;
+        /**
+         * @brief Finds the local talkgroup a group homed in another system, named by its home identity on the network,
+         *  is served on at this site: the talkgroup of the voice channel permit naming the group, the talkgroup on which
+         *  units here hold the group, or on a host without control (which learns no registration) the
+         *  roamingGroupMap entry.
+         * @param sgid Group named by its home identity.
+         * @param[out] wgid Local talkgroup.
+         * @returns bool True if the group is served here; false for a group of this system, an out-of-range identity
+         *  or a group no unit here holds.
+         */
+        bool roamingGroupHeld(const network::roaming::SGID& sgid, uint32_t& wgid) const;
+        /**
+         * @brief Finds the group homed in another system the roamingGroupMap assigns to a local talkgroup.
+         * @param wgid Local talkgroup.
+         * @param[out] sgid Group homed in another system.
+         * @returns bool True if the map holds an entry for the talkgroup; otherwise, false.
+         */
+        bool mappedRoamingGroup(uint32_t wgid, network::roaming::SGID& sgid) const;
+        /**
+         * @brief Finds the group homed in another system that group voice from RF on a local talkgroup belongs to:
+         *  the voice channel permit's group, a grant group call control made for the group, the talker's accepted
+         *  affiliation to the group, or the roamingGroupMap entry of the talkgroup.
+         * @param srcId On-air source address.
+         * @param dstId Local talkgroup.
+         * @param[out] sgid Group homed in another system.
+         * @returns bool True if the talkgroup serves a group homed in another system; otherwise, false.
+         */
+        bool foreignGroupOf(uint32_t srcId, uint32_t dstId, network::roaming::SGID& sgid) const;
+        /**
+         * @brief Names group voice from RF for the network, as the FNE's group call control names it: a group homed in
+         *  another system by its Group ID with its home system (NET_CTRL_DST_SUID), the talker by its home Unit ID
+         *  flagged when it is a roaming SU of that system, and by its Unit ID when it is an own unit.
+         * @param srcId On-air source address.
+         * @param dstId Local talkgroup.
+         * @param[out] naming Network identities and message header flags; untouched for a group of this system.
+         * @param[out] foreign Flag indicating the talkgroup serves a group homed in another system.
+         * @returns bool True if the voice can be sent to the network; false for a talker of a third system or a pool
+         *  WUID without a roaming SU on a group homed in another system.
+         */
+        bool rfGroupVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& naming, bool& foreign) const;
+        /**
+         * @brief Stops this host's RF talker when the network denies it in call (as an in-call traffic reject).
+         * @param srcId Talker (on-air address).
+         * @param dstId Talkgroup.
+         */
+        void rejectRFTalker(uint32_t srcId, uint32_t dstId);
         /**
          * @brief Names the parties of unit-to-unit voice from RF for the network.
          *  On a voice channel with a unit-to-unit permit the far party is the permitted party that is not
