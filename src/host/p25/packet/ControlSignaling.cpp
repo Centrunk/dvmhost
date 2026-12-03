@@ -260,8 +260,10 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 // make sure control data is supported
                 IS_SUPPORT_CONTROL_CHECK(tsbk->toString(true), TSBKO::IOSP_GRP_VCH, srcId);
 
-                // validate the source RID
-                VALID_SRCID(tsbk->toString(true), TSBKO::IOSP_GRP_VCH, srcId);
+                // validate the source RID; a roaming SU is authorized by its home system, not by this site's RID ACL
+                if (!roamingSrc) {
+                    VALID_SRCID(tsbk->toString(true), TSBKO::IOSP_GRP_VCH, srcId);
+                }
 
                 // validate the talkgroup ID
                 VALID_TGID(tsbk->toString(true), TSBKO::IOSP_GRP_VCH, srcId, dstId);
@@ -277,7 +279,14 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 if (m_p25->isGrantAuthoritative()) {
                     writeRF_TSDU_Grant(srcId, dstId, serviceOptions, true);
                 } else {
-                    m_p25->m_network->writeGrantReq(modem::DVM_STATE::STATE_P25, srcId, dstId, 0U, false, serviceOptions);
+                    // the network knows a roaming SU by its home identity, never by its WUID
+                    network::roaming::SUID suid;
+                    if (roamingSrc && m_p25->roamingSource(srcId, suid)) {
+                        m_p25->m_network->writeGrantReq(modem::DVM_STATE::STATE_P25, suid.unitId, dstId, 0U, false, serviceOptions,
+                            suid.netId, suid.sysId);
+                    } else {
+                        m_p25->m_network->writeGrantReq(modem::DVM_STATE::STATE_P25, srcId, dstId, 0U, false, serviceOptions);
+                    }
                 }
             }
             break;
@@ -1200,6 +1209,11 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                 uint32_t srcId = tsbk->getSrcId();
                 uint32_t dstId = tsbk->getDstId();
 
+                // a roaming source is named by its home identity; use the address this site shows for it on air
+                if (m_p25->m_netSourceRoaming) {
+                    srcId = m_p25->networkSourceToAir(m_p25->m_netSourceSuid);
+                }
+
                 // handle internal / Omaha Communication Systems DVM TSDUs
                 if (tsbk->getMFId() == MFG_DVM_OCS) {
                     switch (tsbk->getLCO()) {
@@ -1251,7 +1265,8 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
 
                                 const bool group = tsbk->getLCO() == TSBKO::IOSP_GRP_VCH;
                                 if (!writeRF_TSDU_Grant(srcId, dstId, serviceOptions, group, true) && m_p25->m_network != nullptr) {
-                                    m_p25->m_network->writeGrantRelease(modem::DVM_STATE::STATE_P25, srcId, dstId, 0U, !group, true);
+                                    // the network's own source ID is returned; a WUID never leaves the site
+                                    m_p25->m_network->writeGrantRelease(modem::DVM_STATE::STATE_P25, tsbk->getSrcId(), dstId, 0U, !group, true);
                                 }
                             }
                         }
@@ -1768,6 +1783,30 @@ bool ControlSignaling::processRoamingUnit(lc::TSBK* tsbk, uint32_t srcId, uint32
     case TSBKO::ISP_LOC_REG_REQ:
         m_p25->m_affiliations->touchUnitRegTimer(srcId);
         return true;
+
+    case TSBKO::IOSP_GRP_VCH:
+    {
+        // a roamer its home system authorized is served within its service profile; one admitted without home
+        //  authorization has no profile and is served because the operator allowed unverified roamers
+        network::roaming::SUID nsuid;
+        nsuid.netId = suid.netId;
+        nsuid.sysId = suid.sysId;
+        nsuid.unitId = suid.unitId;
+
+        lookups::P25RoamingClient::Profile profile;
+        if (m_p25->m_roamingClient->roamerProfile(nsuid, profile)) {
+            const bool emergencyOnly = profile.access == network::roaming::RoamAccess::EMERGENCY_ONLY;
+            if (profile.inhibited || profile.access == network::roaming::RoamAccess::NONE || (emergencyOnly && !tsbk->getEmergency())) {
+                LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, roaming unit not authorized by its home system, netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u, dstId = %u, access = %u, inhibited = %u",
+                    tsbk->toString(true).c_str(), suid.netId, suid.sysId, suid.unitId, srcId, dstId, profile.access, profile.inhibited);
+                writeRF_TSDU_Deny(srcId, WUID_FNE, ReasonCode::DENY_REQ_UNIT_NOT_AUTH, lco, true, false, true);
+                return false;
+            }
+        }
+
+        m_p25->m_affiliations->touchUnitRegTimer(srcId);
+        return true;
+    }
 
     case TSBKO::ISP_EMERG_ALRM_REQ:
         LogWarning(LOG_RF, P25_TSDU_STR ", %s, roaming unit emergency alarm, not forwarded (requires roaming translation), netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u, dstId = %u, siteId = $%02X",
@@ -3141,6 +3180,23 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
                     chNo != m_p25->m_siteData.channelNo()) {
                     json::object req = json::object();
                     req["dstId"].set<uint32_t>(dstId);
+
+                    // the voice channel has no WUID table; name the site's pool and the roaming source of this call
+                    if (m_p25->m_wuidLookup->poolStart() != 0U) {
+                        uint32_t poolStart = m_p25->m_wuidLookup->poolStart();
+                        uint32_t poolEnd = m_p25->m_wuidLookup->poolEnd();
+                        req["roamPoolStart"].set<uint32_t>(poolStart);
+                        req["roamPoolEnd"].set<uint32_t>(poolEnd);
+
+                        lookups::P25WuidLookup::SUID suid;
+                        if (m_p25->m_wuidLookup->findByWuid(srcId, suid)) {
+                            uint32_t wuid = srcId;
+                            req["roamWuid"].set<uint32_t>(wuid);
+                            req["roamNetId"].set<uint32_t>(suid.netId);
+                            req["roamSysId"].set<uint32_t>(suid.sysId);
+                            req["roamUnitId"].set<uint32_t>(suid.unitId);
+                        }
+                    }
 
                     // send blocking RPC request
                     bool requestFailed = !g_RPC->req(RPC_PERMIT_P25_TG, req, [=, &requestFailed](json::object& req, json::object& reply) {

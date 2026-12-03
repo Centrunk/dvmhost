@@ -224,6 +224,35 @@ namespace p25
         void permittedTG(uint32_t dstId, bool dataPermit = false, bool telInt = false,
             uint32_t srcId = 0U, bool unitToUnit = false);
         /**
+         * @brief Records the roaming SU that is the source of the permitted call on a non-authoritative host.
+         *  The control channel owns the WUID table; a voice channel learns the one mapping it needs with the permit.
+         * @param wuid Working Unit ID the roaming SU uses on air (0 when the source is not a roaming SU registered at this site).
+         * @param suid Home identity of the roaming SU.
+         * @param poolStart First WUID of the site's roaming pool (0 when the site has none).
+         * @param poolEnd Last WUID of the site's roaming pool.
+         */
+        void permittedRoamingSource(uint32_t wuid, const network::roaming::SUID& suid, uint32_t poolStart, uint32_t poolEnd);
+        /**
+         * @brief Finds the home identity of a roaming SU transmitting at this site.
+         * @param wuid On-air source address.
+         * @param[out] suid Home identity of the roaming SU.
+         * @returns bool True if the address is the WUID of a roaming SU known here; otherwise, false.
+         */
+        bool roamingSource(uint32_t wuid, network::roaming::SUID& suid) const;
+        /**
+         * @brief Tests whether an on-air address lies in the site's roaming WUID pool.
+         * @param wuid On-air address.
+         * @returns bool True if the address is a pool WUID; otherwise, false.
+         */
+        bool isRoamingWuid(uint32_t wuid) const;
+        /**
+         * @brief Converts the home identity of a network source to the source address this site shows on air.
+         * @param suid Home identity from the network.
+         * @returns uint32_t WUID of the roaming SU when it is registered here; otherwise 0, because a foreign
+         *  Unit ID is never placed in an on-air address field.
+         */
+        uint32_t networkSourceToAir(const network::roaming::SUID& suid) const;
+        /**
          * @brief Tests traffic identities against the current voice-channel permit.
          * @param srcId Source radio ID.
          * @param dstId Destination ID.
@@ -387,6 +416,13 @@ namespace p25
         uint32_t m_permittedSrcId;
         bool m_permittedU2U;
         bool m_permittedTelInt;
+        uint32_t m_permittedRoamWuid;
+        network::roaming::SUID m_permittedRoamSuid;
+        uint32_t m_roamPoolHintStart;
+        uint32_t m_roamPoolHintEnd;
+
+        bool m_netSourceRoaming;
+        network::roaming::SUID m_netSourceSuid;
 
         bool m_tailOnIdle;
         bool m_ccRunning;

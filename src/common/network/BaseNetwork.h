@@ -163,6 +163,7 @@ namespace network
         NET_CTRL_SWITCH_OVER = 0x20U,               //!< Call Source RID Switch Over
         NET_CTRL_ISP = 0x10U,                       //!< P25 inbound service packet direction
         NET_CTRL_GRANT_ENCRYPT = 0x08U,             //!< Grant Encrypt
+        NET_CTRL_SRC_SUID = 0x04U,                  //!< P25 source is a roaming SU named by its home WACN ID, System ID and Unit ID
         NET_CTRL_U2U = 0x01U,                       //!< Unit-to-Unit
     };
 

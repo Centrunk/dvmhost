@@ -101,10 +101,12 @@ namespace network
              * @param peerId Peer ID.
              * @param pktSeq RTP packet sequence.
              * @param streamId Stream ID.
+             * @param srcNetId Home WACN ID of a roaming source (0 when the source belongs to this system).
+             * @param srcSysId Home System ID of a roaming source (0 when the source belongs to this system).
              * @returns bool True, if the grant was processed, otherwise false.
              */
             bool processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit, uint8_t serviceOptions,
-                uint32_t peerId, uint16_t pktSeq, uint32_t streamId);
+                uint32_t peerId, uint16_t pktSeq, uint32_t streamId, uint32_t srcNetId = 0U, uint32_t srcSysId = 0U);
 
             /**
              * @brief Helper to trigger a call takeover from a In-Call control event.
@@ -375,6 +377,19 @@ namespace network
             bool processTSDUToNeighbor(uint8_t* buffer, uint32_t srcPeerId, uint32_t dstPeerId, uint8_t duid);
 
             /**
+             * @brief Helper to determine if a peer may present traffic from a roaming SU named by its home identity.
+             *  Only a site that negotiated P25 roaming, or a voice channel announced by such a site, may do so, and
+             *  never for a unit of this system.
+             * @param peerId Peer ID.
+             * @param netId Home WACN ID of the roaming source.
+             * @param sysId Home System ID of the roaming source.
+             * @param srcId Home Unit ID of the roaming source.
+             * @param fromUpstream Flag indicating traffic is from a upstream master.
+             * @returns bool True, if the roaming source is accepted from the peer, otherwise false.
+             */
+            bool isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t srcId, bool fromUpstream) const;
+
+            /**
              * @brief Helper to determine if the peer is permitted for traffic.
              * @param peerId Peer ID.
              * @param control Instance of p25::lc::LC.
@@ -392,9 +407,12 @@ namespace network
              * @param[in] tsbk Instance of p25::lc::TSBK.
              * @param frameType Frame Type.
              * @param streamId Stream ID.
+             * @param roamingSrc Flag indicating the source is a roaming SU named by its home identity; its home
+             *  system authorizes it, so the RID ACL of this system does not apply.
              * @returns bool True, if valid, otherwise false.
              */
-            bool validate(uint32_t peerId, p25::lc::LC& control, P25DEF::DUID::E duid, const p25::lc::TSBK* tsbk, uint8_t frameType, uint32_t streamId);
+            bool validate(uint32_t peerId, p25::lc::LC& control, P25DEF::DUID::E duid, const p25::lc::TSBK* tsbk, uint8_t frameType, uint32_t streamId,
+                bool roamingSrc = false);
 
             /**
              * @brief Helper to determine if the P25 traffic is telephone interconnect traffic.
@@ -431,10 +449,12 @@ namespace network
              * @param serviceOptions Service Options.
              * @param grp Flag indicating the destination ID is a talkgroup.
              * @param requestingPeer Flag indicating routing checks were already satisfied by the grant request.
+             * @param srcNetId Home WACN ID of a roaming source (0 when the source belongs to this system).
+             * @param srcSysId Home System ID of a roaming source (0 when the source belongs to this system).
              * @returns True, if granted, otherwise false.
              */
             bool write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstId,
-                uint8_t serviceOptions, bool grp, bool requestingPeer = false);
+                uint8_t serviceOptions, bool grp, bool requestingPeer = false, uint32_t srcNetId = 0U, uint32_t srcSysId = 0U);
             /**
              * @brief Helper to write a deny packet.
              * @param peerId Peer ID.
@@ -462,8 +482,10 @@ namespace network
              * @brief Helper to write a network TSDU.
              * @param peerId Peer ID.
              * @param tsbk Instance of p25::lc::TSBK.
+             * @param srcNetId Home WACN ID of a roaming source (0 when the source belongs to this system).
+             * @param srcSysId Home System ID of a roaming source (0 when the source belongs to this system).
              */
-            void write_TSDU(uint32_t peerId, p25::lc::TSBK* tsbk);
+            void write_TSDU(uint32_t peerId, p25::lc::TSBK* tsbk, uint32_t srcNetId = 0U, uint32_t srcSysId = 0U);
         };
     } // namespace callhandler
 } // namespace network

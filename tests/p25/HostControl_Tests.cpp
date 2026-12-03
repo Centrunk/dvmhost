@@ -612,6 +612,8 @@ public:
         m_unitDeregProtocols(),
         m_bulkAnnounceCount(0U),
         m_voiceWriteCount(0U),
+        m_lastVoiceLC(),
+        m_lastVoiceControlByte(0U),
         m_pduWriteCount(0U),
         m_roamingWrites(),
         m_announcedSuids(),
@@ -1024,6 +1026,8 @@ public:
         p25::defines::FrameType::E frameType, uint8_t controlByte = 0U) override
     {
         ++m_voiceWriteCount;
+        m_lastVoiceLC = control;
+        m_lastVoiceControlByte = controlByte;
         return network::Network::writeP25LDU1(control, lsd, data, frameType, controlByte);
     }
 
@@ -1072,6 +1076,29 @@ public:
 
     /** @brief Gets the number of P25 LDU1/LDU2 writes. */
     uint32_t voiceWriteCount() const { return m_voiceWriteCount; }
+
+    /** @brief Gets the link control of the last P25 LDU1 write. */
+    const p25::lc::LC& lastVoiceLC() const { return m_lastVoiceLC; }
+
+    /** @brief Gets the network control byte of the last P25 LDU1 write. */
+    uint8_t lastVoiceControlByte() const { return m_lastVoiceControlByte; }
+
+    /**
+     * @brief Builds the network message an LDU1 write produces and returns its 24-byte header.
+     * @param control Link control for the LDU1.
+     * @param controlByte Network control byte.
+     * @returns std::vector<uint8_t> Message header octets.
+     */
+    std::vector<uint8_t> ldu1Header(const p25::lc::LC& control, uint8_t controlByte)
+    {
+        p25::data::LowSpeedData lsd;
+        uint32_t length = 0U;
+        UInt8Array message = createP25_LDU1Message(length, control, lsd, CAL_P25_LDU1_1K,
+            p25::defines::FrameType::DATA_UNIT, controlByte);
+        REQUIRE(message != nullptr);
+        REQUIRE(length >= 24U);
+        return std::vector<uint8_t>(message.get(), message.get() + 24U);
+    }
 
     /** @brief Gets the number of P25 PDU block writes. */
     uint32_t pduWriteCount() const { return m_pduWriteCount; }
@@ -1148,6 +1175,8 @@ private:
     std::vector<network::NET_SUBFUNC::ENUM> m_unitDeregProtocols;
     uint32_t m_bulkAnnounceCount;
     uint32_t m_voiceWriteCount;
+    p25::lc::LC m_lastVoiceLC;
+    uint8_t m_lastVoiceControlByte;
     uint32_t m_pduWriteCount;
     std::vector<RoamingWrite> m_roamingWrites;
     std::vector<network::roaming::SUID> m_announcedSuids;
@@ -3971,6 +4000,87 @@ TEST_CASE("P25 voice and data network guards suppress roaming WUIDs", "[p25][hos
         lc.setDstId(9000000U);
         HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
         CHECK(harness.network()->voiceWriteCount() == before);
+    }
+
+    SECTION("Group_Voice_From_A_Roamer_Carries_Its_Home_Identity") {
+        const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1001U);
+        REQUIRE(wuid == 9000000U);
+
+        p25::lc::LC lc;
+        lc.setLCO(p25::defines::LCO::GROUP);
+        lc.setGroup(true);
+        lc.setSrcId(wuid);
+        lc.setDstId(4001U);
+
+        uint32_t before = harness.network()->voiceWriteCount();
+        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
+        REQUIRE(harness.network()->voiceWriteCount() == before + 1U);
+        CHECK(harness.network()->lastVoiceLC().getSrcId() == 1001U);
+        CHECK(harness.network()->lastVoiceLC().getNetId() == 0xBB800U);
+        CHECK(harness.network()->lastVoiceLC().getSysId() == 0x002U);
+        CHECK(harness.network()->lastVoiceLC().getDstId() == 4001U);
+        CHECK(harness.network()->lastVoiceControlByte() == network::NET_CTRL_SRC_SUID);
+
+        // message header: Unit ID in 5-7, home System ID in 11-12, flag in 14, home WACN ID in 16-18
+        const std::vector<uint8_t> header = harness.network()->ldu1Header(harness.network()->lastVoiceLC(),
+            harness.network()->lastVoiceControlByte());
+        CHECK(header[5U] == 0x00U);
+        CHECK(header[6U] == 0x03U);
+        CHECK(header[7U] == 0xE9U);
+        CHECK(header[11U] == 0x00U);
+        CHECK(header[12U] == 0x02U);
+        CHECK(header[14U] == 0x04U);
+        CHECK(header[16U] == 0x0BU);
+        CHECK(header[17U] == 0xB8U);
+        CHECK(header[18U] == 0x00U);
+
+        // without the flag the header keeps naming this site, whatever the link control holds
+        const std::vector<uint8_t> plain = harness.network()->ldu1Header(harness.network()->lastVoiceLC(), 0x00U);
+        CHECK(plain[11U] == 0x00U);
+        CHECK(plain[12U] == 0x01U);
+        CHECK(plain[14U] == 0x00U);
+
+        // a pool WUID no roamer holds never reaches the network
+        lc.setSrcId(wuid + 1U);
+        before = harness.network()->voiceWriteCount();
+        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
+        CHECK(harness.network()->voiceWriteCount() == before);
+
+        // unit-to-unit calls from a roamer stay local
+        lc.setLCO(p25::defines::LCO::PRIVATE);
+        lc.setGroup(false);
+        lc.setSrcId(wuid);
+        lc.setDstId(1002U);
+        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
+        CHECK(harness.network()->voiceWriteCount() == before);
+    }
+
+    SECTION("Voice_Channel_Learns_The_Roaming_Source_With_The_Permit") {
+        using network::roaming::SUID;
+        const SUID roamer = { 0xBB800U, 0x002U, 1001U };
+
+        // a second host with no WUID pool of its own, as a voice channel has
+        P25HostHarness voice(false, false, 0U, 2U, false, false, true);
+        SUID found;
+        CHECK_FALSE(voice.m_control->isRoamingWuid(9000005U));
+        CHECK_FALSE(voice.m_control->roamingSource(9000005U, found));
+
+        voice.m_control->permittedTG(4001U);
+        voice.m_control->permittedRoamingSource(9000005U, roamer, 9000000U, 9000010U);
+        REQUIRE(voice.m_control->roamingSource(9000005U, found));
+        CHECK(found == roamer);
+        CHECK(voice.m_control->networkSourceToAir(roamer) == 9000005U);
+        CHECK(voice.m_control->networkSourceToAir(SUID{ 0xBB800U, 0x002U, 1002U }) == 0U);
+
+        // any other pool WUID is known to be a roamer's, but has no identity here
+        CHECK(voice.m_control->isRoamingWuid(9000006U));
+        CHECK_FALSE(voice.m_control->roamingSource(9000006U, found));
+        CHECK_FALSE(voice.m_control->isRoamingWuid(9000011U));
+
+        // the mapping lasts for one permit
+        voice.m_control->permittedTG(4002U);
+        CHECK_FALSE(voice.m_control->roamingSource(9000005U, found));
+        CHECK(voice.m_control->isRoamingWuid(9000005U));
     }
 
     SECTION("Data") {
