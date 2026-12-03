@@ -880,7 +880,7 @@ uint32_t HostTestHooks::p25U2UGrantTarget(const p25::Control& control, uint32_t 
 
 size_t HostTestHooks::p25PendingU2UCount(const p25::Control& control)
 {
-    return control.m_control->m_u2uAvailabilityTransactions.size();
+    return control.m_unitCall->m_u2uAvailabilityTransactions.size();
 }
 
 /* Gets the number of P25 unit-to-unit calls held by unit call control. */
@@ -1027,6 +1027,7 @@ bool HostTestHooks::p25RfUnitVoiceNaming(const p25::Control& control, uint32_t s
 void HostTestHooks::p25ClockU2U(p25::Control& control, uint32_t ms)
 {
     control.clockRoaming(ms);
+    control.m_unitCall->clockU2UAvailabilityTransactions(ms);
     control.m_control->clock(ms);
 }
 
