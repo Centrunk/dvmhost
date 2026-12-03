@@ -312,6 +312,40 @@ TEST_CASE("RoamingService treats an FNE link carrying this system's own identity
     CHECK(service.isLinkCapable(HOST_LINK));
 }
 
+TEST_CASE("RoamingService names the link toward another system as a home request would be forwarded", "[fne][roaming][service][routing]")
+{
+    FakeRoamingHost host;
+    RoamingService service(&host);
+    RoamingLink link;
+
+    // no identity, no system links
+    CHECK_FALSE(service.systemLink(0xDEE00U, 0x911U, link));
+
+    service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+    service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
+    service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U);
+    CHECK_FALSE(service.systemLink(0xDEE00U, 0x500U, link));
+
+    // the FNE that announced the system, never this system's own identity or a host
+    REQUIRE(service.systemLink(0xDEE00U, 0x911U, link));
+    CHECK(link == FNE_A);
+    CHECK_FALSE(service.systemLink(0xDEE00U, 0x13BU, link));
+    CHECK_FALSE(service.systemLink(0U, 0U, link));
+
+    // any other system goes to the default upstream link
+    service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x500U);
+    REQUIRE(service.systemLink(0xDEE00U, 0x222U, link));
+    CHECK(link == UPSTREAM);
+    REQUIRE(service.systemLink(0xDEE00U, 0x911U, link));
+    CHECK(link == FNE_A);
+
+    service.linkDown(FNE_A);
+    REQUIRE(service.systemLink(0xDEE00U, 0x911U, link));
+    CHECK(link == UPSTREAM);
+    service.linkDown(UPSTREAM);
+    CHECK_FALSE(service.systemLink(0xDEE00U, 0x911U, link));
+}
+
 TEST_CASE("RoamingService routes Serving Registration toward the home system", "[fne][roaming][service][routing]")
 {
     FakeRoamingHost host;
