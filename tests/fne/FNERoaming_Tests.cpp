@@ -538,13 +538,21 @@ TEST_CASE("FNE grant requests honor the source system fields", "[fne][roaming][g
     // a cross-system source from a site that did not negotiate P25 roaming is dropped
     CHECK(run(grantRequest(SOURCE_ID, DESTINATION_ID, 0xDEE00U, 0x911U)).empty());
 
-    // out-of-range System ID and a truncated request are dropped
+    // an out-of-range System ID is dropped
     std::vector<uint8_t> badSys = grantRequest(SOURCE_ID, DESTINATION_ID, 0U, 0U);
     badSys[7U] = 0x10U;
     CHECK(run(badSys).empty());
+
+    // a request without the home system fields (22 or 23 bytes, an older peer) is processed as before; a request too
+    //  short for the service options is refused to the requesting peer only
+    for (uint32_t length : { 22U, 23U }) {
+        std::vector<uint8_t> base = grantRequest(SOURCE_ID, DESTINATION_ID, 0U, 0U);
+        base.resize(length);
+        CHECK(run(base) == std::vector<uint32_t>({ SOURCE_PEER, TARGET_PEER }));
+    }
     std::vector<uint8_t> truncated = grantRequest(SOURCE_ID, DESTINATION_ID, 0U, 0U);
-    truncated.resize(ROAM_GRANT_REQ_LEN - 1U);
-    CHECK(run(truncated).empty());
+    truncated.resize(21U);
+    CHECK(run(truncated) == std::vector<uint32_t>({ SOURCE_PEER }));
 }
 
 TEST_CASE("FNE grants a group call to a roaming source named by its home identity", "[fne][roaming][grant]")

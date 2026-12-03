@@ -39,11 +39,12 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
                 return;
             }
 
-            // bytes 4-8 carry the source radio's home WACN ID and System ID; zero means this system; the decoder also
-            //  proves the buffer holds a complete GRANT_REQ
+            // bytes 4-8 carry the source radio's home WACN ID and System ID; zero means this system; a request shorter
+            //  than a complete GRANT_REQ (an older peer) names no home system and is processed as before
             uint32_t srcNetId = 0U;
             uint32_t srcSysId = 0U;
-            if (req->length <= 0 || !roaming::Roaming::decodeGrantSource(req->buffer, static_cast<uint32_t>(req->length), srcNetId, srcSysId)) {
+            if (req->length >= static_cast<int>(roaming::ROAM_GRANT_REQ_LEN) &&
+                !roaming::Roaming::decodeGrantSource(req->buffer, static_cast<uint32_t>(req->length), srcNetId, srcSysId)) {
                 LogWarning(LOG_MASTER, "PEER %u (%s) malformed grant request, length = %d, dropped", peerId,
                     connection->identWithQualifier().c_str(), req->length);
                 return;
