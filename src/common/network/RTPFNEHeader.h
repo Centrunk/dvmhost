@@ -165,6 +165,11 @@ namespace network
             ROAM_GRP_HOME_DEREG_RSP = 0x0DU,        //!< P25 Roaming Group Home Deregistration Response (serving to group home)
             ROAM_GRP_QUERY = 0x0EU,                 //!< P25 Roaming Group Home Query (group home to serving)
             ROAM_GRP_QUERY_RSP = 0x0FU,             //!< P25 Roaming Group Home Query Response (serving to group home)
+            ROAM_CALL_SETUP = 0x40U,                //!< P25 Roaming SU-to-SU Call Setup (toward the called side)
+            ROAM_CALL_PROGRESS = 0x41U,             //!< P25 Roaming SU-to-SU Call Progress (toward the calling side)
+            ROAM_CALL_RESULT = 0x43U,               //!< P25 Roaming SU-to-SU Call Result (toward the calling side)
+            ROAM_CALL_CONFIRM = 0x44U,              //!< P25 Roaming SU-to-SU Call Confirm (toward the called side)
+            ROAM_CALL_RELEASE = 0x46U,              //!< P25 Roaming SU-to-SU Call Release (either direction)
             ROAM_GEN_RSP = 0x7FU                   //!< P25 Roaming General Response (unsupported request)
         };
     };

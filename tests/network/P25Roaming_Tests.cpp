@@ -747,7 +747,7 @@ TEST_CASE("P25 roaming group mobility codec", "[network][roaming][codec][group]"
         CHECK(Roaming::messageLength(NET_SUBFUNC::ROAM_GRP_QUERY) == 20U);
         CHECK(Roaming::messageLength(NET_SUBFUNC::ROAM_GRP_QUERY_RSP) == 14U);
         CHECK(MSG_ROAM_ANY_MAX_LEN == 39U);
-        CHECK(MSG_ROAM_MAX_LEN == 21U);
+        CHECK(MSG_ROAM_MAX_LEN == 27U);
 
         // requests are even and responses odd, as for unit mobility
         CHECK(Roaming::isRequest(NET_SUBFUNC::ROAM_GRP_SERVING_REG));

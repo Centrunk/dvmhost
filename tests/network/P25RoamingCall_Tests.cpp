@@ -1,0 +1,463 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Digital Voice Modem - Test Suite
+ * GPLv2 Open Source. Use is subject to license terms.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ *  Copyright (C) 2026 David Andrzejewski
+ *
+ */
+#include "common/Defines.h"
+#include "common/network/P25Roaming.h"
+#include "common/network/P25RoamingCall.h"
+#include "common/network/RTPFNEHeader.h"
+#include "common/json/json.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstring>
+#include <vector>
+
+using namespace network;
+using namespace network::roaming;
+
+namespace {
+    /** @brief Hand-written common part of every call message below (header and call identity). */
+    const std::vector<uint8_t> CALL_COMMON = {
+        0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U,                                   // version, hop, segment ID
+        0xCAU, 0x11U, 0x00U, 0x01U,                                                 // call ID
+        0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U,                                   // origin $DEE00.$13B RFSS 1
+        0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0x42U, 0x40U,                     // calling $DEE00.$911.$0F4240
+        0x0DU, 0xEEU, 0x00U, 0x02U, 0x22U, 0x00U, 0x00U, 0x2AU                      // called $DEE00.$222.$00002A
+    };
+
+    /**
+     * @brief Builds a message carrying the call identity of CALL_COMMON.
+     * @param subFunc Sub-function.
+     * @returns CallMessage Message.
+     */
+    CallMessage commonMessage(uint8_t subFunc)
+    {
+        CallMessage msg;
+        msg.subFunc = subFunc;
+        msg.segmentId = 0x12345678U;
+        msg.callId = 0xCA110001U;
+        msg.origin = RfssIdentity{ 0xDEE00U, 0x13BU, 0x01U };
+        msg.calling = SUID{ 0xDEE00U, 0x911U, 0x0F4240U };
+        msg.called = SUID{ 0xDEE00U, 0x222U, 0x00002AU };
+        return msg;
+    }
+
+    /**
+     * @brief Concatenates the common part and a body.
+     * @param body Body bytes.
+     * @returns std::vector<uint8_t> Message bytes.
+     */
+    std::vector<uint8_t> withBody(const std::vector<uint8_t>& body)
+    {
+        std::vector<uint8_t> out = CALL_COMMON;
+        out.insert(out.end(), body.begin(), body.end());
+        return out;
+    }
+
+    /**
+     * @brief Encodes a message to a byte vector.
+     * @param msg Message.
+     * @returns std::vector<uint8_t> Bytes (empty on failure).
+     */
+    std::vector<uint8_t> encoded(const CallMessage& msg)
+    {
+        uint8_t buffer[MSG_ROAM_CALL_MAX_LEN + 4U];
+        const uint32_t len = RoamingCall::encode(msg, buffer, sizeof(buffer));
+        return std::vector<uint8_t>(buffer, buffer + len);
+    }
+} // namespace
+
+TEST_CASE("P25 roaming call control sub-functions, codes and lengths", "[network][roaming][call][codec]")
+{
+    SECTION("Sub_Functions_Use_The_Reserved_Call_Range") {
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_CALL_SETUP) == 0x40U);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_CALL_PROGRESS) == 0x41U);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_CALL_RESULT) == 0x43U);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_CALL_CONFIRM) == 0x44U);
+        CHECK(static_cast<uint8_t>(NET_SUBFUNC::ROAM_CALL_RELEASE) == 0x46U);
+        CHECK(RoamingCall::isCallSubFunc(0x40U));
+        CHECK(RoamingCall::isCallSubFunc(0x4FU));
+        CHECK_FALSE(RoamingCall::isCallSubFunc(0x3FU));
+        CHECK_FALSE(RoamingCall::isCallSubFunc(0x50U));
+        CHECK_FALSE(RoamingCall::isCallSubFunc(NET_SUBFUNC::ROAM_SERVING_REG));
+
+        // setup, confirm and release are requests; progress and result are responses
+        CHECK(Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_SETUP));
+        CHECK_FALSE(Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_PROGRESS));
+        CHECK_FALSE(Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_RESULT));
+        CHECK(Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_CONFIRM));
+        CHECK(Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_RELEASE));
+    }
+
+    SECTION("Result_Codes_Carry_BACA_Values") {
+        CHECK(CallResult::VCE_NO_RTP == 0x0AU);
+        CHECK(CallResult::VCE_NO_RF == 0x0BU);
+        CHECK(CallResult::VCE_VOCODER_MODES_UNACCEPTED == 0x0CU);
+        CHECK(CallResult::VCE_CALLING_SU_INHIBITED == 0x13U);
+        CHECK(CallResult::VCE_CALLING_SU_NOT_REG == 0x14U);
+        CHECK(CallResult::VCE_CALLED_SU_NOT_REG == 0x15U);
+        CHECK(CallResult::VCE_CALLING_SU_NOT_AUTHOR == 0x16U);
+        CHECK(CallResult::VCE_CALLED_SU_NOT_AUTHOR == 0x17U);
+        CHECK(CallResult::GEN_PROC_UNSUPPORTED == 0x1CU);
+        CHECK(CallResult::VCE_CALLED_SU_INHIBITED == 0x1DU);
+        CHECK(CallResult::VCE_CALLING_SU_UNKNOWN == 0x1EU);
+        CHECK(CallResult::VCE_CALLED_SU_UNKNOWN == 0x1FU);
+        CHECK(CallResult::VCE_CALLED_HOME_UNKNOWN == 0x20U);
+        CHECK(CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV == 0x23U);
+        CHECK(CallResult::VCE_COLLIDING_CALL == 0x28U);
+        CHECK(CallResult::VCE_CALLED_SU_BUSY == 0x29U);
+        CHECK(CallResult::VCE_CALLED_SU_REFUSE_CALL == 0x2AU);
+        CHECK(CallResult::VCE_CANNOT_PROTECT_AUDIO == 0x2BU);
+        CHECK(CallResult::VCE_CANNOT_UNPROTECT_AUDIO == 0x2CU);
+        CHECK(CallResult::VCE_NO_RF_AT_CALLED_SERV == 0x50U);
+        CHECK(ROAM_CALL_SETUP_TIMEOUT_MS == 32000U);
+        CHECK(ROAM_CALL_CONFIRM_TIMEOUT_MS == 32000U);
+        CHECK(ROAM_CALL_HANG_TIME_MS == 30000U);
+        CHECK(ROAM_CALL_IDLE_TIMEOUT_MS == 40000U);
+    }
+
+    SECTION("Lengths_Are_Exact") {
+        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_SETUP) == 37U);
+        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_PROGRESS) == 33U);
+        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_RESULT) == 35U);
+        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_CONFIRM) == 33U);
+        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_RELEASE) == 34U);
+        CHECK(RoamingCall::messageLength(0x42U) == 0U);
+        CHECK(RoamingCall::messageLength(NET_SUBFUNC::ROAM_SERVING_REG) == 0U);
+    }
+}
+
+TEST_CASE("P25 roaming call control codec known-answer bytes", "[network][roaming][call][codec]")
+{
+    SECTION("Setup") {
+        CallMessage msg = commonMessage(NET_SUBFUNC::ROAM_CALL_SETUP);
+        msg.targetRole = CallRole::CALLING_HOME;
+        msg.flags = ROAM_CALL_FLAG_DIRECT | ROAM_CALL_FLAG_EMERGENCY;
+        msg.priority = 5U;
+        msg.serviceOptions = 0x80U;
+        msg.initialTx = CallInitialTx::NONE;
+        const std::vector<uint8_t> expected = withBody({ 0x01U, 0x90U, 0x05U, 0x80U, 0x00U });
+        CHECK(encoded(msg) == expected);
+
+        CallMessage out;
+        REQUIRE(RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_SETUP, expected.data(), (uint32_t)expected.size(), out) == RoamDecode::OK);
+        CHECK(out.segmentId == 0x12345678U);
+        CHECK(out.callId == 0xCA110001U);
+        CHECK(out.origin == RfssIdentity{ 0xDEE00U, 0x13BU, 0x01U });
+        CHECK(out.calling == SUID{ 0xDEE00U, 0x911U, 0x0F4240U });
+        CHECK(out.called == SUID{ 0xDEE00U, 0x222U, 0x00002AU });
+        CHECK(out.targetRole == CallRole::CALLING_HOME);
+        CHECK(out.flags == 0x90U);
+        CHECK(out.priority == 5U);
+        CHECK(out.serviceOptions == 0x80U);
+        CHECK(out.initialTx == CallInitialTx::NONE);
+    }
+
+    SECTION("Progress") {
+        CallMessage msg = commonMessage(NET_SUBFUNC::ROAM_CALL_PROGRESS);
+        msg.progress = CallProgress::NO_RF_AT_CALLED_SERV;
+        const std::vector<uint8_t> expected = withBody({ 0x02U });
+        CHECK(encoded(msg) == expected);
+
+        CallMessage out;
+        REQUIRE(RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_PROGRESS, expected.data(), (uint32_t)expected.size(), out) == RoamDecode::OK);
+        CHECK(out.progress == CallProgress::NO_RF_AT_CALLED_SERV);
+    }
+
+    SECTION("Result_Success_And_Failure") {
+        CallMessage msg = commonMessage(NET_SUBFUNC::ROAM_CALL_RESULT);
+        msg.result = CallResult::SUCCESS;
+        msg.flags = ROAM_CALL_FLAG_RF_AVAILABLE | ROAM_CALL_FLAG_FULL_DUPLEX;
+        msg.initialTx = CallInitialTx::CALLING;
+        const std::vector<uint8_t> success = withBody({ 0x00U, 0xC0U, 0x01U });
+        CHECK(encoded(msg) == success);
+
+        CallMessage out;
+        REQUIRE(RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_RESULT, success.data(), (uint32_t)success.size(), out) == RoamDecode::OK);
+        CHECK(out.result == CallResult::SUCCESS);
+        CHECK(out.flags == 0xC0U);
+        CHECK(out.initialTx == CallInitialTx::CALLING);
+
+        msg.result = CallResult::VCE_CALLED_SU_BUSY;
+        msg.flags = 0U;
+        msg.initialTx = CallInitialTx::NONE;
+        const std::vector<uint8_t> failure = withBody({ 0x29U, 0x00U, 0x00U });
+        CHECK(encoded(msg) == failure);
+        REQUIRE(RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_RESULT, failure.data(), (uint32_t)failure.size(), out) == RoamDecode::OK);
+        CHECK(out.result == CallResult::VCE_CALLED_SU_BUSY);
+    }
+
+    SECTION("Confirm_And_Release") {
+        CallMessage msg = commonMessage(NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        msg.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        const std::vector<uint8_t> confirm = withBody({ 0x80U });
+        CHECK(encoded(msg) == confirm);
+
+        msg = commonMessage(NET_SUBFUNC::ROAM_CALL_RELEASE);
+        msg.direction = CallReleaseDir::TOWARD_CALLING;
+        msg.reason = CallReleaseReason::HANG_TIME;
+        const std::vector<uint8_t> release = withBody({ 0x01U, 0x02U });
+        CHECK(encoded(msg) == release);
+
+        CallMessage out;
+        REQUIRE(RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_RELEASE, release.data(), (uint32_t)release.size(), out) == RoamDecode::OK);
+        CHECK(out.direction == CallReleaseDir::TOWARD_CALLING);
+        CHECK(out.reason == CallReleaseReason::HANG_TIME);
+    }
+}
+
+TEST_CASE("P25 roaming call control decoder rejects truncation and out-of-range fields", "[network][roaming][call][codec]")
+{
+    CallMessage untouched;
+    untouched.callId = 0xDEADBEEFU;
+
+    SECTION("Truncated_And_Overlong") {
+        const uint8_t subFuncs[5U] = { NET_SUBFUNC::ROAM_CALL_SETUP, NET_SUBFUNC::ROAM_CALL_PROGRESS, NET_SUBFUNC::ROAM_CALL_RESULT,
+            NET_SUBFUNC::ROAM_CALL_CONFIRM, NET_SUBFUNC::ROAM_CALL_RELEASE };
+        uint8_t buffer[MSG_ROAM_CALL_MAX_LEN + 1U];
+        ::memset(buffer, 0x00U, sizeof(buffer));
+        for (uint8_t subFunc : subFuncs) {
+            const uint32_t len = RoamingCall::messageLength(subFunc);
+            CHECK(RoamingCall::decode(subFunc, buffer, len - 1U, untouched) == RoamDecode::MALFORMED_LENGTH);
+            CHECK(RoamingCall::decode(subFunc, buffer, len + 1U, untouched) == RoamDecode::MALFORMED_LENGTH);
+            CHECK(RoamingCall::decode(subFunc, nullptr, len, untouched) == RoamDecode::MALFORMED_LENGTH);
+        }
+        CHECK(RoamingCall::decode(0x42U, buffer, 33U, untouched) == RoamDecode::UNKNOWN_SUBFUNC);
+        CHECK(untouched.callId == 0xDEADBEEFU);
+    }
+
+    SECTION("Bad_Version") {
+        std::vector<uint8_t> bytes = withBody({ 0x80U });
+        bytes[0U] = 0x02U;
+        CHECK(RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_CONFIRM, bytes.data(), (uint32_t)bytes.size(), untouched) == RoamDecode::BAD_VERSION);
+    }
+
+    SECTION("Out_Of_Range") {
+        std::vector<uint8_t> bytes;
+        auto rejects = [&](uint8_t subFunc) {
+            return RoamingCall::decode(subFunc, bytes.data(), (uint32_t)bytes.size(), untouched) == RoamDecode::OUT_OF_RANGE;
+        };
+
+        bytes = withBody({ 0x04U, 0x00U, 0x00U, 0x00U, 0x00U });                     // role 4
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_SETUP));
+        bytes = withBody({ 0x00U, 0x04U, 0x00U, 0x00U, 0x00U });                     // undefined flag bit
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_SETUP));
+        bytes = withBody({ 0x00U, 0x00U, 0x0BU, 0x00U, 0x00U });                     // priority 11
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_SETUP));
+        bytes = withBody({ 0x00U, 0x00U, 0x00U, 0x00U, 0x03U });                     // initial transmitter 3
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_SETUP));
+        bytes = withBody({ 0x00U });                                                 // progress 0
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_PROGRESS));
+        bytes = withBody({ 0x00U, 0x80U, 0x00U });                                   // success without initial transmitter
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RESULT));
+        bytes = withBody({ 0x29U, 0x80U, 0x00U });                                   // failure with flags
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RESULT));
+        bytes = withBody({ 0x50U, 0x00U, 0x00U });                                   // provisional code as a result
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RESULT));
+        bytes = withBody({ 0x7EU, 0x00U, 0x00U });                                   // unknown code
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RESULT));
+        bytes = withBody({ 0x40U });                                                 // confirm flag other than RF
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_CONFIRM));
+        bytes = withBody({ 0x02U, 0x00U });                                          // direction 2
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RELEASE));
+        bytes = withBody({ 0x00U, 0x07U });                                          // reason 7
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RELEASE));
+
+        bytes = withBody({ 0x00U, 0x00U });
+        bytes[23U] = 0x00U;
+        bytes[22U] = 0x00U;
+        bytes[21U] = 0x00U;                                                          // calling Unit ID 0
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RELEASE));
+        bytes = withBody({ 0x00U, 0x00U });
+        bytes[27U] = 0x00U;
+        bytes[28U] = 0x00U;                                                          // called System ID 0
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RELEASE));
+        bytes = withBody({ 0x00U, 0x00U });
+        bytes[10U] = 0x10U;                                                          // origin WACN over 20 bits
+        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RELEASE));
+        CHECK(untouched.callId == 0xDEADBEEFU);
+    }
+
+    SECTION("Encoder_Refuses_Invalid_Messages") {
+        CallMessage msg = commonMessage(NET_SUBFUNC::ROAM_CALL_RESULT);
+        msg.result = CallResult::SUCCESS;
+        uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
+        CHECK(RoamingCall::encode(msg, buffer, sizeof(buffer)) == 0U);              // success without initial transmitter
+        msg.initialTx = CallInitialTx::CALLING;
+        CHECK(RoamingCall::encode(msg, buffer, MSG_ROAM_CALL_RESULT_LEN - 1U) == 0U);
+        CHECK(RoamingCall::encode(msg, buffer, sizeof(buffer)) == MSG_ROAM_CALL_RESULT_LEN);
+    }
+
+    SECTION("General_Response_For_A_Call_Request_Is_Call_Control") {
+        const uint8_t gen[8U] = { 0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U, 0x40U, 0x1CU };
+        CHECK(RoamingCall::isCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, sizeof(gen)));
+        const uint8_t mobility[8U] = { 0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U, 0x00U, 0x1CU };
+        CHECK_FALSE(RoamingCall::isCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, mobility, sizeof(mobility)));
+        CHECK_FALSE(RoamingCall::isCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, 7U));
+        CHECK(RoamingCall::isCallMessage(NET_SUBFUNC::ROAM_CALL_RELEASE, nullptr, 0U));
+        CHECK_FALSE(RoamingCall::isCallMessage(NET_SUBFUNC::ROAM_SERVING_REG, gen, sizeof(gen)));
+    }
+}
+
+TEST_CASE("P25 roaming Serving Registration Response carries the unit service profile", "[network][roaming][call][codec]")
+{
+    const std::vector<uint8_t> legacy = {
+        0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U,                                   // header
+        0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0x42U, 0x40U,                     // SUID
+        0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x01U, 0x00U                             // result, expires 18000, access, flags
+    };
+
+    SECTION("Profile_Form_Known_Answer") {
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+        msg.txnId = 0x12345678U;
+        msg.suid = SUID{ 0xDEE00U, 0x911U, 0x0F4240U };
+        msg.result = RoamResult::SUCCESS;
+        msg.expires = 18000U;
+        msg.access = RoamAccess::FULL;
+        msg.hasUnitProfile = true;
+        msg.unitProfile.unitCall = RoamUnitCall::BOTH;
+        msg.unitProfile.priority = 7U;
+        msg.unitProfile.fullDuplex = true;
+        msg.unitProfile.secure = true;
+        msg.unitProfile.availCheck = RoamAvailCheck::DIRECT_ONLY;
+        msg.unitProfile.prefSetup = RoamPrefSetup::DIRECT;
+
+        std::vector<uint8_t> expected = legacy;
+        const std::vector<uint8_t> profile = { 0x03U, 0x07U, 0x01U, 0x01U, 0x02U, 0x01U };
+        expected.insert(expected.end(), profile.begin(), profile.end());
+
+        uint8_t buffer[MSG_ROAM_MAX_LEN];
+        REQUIRE(Roaming::encode(msg, buffer, sizeof(buffer)) == MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN);
+        CHECK(std::vector<uint8_t>(buffer, buffer + MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN) == expected);
+
+        RoamingMessage out;
+        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, expected.data(), (uint32_t)expected.size(), out) == RoamDecode::OK);
+        CHECK(out.hasUnitProfile);
+        CHECK(out.unitProfile == msg.unitProfile);
+
+        // without the profile the 21-byte form an older peer reads is unchanged
+        msg.hasUnitProfile = false;
+        REQUIRE(Roaming::encode(msg, buffer, sizeof(buffer)) == MSG_ROAM_SERVING_REG_RSP_LEN);
+        CHECK(std::vector<uint8_t>(buffer, buffer + MSG_ROAM_SERVING_REG_RSP_LEN) == legacy);
+    }
+
+    SECTION("Legacy_Form_Means_No_Profile") {
+        RoamingMessage out;
+        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, legacy.data(), (uint32_t)legacy.size(), out) == RoamDecode::OK);
+        CHECK_FALSE(out.hasUnitProfile);
+        CHECK(out.unitProfile.unitCall == RoamUnitCall::NONE);
+        CHECK(out.unitProfile.availCheck == RoamAvailCheck::BOTH);
+        CHECK(out.unitProfile.prefSetup == RoamPrefSetup::AVAILABILITY_CHECK);
+        CHECK_FALSE(out.unitProfile.fullDuplex);
+        CHECK_FALSE(out.unitProfile.secure);
+    }
+
+    SECTION("Profile_Ranges_And_Lengths") {
+        std::vector<uint8_t> bytes = legacy;
+        const std::vector<uint8_t> profile = { 0x01U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U };
+        bytes.insert(bytes.end(), profile.begin(), profile.end());
+
+        RoamingMessage out;
+        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bytes.data(), (uint32_t)bytes.size(), out) == RoamDecode::OK);
+        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bytes.data(), 22U, out) == RoamDecode::MALFORMED_LENGTH);
+        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bytes.data(), 26U, out) == RoamDecode::MALFORMED_LENGTH);
+
+        const size_t fields[6U] = { 21U, 22U, 23U, 24U, 25U, 26U };
+        const uint8_t bad[6U] = { 0x04U, 0x0BU, 0x02U, 0x02U, 0x00U, 0x02U };
+        for (size_t i = 0U; i < 6U; i++) {
+            std::vector<uint8_t> b = bytes;
+            b[fields[i]] = bad[i];
+            CHECK(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, b.data(), (uint32_t)b.size(), out) == RoamDecode::OUT_OF_RANGE);
+        }
+
+        // only a success carries a profile
+        std::vector<uint8_t> failure = bytes;
+        failure[14U] = RoamResult::MME_SU_UNKNOWN;
+        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, failure.data(), (uint32_t)failure.size(), out) == RoamDecode::OUT_OF_RANGE);
+
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+        msg.suid = SUID{ 0xDEE00U, 0x911U, 0x0F4240U };
+        msg.result = RoamResult::MME_SU_UNKNOWN;
+        msg.hasUnitProfile = true;
+        uint8_t buffer[MSG_ROAM_MAX_LEN];
+        CHECK(Roaming::encode(msg, buffer, sizeof(buffer)) == 0U);
+    }
+}
+
+TEST_CASE("P25 roaming login negotiates unit call control compatibly", "[network][roaming][call][codec]")
+{
+    SECTION("RPTC_Object_Offers_Unit_Call_Only_When_Asked") {
+        json::object plain = Roaming::buildConfig(0xDEE00U, 0x13BU, 1U);
+        CHECK(plain.find("unitCall") == plain.end());
+
+        json::object offer = Roaming::buildConfig(0xDEE00U, 0x13BU, 1U, true, true);
+        REQUIRE(offer.find("unitCall") != offer.end());
+        CHECK(offer["unitCall"].get<uint32_t>() == ROAM_CONFIG_UNIT_CALL_VERSION);
+
+        // the identity-only offer never carries it
+        json::object identityOnly = Roaming::buildConfig(0xDEE00U, 0x13BU, 1U, false, true);
+        CHECK(identityOnly.find("unitCall") == identityOnly.end());
+
+        json::object config;
+        config["p25Roaming"].set<json::object>(offer);
+        RoamingPeerConfig peer;
+        REQUIRE(Roaming::parseConfig(config, peer));
+        CHECK(peer.unitCall);
+
+        config["p25Roaming"].set<json::object>(plain);
+        REQUIRE(Roaming::parseConfig(config, peer));
+        CHECK_FALSE(peer.unitCall);
+
+        // an unknown version is no offer; a non-numeric value fails the object
+        json::object future = plain;
+        uint32_t two = 2U;
+        future["unitCall"].set<uint32_t>(two);
+        config["p25Roaming"].set<json::object>(future);
+        REQUIRE(Roaming::parseConfig(config, peer));
+        CHECK_FALSE(peer.unitCall);
+
+        json::object wrong = plain;
+        std::string text = "1";
+        wrong["unitCall"].set<std::string>(text);
+        config["p25Roaming"].set<json::object>(wrong);
+        CHECK_FALSE(Roaming::parseConfig(config, peer));
+    }
+
+    SECTION("ACK_Flag_Is_Bit_5_And_Ignored_By_Older_Peers") {
+        uint8_t payload[6U];
+        REQUIRE(Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, true) == 6U);
+        CHECK(std::vector<uint8_t>(payload, payload + 6U) == std::vector<uint8_t>({ 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU }));
+
+        bool capable = false;
+        bool unitCall = false;
+        uint32_t netId = 0U, sysId = 0U;
+        REQUIRE(Roaming::decodeConfigAck(payload, sizeof(payload), capable, netId, sysId, &unitCall));
+        CHECK(capable);
+        CHECK(unitCall);
+
+        // a decoder that does not ask for the flag reads the same identity
+        REQUIRE(Roaming::decodeConfigAck(payload, sizeof(payload), capable, netId, sysId));
+        CHECK(netId == 0xDEE00U);
+        CHECK(sysId == 0x13BU);
+
+        const uint8_t legacy[6U] = { 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU };
+        REQUIRE(Roaming::decodeConfigAck(legacy, sizeof(legacy), capable, netId, sysId, &unitCall));
+        CHECK_FALSE(unitCall);
+
+        // the flag means nothing without roaming
+        REQUIRE(Roaming::encodeConfigAck(payload, sizeof(payload), false, 0xDEE00U, 0x13BU, true) == 1U);
+        CHECK(payload[0U] == 0x80U);
+        const uint8_t notCapable[1U] = { 0xA0U };
+        REQUIRE(Roaming::decodeConfigAck(notCapable, sizeof(notCapable), capable, netId, sysId, &unitCall));
+        CHECK_FALSE(capable);
+        CHECK_FALSE(unitCall);
+    }
+}

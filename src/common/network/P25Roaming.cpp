@@ -162,6 +162,22 @@ bool GroupServiceProfile::valid() const
     return true;
 }
 
+/* Checks every attribute against its range. */
+
+bool UnitProfile::valid() const
+{
+    return unitCall <= RoamUnitCall::BOTH && priority <= ROAM_MAX_UNIT_PRIORITY && availCheck >= RoamAvailCheck::AVAILABILITY_ONLY &&
+        availCheck <= RoamAvailCheck::BOTH && prefSetup <= RoamPrefSetup::DIRECT;
+}
+
+/* Compares two profiles. */
+
+bool UnitProfile::operator==(const UnitProfile& other) const
+{
+    return unitCall == other.unitCall && priority == other.priority && fullDuplex == other.fullDuplex && secure == other.secure &&
+        availCheck == other.availCheck && prefSetup == other.prefSetup;
+}
+
 /* Gets the exact length of a ROAMING message. */
 
 uint32_t Roaming::messageLength(uint8_t subFunc)
@@ -222,7 +238,13 @@ bool Roaming::isGroup(uint8_t subFunc)
 
 uint32_t Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bufferLen)
 {
-    const uint32_t length = messageLength(msg.subFunc);
+    // the unit service profile is carried only by a successful Serving Registration Response
+    const bool withProfile = msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP && msg.hasUnitProfile;
+    if (withProfile && (msg.result != RoamResult::SUCCESS || !msg.unitProfile.valid())) {
+        return 0U;
+    }
+
+    const uint32_t length = withProfile ? MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN : messageLength(msg.subFunc);
     if (buffer == nullptr || length == 0U || bufferLen < length) {
         return 0U;
     }
@@ -297,6 +319,14 @@ uint32_t Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bu
         SET_UINT32(msg.expires, buffer, 15U);                                       // Expires (seconds)
         buffer[19U] = msg.access;                                                   // Access
         buffer[20U] = msg.flags;                                                    // Flags
+        if (withProfile) {
+            buffer[21U] = msg.unitProfile.unitCall;                                     // u-ucall
+            buffer[22U] = msg.unitProfile.priority;                                     // u-upri
+            buffer[23U] = msg.unitProfile.fullDuplex ? 1U : 0U;                         // u-dup
+            buffer[24U] = msg.unitProfile.secure ? 1U : 0U;                             // u-sec
+            buffer[25U] = msg.unitProfile.availCheck;                                   // u-availcheck
+            buffer[26U] = msg.unitProfile.prefSetup;                                    // u-prefsetup
+        }
         break;
     case NET_SUBFUNC::ROAM_SERVING_DEREG:
         writeRfss(msg.serving, buffer, 14U);
@@ -331,7 +361,9 @@ RoamDecode::E Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t len
         return RoamDecode::UNKNOWN_SUBFUNC;
     }
 
-    if (data == nullptr || length != expected) {
+    // a Serving Registration Response may also come in its form carrying the unit service profile
+    const bool withProfile = subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP && length == MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN;
+    if (data == nullptr || (length != expected && !withProfile)) {
         return RoamDecode::MALFORMED_LENGTH;
     }
 
@@ -422,6 +454,20 @@ RoamDecode::E Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t len
         //  undefined value must not be read as a grant of service
         if (out.access > RoamAccess::EMERGENCY_ONLY || (out.flags | ROAM_FLAG_RADIO_INHIBITED) != ROAM_FLAG_RADIO_INHIBITED) {
             return RoamDecode::OUT_OF_RANGE;
+        }
+
+        // only a success carries a profile; u-dup and u-sec are booleans and the others are checked by valid()
+        if (withProfile) {
+            out.hasUnitProfile = true;
+            out.unitProfile.unitCall = data[21U];
+            out.unitProfile.priority = data[22U];
+            out.unitProfile.fullDuplex = (data[23U] == 1U);
+            out.unitProfile.secure = (data[24U] == 1U);
+            out.unitProfile.availCheck = data[25U];
+            out.unitProfile.prefSetup = data[26U];
+            if (out.result != RoamResult::SUCCESS || data[23U] > 1U || data[24U] > 1U || !out.unitProfile.valid()) {
+                return RoamDecode::OUT_OF_RANGE;
+            }
         }
         break;
     case NET_SUBFUNC::ROAM_SERVING_DEREG:
@@ -603,7 +649,7 @@ bool Roaming::decodeSuidBulk(uint8_t subFunc, const uint8_t* data, uint32_t leng
 
 /* Builds the RPTC p25Roaming JSON object. */
 
-json::object Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming)
+json::object Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming, bool unitCall)
 {
     uint32_t version = ROAM_CONFIG_VERSION;
     uint32_t rfss = rfssId;
@@ -618,6 +664,12 @@ json::object Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId
     if (!roaming) {
         bool offersRoaming = false;
         roam["roaming"].set<bool>(offersRoaming);
+    }
+
+    // absent means no unit call control, so an object without it is unchanged for older masters
+    if (roaming && unitCall) {
+        uint32_t unitCallVersion = ROAM_CONFIG_UNIT_CALL_VERSION;
+        roam["unitCall"].set<uint32_t>(unitCallVersion);
     }
 
     return roam;
@@ -666,6 +718,14 @@ bool Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer)
         offersRoaming = roamingIt->second.get<bool>();
     }
 
+    // an absent unitCall member offers no unit call control; a present but non-numeric one is rejected, and only the
+    //  version this build implements is accepted as an offer
+    uint32_t unitCall = 0U;
+    if (!readConfigNumber(roam, "unitCall", false, unitCall)) {
+        return false;
+    }
+
+    peer.unitCall = offersRoaming && unitCall == ROAM_CONFIG_UNIT_CALL_VERSION;
     peer.roaming = offersRoaming;
     peer.netId = netId;
     peer.sysId = sysId;
@@ -675,7 +735,7 @@ bool Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer)
 
 /* Encodes the RPTC ACK payload. */
 
-uint32_t Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId)
+uint32_t Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId, bool unitCall)
 {
     if (payload == nullptr || payloadLen < 1U) {
         return 0U;
@@ -690,7 +750,8 @@ uint32_t Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool ca
         return 0U;
     }
 
-    payload[0U] = CONFIG_ACK_ALT_DIAG_PORT | CONFIG_ACK_ROAMING_CAPABLE;            // Flags
+    // older peers read only bits 7 and 6 of byte 0, so the unit call control bit is invisible to them
+    payload[0U] = CONFIG_ACK_ALT_DIAG_PORT | CONFIG_ACK_ROAMING_CAPABLE | (unitCall ? CONFIG_ACK_UNIT_CALL : 0U); // Flags
     SET_UINT24(netId, payload, 1U);                                                 // Master WACN ID
     SET_UINT16(sysId, payload, 4U);                                                 // Master System ID
     return CONFIG_ACK_ROAMING_LEN;
@@ -698,7 +759,8 @@ uint32_t Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool ca
 
 /* Decodes the RPTC ACK payload. */
 
-bool Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId)
+bool Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
+    bool* unitCall)
 {
     if (payload == nullptr || length < 1U) {
         return false;
@@ -706,6 +768,9 @@ bool Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& cap
 
     if ((payload[0U] & CONFIG_ACK_ROAMING_CAPABLE) == 0x00U) {
         capable = false;
+        if (unitCall != nullptr) {
+            *unitCall = false;
+        }
         return true;
     }
 
@@ -722,6 +787,9 @@ bool Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& cap
     capable = true;
     netId = masterNetId;
     sysId = masterSysId;
+    if (unitCall != nullptr) {
+        *unitCall = (payload[0U] & CONFIG_ACK_UNIT_CALL) != 0x00U;
+    }
     return true;
 }
 

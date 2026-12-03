@@ -479,6 +479,17 @@ namespace network
          * @returns uint32_t Master System ID, or 0 when roaming is not negotiated.
          */
         uint32_t getMasterP25SysId() const { return m_masterP25SysId; }
+        /**
+         * @brief Sets whether this peer offers unit call control with its P25 roaming offer (the unit service profile in
+         *  the Serving Registration Response and the CALL_* ROAMING sub-functions).
+         * @param unitCall Flag indicating unit call control is offered.
+         */
+        void setP25RoamingUnitCall(bool unitCall) { m_p25RoamingUnitCall = unitCall; }
+        /**
+         * @brief Gets whether the master answered that it supports unit call control.
+         * @returns bool True if this peer offered unit call control and the master's RPTC ACK confirmed it; otherwise, false.
+         */
+        bool isMasterP25UnitCall() const { return m_masterP25UnitCall; }
 
         /**
          * @brief Helper to set the P25 roaming message callback (invoked for NET_FUNC::ROAMING from the master).
@@ -487,7 +498,7 @@ namespace network
         void setP25RoamingCallback(std::function<void(uint8_t, const uint8_t*, uint32_t)>&& callback) { m_p25RoamingCallback = callback; }
 
         /**
-         * @brief Writes a P25 ROAMING mobility message to the master.
+         * @brief Writes a P25 ROAMING mobility or call control message to the master.
          * @param subFunc ROAMING sub-function.
          * @param[in] data Encoded ROAMING message.
          * @param length Message length in bytes (at most roaming::MSG_ROAM_ANY_MAX_LEN).
@@ -697,6 +708,8 @@ namespace network
         uint32_t m_p25RoamingSysId;
         /** @brief Offered P25 RFSS ID. */
         uint8_t m_p25RoamingRfssId;
+        /** @brief Flag indicating the P25 roaming offer includes unit call control. */
+        bool m_p25RoamingUnitCall;
         /**
          * @brief Flag indicating the master answered P25 roaming capable to this peer's offer.
          *  (Written by the RPTC ACK receive path and read from other threads; the master identity is stored before
@@ -707,6 +720,8 @@ namespace network
         std::atomic<uint32_t> m_masterP25NetId;
         /** @brief Master P25 System ID from the RPTC ACK. */
         std::atomic<uint32_t> m_masterP25SysId;
+        /** @brief Flag indicating the master confirmed unit call control in the RPTC ACK. */
+        std::atomic<bool> m_masterP25UnitCall;
 
         /**
          * @brief P25 Roaming Message Callback.
