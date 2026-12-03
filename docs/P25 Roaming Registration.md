@@ -1145,7 +1145,7 @@ below.
 ### Supplementary data host behavior
 
 A control channel host serves both of its roles in `SuppDataControl`
-(`src/host/p25/packet/SuppDataControl.{h,cpp}`). It sees each inbound TSBK before the local service path.
+(`src/host/p25/SuppDataControl.{h,cpp}`). It sees each inbound TSBK before the local service path.
 
 Calling serving (requests from RF):
 

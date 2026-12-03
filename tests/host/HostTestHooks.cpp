@@ -27,9 +27,9 @@
 #include "common/p25/P25Utils.h"
 #include "host/p25/packet/ControlSignaling.h"
 #include "host/p25/packet/Data.h"
-#include "host/p25/packet/UnitCallControl.h"
-#include "host/p25/packet/GroupCallControl.h"
-#include "host/p25/packet/SuppDataControl.h"
+#include "host/p25/UnitCallControl.h"
+#include "host/p25/GroupCallControl.h"
+#include "host/p25/SuppDataControl.h"
 #include "host/p25/packet/Voice.h"
 
 #include <cstring>
@@ -946,21 +946,21 @@ bool HostTestHooks::p25GroupCallGrantReleased(p25::Control& control, uint32_t wg
 
 /* Gets P25 unit call control. */
 
-p25::packet::UnitCallControl* HostTestHooks::p25UnitCall(p25::Control& control)
+p25::UnitCallControl* HostTestHooks::p25UnitCall(p25::Control& control)
 {
     return control.m_control->m_unitCall;
 }
 
 /* Gets P25 group call control. */
 
-p25::packet::GroupCallControl* HostTestHooks::p25GroupCall(p25::Control& control)
+p25::GroupCallControl* HostTestHooks::p25GroupCall(p25::Control& control)
 {
     return control.m_control->m_groupCall;
 }
 
 /* Gets P25 supplementary data control. */
 
-p25::packet::SuppDataControl* HostTestHooks::p25SuppData(p25::Control& control)
+p25::SuppDataControl* HostTestHooks::p25SuppData(p25::Control& control)
 {
     return control.m_control->m_suppData;
 }
