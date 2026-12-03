@@ -992,6 +992,79 @@ TEST_CASE("FNE homes a group from its talkgroup rules and maps only the strappin
     CHECK(harness.traffic.roaming()->groupHomeRecords().size() == 2U);
 }
 
+TEST_CASE("FNE registers a group a site host reports with the group home on an inbound FNE link and pushes the outcome", "[fne][roaming][dispatch][group][hostgroup]")
+{
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));                 // this FNE serves $13B
+
+    // a site host of $13B and the group home's FNE ($DEE00.$911) both log in on this FNE's own port
+    network::FNEPeerConnection& site = FNETestHooks::addPeer(harness.traffic, 1001U, network::NET_STAT_WAITING_CONFIG);
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, 1001U,
+        rptcPacket("{\"identity\": \"SITE315\", \"peerClass\": 0, \"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 2}}"));
+    network::FNEPeerConnection& home = FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_WAITING_CONFIG);
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, 2001U,
+        rptcPacket("{\"identity\": \"FNE911\", \"peerClass\": 1, \"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 2321, \"rfssId\": 1}}"));
+    REQUIRE(site.p25RoamingCapable());
+    REQUIRE(home.p25RoamingCapable());
+    REQUIRE(home.peerClass() == network::PEER_CONN_CLASS_NEIGHBOR);
+
+    std::vector<FNETestHooks::PeerWrite> writes;
+    FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+
+    // HOST_GRP_AFFIL txnId $00000001: unit $DEE00.$13B.$001234 affiliated to $DEE00.$911.$0FA1
+    const std::vector<uint8_t> report = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x01U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U,
+        0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x12U, 0x34U };
+    // HOST_GRP_AFFIL_RSP: REGISTERING, all-zero profile
+    std::vector<uint8_t> registering = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x01U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U, 0x00U };
+    registering.insert(registering.end(), 21U, 0x00U);
+
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, 1001U, report);
+    REQUIRE(writes.size() == 2U);
+    const auto reg = std::find_if(writes.begin(), writes.end(), [](const FNETestHooks::PeerWrite& w) { return w.peerId == 2001U; });
+    const auto rsp = std::find_if(writes.begin(), writes.end(), [](const FNETestHooks::PeerWrite& w) { return w.peerId == 1001U; });
+    REQUIRE(reg != writes.end());
+    REQUIRE(rsp != writes.end());
+    CHECK(reg->function == network::NET_FUNC::ROAMING);
+    CHECK(reg->subFunction == network::NET_SUBFUNC::ROAM_GRP_SERVING_REG);
+    REQUIRE(reg->data.size() == MSG_ROAM_GRP_SERVING_REG_LEN);
+    CHECK(rsp->subFunction == network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP);
+    CHECK(rsp->data == registering);
+
+    // GRP_SERVING_REG_RSP from the group home: SUCCESS, expires 18000 s, g-sec 2 only
+    std::vector<uint8_t> answer = { 0x01U, 0x08U, reg->data[2U], reg->data[3U], reg->data[4U], reg->data[5U], 0x0DU, 0xEEU, 0x00U, 0x09U,
+        0x11U, 0x0FU, 0xA1U, 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x01U, 0x00U };
+    answer.insert(answer.end(), 16U, 0x00U);
+    answer.insert(answer.end(), { 0x02U, 0x00U, 0x00U });
+    REQUIRE(answer.size() == MSG_ROAM_GRP_SERVING_REG_RSP_LEN);
+    // HOST_GRP_STATUS: txnId 0, REGISTERED, presence $0100, g-sec 2 at byte 32
+    std::vector<uint8_t> status = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U, 0x01U, 0x01U, 0x00U };
+    status.insert(status.end(), 16U, 0x00U);
+    status.insert(status.end(), { 0x02U, 0x00U, 0x00U });
+    REQUIRE(status.size() == MSG_ROAM_HOST_GRP_STATUS_LEN);
+
+    writes.clear();
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, 2001U, answer);
+    REQUIRE(writes.size() == 1U);
+    CHECK(writes[0U].peerId == 1001U);
+    CHECK(writes[0U].subFunction == network::NET_SUBFUNC::ROAM_HOST_GRP_STATUS);
+    CHECK(writes[0U].data == status);
+
+    // the group home's FNE link cannot send the host exchange
+    writes.clear();
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, 2001U, report);
+    CHECK(writes.empty());
+    CHECK(harness.traffic.roaming()->hostGroupReports().size() == 1U);
+
+    // the unit leaving deregisters this serving RFSS with the group home
+    std::vector<uint8_t> removal = report;
+    removal[5U] = 0x02U;
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL, 1001U, removal);
+    REQUIRE(writes.size() == 1U);
+    CHECK(writes[0U].peerId == 2001U);
+    CHECK(writes[0U].subFunction == network::NET_SUBFUNC::ROAM_GRP_SERVING_DEREG);
+    CHECK(harness.traffic.roaming()->hostGroupReports().empty());
+}
+
 TEST_CASE("FNE ignores unit registrations from a neighbor FNE for the home-site deregistration", "[fne][roaming][dispatch]")
 {
     RoamingFNEHarness harness;

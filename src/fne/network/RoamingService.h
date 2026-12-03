@@ -252,6 +252,20 @@ namespace network
         };
 
         /**
+         * @brief Group affiliation a site host reported for one of its units to a group homed in another system. The host
+         *  repeats the report while the unit stays affiliated; a report not repeated within ROAM_HOST_GRP_EXPIRY_MS is
+         *  dropped as if the unit had left the group.
+         * @ingroup fne_network
+         */
+        struct HostGroupReport {
+            uint32_t peerId = 0U;                       //!< Host peer (site) that reported the affiliation.
+            roaming::SUID suid;                         //!< Unit, by the registration identity this FNE knows it by.
+            roaming::SGID sgid;                         //!< Group homed in another system.
+            uint32_t member = 0U;                       //!< Unit ID this report holds in the group serving record's members.
+            uint64_t refreshedMs = 0U;                  //!< Time of the last report in milliseconds.
+        };
+
+        /**
          * @brief Initializes a new instance of the RoamingService class.
          * @param host Network and lookup adapter (not owned; must outlive the service).
          */
@@ -282,7 +296,9 @@ namespace network
         bool enabled() const;
         /**
          * @brief Records a link that completed login. An FNE link carrying this system's own identity is recorded as
-         *  not roaming capable (exactly one FNE per system holds the identity).
+         *  not roaming capable (exactly one FNE per system holds the identity). A host link logging in again starts
+         *  without group affiliations: the reports and affiliations it held before are dropped, and the host reports
+         *  again.
          * @param link Link.
          * @param capable Flag indicating P25 roaming was negotiated on the link.
          * @param fne Flag indicating the far end is an FNE (another system) rather than a host.
@@ -484,6 +500,11 @@ namespace network
          * @returns bool True if sent; false if no such record exists.
          */
         bool groupHomeDeregistration(const roaming::SGID& sgid, const roaming::RfssIdentity& serving, uint64_t nowMs);
+        /**
+         * @brief Gets a copy of the group affiliation reports held from site hosts.
+         * @returns std::vector<HostGroupReport> Host group affiliation reports.
+         */
+        std::vector<HostGroupReport> hostGroupReports() const;
 
     private:
         /**
@@ -537,6 +558,20 @@ namespace network
         std::unordered_map<uint64_t, GroupServingRecord> m_groupServing;
         std::map<GroupRfssKey, GroupTransitRecord> m_groupTransit;
         uint64_t m_lastNowMs;
+        std::map<std::pair<uint32_t, uint64_t>, HostGroupReport> m_hostGroupReports;    //!< Keyed by (host peer ID, packed SUID).
+        uint32_t m_nextReportMember;                    //!< Next member Unit ID assigned to a host report.
+        std::unordered_map<uint64_t, uint64_t> m_groupRetryHold;                        //!< Packed SGID -> earliest retry time of a
+                                                                                        //!<  group whose record ended unreachable.
+
+        /**
+         * @brief Group status last pushed to (or answered to) the site hosts with affiliations to a group.
+         * @ingroup fne_network
+         */
+        struct GroupStatusSent {
+            uint8_t status = 0U;                        //!< Group status (roaming::RoamGroupStatus::E).
+            roaming::GroupServiceProfile profile;       //!< Group service profile sent with it.
+        };
+        std::unordered_map<uint64_t, GroupStatusSent> m_groupStatusSent;               //!< Keyed by packed SGID.
 
         /**
          * @brief Checks a WACN ID and System ID against this system (caller holds m_mutex).
@@ -866,6 +901,82 @@ namespace network
          * @param nowMs Current time in milliseconds.
          */
         void groupClock(ActionList& actions, uint64_t nowMs);
+        /**
+         * @brief Records an affiliation to a group homed in another system (caller holds m_mutex); see groupAffiliation().
+         *  A group whose previous record ended unreachable inside RetryTime starts unreachable, and a Serving Registration
+         *  of the group still in flight is adopted rather than sent again.
+         * @param actions Action list.
+         * @param sgid Group homed in another system.
+         * @param peerId Peer (site) where the unit affiliated.
+         * @param unitId Unit ID or member ID as known at that peer.
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if recorded; false for an invalid SGID, a group of this system, or a disabled service.
+         */
+        bool groupAffiliationLocked(ActionList& actions, const roaming::SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs);
+        /**
+         * @brief Removes an affiliation to a group homed in another system (caller holds m_mutex); see groupDeaffiliation().
+         * @param actions Action list.
+         * @param sgid Group homed in another system.
+         * @param peerId Peer (site) where the unit was affiliated.
+         * @param unitId Unit ID or member ID as known at that peer.
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if the affiliation was held; otherwise, false.
+         */
+        bool groupDeaffiliationLocked(ActionList& actions, const roaming::SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs);
+        /**
+         * @brief Handles a site host's group affiliation report or its removal (caller holds m_mutex). A report is answered
+         *  with the group's current status; a removal is not answered.
+         * @param actions Action list.
+         * @param ingress Host link the report arrived on.
+         * @param msg ROAM_HOST_GRP_AFFIL or ROAM_HOST_GRP_UNAFFIL.
+         * @param nowMs Current time in milliseconds.
+         */
+        void handleHostGroupReport(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        /**
+         * @brief Drops every group affiliation report of a host peer and its affiliations (caller holds m_mutex).
+         * @param actions Action list.
+         * @param peerId Host peer.
+         * @param nowMs Current time in milliseconds.
+         */
+        void hostReportsDropPeer(ActionList& actions, uint32_t peerId, uint64_t nowMs);
+        /**
+         * @brief Drops host group affiliation reports that were not repeated within ROAM_HOST_GRP_EXPIRY_MS (caller holds
+         *  m_mutex).
+         * @param actions Action list.
+         * @param nowMs Current time in milliseconds.
+         */
+        void hostReportsExpire(ActionList& actions, uint64_t nowMs);
+        /**
+         * @brief Pushes ROAM_HOST_GRP_STATUS to the host links holding affiliations to every group whose status or group
+         *  service profile changed since it was last sent; REGISTERING is never pushed (caller holds m_mutex).
+         * @param actions Action list.
+         */
+        void groupPushChanges(ActionList& actions);
+        /**
+         * @brief Queues a ROAM_HOST_GRP_AFFIL_RSP or ROAM_HOST_GRP_STATUS to a host link.
+         * @param actions Action list.
+         * @param link Host link.
+         * @param subFunc ROAM_HOST_GRP_AFFIL_RSP or ROAM_HOST_GRP_STATUS.
+         * @param txnId Transaction ID (the report's for a response).
+         * @param sgid Group.
+         * @param status Group status (roaming::RoamGroupStatus::E).
+         * @param profile Group service profile (all defaults unless REGISTERED).
+         */
+        void queueGroupStatus(ActionList& actions, const RoamingLink& link, uint8_t subFunc, uint32_t txnId, const roaming::SGID& sgid,
+            uint8_t status, const roaming::GroupServiceProfile& profile) const;
+        /**
+         * @brief Maps a group serving state to the status reported to site hosts.
+         * @param state GroupRegState::E value.
+         * @returns uint8_t roaming::RoamGroupStatus::E value.
+         */
+        static uint8_t hostGroupStatus(uint8_t state);
+        /**
+         * @brief Compares two group service profiles attribute by attribute.
+         * @param a First profile.
+         * @param b Second profile.
+         * @returns bool True if equal; otherwise, false.
+         */
+        static bool sameGroupProfile(const roaming::GroupServiceProfile& a, const roaming::GroupServiceProfile& b);
         /**
          * @brief Runs deferred actions (no lock held).
          * @param actions Action list.

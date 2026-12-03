@@ -863,3 +863,276 @@ TEST_CASE("Transit FNE relays group mobility and routes the group home's request
         CHECK(transitHost.sent.empty());
     }
 }
+
+namespace {
+    const RoamingLink HOST_LINK_2 = { 1002U, false };
+    const SUID UNIT_A = { 0xDEE00U, 0x13BU, 0x001234U };
+    const SUID UNIT_B = { 0xDEE00U, 0x13BU, 0x001235U };
+
+    /**
+     * @brief Builds a site host's group affiliation report or its removal.
+     * @param subFunc ROAM_HOST_GRP_AFFIL or ROAM_HOST_GRP_UNAFFIL.
+     * @param sgid Group.
+     * @param suid Unit, by registration identity.
+     * @param txnId Transaction ID.
+     * @returns RoamingMessage Message.
+     */
+    RoamingMessage hostReport(uint8_t subFunc, const SGID& sgid, const SUID& suid, uint32_t txnId)
+    {
+        RoamingMessage msg;
+        msg.subFunc = subFunc;
+        msg.txnId = txnId;
+        msg.sgid = sgid;
+        msg.suid = suid;
+        return msg;
+    }
+
+    // ---------------------------------------------------------------------------
+    //  Structure Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Group pair whose serving FNE also has two roaming-capable site host links.
+     */
+    struct HostGroupPair : public GroupPair {
+        /**
+         * @brief Initializes the pair and logs both host links in.
+         */
+        HostGroupPair() : GroupPair()
+        {
+            serving.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
+            serving.linkUp(HOST_LINK_2, true, false, 0xDEE00U, 0x13BU);
+        }
+    };
+} // namespace
+
+TEST_CASE("Serving FNE registers a group a site host reports and pushes the outcome", "[fne][roaming][group][hostgroup]")
+{
+    HostGroupPair pair;
+
+    // the first report triggers the Serving Registration and is answered with the in-flight status
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
+    const RoamingMessage first = lastSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP);
+    CHECK(first.txnId == 0x0101U);
+    CHECK(first.sgid == SG);
+    CHECK(first.groupStatus == RoamGroupStatus::REGISTERING);
+    CHECK(first.profile.present == 0U);
+    CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
+
+    const std::vector<RoamingService::HostGroupReport> reports = pair.serving.hostGroupReports();
+    REQUIRE(reports.size() == 1U);
+    CHECK(reports[0U].peerId == HOST_LINK.peerId);
+    CHECK(reports[0U].suid == UNIT_A);
+    CHECK(reports[0U].member > ROAM_MAX_UNIT_ID);
+
+    // the group home's answer is pushed with the profile, once
+    pair.toHome(0U);
+    pair.servingHost.sent.clear();
+    pair.toServing(0U);
+    CHECK(stateOf(pair.serving, SG) == GroupRegState::REGISTERED);
+    const RoamingMessage push = lastSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_STATUS);
+    CHECK(push.txnId == 0U);
+    CHECK(push.groupStatus == RoamGroupStatus::REGISTERED);
+    CHECK(push.profile.present == ROAM_GSP_SEC);
+    CHECK(push.profile.security == ROAM_GSP_SEC_SECURE);
+    CHECK(countSent(pair.servingHost, HOST_LINK_2, NET_SUBFUNC::ROAM_HOST_GRP_STATUS) == 0U);
+    pair.servingHost.sent.clear();
+    pair.serving.clock(1000U);
+    CHECK(pair.servingHost.sent.empty());
+
+    // a group already registered is answered at once, without another registration
+    deliver(pair.serving, HOST_LINK_2, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_B, 0x0201U), 1000U);
+    const RoamingMessage fast = lastSent(pair.servingHost, HOST_LINK_2, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP);
+    CHECK(fast.txnId == 0x0201U);
+    CHECK(fast.groupStatus == RoamGroupStatus::REGISTERED);
+    CHECK(fast.profile.security == ROAM_GSP_SEC_SECURE);
+    CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 0U);
+    CHECK(countSent(pair.servingHost, HOST_LINK_2, NET_SUBFUNC::ROAM_HOST_GRP_STATUS) == 0U);
+
+    // a group home deregistration is pushed to both host links
+    pair.servingHost.sent.clear();
+    REQUIRE(pair.home.groupHomeDeregistration(SG, SERVING_13B, 2000U));
+    pair.toServing(2000U);
+    CHECK(lastSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_STATUS).groupStatus == RoamGroupStatus::HOME_DEREGISTERED);
+    const RoamingMessage dereg = lastSent(pair.servingHost, HOST_LINK_2, NET_SUBFUNC::ROAM_HOST_GRP_STATUS);
+    CHECK(dereg.groupStatus == RoamGroupStatus::HOME_DEREGISTERED);
+    CHECK(dereg.profile.present == 0U);
+}
+
+TEST_CASE("Serving FNE counts host-reported affiliations across host peers", "[fne][roaming][group][hostgroup]")
+{
+    HostGroupPair pair;
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
+    deliver(pair.serving, HOST_LINK_2, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_B, 0x0201U), 0U);
+    CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
+    pair.toHome(0U);
+    pair.toServing(0U);
+    REQUIRE(stateOf(pair.serving, SG) == GroupRegState::REGISTERED);
+    pair.servingHost.sent.clear();
+
+    // a removal naming another group, or a unit never reported on that link, changes nothing
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL, SG_AGROUP, UNIT_A, 0x0102U), 100U);
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL, SG, UNIT_B, 0x0103U), 100U);
+    CHECK(pair.serving.hostGroupReports().size() == 2U);
+    CHECK(pair.servingHost.sent.empty());
+
+    // one host's unit leaving keeps the registration; a removal is not answered
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL, SG, UNIT_A, 0x0104U), 200U);
+    CHECK(pair.serving.hostGroupReports().size() == 1U);
+    CHECK(stateOf(pair.serving, SG) == GroupRegState::REGISTERED);
+    CHECK(pair.servingHost.sent.empty());
+
+    // the last one deregisters the serving RFSS with the group home
+    deliver(pair.serving, HOST_LINK_2, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL, SG, UNIT_B, 0x0202U), 300U);
+    CHECK(pair.serving.hostGroupReports().empty());
+    CHECK(stateOf(pair.serving, SG) == 0xFFU);
+    CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) == 1U);
+    CHECK(countSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP) == 0U);
+}
+
+TEST_CASE("Serving FNE moves a host-reported unit to the group it reports next", "[fne][roaming][group][hostgroup]")
+{
+    HostGroupPair pair;
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
+    pair.toHome(0U);
+    pair.toServing(0U);
+    REQUIRE(stateOf(pair.serving, SG) == GroupRegState::REGISTERED);
+    const uint32_t member = pair.serving.hostGroupReports()[0U].member;
+    pair.servingHost.sent.clear();
+
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG_AGROUP, UNIT_A, 0x0102U), 100U);
+    const std::vector<RoamingService::HostGroupReport> reports = pair.serving.hostGroupReports();
+    REQUIRE(reports.size() == 1U);
+    CHECK(reports[0U].sgid == SG_AGROUP);
+    CHECK(reports[0U].member == member);
+    CHECK(stateOf(pair.serving, SG) == 0xFFU);
+    CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) == 1U);
+    CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
+    CHECK(lastSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP).sgid == SG_AGROUP);
+}
+
+TEST_CASE("Serving FNE expires host group reports that are not repeated", "[fne][roaming][group][hostgroup]")
+{
+    HostGroupPair pair;
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
+    pair.toHome(0U);
+    pair.toServing(0U);
+    REQUIRE(stateOf(pair.serving, SG) == GroupRegState::REGISTERED);
+
+    // a refresh is the same report again and restarts the expiry
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0102U), ROAM_HOST_GRP_REFRESH_MS);
+    CHECK(lastSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP).groupStatus == RoamGroupStatus::REGISTERED);
+    pair.servingHost.sent.clear();
+    pair.serving.clock(ROAM_HOST_GRP_EXPIRY_MS);
+    CHECK(pair.serving.hostGroupReports().size() == 1U);
+    CHECK(stateOf(pair.serving, SG) == GroupRegState::REGISTERED);
+
+    pair.serving.clock(ROAM_HOST_GRP_REFRESH_MS + ROAM_HOST_GRP_EXPIRY_MS - 1U);
+    CHECK(pair.serving.hostGroupReports().size() == 1U);
+    pair.serving.clock(ROAM_HOST_GRP_REFRESH_MS + ROAM_HOST_GRP_EXPIRY_MS);
+    CHECK(pair.serving.hostGroupReports().empty());
+    CHECK(stateOf(pair.serving, SG) == 0xFFU);
+    CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) == 1U);
+}
+
+TEST_CASE("Serving FNE drops a host's group reports when the host logs in again or goes away", "[fne][roaming][group][hostgroup]")
+{
+    HostGroupPair pair;
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
+    pair.toHome(0U);
+    pair.toServing(0U);
+    REQUIRE(stateOf(pair.serving, SG) == GroupRegState::REGISTERED);
+    pair.servingHost.sent.clear();
+
+    SECTION("host restart")
+    {
+        // the host comes back with no affiliations and reports again what its units hold
+        pair.serving.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
+        CHECK(pair.serving.hostGroupReports().empty());
+        CHECK(stateOf(pair.serving, SG) == 0xFFU);
+        CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) == 1U);
+
+        deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0001U), 1000U);
+        CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
+        CHECK(pair.serving.hostGroupReports().size() == 1U);
+    }
+
+    SECTION("host link down")
+    {
+        pair.serving.linkDown(HOST_LINK);
+        CHECK(pair.serving.hostGroupReports().empty());
+        CHECK(stateOf(pair.serving, SG) == 0xFFU);
+        CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) == 1U);
+    }
+
+    SECTION("another host logging in leaves this host's reports")
+    {
+        pair.serving.linkUp(HOST_LINK_2, true, false, 0xDEE00U, 0x13BU);
+        CHECK(pair.serving.hostGroupReports().size() == 1U);
+        CHECK(stateOf(pair.serving, SG) == GroupRegState::REGISTERED);
+        CHECK(pair.servingHost.sent.empty());
+    }
+}
+
+TEST_CASE("Serving FNE refuses host group exchanges it cannot serve", "[fne][roaming][group][hostgroup]")
+{
+    HostGroupPair pair;
+
+    SECTION("a group of this system or an invalid group or unit")
+    {
+        const SGID own = { 0xDEE00U, 0x13BU, 0x0FA1U };
+        deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, own, UNIT_A, 0x0101U), 0U);
+        CHECK(lastSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP).groupStatus == RoamGroupStatus::REJECTED);
+
+        const SGID zero = { 0xDEE00U, 0x911U, 0x0000U };
+        deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, zero, UNIT_A, 0x0102U), 0U);
+        CHECK(lastSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP).groupStatus == RoamGroupStatus::REJECTED);
+
+        CHECK(pair.serving.hostGroupReports().empty());
+        CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 0U);
+    }
+
+    SECTION("an FNE link never carries the host exchange, and the FNE never accepts the host's answers")
+    {
+        pair.servingHost.sent.clear();
+        deliver(pair.serving, UPSTREAM, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
+
+        RoamingMessage status;
+        status.subFunc = NET_SUBFUNC::ROAM_HOST_GRP_STATUS;
+        status.sgid = SG;
+        status.groupStatus = RoamGroupStatus::REGISTERED;
+        deliver(pair.serving, HOST_LINK, status, 0U);
+        status.subFunc = NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP;
+        deliver(pair.serving, HOST_LINK, status, 0U);
+
+        CHECK(pair.servingHost.sent.empty());
+        CHECK(pair.serving.hostGroupReports().empty());
+        CHECK(stateOf(pair.serving, SG) == 0xFFU);
+    }
+}
+
+TEST_CASE("Serving FNE pushes an unreachable group home and holds the next registration for RetryTime", "[fne][roaming][group][hostgroup]")
+{
+    HostGroupPair pair;
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
+    REQUIRE(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
+    pair.servingHost.sent.clear();
+
+    // no answer within the transaction timeout
+    pair.serving.clock(ROAM_FNE_PENDING_TIMEOUT_MS);
+    CHECK(stateOf(pair.serving, SG) == GroupRegState::UNREACHABLE);
+    CHECK(lastSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_STATUS).groupStatus == RoamGroupStatus::UNREACHABLE);
+
+    // the unit leaves and comes back inside RetryTime: no new registration until RetryTime passes
+    pair.servingHost.sent.clear();
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL, SG, UNIT_A, 0x0102U), ROAM_FNE_PENDING_TIMEOUT_MS + 1U);
+    CHECK(stateOf(pair.serving, SG) == 0xFFU);
+    deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0103U), ROAM_FNE_PENDING_TIMEOUT_MS + 2U);
+    CHECK(lastSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP).groupStatus == RoamGroupStatus::UNREACHABLE);
+    CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 0U);
+
+    pair.serving.clock(ROAM_FNE_PENDING_TIMEOUT_MS + ROAM_RETRY_TIME_MS - 1U);
+    CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 0U);
+    pair.serving.clock(ROAM_FNE_PENDING_TIMEOUT_MS + ROAM_RETRY_TIME_MS);
+    CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
+}
