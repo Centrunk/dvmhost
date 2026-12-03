@@ -55,6 +55,12 @@ namespace network
         };
     }
 
+    /**
+     * @brief Deferred sends and host updates a roaming service runs with runActions() after its lock is released.
+     * @ingroup fne_network
+     */
+    typedef std::vector<std::function<void()>> ActionList;
+
     // ---------------------------------------------------------------------------
     //  Structure Declaration
     // ---------------------------------------------------------------------------
@@ -502,6 +508,14 @@ namespace network
          */
         std::vector<HostGroupReport> hostGroupReports() const;
         /**
+         * @brief Gets the group affiliation report a site host holds for one unit.
+         * @param peerId Host peer (site) that reported the affiliation.
+         * @param suid Unit, by the registration identity this FNE knows it by.
+         * @param[out] report Copy of the report; written only on success.
+         * @returns bool True if the host holds a report for the unit; otherwise, false.
+         */
+        bool hostGroupReport(uint32_t peerId, const roaming::SUID& suid, HostGroupReport& report) const;
+        /**
          * @brief Treats a group homed elsewhere as unregistered after its group home refused a call for it (VCE_SG_NOT_REG
          *  or VCE_SG_UNKNOWN; BACA 6.6.1.2.1) and sends a new Serving Registration unless one is already open.
          * @param sgid Group homed in another system.
@@ -539,8 +553,6 @@ namespace network
                                                         //!<  or group request).
         };
 
-        /** @brief Deferred sends and host updates run after the service lock is released. */
-        typedef std::vector<std::function<void()>> ActionList;
         /** @brief Group home or transit table key: (packed SGID, packed serving RFSS identity). */
         typedef std::pair<uint64_t, uint64_t> GroupRfssKey;
 
@@ -991,7 +1003,7 @@ namespace network
      * @ingroup fne_network
      * @param actions Action list.
      */
-    inline void runActions(std::vector<std::function<void()>>& actions)
+    inline void runActions(ActionList& actions)
     {
         for (auto& action : actions) {
             action();

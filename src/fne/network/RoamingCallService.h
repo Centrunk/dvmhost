@@ -292,8 +292,6 @@ namespace network
                                                         //!<  milliseconds.
         };
 
-        /** @brief Deferred send or other action run after the lock is released. */
-        typedef std::vector<std::function<void()>> ActionList;
         /** @brief Segment key: (RoamingLink::key(), segment ID). */
         typedef std::pair<uint64_t, uint32_t> SegmentKey;
 

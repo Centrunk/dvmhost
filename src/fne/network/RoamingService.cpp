@@ -834,6 +834,20 @@ std::vector<RoamingService::HostGroupReport> RoamingService::hostGroupReports() 
     return reports;
 }
 
+/* Gets the group affiliation report a site host holds for one unit. */
+
+bool RoamingService::hostGroupReport(uint32_t peerId, const SUID& suid, HostGroupReport& report) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_hostGroupReports.find(std::make_pair(peerId, suid.pack()));
+    if (it == m_hostGroupReports.end()) {
+        return false;
+    }
+
+    report = it->second;
+    return true;
+}
+
 /* Treats a group homed elsewhere as unregistered and registers it again. */
 
 bool RoamingService::groupReregister(const SGID& sgid, uint64_t nowMs)

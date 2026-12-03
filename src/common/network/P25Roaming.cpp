@@ -240,6 +240,18 @@ bool Roaming::isGroup(uint8_t subFunc)
     return subFunc >= NET_SUBFUNC::ROAM_GRP_SERVING_REG && subFunc <= NET_SUBFUNC::ROAM_GRP_QUERY_RSP;
 }
 
+/* Gets the request sub-function a general response rejects. */
+
+bool Roaming::rejectedSubFunc(uint8_t subFunc, const uint8_t* data, uint32_t length, uint8_t& rejected)
+{
+    if (subFunc != NET_SUBFUNC::ROAM_GEN_RSP || data == nullptr || length != MSG_ROAM_GEN_RSP_LEN) {
+        return false;
+    }
+
+    rejected = data[6U];
+    return true;
+}
+
 /* Classifies a ROAMING sub-function as a site host's group mobility exchange with its own FNE. */
 
 bool Roaming::isHostGroup(uint8_t subFunc)

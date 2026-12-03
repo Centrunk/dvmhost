@@ -365,18 +365,6 @@ namespace network
              * @returns bool True if valid; otherwise, false.
              */
             static bool validGroup(const SGID& sgid);
-            /**
-             * @brief Checks whether an RFSS identity is all zero.
-             * @param rfss RFSS identity to check.
-             * @returns bool True if every field is zero; otherwise, false.
-             */
-            static bool isZero(const RfssIdentity& rfss);
-            /**
-             * @brief Checks whether an SGID is all zero.
-             * @param sgid SGID to check.
-             * @returns bool True if every field is zero; otherwise, false.
-             */
-            static bool isZero(const SGID& sgid);
         };
     } // namespace roaming
 } // namespace network

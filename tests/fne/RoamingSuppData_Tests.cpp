@@ -10,6 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "fne/FNETestHooks.h"
 #include "fne/network/RoamingService.h"
 #include "fne/network/RoamingSuppDataService.h"
 #include "common/network/P25Roaming.h"
@@ -456,7 +457,8 @@ namespace {
          */
         size_t transactions() const
         {
-            return s1.sd.transactionCount() + h1.sd.transactionCount() + h2.sd.transactionCount() + s2.sd.transactionCount();
+            return FNETestHooks::sdTransactionCount(s1.sd) + FNETestHooks::sdTransactionCount(h1.sd) +
+                FNETestHooks::sdTransactionCount(h2.sd) + FNETestHooks::sdTransactionCount(s2.sd);
         }
         /**
          * @brief Advances the clock and runs every FNE clock.
@@ -500,12 +502,12 @@ namespace {
             advance(10U);
 
             uint8_t state = 0xFFU;
-            REQUIRE(s1.sd.interestState(G, state));
+            REQUIRE(FNETestHooks::sdInterestState(s1.sd, G, state));
             REQUIRE(state == SdInterestState::REGISTERED);
-            REQUIRE(s2.sd.interestState(G, state));
+            REQUIRE(FNETestHooks::sdInterestState(s2.sd, G, state));
             REQUIRE(state == SdInterestState::REGISTERED);
-            REQUIRE(h2.sd.interestRegistered(G, SERVING_13B));
-            REQUIRE(h2.sd.interestRegistered(G, SERVING_333));
+            REQUIRE(FNETestHooks::sdInterestRegistered(h2.sd, G, SERVING_13B));
+            REQUIRE(FNETestHooks::sdInterestRegistered(h2.sd, G, SERVING_333));
         }
 
         SdFne s1;
@@ -618,7 +620,7 @@ TEST_CASE("Roaming supplementary data collapses roles where a home is also a ser
         CHECK(delivered.destUnit == X2);
         chain.hostS2.answer(delivered, SuppDataResult::SUCCESS);
         CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
-        CHECK(chain.h2.sd.transactionCount() == 1U);
+        CHECK(FNETestHooks::sdTransactionCount(chain.h2.sd) == 1U);
     }
 }
 
@@ -771,7 +773,7 @@ TEST_CASE("Roaming Group SD interest registration follows the group Serving Regi
     // no group Serving Registration: no interest
     chain.advance(10U);
     uint8_t state = 0xFFU;
-    CHECK_FALSE(chain.s1.sd.interestState(G, state));
+    CHECK_FALSE(FNETestHooks::sdInterestState(chain.s1.sd, G, state));
 
     chain.groupSetup();
 
@@ -779,9 +781,9 @@ TEST_CASE("Roaming Group SD interest registration follows the group Serving Regi
     //  when its last member leaves
     REQUIRE(chain.s2.mobility.groupDeaffiliation(G, chain.hostS2.link.peerId, 0x000201U, g_now));
     chain.advance(10U);
-    CHECK_FALSE(chain.s2.sd.interestState(G, state));
-    CHECK_FALSE(chain.h2.sd.interestRegistered(G, SERVING_333));
-    CHECK(chain.h2.sd.interestRegistered(G, SERVING_13B));
+    CHECK_FALSE(FNETestHooks::sdInterestState(chain.s2.sd, G, state));
+    CHECK_FALSE(FNETestHooks::sdInterestRegistered(chain.h2.sd, G, SERVING_333));
+    CHECK(FNETestHooks::sdInterestRegistered(chain.h2.sd, G, SERVING_13B));
 
     SECTION("a group homed nowhere it is sent is unknown, and a group without voice registration is disallowed") {
         // a forged interest registration from S2 without a group Serving Registration
@@ -806,7 +808,7 @@ TEST_CASE("Roaming Group SD interest registration follows the group Serving Regi
             RoamDecode::OK);
         CHECK(rsp.result == SuppDataInterestResult::MME_OBJECT_REG_DISALLOWED);
         CHECK(rsp.txnId == 0x77U);
-        CHECK_FALSE(chain.h2.sd.interestRegistered(G, SERVING_333));
+        CHECK_FALSE(FNETestHooks::sdInterestRegistered(chain.h2.sd, G, SERVING_333));
 
         reg.sgid = SGID{ WACN, 0x222U, 0x0999U };
         len = RoamingSuppData::encodeInterest(reg, buffer, sizeof(buffer));
@@ -815,7 +817,7 @@ TEST_CASE("Roaming Group SD interest registration follows the group Serving Regi
         REQUIRE(RoamingSuppData::decodeInterest(back[1U].subFunc, back[1U].data.data(), (uint32_t)back[1U].data.size(), rsp) ==
             RoamDecode::OK);
         CHECK(rsp.result == SuppDataInterestResult::MME_OBJECT_UNKNOWN);
-        CHECK_FALSE(chain.h2.sd.interestRegistered(reg.sgid, SERVING_333));
+        CHECK_FALSE(FNETestHooks::sdInterestRegistered(chain.h2.sd, reg.sgid, SERVING_333));
     }
 }
 

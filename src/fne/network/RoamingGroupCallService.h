@@ -30,6 +30,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(CATCH2_TEST_COMPILATION)
+class FNETestHooks;
+#endif
+
 namespace network
 {
     // ---------------------------------------------------------------------------
@@ -119,11 +123,9 @@ namespace network
          * @param peerId Host peer ID.
          * @param sgid Group.
          * @param talker Talker.
-         * @param grantRequest Flag indicating the floor request came from a grant request rather than voice.
          * @param reason Group home's deny reason (GroupPttDeny::E), or 0 when the denial has none.
          */
-        virtual void groupFloorDenied(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, bool grantRequest,
-            uint8_t reason) = 0;
+        virtual void groupFloorDenied(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t reason) = 0;
         /**
          * @brief Tells a host that the grant request of its talker on a group was granted.
          * @param peerId Host peer ID.
@@ -148,6 +150,9 @@ namespace network
      * @ingroup fne_network
      */
     class HOST_SW_API RoamingGroupCallService {
+#if defined(CATCH2_TEST_COMPILATION)
+        friend class ::FNETestHooks;
+#endif
     public:
         /**
          * @brief Initializes a new instance of the RoamingGroupCallService class.
@@ -230,11 +235,6 @@ namespace network
          * @returns size_t Segments.
          */
         size_t servingSegmentCount() const;
-        /**
-         * @brief Gets the number of segments this FNE relays as transit FNE.
-         * @returns size_t Segments.
-         */
-        size_t transitSegmentCount() const;
 
     private:
         /**
@@ -350,7 +350,6 @@ namespace network
             uint64_t lastActivityMs = 0U;               //!< Time of the last voice or call control in milliseconds.
         };
 
-        typedef std::vector<std::function<void()>> ActionList;
         /** @brief Transit segment key: (packed SGID, packed serving RFSS identity, segment ID). */
         typedef std::tuple<uint64_t, uint64_t, uint32_t> TransitKey;
 
@@ -428,10 +427,9 @@ namespace network
          * @param peerId Host peer ID.
          * @param sgid Group.
          * @param talker Talker.
-         * @param grantRequest Flag indicating the request came from a grant request.
          * @param reason Group home's deny reason (GroupPttDeny::E), or 0 when the denial has none.
          */
-        void queueDenied(ActionList& actions, uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, bool grantRequest,
+        void queueDenied(ActionList& actions, uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker,
             uint8_t reason = 0U) const;
         /**
          * @brief Builds a message naming a home segment.
@@ -633,6 +631,11 @@ namespace network
          */
         static void addMemberHops(const RoamingService::GroupServingRecord& reg, uint32_t exceptPeerId, uint32_t streamId,
             GroupVoiceDecision& decision);
+        /**
+         * @brief Gets the number of segments this FNE relays as transit FNE.
+         * @returns size_t Segments.
+         */
+        size_t transitSegmentCount() const;
     };
 } // namespace network
 

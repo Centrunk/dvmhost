@@ -320,6 +320,10 @@ void RoamingSuppDataService::clock(uint64_t nowMs)
     runActions(actions);
 }
 
+// ---------------------------------------------------------------------------
+//  Private Class Members
+// ---------------------------------------------------------------------------
+
 /* Gets the number of open or lingering transactions. */
 
 size_t RoamingSuppDataService::transactionCount() const
@@ -349,10 +353,6 @@ bool RoamingSuppDataService::interestRegistered(const SGID& sgid, const RfssIden
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_interestHome.find(std::make_pair(sgid.pack(), rfssKey(serving))) != m_interestHome.end();
 }
-
-// ---------------------------------------------------------------------------
-//  Private Class Members
-// ---------------------------------------------------------------------------
 
 /* Makes the host-side lookups for a request. */
 
@@ -391,10 +391,9 @@ RoamingSuppDataService::View RoamingSuppDataService::viewRequest(const SuppDataM
 SGID RoamingSuppDataService::affiliatedGroup(uint32_t peerId, const SUID& source, bool own, uint32_t netId, uint32_t sysId) const
 {
     // a group homed in another system, as the host reported it
-    for (const RoamingService::HostGroupReport& report : m_roaming->hostGroupReports()) {
-        if (report.peerId == peerId && report.suid == source) {
-            return report.sgid;
-        }
+    RoamingService::HostGroupReport report;
+    if (m_roaming->hostGroupReport(peerId, source, report)) {
+        return report.sgid;
     }
 
     // a talkgroup of this system

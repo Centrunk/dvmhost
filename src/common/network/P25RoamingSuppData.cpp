@@ -42,8 +42,8 @@ bool RoamingSuppData::isSuppDataMessage(uint8_t subFunc, const uint8_t* data, ui
         return true;
     }
 
-    // a general response names the rejected request sub-function in byte 6
-    return subFunc == NET_SUBFUNC::ROAM_GEN_RSP && data != nullptr && length == MSG_ROAM_GEN_RSP_LEN && isSuppDataSubFunc(data[6U]);
+    uint8_t rejected = 0U;
+    return Roaming::rejectedSubFunc(subFunc, data, length, rejected) && isSuppDataSubFunc(rejected);
 }
 
 /* Gets whether a sub-function is SD_REQ, SD_RSP or SD_SRSP. */
@@ -442,7 +442,7 @@ bool RoamingSuppData::validate(const SuppDataMessage& msg)
     }
 
     // the affiliated group is a fully qualified SGID, or zero when the source is not affiliated (BACD 3.9.5)
-    if (!isZero(msg.affGroup) && !validGroup(msg.affGroup)) {
+    if (!(msg.affGroup == SGID()) && !validGroup(msg.affGroup)) {
         return false;
     }
 
@@ -455,11 +455,11 @@ bool RoamingSuppData::validate(const SuppDataMessage& msg)
             return false;
         }
 
-        return isZero(msg.serving) || SUID::validIdentity(msg.serving.netId, msg.serving.sysId);
+        return msg.serving == RfssIdentity() || SUID::validIdentity(msg.serving.netId, msg.serving.sysId);
     }
 
     // a response names no destination serving RFSS; only a success carries response parameters
-    if (!isKnownResult(msg.result) || !isZero(msg.serving)) {
+    if (!isKnownResult(msg.result) || !(msg.serving == RfssIdentity())) {
         return false;
     }
 
@@ -498,18 +498,4 @@ bool RoamingSuppData::validateInterest(const SuppDataInterestMessage& msg)
 bool RoamingSuppData::validGroup(const SGID& sgid)
 {
     return sgid.valid() && sgid.groupId != 0U && SUID::validIdentity(sgid.netId, sgid.sysId);
-}
-
-/* Checks whether an RFSS identity is all zero. */
-
-bool RoamingSuppData::isZero(const RfssIdentity& rfss)
-{
-    return rfss.netId == 0U && rfss.sysId == 0U && rfss.rfssId == 0U;
-}
-
-/* Checks whether an SGID is all zero. */
-
-bool RoamingSuppData::isZero(const SGID& sgid)
-{
-    return sgid.netId == 0U && sgid.sysId == 0U && sgid.groupId == 0U;
 }
