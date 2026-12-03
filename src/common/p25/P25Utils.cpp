@@ -252,6 +252,8 @@ std::string P25Utils::denyRsnToString(uint8_t reason)
         return std::string("DENY_REQ_UNIT_NOT_VALID (Requesting Unit Not Valid)");
     case ReasonCode::DENY_REQ_UNIT_NOT_AUTH:
         return std::string("DENY_REQ_UNIT_NOT_AUTH (Requesting Unit Not Authenticated)");
+    case ReasonCode::DENY_REQ_UNIT_NOT_REG_HOME:
+        return std::string("DENY_REQ_UNIT_NOT_REG_HOME (Requesting Unit Not Registered With Its Home)");
 
     case ReasonCode::DENY_TGT_UNIT_NOT_VALID:
         return std::string("DENY_TGT_UNIT_NOT_VALID (Target Unit Not Valid)");
@@ -259,6 +261,12 @@ std::string P25Utils::denyRsnToString(uint8_t reason)
         return std::string("DENY_TGT_UNIT_NOT_AUTH (Target Unit Not Authenticated)");
     case ReasonCode::DENY_SU_FAILED_AUTH:
         return std::string("DENY_SU_FAILED_AUTH (Target Unit Failed Authentication)");
+    case ReasonCode::DENY_TGT_UNIT_NOT_REG_HOME:
+        return std::string("DENY_TGT_UNIT_NOT_REG_HOME (Target Unit Not Registered With Its Home)");
+    case ReasonCode::DENY_TGT_HOME_UNKNOWN:
+        return std::string("DENY_TGT_HOME_UNKNOWN (Target Unit Home RFSS Unknown)");
+    case ReasonCode::DENY_TGT_UNIT_UNAVAILABLE:
+        return std::string("DENY_TGT_UNIT_UNAVAILABLE (Target Unit Currently Unavailable)");
     case ReasonCode::DENY_TGT_UNIT_REFUSED:
         return std::string("DENY_TGT_UNIT_REFUSED (Target Unit Refused)");
 
@@ -267,6 +275,10 @@ std::string P25Utils::denyRsnToString(uint8_t reason)
     case ReasonCode::DENY_TGT_GROUP_NOT_AUTH:
         return std::string("DENY_TGT_GROUP_NOT_AUTH (Target Group Not Authenticated)");
 
+    case ReasonCode::DENY_CALL_TIMEOUT:
+        return std::string("DENY_CALL_TIMEOUT (Call Time-out)");
+    case ReasonCode::DENY_SU_TERMINATED:
+        return std::string("DENY_SU_TERMINATED (Subscriber Terminated Call)");
     case ReasonCode::DENY_NO_NET_RSRC_AVAIL:
         return std::string("DENY_NO_NET_RSRC_AVAIL (Requested Network Resources Not Available)");
     case ReasonCode::DENY_NO_RF_RSRC_AVAIL:
@@ -281,6 +293,9 @@ std::string P25Utils::denyRsnToString(uint8_t reason)
         return std::string("DENY_PTT_COLLIDE (Push-to-Talk Collision)");
     case ReasonCode::DENY_PTT_BONK:
         return std::string("DENY_PTT_BONK (Push-to-Talk Denial/Bonk)");
+
+    case ReasonCode::DENY_PROTECT_OPTION_NOT_VALID:
+        return std::string("DENY_PROTECT_OPTION_NOT_VALID (Protection Service Option Not Valid)");
 
     case ReasonCode::DENY_SYS_UNSUPPORTED_SVC:
         return std::string("DENY_SYS_UNSUPPORTED_SVC (Service Unsupported)");
