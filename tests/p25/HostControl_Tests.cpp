@@ -1177,6 +1177,23 @@ public:
     uint8_t lastVoiceControlByte() const { return m_lastVoiceControlByte; }
 
     /**
+     * @brief Tests whether the master link accepts a P25 message, as BaseNetwork::writeMaster() decides it.
+     * @param message P25 message (at least the 24 byte header).
+     * @returns bool True, if the message would be sent to the master; otherwise, false.
+     */
+    bool masterAcceptsP25Message(const std::vector<uint8_t>& message) const
+    {
+        return masterAcceptsP25Roaming(network::BaseNetwork::p25RoamingContent({ network::NET_FUNC::PROTOCOL,
+            network::NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.data(), (uint32_t)message.size()));
+    }
+
+    /**
+     * @brief Sets the P25 roaming capability bit of the master's RPTC ACK.
+     * @param capable True for a current FNE, false for an older one.
+     */
+    void setMasterP25CapableForTest(bool capable) { m_masterP25Capable = capable; }
+
+    /**
      * @brief Records a P25 TDU write before sending it.
      * @param control Link control for the TDU.
      * @param lsd Low speed data.
@@ -8029,6 +8046,53 @@ TEST_CASE("P25 group affiliation query answer on a group homed elsewhere carries
         std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
         CHECK(findTSBK(tsbks, TSBKO::OSP_DENY_RSP) == nullptr);
     }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 host behind an older FNE sends own-system voice in the base layout and never a roamer's home identity", "[p25][host][roaming][compat]")
+{
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const uint16_t localPort = reserveLoopbackPort();
+    REQUIRE(localPort != 0U);
+    P25HostHarness harness(true, true, localPort, 1U, false, false, true);
+    harness.network()->activateForTest();
+    prepareRoaming(harness, true, {});
+
+    // an older FNE answered the RPTC with the 1 byte payload $80: nothing negotiated, not capable
+    harness.network()->setMasterP25CapableForTest(false);
+    harness.network()->deactivateRoamingForTest();
+
+    // an own-system group call: header identical to the base (BaseNetwork::createP25_MessageHdr at the base commit)
+    p25::lc::LC lc;
+    lc.setLCO(p25::defines::LCO::GROUP);
+    lc.setGroup(true);
+    lc.setSrcId(1001U);
+    lc.setDstId(4001U);
+    uint32_t before = harness.network()->voiceWriteCount();
+    HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
+    REQUIRE(harness.network()->voiceWriteCount() == before + 1U);
+    CHECK(harness.network()->lastVoiceControlByte() == 0x00U);
+    const std::vector<uint8_t> expected = { 0x50U, 0x32U, 0x35U, 0x44U, 0x00U, 0x00U, 0x03U, 0xE9U, 0x00U, 0x0FU, 0xA1U, 0x00U,
+        0x01U, 0x00U, 0x00U, 0x00U, 0x0BU, 0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, 0x05U, 0xB2U };
+    CHECK(harness.network()->ldu1Header(harness.network()->lastVoiceLC(), harness.network()->lastVoiceControlByte()) == expected);
+    CHECK(harness.network()->masterAcceptsP25Message(expected));
+
+    // a roamer admitted before the link went to the older FNE is never named on it, not even as a local unit
+    const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1001U);
+    REQUIRE(wuid == 9000000U);
+    lc.setSrcId(wuid);
+    before = harness.network()->voiceWriteCount();
+    HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
+    REQUIRE(harness.network()->voiceWriteCount() == before + 1U);
+    CHECK((harness.network()->lastVoiceControlByte() & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID);
+    const std::vector<uint8_t> flagged = harness.network()->ldu1Header(harness.network()->lastVoiceLC(),
+        harness.network()->lastVoiceControlByte());
+    CHECK_FALSE(harness.network()->masterAcceptsP25Message(flagged));
+
+    // a current FNE that did not negotiate roaming with this host (this host as a voice channel) takes it
+    harness.network()->setMasterP25CapableForTest(true);
+    CHECK(harness.network()->masterAcceptsP25Message(flagged));
 
     p25::lc::TSBK::setSiteData(previous);
 }
