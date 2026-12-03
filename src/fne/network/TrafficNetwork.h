@@ -1066,7 +1066,8 @@ namespace network
         bool shouldFloodUnknownUnit(uint32_t dstId);
 
         /**
-         * @brief Learns or refreshes a dynamic subscriber route from validated inbound traffic.
+         * @brief Learns or refreshes a dynamic subscriber route from validated inbound traffic. A P25-tagged unit
+         *  registration held by another peer is left unchanged.
          * @param peerId Immediate ingress peer ID.
          * @param srcId Source subscriber unit ID.
          * @param ssrc RTP synchronization source ID.
