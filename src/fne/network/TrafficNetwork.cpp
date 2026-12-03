@@ -42,6 +42,9 @@ const uint32_t MAX_MISSED_ACL_UPDATES = 10U;
 
 const uint64_t PACKET_LATE_TIME = 250U; // 250ms
 
+// interval between P25 roaming service timer sweeps, in milliseconds
+const uint32_t ROAMING_CLOCK_INTERVAL_MS = 100U;
+
 const uint32_t FIXED_HA_UPDATE_INTERVAL = 30U; // 30s
 
 const uint64_t ROAMING_DROP_WARN_TIME = 60000U; // 60s between warnings per peer for P25 roaming traffic not sent
@@ -123,6 +126,7 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_roamingSuppDataHost(nullptr),
     m_roamingSuppData(nullptr),
     m_roamingRevalidateTimer(1000U, 5U),
+    m_roamingClockTimer(1000U, 0U, ROAMING_CLOCK_INTERVAL_MS),
     m_upstreamRoamingState(),
     m_subscriberOperations(5, 10),
     m_subscriberOperationProxyPending(),
@@ -246,6 +250,7 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_roamingSuppDataHost = new RoamingSuppDataAdapter(this);
     m_roamingSuppData = new RoamingSuppDataService(m_roaming, m_roamingHost, m_roamingSuppDataHost);
     m_roamingRevalidateTimer.start();
+    m_roamingClockTimer.start();
 
     SpanningTree::s_maxUpdatesBeforeReparent = (uint8_t)host->m_maxMissedPings;
     m_treeRoot = new SpanningTree(peerId, peerId, nullptr);
@@ -1250,10 +1255,17 @@ void TrafficNetwork::clock(uint32_t ms)
     // P25 roaming: expire transactions and home records, track upstream links and re-check home authorization
     //  against the RID ACL (the 5 s interval also catches REST ACL edits)
     if (m_roamingConfig.enabled()) {
-        m_roaming->clock(now);
-        m_roamingCall->clock(now);
-        m_roamingGroupCall->clock(now);
-        m_roamingSuppData->clock(now);
+        // the services time everything from the wall clock passed in, so the tick interval only bounds how late a
+        //  timeout is seen; their table sweeps need not run on every loop pass
+        m_roamingClockTimer.clock(ms);
+        if (m_roamingClockTimer.isRunning() && m_roamingClockTimer.hasExpired()) {
+            m_roaming->clock(now);
+            m_roamingCall->clock(now);
+            m_roamingGroupCall->clock(now);
+            m_roamingSuppData->clock(now);
+            m_roamingClockTimer.start();
+        }
+
         updateUpstreamRoamingLinks();
         m_roamingRevalidateTimer.clock(ms);
         if (m_roamingRevalidateTimer.isRunning() && m_roamingRevalidateTimer.hasExpired()) {

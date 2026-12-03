@@ -668,6 +668,7 @@ namespace network
         RoamingSuppDataAdapter* m_roamingSuppDataHost;
         RoamingSuppDataService* m_roamingSuppData;
         Timer m_roamingRevalidateTimer;
+        Timer m_roamingClockTimer;
         std::unordered_map<uint32_t, bool> m_upstreamRoamingState;
         std::mutex m_upstreamRoamingMutex;
         /** @brief Time (ms since the epoch) of the last warning per peer for P25 roaming traffic not sent to it. */

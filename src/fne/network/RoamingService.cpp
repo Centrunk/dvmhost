@@ -781,6 +781,20 @@ std::vector<RoamingService::GroupServingRecord> RoamingService::groupServingReco
     return records;
 }
 
+/* Gets the groups homed in another system that are registered and have members at this FNE's peers. */
+
+std::vector<SGID> RoamingService::registeredGroupsWithMembers() const
+{
+    std::vector<SGID> groups;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& entry : m_groupServing) {
+        if (entry.second.state == GroupRegState::REGISTERED && !entry.second.members.empty()) {
+            groups.push_back(entry.second.sgid);
+        }
+    }
+    return groups;
+}
+
 /* Gets a copy of the group home table. */
 
 std::vector<RoamingService::GroupHomeRecord> RoamingService::groupHomeRecords() const
