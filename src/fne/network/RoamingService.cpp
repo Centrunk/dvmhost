@@ -445,6 +445,30 @@ size_t RoamingService::pendingCount() const
     return m_pending.size();
 }
 
+/* Gets the link toward another P25 system. */
+
+bool RoamingService::systemLink(uint32_t netId, uint32_t sysId, RoamingLink& link) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_netId == 0U || m_sysId == 0U || isOwnSystem(netId, sysId) || !SUID::validIdentity(netId, sysId)) {
+        return false;
+    }
+
+    // the same choice forwardTowardHome makes for a request toward a home system
+    auto sys = m_systems.find(SUID::systemKey(netId, sysId));
+    if (sys != m_systems.end()) {
+        link = sys->second;
+        return true;
+    }
+
+    if (m_upstreamDefault.valid()) {
+        link = m_upstreamDefault;
+        return true;
+    }
+
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 //  Private Class Members
 // ---------------------------------------------------------------------------
