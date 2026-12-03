@@ -84,9 +84,11 @@ always offers its identity (`p25Roaming` in the RPTC configuration), because the
 broadcasts that WACN ID and System ID over the air. With `protocols.p25.allowRoaming: true` and a valid
 roaming configuration the offer also negotiates roaming; otherwise the object carries
 `"roaming": false`, so the host is identity-checked but its link never carries roaming messages. A host
-that offers none (P25 disabled, no P25 control channel as for conventional, DVRS and voice channel
-hosts, or an older build) is never identity-checked and can share the FNE unchanged, but takes no part
-in roaming. A downstream neighbor FNE is exempt from the mismatch check because it
+without a P25 control channel (conventional, DVRS or voice channel) offers its identity only with
+`allowRoaming: true` and a valid roaming configuration, including a valid WUID pool; it then negotiates
+roaming and is identity-checked like a control channel host. A host that offers none (P25 disabled, no
+control channel and `allowRoaming` off or invalid, or an older build) is never identity-checked and can
+share the FNE unchanged, but takes no part in roaming. A downstream neighbor FNE is exempt from the mismatch check because it
 has an identity of its own; the neighbor decision uses the same peer class precedence (`peerClass`
 over the legacy `externalPeer`) as the peer class the FNE stores for the connection. A downstream FNE
 offers its own `p25NetId` and `p25SysId`, and an FNE with roaming available offers its identity to its upstream
@@ -163,7 +165,10 @@ only. Bare Unit ID lookups ignore it: REST and subscriber operation targets (inh
 message), unit-to-unit availability and routing, and unknown-destination flooding treat the unit exactly
 as before roaming, so a bare-ID command is never sent to the foreign system, where the same Unit ID may
 belong to a different radio. A local registration of the unit replaces the roaming route with the normal
-bare route. Routing to a unit served by another system is not yet supported.
+bare route. Such a unit is reached only through unit-to-unit call control and supplementary data, which
+name it by SUID and are used when the other party is a roamer or a unit of another system; a call or
+supplementary data between two own units never uses them, so an own unit cannot reach an own unit served
+by another system.
 
 The FNE REST API lists the home location table (`GET /p25/roaming/locations`) and served roamers
 (`GET /p25/roaming/served`) and starts a Forced query (`PUT /p25/roaming/query`, body `netId`,
@@ -195,22 +200,23 @@ which could strand a public-safety radio on a system that will not serve it. REG
 SU mark the site as denied and resume control channel hunting, so it finds its home system
 without user action.
 
-## Current limitations
+## Roaming SU service at a site
 
 Roaming SUs are authorized by their home system. Group voice is carried to the network under the
 SU's home identity (see "Group voice"), within this system and across FNE links to other systems;
 unit-to-unit calls with a roaming or foreign party are set up by call control (see "Unit-to-unit
-call control between systems"):
+call control between systems"). Known gaps are collected under [Known limitations and unverified
+behaviour](#known-limitations-and-unverified-behaviour). At the site:
 
 - Group affiliation, location registration, and de-registration are processed locally. A roamer
   registered through its home is announced to the FNE by SUID (group affiliations name the local
   talkgroup); a roamer admitted unverified (REG_FAIL) is not. These requests also restart the WUID
   validity timer.
-- Over-the-air verification across two DVM systems needs a second system configured with its own
-  System ID and an APX; until then the in-process multi-FNE harness is the cross-system proof.
-- Data, telephone interconnect, status, message, call alert, and extended function requests are
-  denied with `DENY_SYS_UNSUPPORTED_SVC`. Unit-to-unit voice requests are denied the same way when
-  the FNE link did not negotiate unit call control.
+- Data, telephone interconnect and extended function requests from a roaming SU, and any other
+  service not listed in this section, are denied with `DENY_SYS_UNSUPPORTED_SVC`. A roamer may cancel
+  only its own unit-to-unit call; other Cancel Service Requests (apart from the emergency alarm
+  cancellation below) are denied the same way. Unit-to-unit voice requests are denied the same way
+  when the FNE link did not negotiate unit call control.
 - An abbreviated Group Affiliation Request names a group of the site's WACN by its System ID
   (TIA-102.AABC-D 6.1.9.1). From a roaming SU, a System ID other than the site's names a group
   homed in another system of this WACN; it is translated and registered like an extended request,
@@ -656,7 +662,14 @@ the listener's home Unit ID, flagged `NET_CTRL_DST_SUID` only when it is a unit 
 and the talker is not of a different one (the header carries one system). Network voice to a
 roaming SU here is accepted by its home Unit ID and aired to its WUID; a source of another system
 with no address here is aired as source address 0 (its identity goes in the explicit source
-field).
+field). A host marks network voice as a unit-to-unit call from the header's `NET_CTRL_U2U` flag on
+every frame, so a voice channel permitted for the call airs it, late entry included.
+
+On the FNE, call-controlled unit-to-unit voice is written toward a site host or a downstream FNE only
+when `privateCallRouting.enable` is `true` on that FNE (its default is `false`) and the peer list does
+not deny that peer unit-to-unit calls; voice toward an upstream master is not subject to it. The call setup
+messages do not check it, so with private call routing off a call can be set up and granted but
+carries no voice to that peer.
 
 Host limitations:
 
@@ -666,16 +679,12 @@ Host limitations:
   own units never use call control.
 - Call-controlled voice through an authoritative host acting as its own voice channel is not
   handled.
-- In-call roaming at a host is covered by unit tests only; no over-the-air move has been tested.
-  The SU is brought onto the call by an ordinary unit-to-unit grant after the confirm; whether
-  subscribers follow a grant for a call they were already in after re-registering is unverified.
+- In-call roaming brings the SU onto the call by an ordinary unit-to-unit grant after the confirm;
+  whether subscribers follow a grant for a call they were already in after re-registering is
+  unverified.
 - When a party moves to the host that already serves the other party of the same call, the new
   record does not share the voice channel the first one holds (it is held for the pair as first
   named); it takes another free channel or answers `VCE_NO_RF`.
-- Network unit-to-unit voice reaching a voice channel is currently dropped before it is aired: the
-  host builds the network link control without clearing its group flag for a private call, so the
-  unit-to-unit permit check rejects it. This predates call control and affects calls between own
-  units as well; only the permit and naming checks above are covered by tests.
 
 ## Group call control between systems
 
@@ -701,8 +710,9 @@ serving registration from another system is routed exactly as before.
 | `ROAM_GRP_PTT_START` | `0x54` | The home announces a talk spurt to the other segments. |
 | `ROAM_GRP_PTT_DENY` | `0x55` | The home refuses or takes back the floor. |
 | `ROAM_GRP_PTT_END` | `0x56` | A talk spurt ended. |
-| `ROAM_GRP_PTT_WAIT` | `0x57` | The home holds the request back. |
 | `ROAM_GRP_CALL_RELEASE` | `0x58` | Ends one segment or the whole call. |
+
+`0x57` is unassigned: the group home never holds a floor request back; it grants or denies it.
 
 Every message starts with version, hop count, segment ID, call ID, the full SGID and the serving
 RFSS identity (23 bytes). A setup and its result add the originating RFSS; a setup adds the
@@ -739,14 +749,15 @@ invalid identity or reserved service option bits is dropped.
   registration and applies g-access, g-ecap and g-sec, then sets up the segment toward the group
   home (confirmed when g-ccsetupT is not zero, RF always reported available) and sends a PTT
   request with the talker's full SUID.
-- The request is repeated every 500 ms until a grant, deny or wait. With no answer after 1 s the
-  talker is denied. A wait holds the request for up to 5 s before it is sent again.
+- The request is repeated every 500 ms until a grant or deny. With no answer after 1 s the talker is
+  denied.
 - Voice is forwarded only after the grant. A deny, a home that cannot be reached, or a setup that
   is not answered in 5 s denies the talker through the grant denial path (TDU with
   `GRANT_DEMAND | GRANT_DENIAL`); there is no local-only fallback. The denial goes to the talker's
-  host and, for a group homed elsewhere, to every voice channel that host announced. Header byte 13
-  (reserved, never read by older hosts) carries the group home's `ROAM_GRP_PTT_DENY` reason (1 busy,
-  2 protection, 3 not allowed, 4 no segment, 5 preempted), or 0 for any other denial.
+  host and, for a group homed elsewhere, to every voice channel that host announced. For a group homed
+  elsewhere, header byte 13 (reserved, never read by older hosts) carries the group home's
+  `ROAM_GRP_PTT_DENY` reason (1 busy, 2 protection, 3 not allowed, 4 no segment, 5 preempted), or 0 for
+  any other denial; a denial on a group of this system carries no reason.
 - `VCE_SG_NOT_REG` or `VCE_SG_UNKNOWN` makes the FNE treat the group as unregistered and send a
   new serving registration.
 - PTT starts and voice from the home are delivered to this FNE's host peers that reported the
@@ -801,7 +812,8 @@ header `NET_CTRL_DST_SUID` with the group's home, talkgroup the Group ID) or a g
 request names a home system, so it is sent only on a link that negotiated P25 roaming (see
 "Compatibility with older peers"); a current FNE that does not support it drops it as malformed,
 and the host's answer timer denies it. Grant requests from older hosts (bytes 4 - 8 zero, byte 19
-without party flags) are unchanged.
+without party flags) are unchanged, and a request of 22 or 23 bytes, which has no complete bytes 4 - 8,
+is processed as a request of this system.
 
 ### Host behavior
 
@@ -1184,7 +1196,7 @@ Destination serving (`ROAM_SD_REQ` with target role called serving):
   answered `SUCCESS` and not repeated. Consoles at the destination see the alarm because the FNE
   writes the trunking block itself (see "Emergency alarm visibility").
 
-Host limitations (not verified over the air):
+Host limitations:
 
 - A console or other peer built without home identity support shows a roamer's alarm under the
   roamer's home Unit ID as an ordinary source ID. Older hosts, bridges and patch peers do not
@@ -1220,6 +1232,47 @@ Host limitations (not verified over the air):
 | Group short message and status update | Table 1 | Accepted on the group path like the emergency functions. |
 | Group SD interest Query, Home Deregistration | BACA 5.5 | Not used. |
 
+## Known limitations and unverified behaviour
+
+**Verification status.** The only roaming behaviour verified over the air, on 2026-12-03, is group
+voice of a roaming SU between two sites. Everything else is covered only by unit tests and the
+in-process multi-FNE harness: unit-to-unit calls with a roaming or foreign party, group call control
+between systems, supplementary data, emergency alarms, in-call roaming, and the corrections made
+during this work. No over-the-air test across two separately configured DVM systems has been made.
+
+The sections above describe each limitation in context. In summary:
+
+- No roaming traffic is carried through an older host or FNE. Every host of a site (control channel,
+  voice channels, conventional and DVRS) and every FNE on the path must run a build with P25 roaming
+  (see [Compatibility with older peers](#compatibility-with-older-peers)).
+- P25 Phase 2 is not covered: neither the FNE's Phase 2 call handler nor the host's Phase 2 voice path
+  has any roaming handling.
+- On the FNE, call-controlled unit-to-unit voice reaches a site only with `privateCallRouting.enable:
+  true` (see "Host behavior" under unit-to-unit call control).
+- One unit service profile (`p25RoamingUnitCall`, `p25RoamingUnitSecure`) applies to every unit of a
+  system; there is no per-unit profile. u-upri is never stated.
+- Group priority (`g-pri`) and group hang time (`g-rfhangt`) are not applied (see "Groups homed in
+  other systems"). A DVM group home states only `g-sec` in the group service profile.
+- A talker of a third system (neither this system nor the group's home) cannot be named in a header or
+  grant request: a third-system roamer's group voice request on a group homed elsewhere is denied and
+  its voice is not sent, and a third-system talker arriving from the network is aired as source 0.
+- A failed voice channel grant after the FNE's group grant is not reported to the FNE; the floor at the
+  group home ends when no voice follows within 5 s.
+- A conventional or DVRS host with control signaling enabled does not report its mapped groups; it
+  learns groups homed elsewhere only from units' extended affiliations. A conventional or DVRS host
+  needs `allowRoaming` with a valid WUID pool to hold its mapped groups, although it assigns no WUID.
+- In-call roaming to a site that already serves the other party takes a second voice channel.
+- A roaming SU's emergency alarm is not aired at a conventional or DVRS site (the roamer has no
+  address there); consoles and SysView still receive it. The group emergency cancel (`e-gcan`) is not
+  shown anywhere.
+- Hosts do not encode the extended (SUID) forms of call alert, message, status, radio unit monitor or
+  `ACK_RSP_FNE`, and several supplementary data services are not sent from RF or not delivered (see
+  "Supplementary data host behavior").
+- An own unit cannot reach an own unit served by another system, and a unit route learned over an
+  upstream link is not recorded.
+- Whether subscribers follow the unit-to-unit grant that brings them back onto a call after in-call
+  roaming is unverified.
+
 ## Compatibility with older peers
 
 An older peer is a host or FNE built without P25 roaming. It keeps working for own-system
@@ -1228,14 +1281,18 @@ systems are not carried through it.
 
 ### What is negotiated
 
-- An FNE answers the RPTC with the extended ACK (flags, WACN ID and System ID) only when the peer
-  sent `p25Roaming` or `p25HomeIdentity`. Every other peer gets the 1 byte `$80` ACK it got before.
+- An FNE answers the RPTC with the extended ACK (flags, WACN ID and System ID) only when it has P25
+  roaming available and the peer sent `p25Roaming` or `p25HomeIdentity`. Every other peer gets the
+  1 byte `$80` ACK it got before.
 - `p25Roaming` is the control channel's roaming offer. P25 roaming is active on a link only after
   both sides confirm it. That covers the `ROAMING` function, the SUID announcements and, on an
   upstream FNE link, a party named by its home identity.
-- `p25HomeIdentity` is a boolean login key that every current host sends. It marks a host
-  (conventional, DVRS or voice channel) that offers no roaming but understands the
-  `NET_CTRL_SRC_SUID` / `NET_CTRL_DST_SUID` control bits. Older FNEs ignore the key.
+- `p25HomeIdentity` is a boolean login key that every current host sends. It marks a host that
+  understands the `NET_CTRL_SRC_SUID` / `NET_CTRL_DST_SUID` control bits even when it offers no
+  roaming (for example a conventional, DVRS or voice channel host without `allowRoaming`). Older FNEs
+  ignore the key.
+- `"unitCall": 1` in the `p25Roaming` object offers unit and group call control; the FNE answers with
+  bit `0x20` of the extended ACK (see TN.1000).
 - A host learns whether its FNE knows the control bits from the ACK's roaming capable bit. A
   1 byte ACK leaves it clear.
 
@@ -1290,7 +1347,8 @@ These follow the standard but are visible on air even with roaming disabled:
 - A REG_DENY for a different System ID now carries the SU's own System ID and Source Address
   `$000000` (previously the site System ID and the Unit ID) and no longer triggers automatic
   inhibit.
-- LOC_REG_RSP now encodes the Site ID (and the RFSS ID) in their correct octets.
+- LOC_REG_RSP now encodes the Site ID in its Site ID octet (previously the low byte of the System
+  ID). This changes the on-air bytes at every site and is not specific to roaming.
 - A U_DE_REG_REQ whose WACN ID or System ID differs from the site no longer de-registers the Home
   SU that has the same Unit ID. It is applied only to a registered roaming SU with that SUID, and
   is otherwise logged and ignored.
