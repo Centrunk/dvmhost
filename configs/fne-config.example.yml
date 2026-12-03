@@ -488,6 +488,16 @@ system:
     #      talkgroups:
     #          - 1
     #          - 2
+    # Unit-to-unit call permission (u-ucall, TIA-102.BACA-B 5.2) this system states for its SUs roaming on other
+    #   systems: 0 = none, 1 = receive only, 2 = initiate only, 3 = initiate and receive. The home sends it in
+    #   the Serving Registration response and checks it on every unit-to-unit call it controls. Valid range
+    #   0 - 3; another value stops the FNE from starting. 0 (the default) means roaming SUs of this system
+    #   have no unit-to-unit service on other systems. Restart required.
+    p25RoamingUnitCall: 0
+    # Flag indicating this system's SUs roaming on other systems can take protected (encrypted) unit-to-unit
+    #   calls (u-sec). A call asking for protected audio to an SU without this capability is refused.
+    #   Restart required.
+    p25RoamingUnitSecure: false
 
     # Time in seconds between pings to peers. 0 defaults to 5; values above 59 are capped at 59.
     pingTime: 5
