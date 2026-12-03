@@ -75,6 +75,7 @@ namespace p25
     namespace packet { class HOST_SW_API Voice; }
     namespace packet { class HOST_SW_API Data; }
     namespace packet { class HOST_SW_API Trunk; }
+    namespace packet { class HOST_SW_API UnitCallControl; }
     namespace lookups { class HOST_SW_API P25AffiliationLookup; }
 
     // ---------------------------------------------------------------------------
@@ -345,6 +346,7 @@ namespace p25
         friend class packet::Data;
         packet::Data* m_data;
         friend class packet::ControlSignaling;
+        friend class packet::UnitCallControl;
         packet::ControlSignaling* m_control;
         friend class lookups::P25AffiliationLookup;
 
@@ -743,14 +745,14 @@ namespace p25
          */
         bool homeUnitParty(const network::roaming::SUID& suid, UnitParty& party) const;
         /**
-         * @brief Names two parties of a unit-addressed service for a network message.
-         * @param src Source party.
-         * @param dst Destination party.
-         * @param[out] naming Network identities, message header flags and grant request party flags.
-         * @returns bool True if the pair can be named; false when the parties belong to two different foreign
-         *  systems, which one message cannot express.
+         * @brief Names the talker and listener of unit-to-unit voice for a network message, as the FNE's call
+         *  control names them: each by its home Unit ID, the talker flagged with its home system when it is of
+         *  another system, and the listener flagged when the talker is not or both share one home system.
+         * @param src Talking party.
+         * @param dst Listening party.
+         * @param[out] naming Network identities and message header flags.
          */
-        static bool unitNaming(const UnitParty& src, const UnitParty& dst, UnitNaming& naming);
+        static void unitNaming(const UnitParty& src, const UnitParty& dst, UnitNaming& naming);
         /**
          * @brief Records both parties of the unit-to-unit call permitted on a non-authoritative host.
          * @param src Source party of the permit.
@@ -761,12 +763,14 @@ namespace p25
          * @brief Tests a network destination against the current voice-channel permit.
          * @param dstId Destination ID from the message header.
          * @param dstSuid Flag indicating the destination is named by its home Unit ID (NET_CTRL_DST_SUID).
+         * @param srcSuid Flag indicating the source is named by its home Unit ID (NET_CTRL_SRC_SUID).
          * @param netId WACN ID from the message header.
          * @param sysId System ID from the message header.
          * @returns bool True when the destination is the permitted talkgroup, or either party of the permitted
-         *  unit-to-unit call as the network names it.
+         *  unit-to-unit call by its home Unit ID: a flagged destination with its home system, an unflagged one as an
+         *  own unit, or as a unit of another system when the source of yet another system is flagged.
          */
-        bool isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, uint32_t netId, uint32_t sysId) const;
+        bool isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, bool srcSuid, uint32_t netId, uint32_t sysId) const;
         /**
          * @brief Names the parties of unit-to-unit voice from RF for the network.
          *  On a voice channel with a unit-to-unit permit the far party is the permitted party that is not

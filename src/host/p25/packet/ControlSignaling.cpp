@@ -23,6 +23,7 @@
 #include "p25/lc/tsbk/ISP_UU_ANS_RSP.h"
 #include "p25/packet/Voice.h"
 #include "p25/packet/ControlSignaling.h"
+#include "p25/packet/UnitCallControl.h"
 #include "p25/lookups/P25AffiliationLookup.h"
 #include "HostMain.h"
 #include "Host.h"
@@ -344,24 +345,19 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 // verify the source RID is registered
                 VERIFY_SRCID_REG(tsbk->toString(true), TSBKO::IOSP_UU_VCH, srcId);
 
-                // one network message cannot name units of two different foreign systems
-                UnitNaming naming;
-                if (!Control::unitNaming(caller, called, naming)) {
-                    LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, units of two foreign systems, srcId = %u ($%05X.$%03X.%u), target $%05X.$%03X.%u",
-                        tsbk->toString(true).c_str(), srcId, caller.suid.netId, caller.suid.sysId, caller.suid.unitId,
-                        called.suid.netId, called.suid.sysId, called.suid.unitId);
-                    writeRF_TSDU_Deny(srcId, called.address, ReasonCode::DENY_SYS_UNSUPPORTED_SVC, TSBKO::IOSP_UU_VCH, false, false, true);
-                    m_p25->m_rfState = RS_RF_REJECTED;
-                    return false;
-                }
-
-                // the called unit's address here; 0 for a foreign SU that is not at this site
-                const uint32_t calledId = called.address;
-
                 VERBOSE_LOG_TSBK(tsbk->toString(true), srcId, dstId);
                 const uint8_t serviceOptions = (tsbk->getEmergency() ? 0x80U : 0x00U) +
                     (tsbk->getEncrypted() ? 0x40U : 0x00U) +
                     (tsbk->getPriority() & 0x07U);
+
+                // a call with a roaming SU or an SU of another system is set up with the FNE by unit call control;
+                //  calls between own units keep the path below
+                if (UnitCallControl::isCallControlled(caller, called)) {
+                    m_unitCall->processRequest(caller, called, serviceOptions);
+                    break;
+                }
+
+                const uint32_t calledId = called.address;
 
                 if (isU2UCallActive(caller, called)) {
                     // control-channel continuation of an active message-trunked U2U call;
@@ -414,13 +410,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 }
                 else if (dstId == 0U) {
                     // a calling unit with no address here is the one this unit was asked to answer
-                    for (const U2UAvailabilityTransaction& transaction : m_u2uAvailabilityTransactions) {
-                        if (transaction.calledId == srcId && transaction.callerId == 0U) {
-                            caller = transaction.caller;
-                            callerKnown = true;
-                            break;
-                        }
-                    }
+                    callerKnown = m_unitCall->pendingCaller(srcId, caller);
                 }
                 else {
                     callerKnown = m_p25->airUnitParty(dstId, caller);
@@ -442,7 +432,6 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                     VALID_DSTID(tsbk->toString(true), TSBKO::IOSP_UU_ANS, srcId, caller.address);
                 }
 
-                // the calling unit's address here; 0 for a foreign SU that is not at this site
                 const uint32_t callerId = caller.address;
                 const bool plain = !extendedUnitTarget && isPlainUnitPair(answerer, caller);
                 const uint8_t response = tsbk->getResponse();
@@ -451,13 +440,21 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                         tsbk->toString(true).c_str(), response, srcId, dstId);
                 }
 
+                // an answer to an availability check of a call set up by unit call control stays at this site
+                if (m_unitCall->processAnswer(answerer, caller, response)) {
+                    break;
+                }
+
                 // look up the pending unit-to-unit availability transaction for these two units
                 auto transactionIt = findU2UTransaction(caller, answerer);
                 if (transactionIt == m_u2uAvailabilityTransactions.end()) {
                     LogWarning(LOG_RF, P25_TSDU_STR ", %s ignored, no matching pending request, srcId = %u, dstId = %u",
                         tsbk->toString(true).c_str(), srcId, dstId);
-                    // preserve the received ISP response layout for a remote originating site
-                    writeNet_UU_Ans_Rsp(tsbk.get(), extendedUnitTarget ? nullptr : data + 2U, answerer, caller, plain);
+                    // preserve the received ISP response layout for a remote originating site; only answers between
+                    //  own units cross the network
+                    if (plain) {
+                        writeNetworkRF(tsbk.get(), data + 2U, true);
+                    }
                     break;
                 }
 
@@ -468,7 +465,9 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                         tsbk->toString(true).c_str(), srcId, dstId);
                     clearMFId(transaction.callerId, transaction.calledId, TSBKO::IOSP_UU_VCH);
                     m_u2uAvailabilityTransactions.erase(transactionIt);
-                    writeNet_UU_Ans_Rsp(tsbk.get(), extendedUnitTarget ? nullptr : data + 2U, answerer, caller, plain);
+                    if (plain) {
+                        writeNetworkRF(tsbk.get(), data + 2U, true);
+                    }
                     break;
                 }
 
@@ -506,7 +505,9 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
 
                 // forward the received ISP response; re-encoding IOSP_UU_ANS would
                 // incorrectly produce the OSP request layout
-                writeNet_UU_Ans_Rsp(tsbk.get(), extendedUnitTarget ? nullptr : data + 2U, answerer, caller, plain);
+                if (plain) {
+                    writeNetworkRF(tsbk.get(), data + 2U, true);
+                }
             }
             break;
             case TSBKO::ISP_TELE_INT_PSTN_REQ:
@@ -802,6 +803,9 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 // a U2U cancellation ends both call setup and an established
                 // message-trunked call involving the requesting subscriber
                 if (service == TSBKO::IOSP_UU_VCH || service == TSBKO::IOSP_UU_ANS) {
+                    // a call set up by unit call control is released toward the FNE first
+                    m_unitCall->processCancel(srcId);
+
                     for (auto it = m_u2uAvailabilityTransactions.begin(); it != m_u2uAvailabilityTransactions.end(); ) {
                         if (it->callerId == srcId || it->calledId == srcId) {
                             clearMFId(it->callerId, it->calledId, TSBKO::IOSP_UU_VCH);
@@ -1366,10 +1370,18 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                     return true;
                 }
 
-                // a unit destination named by its home identity is only served by the unit-to-unit services below
-                if (m_p25->m_netDstRoaming && tsbk->getLCO() != TSBKO::IOSP_UU_VCH && tsbk->getLCO() != TSBKO::IOSP_UU_ANS) {
+                // a unit destination named by its home identity is not served by network trunking blocks
+                if (m_p25->m_netDstRoaming) {
                     LogWarning(LOG_NET, P25_TSDU_STR ", %s, service to roaming unit $%05X.$%03X.%u not supported, not aired",
                         tsbk->toString(true).c_str(), m_p25->m_netDstSuid.netId, m_p25->m_netDstSuid.sysId, m_p25->m_netDstSuid.unitId);
+                    return true;
+                }
+
+                // unit-to-unit service with a roaming or foreign unit is set up by unit call control, never by grants
+                //  or answer blocks from the network
+                if (m_p25->m_netSourceRoaming && (tsbk->getLCO() == TSBKO::IOSP_UU_VCH || tsbk->getLCO() == TSBKO::IOSP_UU_ANS)) {
+                    LogWarning(LOG_NET, P25_TSDU_STR ", %s, unit-to-unit block naming roaming unit $%05X.$%03X.%u, not aired",
+                        tsbk->toString(true).c_str(), m_p25->m_netSourceSuid.netId, m_p25->m_netSourceSuid.sysId, m_p25->m_netSourceSuid.unitId);
                     return true;
                 }
 
@@ -1380,36 +1392,7 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                     {
                         if (m_p25->m_enableControl && m_p25->m_dedicatedControl) {
                             const bool group = tsbk->getLCO() == TSBKO::IOSP_GRP_VCH;
-
-                            // a unit-to-unit grant naming a unit by its home identity is aired only at a site
-                            //  serving one of its units, with each unit by the address it has here
-                            UnitParty src;
-                            UnitParty dst;
-                            const bool unitParties = !group && (m_p25->m_netSourceRoaming || m_p25->m_netDstRoaming);
-                            uint32_t confirmedUnitId = 0U;
-                            if (unitParties) {
-                                if (!networkUnitParties(tsbk.get(), src, dst)) {
-                                    LogWarning(LOG_NET, P25_TSDU_STR ", %s, unit not valid, not aired, srcId = %u, dstId = %u",
-                                        tsbk->toString(true).c_str(), tsbk->getSrcId(), tsbk->getDstId());
-                                    return true;
-                                }
-
-                                const bool srcHere = src.address != 0U && m_p25->m_affiliations->isUnitReg(src.address);
-                                const bool dstHere = dst.address != 0U && m_p25->m_affiliations->isUnitReg(dst.address);
-                                if (!srcHere && !dstHere) {
-                                    if (m_verbose) {
-                                        LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, neither unit at this site, not aired, srcId = %u, dstId = %u",
-                                            tsbk->toString(true).c_str(), tsbk->getSrcId(), tsbk->getDstId());
-                                    }
-                                    return true;
-                                }
-
-                                confirmedUnitId = dstHere ? dst.address : src.address;
-                            }
-
-                            // a grant with a unit that has no address here is held under the other unit's address
-                            const uint32_t grantDstId = unitParties ? ((dst.address != 0U) ? dst.address : src.address) : dstId;
-                            if (!m_p25->m_affiliations->isGranted(grantDstId)) {
+                            if (!m_p25->m_affiliations->isGranted(dstId)) {
                                 if (m_verbose) {
                                     LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, emerg = %u, encrypt = %u, prio = %u, chNo = %u-%u, srcId = %u, dstId = %u",
                                         tsbk->toString(true).c_str(), tsbk->getEmergency(), tsbk->getEncrypted(), tsbk->getPriority(), tsbk->getGrpVchId(), tsbk->getGrpVchNo(), srcId, dstId);
@@ -1419,9 +1402,7 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                                     (tsbk->getEncrypted() ? 0x40U : 0x00U) +                        // Encrypted Flag
                                     (tsbk->getPriority() & 0x07U);                                  // Priority
 
-                                const bool granted = unitParties ?
-                                    writeRF_TSDU_Grant(src.address, dst.address, serviceOptions, false, true, false, 0U, false, confirmedUnitId, &src, &dst) :
-                                    writeRF_TSDU_Grant(srcId, dstId, serviceOptions, group, true);
+                                const bool granted = writeRF_TSDU_Grant(srcId, dstId, serviceOptions, group, true);
                                 if (!granted && m_p25->m_network != nullptr) {
                                     // the network's own identities are returned; a WUID never leaves the site
                                     m_p25->m_network->writeGrantRelease(modem::DVM_STATE::STATE_P25, tsbk->getSrcId(), tsbk->getDstId(), 0U, !group, true);
@@ -1435,16 +1416,18 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                         return true; // don't allow this to write to the air
                     case TSBKO::IOSP_UU_ANS:
                     {
-                        // name both units; one named by its home identity takes the address it has here (0 when none)
-                        UnitParty netSrc;
-                        UnitParty netDst;
-                        if (!networkUnitParties(tsbk.get(), netSrc, netDst)) {
-                            LogWarning(LOG_NET, P25_TSDU_STR ", %s, unit not valid, not aired, srcId = %u, dstId = %u",
-                                tsbk->toString(true).c_str(), tsbk->getSrcId(), tsbk->getDstId());
-                            return true;
-                        }
+                        // both units are own units named by their Unit IDs (roaming parties were dropped above)
+                        const auto ownUnit = [this](uint32_t unitId) {
+                            UnitParty party;
+                            party.address = unitId;
+                            party.suid.netId = m_p25->m_siteData.netId();
+                            party.suid.sysId = m_p25->m_siteData.sysId();
+                            party.suid.unitId = unitId;
+                            return party;
+                        };
 
-                        const bool plain = isPlainUnitPair(netSrc, netDst);
+                        const UnitParty netSrc = ownUnit(tsbk->getSrcId());
+                        const UnitParty netDst = ownUnit(tsbk->getDstId());
                         if (tsbk->getResponse() > 0U) {
                             // in a response the answering unit is the source and the calling unit the destination
                             if (m_verbose) {
@@ -1483,15 +1466,13 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                             }
                             else if (tsbk->getResponse() == ResponseCode::ANS_DENY) {
                                 // handle the denial response by sending a deny packet to the source ID
-                                writeRF_TSDU_Deny(netSrc.address, netDst.address, ReasonCode::DENY_TGT_UNIT_REFUSED, TSBKO::IOSP_UU_ANS,
-                                    false, false, !plain);
+                                writeRF_TSDU_Deny(netSrc.address, netDst.address, ReasonCode::DENY_TGT_UNIT_REFUSED, TSBKO::IOSP_UU_ANS);
                                 clearMFId(transaction.callerId, transaction.calledId, TSBKO::IOSP_UU_VCH);
                                 m_u2uAvailabilityTransactions.erase(transactionIt);
                             }
                             else if (tsbk->getResponse() == ResponseCode::ANS_WAIT) {
                                 // handle the wait response by sending a queue packet to the source ID
-                                writeRF_TSDU_Queue(netSrc.address, netDst.address, ReasonCode::QUE_TGT_UNIT_QUEUED, TSBKO::IOSP_UU_ANS,
-                                    false, false, !plain);
+                                writeRF_TSDU_Queue(netSrc.address, netDst.address, ReasonCode::QUE_TGT_UNIT_QUEUED, TSBKO::IOSP_UU_ANS);
                                 transaction.state = U2UAvailabilityState::WAITING;
                                 transaction.responseTimer.start();
                             }
@@ -1505,7 +1486,7 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                             VERBOSE_LOG_TSBK_NET(tsbk->toString(), tsbk->getSrcId(), tsbk->getDstId());
                             // only the control-enabled site currently serving
                             // the target SU may place this request on RF
-                            if (!m_p25->m_enableControl || netDst.address == 0U || !m_p25->m_affiliations->isUnitReg(netDst.address)) {
+                            if (!m_p25->m_enableControl || !m_p25->m_affiliations->isUnitReg(netDst.address)) {
                                 return true;
                             }
 
@@ -1513,13 +1494,6 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                                 (tsbk->getEncrypted() ? 0x40U : 0x00U) +
                                 (tsbk->getPriority() & 0x07U);
                             startU2UAvailabilityTransaction(netSrc, netDst, serviceOptions, false, true, tsbk->getMFId());
-
-                            // the received block names the units as the network knows them; air it with their
-                            //  addresses here, in the extended form when the calling unit has none
-                            if (!plain) {
-                                writeRF_TSDU_UU_Ans_Req(netSrc, netDst, serviceOptions, true);
-                                return true;
-                            }
                         }
                     }
                     break;
@@ -2143,6 +2117,7 @@ ControlSignaling::ControlSignaling(Control* p25, bool dumpTSBKData, bool debug, 
     m_unitToUnitAvailCheck(true),
     m_telephoneInterconnect(false),
     m_telIntGrants(),
+    m_unitCall(nullptr),
     m_convFallbackPacketDelay(0U),
     m_convFallback(false),
     m_adjSiteUpdateTimer(1000U),
@@ -2160,6 +2135,8 @@ ControlSignaling::ControlSignaling(Control* p25, bool dumpTSBKData, bool debug, 
 {
     m_rfMBF = new uint8_t[P25_PDU_FRAME_LENGTH_BYTES + 2U];
     ::memset(m_rfMBF, 0x00U, P25_PDU_FRAME_LENGTH_BYTES + 2U);
+
+    m_unitCall = new UnitCallControl(p25);
 
     m_adjSiteTable.clear();
     m_adjSiteUpdateCnt.clear();
@@ -2182,6 +2159,7 @@ ControlSignaling::ControlSignaling(Control* p25, bool dumpTSBKData, bool debug, 
 ControlSignaling::~ControlSignaling()
 {
     delete[] m_rfMBF;
+    delete m_unitCall;
 }
 
 /* Updates and expires pending unit-to-unit availability transactions. */
@@ -2195,6 +2173,9 @@ void ControlSignaling::clock(uint32_t ms)
 
     // group affiliation answers, refresh, re-report after the FNE link returns, and local affiliation checks
     m_p25->m_roamingGroupClient->clock(ms);
+
+    // unit call control setup, answer, voice channel wait and confirm timers
+    m_unitCall->clock(ms);
 
     // update and expire pending unit-to-unit availability transactions based on the response timer
     for (auto it = m_u2uAvailabilityTransactions.begin(); it != m_u2uAvailabilityTransactions.end(); ) {
@@ -3124,8 +3105,8 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
     bool encryption = ((serviceOptions & 0xFFU) & 0x40U) == 0x40U;          // Encryption Flag
     uint8_t priority = ((serviceOptions & 0xFFU) & 0x07U);                  // Priority
 
-    // a unit-to-unit grant with a roaming or foreign unit; a foreign unit with no address here takes part as 0 and
-    //  the grant is then held under the other unit's address
+    // a unit-to-unit grant with a roaming or foreign unit (made only by unit call control); a foreign unit with no
+    //  address here takes part as 0 and the grant is then held under the other unit's address
     const bool unitParties = !grp && !telInt && srcParty != nullptr && dstParty != nullptr && !isPlainUnitPair(*srcParty, *dstParty);
     const UnitParty* remoteParty = nullptr;
     if (unitParties) {
@@ -3165,18 +3146,6 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
 
     if (dstId == TGID_ALL) {
         return true; // do not generate grant packets for $FFFF (All Call) TGID
-    }
-
-    // a unit in a call with one foreign unit that has no address here is busy for any other such unit
-    if (remoteParty != nullptr && m_p25->m_affiliations->isU2UGranted(srcId, dstId) && !isU2UCallActive(*srcParty, *dstParty)) {
-        LogWarning(net ? LOG_NET : LOG_RF, P25_TSDU_STR ", TSBKO, IOSP_UU_VCH (Unit-to-Unit Voice Channel Request) denied, unit in a call with another foreign unit, srcId = %u, dstId = %u",
-            srcId, dstId);
-        if (!net) {
-            writeRF_TSDU_Deny(srcId, dstId, ReasonCode::DENY_PTT_COLLIDE, TSBKO::IOSP_UU_VCH, false, true, true);
-            m_p25->m_rfState = RS_RF_REJECTED;
-        }
-
-        return false;
     }
 
     // TG admission applies only to group calls; U2U and telephone interconnect calls use RID validation
@@ -3617,14 +3586,6 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
                 }
             }
 
-            // remember which foreign unit with no address here a grant was made with
-            if (remoteParty != nullptr) {
-                m_u2uForeignParties[grantDstId] = remoteParty->suid;
-            }
-            else {
-                m_u2uForeignParties.erase(grantDstId);
-            }
-
             if (telInt) {
                 ::ActivityLogEx(LOG_P25, !net, "telephone interconnect grant to %u", dstId);
 
@@ -3750,19 +3711,9 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
                     }
                 }
 
-                // the network copy names each unit as the network knows it
-                if (!net) {
-                    UnitNaming naming;
-                    if (Control::unitNaming(*srcParty, *dstParty, naming)) {
-                        writeNet_TSDU_Unit(iosp.get(), naming, false);
-                    }
-                    else {
-                        LogWarning(LOG_RF, P25_TSDU_STR ", %s, units of two foreign systems, not sent to the network", iosp->toString().c_str());
-                    }
-
-                    if (srcId != 0U) {
-                        m_p25->m_affiliations->touchUnitRegTimer(srcId);
-                    }
+                // the grant never goes to the network; the FNE learned of the call by unit call control
+                if (!net && srcId != 0U) {
+                    m_p25->m_affiliations->touchUnitRegTimer(srcId);
                 }
 
                 return true;
@@ -4103,18 +4054,10 @@ void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const Un
         }
     }
 
-    if (noNet) {
-        return;
+    // an answer request with a roaming or foreign unit never goes to the network
+    if (!noNet) {
+        LogWarning(LOG_RF, P25_TSDU_STR ", %s, answer request with a roaming or foreign unit not sent to the network", iosp->toString().c_str());
     }
-
-    UnitNaming naming;
-    if (!Control::unitNaming(caller, called, naming)) {
-        LogWarning(LOG_RF, P25_TSDU_STR ", %s, units of two foreign systems, not sent to the network", iosp->toString().c_str());
-        return;
-    }
-
-    writeNet_TSDU_Unit(iosp.get(), naming, false);
-
 }
 
 /* Helper to write a acknowledge packet. */
@@ -5114,21 +5057,10 @@ std::vector<ControlSignaling::U2UAvailabilityTransaction>::iterator ControlSigna
 
 bool ControlSignaling::isU2UCallActive(const UnitParty& first, const UnitParty& second) const
 {
-    if (!m_p25->m_affiliations->isU2UGranted(first.address, second.address)) {
-        return false;
-    }
-
-    // a unit with no address here takes part as 0; the grant must have been made with this unit's identity
-    const UnitParty* remote = (first.address == 0U) ? &first : ((second.address == 0U) ? &second : nullptr);
-    if (remote == nullptr) {
-        return true;
-    }
-
-    auto it = m_u2uForeignParties.find(m_p25->m_affiliations->getU2UGrantOwner(first.address, second.address));
-    return it != m_u2uForeignParties.end() && it->second == remote->suid;
+    return m_p25->m_affiliations->isU2UGranted(first.address, second.address);
 }
 
-/* Requests a unit-to-unit voice channel for two units. */
+/* Requests a unit-to-unit voice channel for two own units. */
 
 bool ControlSignaling::requestU2UGrant(const UnitParty& src, const UnitParty& dst, uint8_t serviceOptions,
     uint32_t confirmedUnitId)
@@ -5137,16 +5069,7 @@ bool ControlSignaling::requestU2UGrant(const UnitParty& src, const UnitParty& ds
         return writeRF_TSDU_Grant(src.address, dst.address, serviceOptions, false, false, false, 0U, false, confirmedUnitId, &src, &dst);
     }
 
-    // the network knows a roaming SU by its home identity, never by its WUID
-    UnitNaming naming;
-    if (!Control::unitNaming(src, dst, naming)) {
-        LogWarning(LOG_RF, P25_TSDU_STR ", unit-to-unit grant request not sent, units of two foreign systems, srcId = %u, dstId = %u",
-            src.address, dst.address);
-        return false;
-    }
-
-    return m_p25->m_network->writeGrantReq(modem::DVM_STATE::STATE_P25, naming.srcId, naming.dstId, 0U, true, serviceOptions,
-        naming.netId, naming.sysId, naming.roamFlags);
+    return m_p25->m_network->writeGrantReq(modem::DVM_STATE::STATE_P25, src.address, dst.address, 0U, true, serviceOptions);
 }
 
 /* Tests whether both units are own units named by their addresses. */
@@ -5156,125 +5079,7 @@ bool ControlSignaling::isPlainUnitPair(const UnitParty& first, const UnitParty& 
     return !first.foreign && !first.wuid && !second.foreign && !second.wuid;
 }
 
-/* Describes the two units of a unit-addressed trunking block from the network. */
 
-bool ControlSignaling::networkUnitParties(lc::TSBK* tsbk, UnitParty& src, UnitParty& dst) const
-{
-    assert(tsbk != nullptr);
-
-    // an unflagged unit is a unit of this system named by its Unit ID
-    const auto ownUnit = [this](uint32_t unitId, UnitParty& party) {
-        party = UnitParty();
-        party.address = unitId;
-        party.suid.netId = m_p25->m_siteData.netId();
-        party.suid.sysId = m_p25->m_siteData.sysId();
-        party.suid.unitId = unitId;
-    };
-
-    if (m_p25->m_netSourceRoaming) {
-        if (!m_p25->homeUnitParty(m_p25->m_netSourceSuid, src)) {
-            return false;
-        }
-    }
-    else {
-        ownUnit(tsbk->getSrcId(), src);
-    }
-
-    if (m_p25->m_netDstRoaming) {
-        if (!m_p25->homeUnitParty(m_p25->m_netDstSuid, dst)) {
-            return false;
-        }
-    }
-    else {
-        ownUnit(tsbk->getDstId(), dst);
-    }
-
-    return true;
-}
-
-/* Writes the network copy of a unit-addressed trunking block. */
-
-void ControlSignaling::writeNet_TSDU_Unit(lc::TSBK* tsbk, const UnitNaming& naming, bool inbound)
-{
-    assert(tsbk != nullptr);
-
-    if (m_p25->m_network == nullptr || m_p25->m_network->disallowUnitToUnit())
-        return;
-
-    if (m_p25->m_rfTimeoutTimer.isRunning() && m_p25->m_rfTimeoutTimer.hasExpired())
-        return;
-
-    // the block carries the network Unit IDs; a WUID never leaves the site
-    const uint32_t airSrcId = tsbk->getSrcId();
-    const uint32_t airDstId = tsbk->getDstId();
-    tsbk->setSrcId(naming.srcId);
-    tsbk->setDstId(naming.dstId);
-
-    uint8_t data[P25_TSDU_FRAME_LENGTH_BYTES];
-    ::memset(data, 0x00U, P25_TSDU_FRAME_LENGTH_BYTES);
-
-    // generate Sync
-    Sync::addP25Sync(data);
-
-    // generate NID
-    m_p25->m_nid.encode(data, DUID::TSDU);
-
-    // regenerate TSDU Data
-    tsbk->setLastBlock(true); // always set last block -- this a Single Block TSDU
-    tsbk->encode(data);
-
-    // add status bits
-    P25Utils::addStatusBits(data, P25_TSDU_FRAME_LENGTH_BITS, false, false);
-    P25Utils::setStatusBitsStartIdle(data);
-
-    tsbk->setSrcId(airSrcId);
-    tsbk->setDstId(airDstId);
-
-    // the message header names the one home system of the flagged units
-    lc::LC lc = lc::LC();
-    lc.setLCO(tsbk->getLCO());
-    lc.setMFId(tsbk->getMFId());
-    lc.setSrcId(naming.srcId);
-    lc.setDstId(naming.dstId);
-    if (naming.controlFlags != 0U) {
-        lc.setNetId(naming.netId);
-        lc.setSysId(naming.sysId);
-    }
-
-    const uint8_t controlByte = (inbound ? network::NET_CTRL_ISP : 0U) | naming.controlFlags;
-    m_p25->m_network->writeP25TSDU(lc, data, controlByte);
-    m_p25->m_network->resetP25();
-}
-
-/* Writes the network copy of a unit-to-unit answer response received on RF. */
-
-void ControlSignaling::writeNet_UU_Ans_Rsp(lc::TSBK* tsbk, const uint8_t* data, const UnitParty& answerer,
-    const UnitParty& caller, bool plain)
-{
-    assert(tsbk != nullptr);
-
-    if (plain && data != nullptr) {
-        writeNetworkRF(tsbk, data, true);
-        return;
-    }
-
-    UnitNaming naming;
-    if (!Control::unitNaming(answerer, caller, naming)) {
-        LogWarning(LOG_RF, P25_TSDU_STR ", %s, units of two foreign systems, not sent to the network", tsbk->toString(true).c_str());
-        return;
-    }
-
-    ISP_UU_ANS_RSP rsp;
-    rsp.setMFId(tsbk->getMFId());
-    rsp.setEmergency(tsbk->getEmergency());
-    rsp.setEncrypted(tsbk->getEncrypted());
-    rsp.setPriority(tsbk->getPriority());
-    rsp.setResponse(tsbk->getResponse());
-    rsp.setSrcId(answerer.address);
-    rsp.setDstId(caller.address);
-
-    writeNet_TSDU_Unit(&rsp, naming, true);
-}
 
 /* Produces the ordered key for retained transaction MFID state. */
 

@@ -45,10 +45,10 @@ namespace p25
     struct UnitNaming {
         uint32_t srcId = 0U;                    //!< Source as the network names it (its home Unit ID when flagged).
         uint32_t dstId = 0U;                    //!< Destination as the network names it (its home Unit ID when flagged).
-        uint32_t netId = 0U;                    //!< WACN ID of the one system the flagged parties belong to; 0 when neither is flagged.
-        uint32_t sysId = 0U;                    //!< System ID of the one system the flagged parties belong to; 0 when neither is flagged.
+        uint32_t netId = 0U;                    //!< WACN ID of the home system of the flagged parties; 0 when neither is flagged.
+        uint32_t sysId = 0U;                    //!< System ID of the home system of the flagged parties; 0 when neither is flagged.
         uint8_t controlFlags = 0U;              //!< NET_CTRL_SRC_SUID and NET_CTRL_DST_SUID message header flags.
-        uint8_t roamFlags = 0U;                 //!< ROAM_GRANT_REQ_DST and ROAM_GRANT_REQ_SRC_OWN grant request party flags.
+        bool dstForeign = false;                //!< Flag indicating the destination is a unit of another system, flagged or not.
     };
 } // namespace p25
 

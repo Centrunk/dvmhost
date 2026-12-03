@@ -45,6 +45,7 @@ namespace p25
 
     namespace packet { class HOST_SW_API Voice; }
     namespace packet { class HOST_SW_API Data; }
+    namespace packet { class HOST_SW_API UnitCallControl; }
     namespace lookups { class HOST_SW_API P25AffiliationLookup; }
     class HOST_SW_API Control;
 
@@ -171,6 +172,7 @@ namespace p25
             friend class packet::Data;
             friend class p25::Control;
             friend class lookups::P25AffiliationLookup;
+            friend class packet::UnitCallControl;
 
             /**
              * @brief Manufacturer identity retained for an asynchronous control transaction.
@@ -297,7 +299,7 @@ namespace p25
             bool m_telephoneInterconnect;
             std::unordered_set<uint32_t> m_telIntGrants;
             std::vector<U2UAvailabilityTransaction> m_u2uAvailabilityTransactions;
-            std::unordered_map<uint32_t, network::roaming::SUID> m_u2uForeignParties;
+            UnitCallControl* m_unitCall;
             std::unordered_map<uint32_t, GroupAffQueryTransaction> m_groupAffQueryTransactions;
             std::unordered_map<uint64_t, MFIdTransaction> m_mfIdTransactions;
 
@@ -729,17 +731,15 @@ namespace p25
             std::vector<U2UAvailabilityTransaction>::iterator findU2UTransaction(const UnitParty& caller,
                 const UnitParty& called);
             /**
-             * @brief Tests whether two units are the parties of an active unit-to-unit grant at this site.
-             *  A foreign unit with no address here takes part as address 0, so the grant must also have been made
-             *  with that unit's home identity.
+             * @brief Tests whether two own units are the parties of an active unit-to-unit grant at this site.
              * @param first One unit.
              * @param second The other unit.
-             * @returns bool True if the grant is active for exactly these two units; otherwise, false.
+             * @returns bool True if the grant is active for these two units; otherwise, false.
              */
             bool isU2UCallActive(const UnitParty& first, const UnitParty& second) const;
             /**
-             * @brief Requests a unit-to-unit voice channel for two units: grants locally when this site owns grant
-             *  decisions, otherwise asks the network, naming each unit as the network knows it.
+             * @brief Requests a unit-to-unit voice channel for two own units: grants locally when this site owns grant
+             *  decisions, otherwise asks the network by the units' addresses.
              * @param src Source unit (first to talk).
              * @param dst Destination unit.
              * @param serviceOptions Service Options for the grant.
@@ -749,25 +749,6 @@ namespace p25
             bool requestU2UGrant(const UnitParty& src, const UnitParty& dst, uint8_t serviceOptions,
                 uint32_t confirmedUnitId);
             /**
-             * @brief Writes the network copy of a unit-addressed trunking block, naming both units as the network
-             *  knows them: the block carries the network Unit IDs and the message header the home system and flags.
-             * @param tsbk Trunking block to send; its on-air addresses are restored afterwards.
-             * @param naming Network identities and message header flags.
-             * @param inbound Flag indicating an inbound (ISP) block.
-             */
-            void writeNet_TSDU_Unit(lc::TSBK* tsbk, const UnitNaming& naming, bool inbound);
-            /**
-             * @brief Writes the network copy of a unit-to-unit answer response received on RF.
-             * @param tsbk Received answer response (abbreviated or extended).
-             * @param data Received TSDU frame data (abbreviated form only), or nullptr.
-             * @param answerer Answering unit.
-             * @param caller Calling unit.
-             * @param plain Flag indicating both units are own units named by their addresses, so the received
-             *  abbreviated block is forwarded as is.
-             */
-            void writeNet_UU_Ans_Rsp(lc::TSBK* tsbk, const uint8_t* data, const UnitParty& answerer,
-                const UnitParty& caller, bool plain);
-            /**
              * @brief Tests whether both units are own units named by their addresses, whose signaling crosses the
              *  network unchanged.
              * @param first One unit.
@@ -775,15 +756,6 @@ namespace p25
              * @returns bool True if neither unit is a roaming SU or a foreign SU; otherwise, false.
              */
             static bool isPlainUnitPair(const UnitParty& first, const UnitParty& second);
-            /**
-             * @brief Describes the two units of a unit-addressed trunking block from the network, using the message
-             *  header flags of the frame being processed.
-             * @param tsbk Received trunking block.
-             * @param[out] src Source unit; a unit named by its home identity takes the address it has here (0 when none).
-             * @param[out] dst Destination unit, likewise.
-             * @returns bool True if both units can be named; otherwise, false.
-             */
-            bool networkUnitParties(lc::TSBK* tsbk, UnitParty& src, UnitParty& dst) const;
 
             /**
              * @brief Produces the ordered key for retained transaction MFID state.
