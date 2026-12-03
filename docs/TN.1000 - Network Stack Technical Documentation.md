@@ -652,7 +652,7 @@ The DVM protocol uses a two-level opcode system for message routing and handling
 | 0x91 | ANNOUNCE | Affiliation/registration announcements |
 | 0x92 | REPL | FNE replication (peer/TG/RID lists) |
 | 0x93 | NET_TREE | Network spanning tree management |
-| 0x94 | ROAMING | P25 roaming unit mobility (negotiated links only) |
+| 0x94 | ROAMING | P25 roaming: unit and group mobility, host group reports, unit and group call control, supplementary data (negotiated links only) |
 
 ### NAK Reason Codes
 
@@ -746,7 +746,7 @@ Reserved (6 bytes) + Peer ID (4 bytes) + Reason Code (2 bytes)
 | 0x04 | ANNC_SUBFUNC_UNIT_REG_SUID | Foreign unit registration: Unit ID (3), WACN (3), System ID (2) |
 | 0x05 | ANNC_SUBFUNC_UNIT_DEREG_SUID | Foreign unit deregistration: Unit ID (3), WACN (3), System ID (2) |
 | 0x06 | ANNC_SUBFUNC_GRP_AFFIL_SUID | Foreign group affiliation: Unit ID (3), talkgroup (3), WACN (3), System ID (2) |
-| 0x07 | ANNC_SUBFUNC_GRP_UNAFFIL_SUID | Foreign group unaffiliation: Unit ID (3), WACN (3), System ID (2) |
+| 0x07 | ANNC_SUBFUNC_GRP_UNAFFIL_SUID | Reserved: classified as roaming content (never written to a link that did not negotiate P25 roaming), but never sent and never handled; an FNE logs a received one as an unsupported announcement |
 | 0x90 | ANNC_SUBFUNC_AFFILS | Complete affiliation update |
 | 0x91 | ANNC_SUBFUNC_UNIT_REGS | Complete unit registration update |
 | 0x92 | ANNC_SUBFUNC_UNIT_REGS_SUID | Complete foreign registration update: count (4), then 8-byte entries |
@@ -791,49 +791,139 @@ same for every protocol. The bulk `ANNC_SUBFUNC_UNIT_REGS` snapshot carries no p
 ROAMING messages and SUID announcements are sent only on links where the peer offered
 `"p25Roaming": { "version": 1, "netId", "sysId", "rfssId" }` in its RPTC configuration and the
 master answered with RPTC ACK payload byte 0 bit 6 set (bytes 1-3 master WACN ID, bytes 4-5 master
-System ID; older peers read only bit 7). A host offers the object when P25 is enabled with a P25
-control channel; it adds `"roaming": false` unless `protocols.p25.allowRoaming` is true with a valid
-roaming configuration, and such an identity-only offer is used for the master's login identity check
-and never negotiates roaming (the master leaves the link not roaming capable and the peer ignores bit
-6). A downstream FNE offers the object only when `system.systemIdentityEnforcement` is on and its
-`system.p25NetId` and `system.p25SysId` are set (with `rfssId` 0). An absent `roaming` member means
-roaming is offered; a present one must be a boolean. A missing object, a `version` other than 1 or a
-malformed member means the peer offered nothing. All fields are big-endian; a WACN ID is 3 bytes holding 20 bits and a
-System ID 2 bytes holding 12 bits. Every message starts with version (1), hop count (originator sets
-8, each forwarding FNE decrements, dropped at 0) and a 4-byte transaction ID echoed in the response.
-SUID = WACN (3), System ID (2), Unit ID (3); RFSS = WACN (3), System ID (2), RFSS ID (1).
+System ID; older peers read only bit 7). A host with a P25 control channel always offers the object,
+because the control channel broadcasts that identity; it adds `"roaming": false` unless
+`protocols.p25.allowRoaming` is true with a valid roaming configuration, and such an identity-only offer
+is used for the master's login identity check and never negotiates roaming (the master leaves the link
+not roaming capable and the peer ignores bit 6). A host without a control channel (conventional, DVRS or
+voice channel) offers the object only with `allowRoaming` true and a valid roaming configuration
+(including the WUID pool); it is then identity-checked like a control channel host. A downstream FNE offers the object only when
+`system.systemIdentityEnforcement` is on and its `system.p25NetId` and `system.p25SysId` are set (with
+`rfssId` 0). An absent `roaming` member means roaming is offered; a present one must be a boolean. A
+missing object, a `version` other than 1 or a malformed member means the peer offered nothing.
 
-| Code | Name | Body after the 6-byte header | Total |
-|------|------|------------------------------|-------|
-| 0x00 | ROAM_SERVING_REG | SUID, serving RFSS, presence | 21 |
-| 0x01 | ROAM_SERVING_REG_RSP | SUID, result, expires (4, seconds), access, flags (bit 7 inhibited) | 21 |
-| 0x02 | ROAM_SERVING_DEREG | SUID, serving RFSS | 20 |
-| 0x03 | ROAM_SERVING_DEREG_RSP | SUID, result | 15 |
-| 0x04 | ROAM_HOME_DEREG | SUID, qualifier (0 Roamed, 1 Non-Roamed) | 15 |
-| 0x05 | ROAM_HOME_DEREG_RSP | SUID, result | 15 |
-| 0x06 | ROAM_QUERY | SUID, type (0 Normal Home, 1 Forced, 2 Confirmed, 3 Serving) | 15 |
-| 0x07 | ROAM_QUERY_RSP | SUID, result, interested | 16 |
-| 0x7F | ROAM_GEN_RSP | rejected sub-function, result | 8 |
+Two further login keys belong to roaming:
+
+- `"unitCall": 1` inside `p25Roaming` offers unit and group call control (sub-functions `0x40`-`0x5F`).
+  A control channel host adds it with its roaming offer, and an FNE always adds it toward its upstream
+  master. The master sets RPTC ACK payload byte 0 bit 5 (`0x20`) whenever it sets bit 6; a link carries
+  call control only when the peer offered `unitCall` and the ACK carries bit 5. An absent member means no
+  call control; a present one must be a number (otherwise the whole object is ignored), and only `1`
+  offers call control.
+- `"p25HomeIdentity": true` (top level of the RPTC configuration) is sent by every current host. It says
+  the host understands parties named by home identity (`NET_CTRL_SRC_SUID`, `NET_CTRL_DST_SUID`, and
+  `GRANT_REQ`/`GRANT_REL` bytes 4-8) without negotiating roaming. An FNE with P25 roaming available
+  answers a peer that sent `p25Roaming` or `p25HomeIdentity` with the 6-byte ACK payload (flags, master
+  WACN ID, master System ID); every other peer, and every peer of an FNE without roaming, gets the 1-byte
+  `0x80` payload.
+
+All fields are big-endian; a WACN ID is 3 bytes holding 20 bits and a System ID 2 bytes holding 12
+bits. Every message starts with version (1), hop count (originator sets 8, each forwarding FNE
+decrements, dropped at 0) and a 4-byte transaction ID echoed in the response (unit and group call
+control messages carry a 4-byte segment ID there instead, followed by a 4-byte call ID). SUID = WACN (3), System ID (2), Unit ID (3); SGID = WACN (3),
+System ID (2), Group ID (2); RFSS = WACN (3), System ID (2), RFSS ID (1). Every length is exact.
+
+| Code | Name | Direction | Body after the 6-byte header | Total |
+|------|------|-----------|------------------------------|-------|
+| 0x00 | ROAM_SERVING_REG | serving to home | SUID, serving RFSS, presence | 21 |
+| 0x01 | ROAM_SERVING_REG_RSP | home to serving | SUID, result, expires (4, seconds), access, flags (bit 7 inhibited); on a link with call control also u-ucall, u-upri, u-dup, u-sec, u-availcheck, u-prefsetup (1 each) | 21 or 27 |
+| 0x02 | ROAM_SERVING_DEREG | serving to home | SUID, serving RFSS | 20 |
+| 0x03 | ROAM_SERVING_DEREG_RSP | home to serving | SUID, result | 15 |
+| 0x04 | ROAM_HOME_DEREG | home to serving | SUID, qualifier (0 Roamed, 1 Non-Roamed) | 15 |
+| 0x05 | ROAM_HOME_DEREG_RSP | serving to home | SUID, result | 15 |
+| 0x06 | ROAM_QUERY | home to serving | SUID, type (0 Normal Home, 1 Forced, 2 Confirmed, 3 Serving) | 15 |
+| 0x07 | ROAM_QUERY_RSP | serving to home | SUID, result, interested | 16 |
+| 0x08 | ROAM_GRP_SERVING_REG | serving to group home | SGID, serving RFSS | 19 |
+| 0x09 | ROAM_GRP_SERVING_REG_RSP | group home to serving | SGID, result, expires (4, seconds), group service profile (21) | 39 |
+| 0x0A | ROAM_GRP_SERVING_DEREG | serving to group home | SGID, serving RFSS | 19 |
+| 0x0B | ROAM_GRP_SERVING_DEREG_RSP | group home to serving | SGID, result | 14 |
+| 0x0C | ROAM_GRP_HOME_DEREG | group home to serving | SGID, serving RFSS, qualifier | 20 |
+| 0x0D | ROAM_GRP_HOME_DEREG_RSP | serving to group home | SGID, result | 14 |
+| 0x0E | ROAM_GRP_QUERY | group home to serving | SGID, serving RFSS, query type | 20 |
+| 0x0F | ROAM_GRP_QUERY_RSP | serving to group home | SGID, result | 14 |
+| 0x10 | ROAM_HOST_GRP_AFFIL | site host to its FNE | SGID, unit SUID | 21 |
+| 0x11 | ROAM_HOST_GRP_AFFIL_RSP | FNE to site host | SGID, group status, group service profile (21) | 35 |
+| 0x12 | ROAM_HOST_GRP_UNAFFIL | site host to its FNE (not answered) | SGID, unit SUID | 21 |
+| 0x13 | ROAM_HOST_GRP_STATUS | FNE to site host (unsolicited) | SGID, group status, group service profile (21) | 35 |
+| 0x40 | ROAM_CALL_SETUP | toward the called side | unit call setup | 37 |
+| 0x41 | ROAM_CALL_PROGRESS | toward the calling side | unit call progress | 33 |
+| 0x43 | ROAM_CALL_RESULT | toward the calling side | unit call result | 35 |
+| 0x44 | ROAM_CALL_CONFIRM | toward the called side | unit call confirm | 33 |
+| 0x46 | ROAM_CALL_RELEASE | either direction | unit call release | 34 |
+| 0x50 | ROAM_GRP_CALL_SETUP | serving to group home, or group home to serving | group call segment setup | 31 |
+| 0x51 | ROAM_GRP_CALL_RESULT | answers 0x50 | segment setup result | 31 |
+| 0x52 | ROAM_GRP_PTT_REQUEST | serving to group home | floor request | 36 |
+| 0x53 | ROAM_GRP_PTT_GRANT | group home to serving | floor grant | 35 |
+| 0x54 | ROAM_GRP_PTT_START | group home to the other servings | talk spurt start | 36 |
+| 0x55 | ROAM_GRP_PTT_DENY | group home to serving | floor denial with reason | 36 |
+| 0x56 | ROAM_GRP_PTT_END | either direction | talk spurt end | 35 |
+| 0x58 | ROAM_GRP_CALL_RELEASE | either direction | segment or call release | 25 |
+| 0x60 | ROAM_SD_REQ | toward the destination | supplementary data request | 49 + 0-11 |
+| 0x61 | ROAM_SD_RSP | toward the source | supplementary data response | 49 + 0-11 |
+| 0x63 | ROAM_SD_SRSP | destination home to destination servings | secondary response | 49 + 0-11 |
+| 0x64 | ROAM_SD_INTEREST_REG | serving to group home | Group SD interest registration | 19 |
+| 0x65 | ROAM_SD_INTEREST_REG_RSP | group home to serving | its response | 24 |
+| 0x66 | ROAM_SD_INTEREST_DEREG | serving to group home | Group SD interest deregistration | 19 |
+| 0x67 | ROAM_SD_INTEREST_DEREG_RSP | group home to serving | its response | 20 |
+| 0x7F | ROAM_GEN_RSP | answers an unsupported request | rejected sub-function, result | 8 |
+
+Sub-function 0x57 is unassigned. Sub-functions 0x40-0x4F, 0x50-0x5F and 0x60-0x6F are handled by
+unit call control, group call control and supplementary data respectively. Unit and group call control
+are used only on a link that also negotiated call control (`unitCall`); supplementary data needs only
+P25 roaming. The field layouts of these messages and of the host group reports are given in
+`docs/P25 Roaming Registration.md`.
+Host group reports (0x10-0x13) are used only between a host and its own FNE and never cross an FNE link.
+Supplementary data messages are the only ROAMING messages longer than 39 bytes (at most 60).
 
 Presence is 0 Not Confirmed or 1 Confirmed; access is 0 none, 1 full or 2 emergency only (only 1 and 2
 admit a roamer; an undefined access value or a flags value with bits other than bit 7 is rejected by
-the codec); interested is 1 or 0.
+the codec); interested is 1 or 0. Group status is 0 registering, 1 registered, 2 unreachable,
+3 disallowed, 4 unknown, 5 unsupported, 6 home deregistered or 7 rejected.
 
-Results: 0x00 success, 0x18 MME_SU_REG_DISALLOWED, 0x1B MME_MUST_CONFIRM_SU_PRESENCE,
-0x1C GEN_PROC_UNSUPPORTED, 0x22 MME_SU_UNKNOWN (also Not Found), 0x2F MME_SU_AUTHEN_REQUIRED,
-0x57 MME_OBJ_NOT_REG_AT_SERV. An unknown request (even sub-function) is answered with ROAM_GEN_RSP
-and 0x1C; an unknown response is dropped. A message whose length does not match its sub-function, or
+Results: 0x00 success, 0x18 MME_SU_REG_DISALLOWED, 0x1A MME_SG_REG_DISALLOWED,
+0x1B MME_MUST_CONFIRM_SU_PRESENCE, 0x1C GEN_PROC_UNSUPPORTED, 0x21 MME_SG_UNKNOWN, 0x22 MME_SU_UNKNOWN
+(also Not Found), 0x2F MME_SU_AUTHEN_REQUIRED, 0x57 MME_OBJ_NOT_REG_AT_SERV. Call control and
+supplementary data use their own `VCE_*` and `SDE_*` result codes. Among unit and group mobility
+sub-functions an unknown request (even sub-function) is answered with ROAM_GEN_RSP and 0x1C and an
+unknown response is dropped. A message whose length does not match its sub-function, or
 whose WACN or System ID is out of range, is dropped, as is any ROAMING message that arrives on a link
 that did not negotiate roaming. FAILED (timeout, no route) is a local outcome and is never sent: an
 FNE with no route toward a home sends nothing to the requesting host (the host's
 `roamingHomeTimeout` then produces FAILED), but answers a request relayed by a neighboring FNE with
 0x22. Confirmed and Serving queries are answered ROAM_QUERY_RSP with 0x1C.
 
-`NET_FUNC::GRANT_REQ` bytes 4-6 and 7-8 carry the source radio's home WACN ID and System ID; zero
-means the receiver's own system, and hosts currently send zero because roamer voice from other
-systems is not yet supported. The P25 traffic header's netId (bytes 16-18) and sysId (bytes 11-12)
-are the source radio's home WACN ID and System ID; zero means the receiver's own system, so local
-radio traffic is unchanged.
+**Home identity in the P25 traffic header.** Two control byte flags (offset 14) name a party by its
+home identity: `NET_CTRL_SRC_SUID` (`0x04`) for the source and `NET_CTRL_DST_SUID` (`0x02`) for the
+destination (a unit of another system, or a group homed in another system). While either is set, the
+header System ID (bytes 11-12) and WACN ID (bytes 16-18) are that party's home system, and the source
+(bytes 5-7) or destination (bytes 8-10) is its home Unit ID or Group ID. The header holds one system, so
+a frame names at most one party of another system. With both flags clear the header is unchanged. A
+PDU header carries no control byte and is never flagged. On a grant denial TDU (`NET_CTRL_GRANT_DEMAND |
+NET_CTRL_GRANT_DENIAL`) for a group homed elsewhere, header byte 13 carries the group home's floor
+denial reason (1 busy, 2 protection, 3 not allowed, 4 no segment, 5 preempted; 0 for any other
+denial). Older hosts never read byte 13; it stays reserved on every other frame, including a denial on a
+group of the FNE's own system.
+
+**Home identity in `GRANT_REQ` and `GRANT_REL`.** Bytes 4-6 and 7-8 carry a WACN ID and System ID;
+zero means the receiver's own system, which is what a request for an own unit carries. Byte 19 holds
+the slot, the unit-to-unit flag (`0x80`) and two party flags:
+
+| Byte 19 flag | Name | Meaning |
+|------|------|---------|
+| `0x40` | `ROAM_GRANT_REQ_DST` | Bytes 4-8 name the destination's system: without the unit-to-unit flag the destination (bytes 15-17) is a 16-bit Group ID of that system (P25 only). |
+| `0x20` | `ROAM_GRANT_REQ_SRC_OWN` | Set only with `0x40`: the source is a unit of the requesting system; without it the source is a unit of the system in bytes 4-8. |
+
+Without a party flag, non-zero bytes 4-8 name the source's home system: a host sends this for a
+roamer's group voice request on a talkgroup of this system, with the roamer's home Unit ID in bytes
+11-13. A host asks for a group homed in another system with `0x40` (and `0x20` for an own unit) and the
+group's home in bytes 4-8 (see `docs/P25 Roaming Registration.md`).
+An FNE drops a request whose party flags appear without bytes 4-8, whose `0x20` appears alone, that
+names another system for a non-P25 mode, or that names another system on a link without P25 roaming.
+A unit-to-unit request naming another system is not granted; such calls use unit call control. Bytes
+4-8 naming the FNE's own system are treated as zero. A `GRANT_REQ` of 22 or 23 bytes (without bytes
+4-8 in full) is processed as an own-system request, as before roaming; one of 24 bytes with an
+out-of-range WACN ID or System ID is dropped. `GRANT_REL` uses bytes 4-8 the same way (no party flags)
+for a group grant made for a roaming source; see Grant request and release below.
 
 #### In-Call Control (INCALL_CTRL)
 
@@ -1061,10 +1151,12 @@ The RPTC configuration uses a nested JSON structure with three main object group
 
   "conventionalPeer": false,     // Conventional (non-trunked) mode (optional)
   "software": "string",          // Software identifier (optional)
+  "p25HomeIdentity": true,       // Understands parties named by P25 home identity (optional, every current host)
   "p25Roaming": {                // P25 roaming identity (optional, see P25 Roaming Sub-Functions)
     "version": 1,
     "netId": 0, "sysId": 0, "rfssId": 0,
-    "roaming": false             // Present only for an identity-only offer (optional, absent = roaming offered)
+    "roaming": false,            // Present only for an identity-only offer (optional, absent = roaming offered)
+    "unitCall": 1                // Call control offered (optional, only with a roaming offer; absent = not offered)
   }
 }
 ```
@@ -1337,7 +1429,10 @@ The Control Byte at offset 14 is a bitmask defined by `enum CONTROL_BYTE` in `Ba
 | `0x80` | `NET_CTRL_GRANT_DEMAND` | Grant demand — peer is requesting a channel grant for an ongoing call |
 | `0x40` | `NET_CTRL_GRANT_DENIAL` | Grant denial — FNE is denying a channel grant request |
 | `0x20` | `NET_CTRL_SWITCH_OVER` | Call source RID switch over — the originating radio ID changed mid-call |
+| `0x10` | `NET_CTRL_ISP` | Inbound direction — the P25 block is an inbound service packet |
 | `0x08` | `NET_CTRL_GRANT_ENCRYPT` | Encrypted grant — the associated channel grant is for an encrypted call |
+| `0x04` | `NET_CTRL_SRC_SUID` | P25 source named by its home identity — header System ID, WACN ID and source are the source unit's home system and home Unit ID (see P25 Roaming Sub-Functions) |
+| `0x02` | `NET_CTRL_DST_SUID` | P25 destination named by its home identity — header System ID, WACN ID and destination are the home system and home Unit ID or Group ID of a unit or group of another system |
 | `0x01` | `NET_CTRL_U2U` | Unit-to-unit — this is a unit-to-unit (private) call, not a group call |
 
 **P25 Message Header Structure (24 bytes):**
@@ -1350,11 +1445,11 @@ The message header created by `createP25_MessageHdr()` contains:
 | 4 | 1 | LCO | Link Control Opcode |
 | 5-7 | 3 | Source ID | Calling radio ID |
 | 8-10 | 3 | Destination ID | Target talkgroup/radio |
-| 11-12 | 2 | System ID | Site system ID |
-| 13 | 1 | Reserved | Reserved (0x00) |
+| 11-12 | 2 | System ID | Site system ID; the named party's home System ID when `NET_CTRL_SRC_SUID` or `NET_CTRL_DST_SUID` is set |
+| 13 | 1 | Reserved | Reserved (0x00); the group home's floor denial reason on a grant denial for a group homed in another system (see P25 Roaming Sub-Functions) |
 | 14 | 1 | Control Byte | Network control flags (`CONTROL_BYTE` bitmask) |
 | 15 | 1 | MFId | Manufacturer ID |
-| 16-18 | 3 | Network ID | FNE network/WACN ID |
+| 16-18 | 3 | Network ID | FNE network/WACN ID; the named party's home WACN ID when `NET_CTRL_SRC_SUID` or `NET_CTRL_DST_SUID` is set |
 | 19 | 1 | Slot / Reserved | Bit 7: slot number; bits 4–0: P2 DUID (if Phase 2, else 0x00) |
 | 20 | 1 | LSD1 | Low Speed Data byte 1 |
 | 21 | 1 | LSD2 | Low Speed Data byte 2 |
@@ -3482,11 +3577,15 @@ by the grant handlers are:
 The source RID is at offset 11 and destination ID at offset 15. Protocol and control
 bits in the surrounding header determine the mode and whether the operation is a
 group or unit-to-unit request. `GRANT_REL` may use `NET_GRANT_RELEASE_FAILED` to
-report that the local RF-side grant could not be committed. For a P25 group grant
-made for a roaming source, `GRANT_REL` carries the source's home Unit ID at offset
-11 and its home WACN ID and System ID in bytes 4-6 and 7-8, laid out as in
-`GRANT_REQ`; zero there means the receiver's own system, and older receivers
-ignore those bytes.
+report that the local RF-side grant could not be committed. Bytes 4-8 and the
+byte 19 party flags of a P25 `GRANT_REQ` name parties by home identity (see P25
+Roaming Sub-Functions); a request of 22 or 23 bytes carries no such fields and is
+processed as an own-system request. For a P25 group grant made for a roaming
+source, `GRANT_REL` carries the source's home Unit ID at offset 11 and its home
+WACN ID and System ID in bytes 4-6 and 7-8, laid out as in `GRANT_REQ` (no party
+flags); zero there means the receiver's own system, and older receivers ignore
+those bytes. An FNE drops a release naming another system when it is unit-to-unit
+or arrives on a link without P25 roaming.
 
 #### In-call control
 
