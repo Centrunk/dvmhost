@@ -1474,9 +1474,17 @@ void TagP25Data::playbackParrot()
                     }
                 }
 
-                m_network->writePeerQueue(&queue, peer.first, pkt.peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, pkt.buffer, pkt.bufferLen, pkt.pktSeq, pkt.streamId);
+                DECLARE_UINT8_ARRAY(outboundPeerBuffer, pkt.bufferLen);
+                ::memcpy(outboundPeerBuffer, pkt.buffer, pkt.bufferLen);
+
+                // name the talker by home identity when the playback leaves for another system; parrot is group voice
+                if (pkt.bufferLen >= MSG_HDR_SIZE && !namePartiesForLink(outboundPeerBuffer, peer.first, false, false)) {
+                    continue;
+                }
+
+                m_network->writePeerQueue(&queue, peer.first, pkt.peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, pkt.bufferLen, pkt.pktSeq, pkt.streamId);
                 if (m_debug) {
-                    LogDebug(LOG_P25, "TagP25Data::playbackParrot()", "Parrot, dstPeer = %u, len = %u, pktSeq = %u, streamId = %u", 
+                    LogDebug(LOG_P25, "TagP25Data::playbackParrot()", "Parrot, dstPeer = %u, len = %u, pktSeq = %u, streamId = %u",
                         peer.first, pkt.bufferLen, pkt.pktSeq, pkt.streamId);
                 }
 
@@ -3340,7 +3348,17 @@ void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uin
                     m_network->m_frameQueue->flushQueue(&queue);
                 }
 
-                m_network->writePeerQueue(&queue, peer.first, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength, 
+                DECLARE_UINT8_ARRAY(outboundPeerBuffer, messageLength);
+                ::memcpy(outboundPeerBuffer, message.get(), messageLength);
+
+                // name the parties by home identity when the block leaves for another system
+                if (!namePartiesForLink(outboundPeerBuffer, peer.first, false, isUnitAddressedTSBK(tsbk))) {
+                    LogWarning(LOG_P25, "PEER %u parties would need two different systems at the far end, TSDU not sent, lco = $%02X, srcId = %u, dstId = %u",
+                        peer.first, tsbk->getLCO(), tsbk->getSrcId(), tsbk->getDstId());
+                    continue;
+                }
+
+                m_network->writePeerQueue(&queue, peer.first, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, messageLength,
                     RTP_END_OF_CALL_SEQ, streamId);
                 if (m_debug) {
                     LogDebugEx(LOG_P25, "TagP25Data::write_TSDU()", "P25, peer = %u, len = %u, streamId = %u", 
@@ -3356,9 +3374,20 @@ void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uin
         if (m_network->m_host->m_peerNetworks.size() > 0U) {
             for (auto peer : m_network->m_host->m_peerNetworks) {
                 uint32_t dstPeerId = peer.second->getPeerId();
-                peer.second->writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength, RTP_END_OF_CALL_SEQ, streamId);
+
+                DECLARE_UINT8_ARRAY(outboundPeerBuffer, messageLength);
+                ::memcpy(outboundPeerBuffer, message.get(), messageLength);
+
+                // name the parties by home identity when the block leaves for another system
+                if (!namePartiesForLink(outboundPeerBuffer, dstPeerId, true, isUnitAddressedTSBK(tsbk))) {
+                    LogWarning(LOG_P25, "UPSTREAM %u parties would need two different systems at the far end, TSDU not sent, lco = $%02X, srcId = %u, dstId = %u",
+                        dstPeerId, tsbk->getLCO(), tsbk->getSrcId(), tsbk->getDstId());
+                    continue;
+                }
+
+                peer.second->writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, messageLength, RTP_END_OF_CALL_SEQ, streamId);
                 if (m_debug) {
-                    LogDebugEx(LOG_P25, "TagP25Data::write_TSDU()", "peer = %u, len = %u, streamId = %u", 
+                    LogDebugEx(LOG_P25, "TagP25Data::write_TSDU()", "peer = %u, len = %u, streamId = %u",
                         dstPeerId, messageLength, streamId);
                 }
             }
