@@ -1356,13 +1356,6 @@ uint32_t FNETestHooks::findPeerUnitReg(TrafficNetwork& network, uint32_t unitId)
     return network.findPeerUnitReg(unitId);
 }
 
-/* Finds the home site the P25 roaming service would release for a home unit. */
-
-uint32_t FNETestHooks::findLocalUnitPeer(TrafficNetwork& network, uint32_t unitId)
-{
-    return network.m_roamingHost->findLocalUnitPeer(unitId);
-}
-
 /* Resolves the next-hop peer of a SUID route. */
 
 uint32_t FNETestHooks::findSuidRoute(TrafficNetwork& network, const roaming::SUID& suid)

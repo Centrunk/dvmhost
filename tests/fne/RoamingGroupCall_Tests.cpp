@@ -957,58 +957,41 @@ TEST_CASE("Transit FNE relays group call control and the granted voice", "[fne][
     (void)s2Up;
 }
 
-TEST_CASE("Group call works with the group home on either end of the FNE link", "[fne][roaming][grpcall]")
+TEST_CASE("Group call works with the group home as an inbound peer of the serving FNE", "[fne][roaming][grpcall]")
 {
-    auto run = [](bool homeIsMaster) {
-        Net net;
-        Node& home = net.add(SYS_HOME);
-        Node& serving = net.add(SYS_S1);
-        home.groups[SG.groupId] = profileOf();
-        RoamingGroupSystem allowed;
-        allowed.netId = WACN;
-        allowed.sysId = SYS_S1;
-        allowed.talkgroups = { SG.groupId };
-        home.mobility.setGroupSystems({ allowed });
+    // the star of the other cases makes the group home the master of every link; here the serving FNE is
+    Net net;
+    Node& home = net.add(SYS_HOME);
+    Node& serving = net.add(SYS_S1);
+    home.groups[SG.groupId] = profileOf();
+    RoamingGroupSystem allowed;
+    allowed.netId = WACN;
+    allowed.sysId = SYS_S1;
+    allowed.talkgroups = { SG.groupId };
+    home.mobility.setGroupSystems({ allowed });
 
-        RoamingLink atHome, atServing;
-        if (homeIsMaster) {
-            net.connect(home, 2001U, serving);
-            atHome = RoamingLink{ 2001U, false };
-            atServing = RoamingLink{ 2001U, true };
-        }
-        else {
-            net.connect(serving, 3001U, home);
-            atHome = RoamingLink{ 3001U, true };
-            atServing = RoamingLink{ 3001U, false };
-        }
+    net.connect(serving, 3001U, home);
+    const RoamingLink atHome = { 3001U, true };
+    const RoamingLink atServing = { 3001U, false };
 
-        REQUIRE(serving.mobility.groupAffiliation(SG, TALKER_PEER, 0x0007D1U, net.now));
-        REQUIRE(serving.mobility.groupAffiliation(SG, LISTENER_PEER, 0x0007D2U, net.now));
-        net.pump();
+    REQUIRE(serving.mobility.groupAffiliation(SG, TALKER_PEER, 0x0007D1U, net.now));
+    REQUIRE(serving.mobility.groupAffiliation(SG, LISTENER_PEER, 0x0007D2U, net.now));
+    net.pump();
 
-        voice(net, serving, RoamingLink{ TALKER_PEER, false }, false, 0x9100U, serving.unit(0x7D1U));
-        CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, atHome) == 1U);
-        VoiceOut out = voice(net, serving, RoamingLink{ TALKER_PEER, false }, false, 0x9100U, serving.unit(0x7D1U));
-        CHECK(out.hasHop(atServing));
-        out = voice(net, home, atHome, true, 0x9100U, SUID());
-        CHECK(out.route == GroupVoiceRoute::FORWARD);
-        CHECK(out.decision.deliverLocal);
+    voice(net, serving, RoamingLink{ TALKER_PEER, false }, false, 0x9100U, serving.unit(0x7D1U));
+    CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, atHome) == 1U);
+    VoiceOut out = voice(net, serving, RoamingLink{ TALKER_PEER, false }, false, 0x9100U, serving.unit(0x7D1U));
+    CHECK(out.hasHop(atServing));
+    out = voice(net, home, atHome, true, 0x9100U, SUID());
+    CHECK(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.decision.deliverLocal);
 
-        // the home site's talk spurt reaches the serving's hosts
-        voice(net, serving, RoamingLink{ TALKER_PEER, false }, false, 0x9100U, serving.unit(0x7D1U), 0U, true);
-        voice(net, home, RoamingLink{ HOME_SITE, false }, false, 0x9200U, home.unit(0x0BB8U));
-        out = voice(net, serving, atServing, true, 0x9200U, SUID());
-        CHECK(out.hasHop(RoamingLink{ TALKER_PEER, false }));
-        CHECK(out.hasHop(RoamingLink{ LISTENER_PEER, false }));
-    };
-
-    SECTION("Group_Home_Is_The_Master") {
-        run(true);
-    }
-
-    SECTION("Group_Home_Is_An_Inbound_Peer") {
-        run(false);
-    }
+    // the home site's talk spurt reaches the serving's hosts
+    voice(net, serving, RoamingLink{ TALKER_PEER, false }, false, 0x9100U, serving.unit(0x7D1U), 0U, true);
+    voice(net, home, RoamingLink{ HOME_SITE, false }, false, 0x9200U, home.unit(0x0BB8U));
+    out = voice(net, serving, atServing, true, 0x9200U, SUID());
+    CHECK(out.hasHop(RoamingLink{ TALKER_PEER, false }));
+    CHECK(out.hasHop(RoamingLink{ LISTENER_PEER, false }));
 }
 
 TEST_CASE("Colliding group call setups resolve in favour of the group home at equal priority", "[fne][roaming][grpcall]")
