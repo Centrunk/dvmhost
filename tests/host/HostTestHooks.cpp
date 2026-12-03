@@ -982,7 +982,7 @@ bool HostTestHooks::p25AirUnitParty(const p25::Control& control, uint32_t addres
 
 /* Gets the group homed in another system the current P25 voice channel permit names. */
 
-network::roaming::SGID HostTestHooks::p25PermittedGroup(const p25::Control& control) { return control.m_permittedGroup; }
+network::roaming::SGID HostTestHooks::p25PermittedGroup(const p25::Control& control) { return control.permitRecord().group; }
 
 /* Finds the local talkgroup a group homed in another system is served on at this P25 site. */
 
@@ -1013,6 +1013,13 @@ bool HostTestHooks::p25IsPermittedNetworkTarget(const p25::Control& control, uin
     bool srcSuid)
 {
     return control.isPermittedNetworkTarget(dstId, dstSuid, srcSuid, netId, sysId);
+}
+
+/* Names the parties of unit-to-unit voice from RF for the network. */
+
+bool HostTestHooks::p25RfUnitVoiceNaming(const p25::Control& control, uint32_t srcId, uint32_t dstId, p25::UnitNaming& naming)
+{
+    return control.rfUnitVoiceNaming(srcId, dstId, naming);
 }
 
 /* Advances P25 U2U availability transaction timers. */

@@ -57,6 +57,7 @@
 #include <unordered_map>
 #include <random>
 #include <mutex>
+#include <functional>
 
 // ---------------------------------------------------------------------------
 //  Class Prototypes
@@ -423,6 +424,26 @@ namespace p25
         uint32_t m_netLastSrcId;
         bool m_netRejectedU2UStream;
 
+        /**
+         * @brief Copy of the voice-channel permit, taken or stored as one unit under m_permitLock. The permit handler
+         *  runs on the RPC thread while the RF frame thread and the main loop read the permit, so a reader works on a
+         *  copy and never pairs part of one permit with part of another.
+         * @ingroup host_p25
+         */
+        struct PermitRecord {
+            uint32_t dstId = 0U;                        //!< Permitted destination ID (m_permittedDstId; 0 when none).
+            uint32_t srcId = 0U;                        //!< Source of a permitted unit-to-unit call (m_permittedSrcId).
+            bool unitToUnit = false;                    //!< Flag indicating a unit-to-unit permit (m_permittedU2U).
+            bool telInt = false;                        //!< Flag indicating a telephone interconnect permit (m_permittedTelInt).
+            uint32_t roamWuid = 0U;                     //!< WUID of the roaming source of the call (m_permittedRoamWuid; 0 when none).
+            network::roaming::SUID roamSuid;            //!< Home identity of the roaming source (m_permittedRoamSuid).
+            UnitParty srcParty;                         //!< Source party of a unit-to-unit permit (m_permittedSrcParty).
+            UnitParty dstParty;                         //!< Destination party of a unit-to-unit permit (m_permittedDstParty).
+            network::roaming::SGID group;               //!< Home identity of a permitted group of another system (m_permittedGroup).
+            uint32_t poolStart = 0U;                    //!< First WUID of the site's roaming pool (m_roamPoolHintStart; 0 when none).
+            uint32_t poolEnd = 0U;                      //!< Last WUID of the site's roaming pool (m_roamPoolHintEnd).
+        };
+
         uint32_t m_permittedDstId;
         uint32_t m_permittedSrcId;
         bool m_permittedU2U;
@@ -434,6 +455,10 @@ namespace p25
         network::roaming::SGID m_permittedGroup;
         uint32_t m_roamPoolHintStart;
         uint32_t m_roamPoolHintEnd;
+        // Guards the permit fields above as one unit; a leaf lock held only to copy them, never while calling out,
+        //  so it may be taken under any call control mutex. The pre-existing readers of m_permittedDstId,
+        //  m_permittedSrcId, m_permittedU2U and m_permittedTelInt still read them without it.
+        mutable std::mutex m_permitLock;
 
         bool m_netSourceRoaming;
         network::roaming::SUID m_netSourceSuid;
@@ -788,11 +813,53 @@ namespace p25
          */
         static void unitNaming(const UnitParty& src, const UnitParty& dst, UnitNaming& naming);
         /**
-         * @brief Records both parties of the unit-to-unit call permitted on a non-authoritative host.
+         * @brief Takes a consistent copy of the voice-channel permit under the permit lock.
+         * @returns PermitRecord Copy of the current permit.
+         */
+        PermitRecord permitRecord() const;
+        /**
+         * @brief Stores a complete voice-channel permit as one unit under the permit lock.
+         * @param permit Permit to store.
+         */
+        void storePermitRecord(const PermitRecord& permit);
+        /**
+         * @brief Applies a permit from the control channel: builds the whole permit on a copy, lets the caller complete
+         *  it, stores it as one unit and then runs the RF and data side effects with the permit lock released.
+         * @param dstId Destination ID (0 to unpermit).
+         * @param dataPermit Flag indicating this permit is for data.
+         * @param telInt Flag indicating this permit is for a telephone interconnect call to the unit in dstId.
+         * @param srcId Source ID of a unit-to-unit permit.
+         * @param unitToUnit Flag indicating a unit-to-unit permit.
+         * @param complete Completes the roaming part of the permit on the copy before it is stored (may be empty);
+         *  it runs without the permit lock and also runs on an authoritative host, where the rest of the permit is
+         *  left unchanged.
+         */
+        void applyPermit(uint32_t dstId, bool dataPermit, bool telInt, uint32_t srcId, bool unitToUnit,
+            const std::function<void(PermitRecord&)>& complete);
+        /**
+         * @brief Records the roaming SU that is the source of the permitted call in a permit copy.
+         * @param[in,out] permit Permit copy to complete.
+         * @param wuid Working Unit ID the roaming SU uses on air (0 when the source is not a roaming SU registered at this site).
+         * @param suid Home identity of the roaming SU.
+         * @param poolStart First WUID of the site's roaming pool (0 when the site has none).
+         * @param poolEnd Last WUID of the site's roaming pool.
+         */
+        void permittedRoamingSource(PermitRecord& permit, uint32_t wuid, const network::roaming::SUID& suid, uint32_t poolStart,
+            uint32_t poolEnd) const;
+        /**
+         * @brief Records both parties of the unit-to-unit call permitted on a non-authoritative host in a permit copy.
+         * @param[in,out] permit Permit copy to complete.
          * @param src Source party of the permit.
          * @param dst Destination party of the permit.
          */
-        void permittedUnitParties(const UnitParty& src, const UnitParty& dst);
+        void permittedUnitParties(PermitRecord& permit, const UnitParty& src, const UnitParty& dst) const;
+        /**
+         * @brief Tests whether an on-air address lies in the site's roaming WUID pool, using the pool of a permit copy.
+         * @param wuid On-air address.
+         * @param permit Permit copy naming the pool.
+         * @returns bool True if the address is a pool WUID; otherwise, false.
+         */
+        bool isRoamingWuid(uint32_t wuid, const PermitRecord& permit) const;
         /**
          * @brief Tests a network destination against the current voice-channel permit.
          * @param dstId Destination ID from the message header.
