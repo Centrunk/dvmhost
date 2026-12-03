@@ -118,6 +118,8 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_roamingCall(nullptr),
     m_roamingGroupHost(nullptr),
     m_roamingGroupCall(nullptr),
+    m_roamingSuppDataHost(nullptr),
+    m_roamingSuppData(nullptr),
     m_roamingRevalidateTimer(1000U, 5U),
     m_upstreamRoamingState(),
     m_subscriberOperations(5, 10),
@@ -239,6 +241,8 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_roamingCall = new RoamingCallService(m_roaming, m_roamingHost);
     m_roamingGroupHost = new RoamingGroupCallAdapter(this);
     m_roamingGroupCall = new RoamingGroupCallService(m_roaming, m_roamingHost, m_roamingGroupHost);
+    m_roamingSuppDataHost = new RoamingSuppDataAdapter(this);
+    m_roamingSuppData = new RoamingSuppDataService(m_roaming, m_roamingHost, m_roamingSuppDataHost);
     m_roamingRevalidateTimer.start();
 
     SpanningTree::s_maxUpdatesBeforeReparent = (uint8_t)host->m_maxMissedPings;
@@ -272,6 +276,8 @@ TrafficNetwork::~TrafficNetwork()
     delete m_tagNXDN;
     delete m_tagAnalog;
 
+    delete m_roamingSuppData;
+    delete m_roamingSuppDataHost;
     delete m_roamingGroupCall;
     delete m_roamingGroupHost;
     delete m_roamingCall;
@@ -1245,6 +1251,7 @@ void TrafficNetwork::clock(uint32_t ms)
         m_roaming->clock(now);
         m_roamingCall->clock(now);
         m_roamingGroupCall->clock(now);
+        m_roamingSuppData->clock(now);
         updateUpstreamRoamingLinks();
         m_roamingRevalidateTimer.clock(ms);
         if (m_roamingRevalidateTimer.isRunning() && m_roamingRevalidateTimer.hasExpired()) {
@@ -2254,6 +2261,7 @@ void TrafficNetwork::erasePeer(uint32_t peerId)
     m_roaming->linkDown(roamingLink);
     m_roamingCall->linkDown(roamingLink);
     m_roamingGroupCall->linkDown(roamingLink);
+    m_roamingSuppData->linkDown(roamingLink);
 
     // cleanup peer affiliations
     erasePeerAffiliations(peerId);
@@ -2305,6 +2313,7 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
             m_roaming->linkDown(link);
             m_roamingCall->linkDown(link);
             m_roamingGroupCall->linkDown(link);
+            m_roamingSuppData->linkDown(link);
         }
     }
 }
@@ -2320,7 +2329,9 @@ void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, co
     link.peerId = peerId;
     link.upstream = true;
     const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    if (roaming::RoamingCall::isCallMessage(subFunc, data, length))
+    if (roaming::RoamingSuppData::isSuppDataMessage(subFunc, data, length))
+        m_roamingSuppData->process(link, subFunc, data, length, now);
+    else if (roaming::RoamingCall::isCallMessage(subFunc, data, length))
         m_roamingCall->process(link, subFunc, data, length, now);
     else if (roaming::RoamingGroupCall::isGroupCallMessage(subFunc, data, length))
         m_roamingGroupCall->process(link, subFunc, data, length, now);
@@ -2461,6 +2472,48 @@ bool TrafficNetwork::RoamingHostAdapter::isHomeUnitInhibited(uint32_t unitId)
     //  unit instead
     lookups::RadioId rid = m_network->m_ridLookup->find(unitId);
     return !rid.radioDefault() && !rid.radioEnabled();
+}
+
+/* Gets the local talkgroup a unit at a host is affiliated to. */
+
+uint32_t TrafficNetwork::RoamingSuppDataAdapter::localGroupAffiliation(uint32_t peerId, const roaming::SUID& suid, bool own)
+{
+    // a roamer's local affiliation is held with its SUID registration, never by its Unit ID
+    if (!own) {
+        SuidRegistrationTable::Entry entry;
+        if (m_network->m_suidRegistrations.find(suid, entry) && entry.registered && entry.peerId == peerId) {
+            return entry.talkgroup;
+        }
+        return 0U;
+    }
+
+    std::shared_ptr<fne_lookups::AffiliationLookup> aff = m_network->getPeerAffiliations(peerId);
+    if (aff == nullptr) {
+        return 0U;
+    }
+
+    std::unordered_map<uint32_t, uint32_t> table = aff->grpAffTable();
+    auto it = table.find(suid.unitId);
+    return (it != table.end()) ? it->second : 0U;
+}
+
+/* Gets the host peers holding at least one affiliation to a talkgroup. */
+
+std::vector<uint32_t> TrafficNetwork::RoamingSuppDataAdapter::localGroupPeers(uint32_t groupId)
+{
+    std::vector<uint32_t> peers;
+    for (const auto& peer : m_network->peersSnapshot()) {
+        if (peer.second == nullptr || peer.second->peerClass() == PEER_CONN_CLASS_NEIGHBOR) {
+            continue;
+        }
+
+        std::shared_ptr<fne_lookups::AffiliationLookup> aff = m_network->getPeerAffiliations(peer.first);
+        if (aff != nullptr && aff->hasGroupAff(groupId)) {
+            peers.push_back(peer.first);
+        }
+    }
+
+    return peers;
 }
 
 /* Helper to determine if the peer is local to this master. */

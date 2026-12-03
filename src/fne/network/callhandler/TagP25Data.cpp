@@ -843,6 +843,23 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
             return false;
         }
 
+        // supplementary data with a roaming party crosses systems only as roaming supplementary data, never as a trunking
+        //  block; delivery to this FNE's own sites is unchanged
+        const bool sdLocalOnly = duid == DUID::TSDU && tsbk != nullptr && isSuppDataTSBK(tsbk.get()) &&
+            (roamingSrc || roamingDst || (isUnitAddressedTSBK(tsbk.get()) && isOwnUnitAway(dstId)));
+        bool sdWarned = false;
+        if (sdLocalOnly && roamingDst) {
+            const uint32_t dstNetId = GET_UINT24(buffer, 16U);
+            const uint32_t dstSysId = GET_UINT16(buffer, 11U);
+            RoamingLink sdLink;
+            uint32_t sdNetId = 0U, sdSysId = 0U;
+            if (!findForeignUnitLink(dstNetId, dstSysId, dstId, sdLink) || isForeignSystemLink(sdLink.peerId, sdLink.upstream, sdNetId, sdSysId)) {
+                LogWarning(LOG_P25, "PEER %u supplementary data block $%02X with a roaming party is carried between systems only by roaming supplementary data, not routed, srcId = %u, dstId = %u",
+                    peerId, tsbk->getLCO(), srcId, dstId);
+                return false;
+            }
+        }
+
         // a unit named by its home identity is reached only through its next hop, never by flooding
         if (roamingDst) {
             const bool unitToUnit = (duid != DUID::TSDU) ? !control.getGroup() : unitToUnitTsbk;
@@ -930,6 +947,15 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                     // a group under roaming group call control reaches another system only on its call segments
                     uint32_t segNetId = 0U, segSysId = 0U;
                     if (groupCallLocal && isForeignSystemLink(peer.first, false, segNetId, segSysId)) {
+                        continue;
+                    }
+
+                    if (sdLocalOnly && isForeignSystemLink(peer.first, false, segNetId, segSysId)) {
+                        if (!sdWarned) {
+                            LogWarning(LOG_P25, "PEER %u supplementary data block $%02X with a roaming party is carried between systems only by roaming supplementary data, not repeated to other systems, srcId = %u, dstId = %u",
+                                peerId, tsbk->getLCO(), srcId, dstId);
+                            sdWarned = true;
+                        }
                         continue;
                     }
 
@@ -1055,6 +1081,15 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                     // a group under roaming group call control reaches another system only on its call segments
                     uint32_t segNetId = 0U, segSysId = 0U;
                     if (groupCallLocal && isForeignSystemLink(dstPeerId, true, segNetId, segSysId)) {
+                        continue;
+                    }
+
+                    if (sdLocalOnly && isForeignSystemLink(dstPeerId, true, segNetId, segSysId)) {
+                        if (!sdWarned) {
+                            LogWarning(LOG_P25, "PEER %u supplementary data block $%02X with a roaming party is carried between systems only by roaming supplementary data, not repeated to other systems, srcId = %u, dstId = %u",
+                                peerId, tsbk->getLCO(), srcId, dstId);
+                            sdWarned = true;
+                        }
                         continue;
                     }
 
@@ -2276,6 +2311,48 @@ bool TagP25Data::isUnitAddressedTSBK(const lc::TSBK* tsbk)
     default:
         return false;
     }
+}
+
+/* Helper to determine if a trunking block carries a supplementary data service. */
+
+bool TagP25Data::isSuppDataTSBK(const lc::TSBK* tsbk)
+{
+    if (tsbk == nullptr || tsbk->getMFId() != MFG_STANDARD) {
+        return false;
+    }
+
+    switch (tsbk->getLCO()) {
+    case TSBKO::IOSP_STS_UPDT:
+    case TSBKO::IOSP_STS_Q:
+    case TSBKO::ISP_STS_Q_RSP:
+    case TSBKO::IOSP_MSG_UPDT:
+    case TSBKO::IOSP_RAD_MON:
+    case TSBKO::IOSP_RAD_MON_ENH:
+    case TSBKO::IOSP_CALL_ALRT:
+    case TSBKO::IOSP_ACK_RSP:
+    case TSBKO::IOSP_EXT_FNCT:
+    case TSBKO::ISP_EMERG_ALRM_REQ:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Helper to determine if a destination Unit ID names a unit of this system registered in another system. */
+
+bool TagP25Data::isOwnUnitAway(uint32_t dstId) const
+{
+    if (!m_network->m_roamingConfig.enabled()) {
+        return false;
+    }
+
+    roaming::SUID suid;
+    suid.netId = m_network->m_roamingConfig.netId();
+    suid.sysId = m_network->m_roamingConfig.sysId();
+    suid.unitId = dstId;
+
+    RoamingService::HomeRecord rec;
+    return m_network->m_roaming->homeRecord(suid, rec);
 }
 
 /* Helper to find the next hop toward a unit named by its home identity. */

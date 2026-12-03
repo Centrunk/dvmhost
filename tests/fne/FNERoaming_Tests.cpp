@@ -2094,3 +2094,57 @@ TEST_CASE("FNE as group home carries a group with a foreign serving only on its 
         CHECK(voiceTo(writes, SITE_PEER) == nullptr);
     }
 }
+
+TEST_CASE("FNE keeps supplementary data blocks with a roaming party off other systems' links", "[fne][roaming][traffic][sd]")
+{
+    RoamingFNEHarness harness;
+    setUpUnitToUnit(harness);
+    FNETestHooks::registerP25Unit(harness.traffic, U2U_SITE_B, U2U_OWN);
+    FNETestHooks::registerSuidUnit(harness.traffic, U2U_SITE_A, SUID{ 0xDEE00U, 0x911U, U2U_ROAMER });
+
+    auto run = [&](const std::vector<uint8_t>& message, uint32_t peerId, uint32_t streamId) {
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::processP25Frame(harness.traffic, message, peerId, streamId);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        return p25Writes(writes);
+    };
+
+    auto find = [](const std::vector<FNETestHooks::PeerWrite>& writes, uint32_t peerId) -> const FNETestHooks::PeerWrite* {
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == peerId)
+                return &write;
+        }
+        return nullptr;
+    };
+
+    p25::lc::tsbk::IOSP_STS_UPDT status;
+    status.setStatus(0x0102U);
+
+    SECTION("A_Roaming_Source_Reaches_Own_Sites_Only") {
+        status.setSrcId(U2U_ROAMER);
+        status.setDstId(U2U_OWN);
+        const std::vector<FNETestHooks::PeerWrite> writes = run(tsduMessage(status, 0xDEE00U, 0x911U, network::NET_CTRL_SRC_SUID),
+            U2U_SITE_A, 0x2101U);
+        CHECK(find(writes, U2U_SITE_B) != nullptr);
+        CHECK(find(writes, U2U_LINK_911) == nullptr);
+        CHECK(find(writes, U2U_LINK_912) == nullptr);
+    }
+
+    SECTION("A_Roaming_Destination_Behind_Another_System_Is_Not_Routed") {
+        status.setSrcId(U2U_OWN);
+        status.setDstId(U2U_ROAMER_2);
+        const std::vector<FNETestHooks::PeerWrite> writes = run(tsduMessage(status, 0xDEE00U, 0x911U, network::NET_CTRL_DST_SUID),
+            U2U_SITE_B, 0x2102U);
+        CHECK(writes.empty());
+    }
+
+    SECTION("A_Roaming_Destination_At_An_Own_Site_Is_Delivered") {
+        status.setSrcId(U2U_OWN);
+        status.setDstId(U2U_ROAMER);
+        const std::vector<FNETestHooks::PeerWrite> writes = run(tsduMessage(status, 0xDEE00U, 0x911U, network::NET_CTRL_DST_SUID),
+            U2U_SITE_B, 0x2103U);
+        CHECK(find(writes, U2U_SITE_A) != nullptr);
+        CHECK(find(writes, U2U_LINK_911) == nullptr);
+    }
+}

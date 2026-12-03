@@ -52,6 +52,7 @@
 #include "fne/network/RoamingService.h"
 #include "fne/network/RoamingCallService.h"
 #include "fne/network/RoamingGroupCallService.h"
+#include "fne/network/RoamingSuppDataService.h"
 #include "fne/network/HAParameters.h"
 #include "fne/PatchStatusRegistry.h"
 #include "fne/CryptoContainer.h"
@@ -417,6 +418,11 @@ namespace network
          */
         RoamingGroupCallService* roamingGroupCall() const { return m_roamingGroupCall; }
         /**
+         * @brief Gets the P25 roaming supplementary data service.
+         * @returns RoamingSuppDataService* Supplementary data service (never nullptr).
+         */
+        RoamingSuppDataService* roamingSuppData() const { return m_roamingSuppData; }
+        /**
          * @brief Processes a ROAMING message received from an upstream master (PeerNetwork callback).
          * @param peerId Upstream link's own peer ID (the HostFNE peer network key).
          * @param subFunc ROAMING sub-function.
@@ -623,6 +629,40 @@ namespace network
         };
         RoamingGroupCallAdapter* m_roamingGroupHost;
         RoamingGroupCallService* m_roamingGroupCall;
+
+        /**
+         * @brief Reads this FNE's peer affiliations for the RoamingSuppDataService.
+         * @ingroup fne_network
+         */
+        class RoamingSuppDataAdapter : public RoamingSuppDataHost {
+        public:
+            /**
+             * @brief Initializes a new instance of the RoamingSuppDataAdapter class.
+             * @param network Owning traffic network.
+             */
+            explicit RoamingSuppDataAdapter(TrafficNetwork* network) : m_network(network) { /* stub */ }
+
+            /**
+             * @brief Gets the local talkgroup a unit at a host is affiliated to: a home unit from the peer's affiliation
+             *  table, a roamer from its SUID registration.
+             * @param peerId Host peer ID.
+             * @param suid Unit, by home identity.
+             * @param own Flag indicating the unit is homed in this system.
+             * @returns uint32_t Talkgroup of this system, or 0 when the unit is not affiliated there.
+             */
+            uint32_t localGroupAffiliation(uint32_t peerId, const roaming::SUID& suid, bool own) override;
+            /**
+             * @brief Gets the host peers (never neighbor FNEs) holding at least one affiliation to a talkgroup.
+             * @param groupId Talkgroup of this system.
+             * @returns std::vector<uint32_t> Host peer IDs.
+             */
+            std::vector<uint32_t> localGroupPeers(uint32_t groupId) override;
+
+        private:
+            TrafficNetwork* m_network;
+        };
+        RoamingSuppDataAdapter* m_roamingSuppDataHost;
+        RoamingSuppDataService* m_roamingSuppData;
         Timer m_roamingRevalidateTimer;
         std::unordered_map<uint32_t, bool> m_upstreamRoamingState;
         std::mutex m_upstreamRoamingMutex;
