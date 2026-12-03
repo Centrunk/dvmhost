@@ -708,7 +708,7 @@ public:
      * @brief Queues a P25 voice frame directly into the receive ring buffer.
      * @param control Link control carried by the frame.
      * @param duid P25 data-unit identifier to queue.
-     * @param controlByte Message header control byte of an LDU1.
+     * @param controlByte Message header control byte.
      */
     void queueVoice(const p25::lc::LC& control, p25::defines::DUID::E duid, uint8_t controlByte = 0U)
     {
@@ -717,7 +717,7 @@ public:
         UInt8Array message = duid == p25::defines::DUID::LDU1 ?
             createP25_LDU1Message(length, control, lsd, CAL_P25_LDU1_1K,
                 p25::defines::FrameType::DATA_UNIT, controlByte) :
-            createP25_LDU2Message(length, control, lsd, CAL_P25_LDU2_1K, 0U);
+            createP25_LDU2Message(length, control, lsd, CAL_P25_LDU2_1K, controlByte);
         REQUIRE(message != nullptr);
         REQUIRE(length > 0U);
 
@@ -1972,6 +1972,59 @@ TEST_CASE("P25 non-authoritative unit-to-unit permit admits either participant d
 
     harness.m_control->permittedTG(0U);
     CHECK_FALSE(harness.m_control->isPermitted(caller, called, false));
+}
+
+TEST_CASE("P25 non-authoritative voice channel airs network voice of its permitted unit-to-unit call",
+    "[p25][host][control][u2u][permit][network-voice]")
+{
+    const uint32_t caller = 5519007U;
+    const uint32_t called = 5519001U;
+
+    P25HostHarness harness(false, true);
+    harness.network()->activateForTest();
+
+    // queues one network superframe as the FNE relays it
+    auto queueCall = [&](uint8_t lco, uint32_t srcId, uint32_t dstId, uint8_t controlByte) {
+        p25::lc::LC control;
+        control.setLCO(lco);
+        control.setMFId(p25::defines::MFG_STANDARD);
+        control.setSrcId(srcId);
+        control.setDstId(dstId);
+        harness.network()->queueVoice(control, p25::defines::DUID::LDU1, controlByte);
+        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+        harness.network()->queueVoice(control, p25::defines::DUID::LDU2, controlByte);
+        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+    };
+
+    SECTION("Permitted_Pair_Is_Aired") {
+        harness.m_control->permittedTG(called, false, false, caller, true);
+        queueCall(p25::defines::LCO::PRIVATE, caller, called, network::NET_CTRL_U2U);
+        CHECK(HostTestHooks::p25NetState(*harness.m_control) == RS_NET_AUDIO);
+    }
+
+    SECTION("Answering_Party_Is_Aired") {
+        harness.m_control->permittedTG(called, false, false, caller, true);
+        queueCall(p25::defines::LCO::PRIVATE, called, caller, network::NET_CTRL_U2U);
+        CHECK(HostTestHooks::p25NetState(*harness.m_control) == RS_NET_AUDIO);
+    }
+
+    SECTION("Pair_Not_Permitted_Is_Rejected") {
+        harness.m_control->permittedTG(called, false, false, caller, true);
+        queueCall(p25::defines::LCO::PRIVATE, caller, 5519002U, network::NET_CTRL_U2U);
+        CHECK(HostTestHooks::p25NetState(*harness.m_control) == RS_NET_IDLE);
+    }
+
+    SECTION("Group_Call_Is_Unchanged") {
+        harness.m_control->permittedTG(2001U);
+        queueCall(p25::defines::LCO::GROUP, caller, 2001U, 0U);
+        CHECK(HostTestHooks::p25NetState(*harness.m_control) == RS_NET_AUDIO);
+    }
+
+    SECTION("Group_Call_Is_Rejected_On_A_Unit_To_Unit_Permit") {
+        harness.m_control->permittedTG(called, false, false, caller, true);
+        queueCall(p25::defines::LCO::GROUP, caller, called, 0U);
+        CHECK(HostTestHooks::p25NetState(*harness.m_control) == RS_NET_IDLE);
+    }
 }
 
 TEST_CASE("P25 voice-channel release still releases group grants immediately",

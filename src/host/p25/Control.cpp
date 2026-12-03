@@ -2221,6 +2221,9 @@ void Control::processNetwork()
     control.setDstId(dstId);
     control.setMFId(MFId);
 
+    // the network U2U flag marks a unit-to-unit call on every frame, including late entry without a private LC
+    control.setGroup(!unitToUnit);
+
     control.setNetId(netId);
     control.setSysId(sysId);
 
