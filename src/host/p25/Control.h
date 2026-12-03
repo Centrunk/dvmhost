@@ -48,8 +48,8 @@
 #include "p25/packet/ControlSignaling.h"
 #include "p25/lookups/P25AffiliationLookup.h"
 #include "p25/lookups/P25WuidLookup.h"
-#include "p25/lookups/P25RoamingClient.h"
-#include "p25/lookups/P25RoamingGroupClient.h"
+#include "p25/RoamingClient.h"
+#include "p25/RoamingGroupClient.h"
 #include "modem/Modem.h"
 
 #include <cstdio>
@@ -404,8 +404,8 @@ namespace p25
         ::lookups::TalkgroupRulesLookup* m_tidLookup;
         lookups::P25AffiliationLookup* m_affiliations;
         lookups::P25WuidLookup* m_wuidLookup;
-        lookups::P25RoamingClient* m_roamingClient;
-        lookups::P25RoamingGroupClient* m_roamingGroupClient;
+        RoamingClient* m_roamingClient;
+        RoamingGroupClient* m_roamingGroupClient;
         ::lookups::VoiceChData m_controlChData;
 
         ::lookups::IdenTable m_idenEntry;

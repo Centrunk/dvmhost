@@ -10,7 +10,7 @@
 #include "host/Defines.h"
 #include "common/network/P25Roaming.h"
 #include "common/network/RTPFNEHeader.h"
-#include "host/p25/lookups/P25RoamingClient.h"
+#include "host/p25/RoamingClient.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -19,7 +19,7 @@
 
 using namespace network;
 using namespace network::roaming;
-using namespace p25::lookups;
+using namespace p25;
 
 namespace {
     /**
@@ -35,8 +35,8 @@ namespace {
      */
     struct OutcomeCall {
         SUID suid;                              //!< Roaming SUID.
-        P25RoamingClient::Outcome outcome = P25RoamingClient::Outcome::FAILED;  //!< Outcome.
-        P25RoamingClient::Profile profile;      //!< Service profile.
+        RoamingClient::Outcome outcome = RoamingClient::Outcome::FAILED;  //!< Outcome.
+        RoamingClient::Profile profile;      //!< Service profile.
         bool onAir = false;                     //!< SU waiting for an on-air answer.
     };
 
@@ -47,7 +47,7 @@ namespace {
     // ---------------------------------------------------------------------------
 
     /**
-     * @brief P25RoamingClient with recording callbacks; the site is $BB800.$001 RFSS 1.
+     * @brief RoamingClient with recording callbacks; the site is $BB800.$001 RFSS 1.
      */
     class ClientRig {
     public:
@@ -77,7 +77,7 @@ namespace {
                 sends.push_back(send);
                 return true;
             });
-            client.setOutcomeCallback([this](const SUID& suid, P25RoamingClient::Outcome outcome, const P25RoamingClient::Profile& profile, bool onAir) {
+            client.setOutcomeCallback([this](const SUID& suid, RoamingClient::Outcome outcome, const RoamingClient::Profile& profile, bool onAir) {
                 OutcomeCall call;
                 call.suid = suid;
                 call.outcome = outcome;
@@ -188,12 +188,12 @@ namespace {
          */
         void registerRoamer()
         {
-            REQUIRE(client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+            REQUIRE(client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
             respond(RoamResult::SUCCESS);
             REQUIRE(client.isRoamer(ROAMER));
         }
 
-        P25RoamingClient client;
+        RoamingClient client;
         bool capable;
         bool admit;
         bool regCmdFound;
@@ -211,7 +211,7 @@ TEST_CASE("P25 roaming client Serving Registration outcomes", "[p25][roaming][cl
     ClientRig rig;
 
     SECTION("Request_Sends_One_Confirmed_Serving_Registration") {
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         REQUIRE(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
         const RoamingMessage reg = rig.last(NET_SUBFUNC::ROAM_SERVING_REG);
         CHECK(reg.hopCount == ROAM_DEFAULT_HOP_COUNT);
@@ -220,28 +220,28 @@ TEST_CASE("P25 roaming client Serving Registration outcomes", "[p25][roaming][cl
         CHECK(reg.presence == RoamPresence::CONFIRMED);
         CHECK(rig.client.isPending(ROAMER));
 
-        CHECK(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::PENDING);
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::PENDING);
         CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
     }
 
     SECTION("Link_Without_Roaming") {
         rig.capable = false;
-        CHECK(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::NOT_CAPABLE);
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::NOT_CAPABLE);
         CHECK(rig.sends.empty());
     }
 
     SECTION("Unencodable_SUID_Creates_No_Pending_Entry") {
         const SUID bad = { ROAM_MAX_WACN + 1U, 0x002U, 1001U };
-        CHECK(rig.client.requestRegistration(bad, true) == P25RoamingClient::RequestResult::NOT_CAPABLE);
+        CHECK(rig.client.requestRegistration(bad, true) == RoamingClient::RequestResult::NOT_CAPABLE);
         CHECK(rig.sends.empty());
         CHECK_FALSE(rig.client.isPending(bad));
     }
 
     SECTION("Success_Registers_The_Roamer") {
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         rig.respond(RoamResult::SUCCESS);
         REQUIRE(rig.outcomes.size() == 1U);
-        CHECK(rig.outcomes[0U].outcome == P25RoamingClient::Outcome::SUCCESS);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::SUCCESS);
         CHECK(rig.outcomes[0U].onAir);
         CHECK(rig.outcomes[0U].profile.access == RoamAccess::FULL);
         CHECK(rig.outcomes[0U].profile.expires == ROAM_DEFAULT_EXPIRES);
@@ -252,12 +252,12 @@ TEST_CASE("P25 roaming client Serving Registration outcomes", "[p25][roaming][cl
     }
 
     SECTION("Emergency_Access_And_Radio_Inhibit_Profile") {
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         rig.respond(RoamResult::SUCCESS, RoamAccess::EMERGENCY_ONLY, ROAM_FLAG_RADIO_INHIBITED);
         REQUIRE(rig.outcomes.size() == 1U);
         CHECK(rig.outcomes[0U].profile.access == RoamAccess::EMERGENCY_ONLY);
         CHECK(rig.outcomes[0U].profile.inhibited);
-        P25RoamingClient::Profile held;
+        RoamingClient::Profile held;
         REQUIRE(rig.client.roamerProfile(ROAMER, held));
         CHECK(held.access == RoamAccess::EMERGENCY_ONLY);
     }
@@ -269,27 +269,27 @@ TEST_CASE("P25 roaming client Serving Registration outcomes", "[p25][roaming][cl
         for (uint8_t code : codes) {
             INFO("result " << (uint32_t)code);
             const SUID suid = { 0xBB800U, 0x002U, unitId++ };
-            REQUIRE(rig.client.requestRegistration(suid, true) == P25RoamingClient::RequestResult::SENT);
+            REQUIRE(rig.client.requestRegistration(suid, true) == RoamingClient::RequestResult::SENT);
             rig.respond(code);
             REQUIRE_FALSE(rig.outcomes.empty());
-            CHECK(rig.outcomes.back().outcome == P25RoamingClient::Outcome::REJECTED);
+            CHECK(rig.outcomes.back().outcome == RoamingClient::Outcome::REJECTED);
             CHECK(rig.outcomes.back().profile.result == code);
             CHECK_FALSE(rig.client.isRoamer(suid));
             // a rejection is not FAILED, so no RetryTime hold-off
-            CHECK(rig.client.requestRegistration(suid, true) == P25RoamingClient::RequestResult::SENT);
+            CHECK(rig.client.requestRegistration(suid, true) == RoamingClient::RequestResult::SENT);
         }
     }
 
     SECTION("Unknown_Result_Code_Is_FAILED") {
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         rig.respond(0x99U);
         REQUIRE(rig.outcomes.size() == 1U);
-        CHECK(rig.outcomes[0U].outcome == P25RoamingClient::Outcome::FAILED);
-        CHECK(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::HELD_OFF);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::FAILED);
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::HELD_OFF);
     }
 
     SECTION("General_Response_Rejecting_The_Request") {
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         RoamingMessage gen;
         gen.subFunc = NET_SUBFUNC::ROAM_GEN_RSP;
         gen.txnId = rig.last(NET_SUBFUNC::ROAM_SERVING_REG).txnId;
@@ -297,13 +297,13 @@ TEST_CASE("P25 roaming client Serving Registration outcomes", "[p25][roaming][cl
         gen.result = RoamResult::GEN_PROC_UNSUPPORTED;
         rig.deliver(gen);
         REQUIRE(rig.outcomes.size() == 1U);
-        CHECK(rig.outcomes[0U].outcome == P25RoamingClient::Outcome::REJECTED);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::REJECTED);
         CHECK(rig.outcomes[0U].profile.result == RoamResult::GEN_PROC_UNSUPPORTED);
     }
 
     SECTION("Success_Not_Admitted_Sends_Serving_Deregistration") {
         rig.admit = false;
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         rig.respond(RoamResult::SUCCESS, RoamAccess::NONE);
         CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_DEREG) == 1U);
         CHECK(rig.last(NET_SUBFUNC::ROAM_SERVING_DEREG).serving == RfssIdentity{ 0xBB800U, 0x001U, 0x01U });
@@ -316,19 +316,19 @@ TEST_CASE("P25 roaming client timeout, hold-off and late responses", "[p25][roam
     ClientRig rig;
 
     SECTION("Timeout_Is_FAILED_And_Held_Off_For_RetryTime") {
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         rig.client.clock(4999U);
         CHECK(rig.outcomes.empty());
         rig.client.clock(1U);
         REQUIRE(rig.outcomes.size() == 1U);
-        CHECK(rig.outcomes[0U].outcome == P25RoamingClient::Outcome::FAILED);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::FAILED);
         CHECK(rig.outcomes[0U].onAir);
 
-        CHECK(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::HELD_OFF);
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::HELD_OFF);
         rig.client.clock(9999U);
-        CHECK(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::HELD_OFF);
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::HELD_OFF);
         rig.client.clock(1U);
-        CHECK(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
 
         // a configured roamingHomeTimeout replaces the default for the next request
@@ -336,7 +336,7 @@ TEST_CASE("P25 roaming client timeout, hold-off and late responses", "[p25][roam
         rig.client.clock(10000U);
         rig.client.setHomeTimeout(2000U);
         CHECK(rig.client.homeTimeout() == 2000U);
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         REQUIRE(rig.outcomes.size() == 2U);
         rig.client.clock(1999U);
         CHECK(rig.outcomes.size() == 2U);
@@ -346,7 +346,7 @@ TEST_CASE("P25 roaming client timeout, hold-off and late responses", "[p25][roam
 
     SECTION("Late_Success_After_Denial_Sends_Serving_Deregistration") {
         rig.admit = false;
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         rig.client.clock(5000U);
         REQUIRE(rig.outcomes.size() == 1U);
         rig.respond(RoamResult::SUCCESS);
@@ -359,7 +359,7 @@ TEST_CASE("P25 roaming client timeout, hold-off and late responses", "[p25][roam
     }
 
     SECTION("Deregistration_While_The_First_Registration_Is_Pending_Deregisters_A_Late_Success") {
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         CHECK_FALSE(rig.client.servingDeregistration(ROAMER));
         CHECK_FALSE(rig.client.isPending(ROAMER));
         CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_DEREG) == 0U);
@@ -377,12 +377,12 @@ TEST_CASE("P25 roaming client timeout, hold-off and late responses", "[p25][roam
     }
 
     SECTION("Deregistration_While_Pending_Does_Not_Hold_Off_A_New_Registration") {
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         const RoamingMessage first = rig.last(NET_SUBFUNC::ROAM_SERVING_REG);
         CHECK_FALSE(rig.client.servingDeregistration(ROAMER));
 
         // the SU registers again at once; the abandoned transaction's success is then stale
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         RoamingMessage stale;
         stale.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
         stale.txnId = first.txnId;
@@ -399,7 +399,7 @@ TEST_CASE("P25 roaming client timeout, hold-off and late responses", "[p25][roam
     }
 
     SECTION("Late_Success_After_Local_Admission_Is_Dropped") {
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         rig.client.clock(5000U);
         rig.respond(RoamResult::SUCCESS);
         CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_DEREG) == 0U);
@@ -425,7 +425,7 @@ TEST_CASE("P25 roaming client refresh and link resynchronisation", "[p25][roamin
 
         rig.respond(RoamResult::SUCCESS);
         REQUIRE(rig.outcomes.size() == 1U);
-        CHECK(rig.outcomes[0U].outcome == P25RoamingClient::Outcome::SUCCESS);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::SUCCESS);
         CHECK_FALSE(rig.outcomes[0U].onAir);
         CHECK(rig.client.isRoamer(ROAMER));
     }
@@ -435,7 +435,7 @@ TEST_CASE("P25 roaming client refresh and link resynchronisation", "[p25][roamin
         REQUIRE(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
         rig.client.clock(5000U);
         REQUIRE(rig.outcomes.size() == 1U);
-        CHECK(rig.outcomes[0U].outcome == P25RoamingClient::Outcome::FAILED);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::FAILED);
         CHECK_FALSE(rig.outcomes[0U].onAir);
         CHECK(rig.client.isRoamer(ROAMER));
 
@@ -460,12 +460,12 @@ TEST_CASE("P25 roaming client refresh and link resynchronisation", "[p25][roamin
 
     SECTION("Link_Loss_Fails_Pending_And_Restore_Resynchronises") {
         const SUID other = { 0xBB800U, 0x002U, 1002U };
-        REQUIRE(rig.client.requestRegistration(other, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(other, true) == RoamingClient::RequestResult::SENT);
         rig.capable = false;
         rig.client.clock(1U);
         REQUIRE(rig.outcomes.size() == 1U);
         CHECK(rig.outcomes[0U].suid == other);
-        CHECK(rig.outcomes[0U].outcome == P25RoamingClient::Outcome::FAILED);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::FAILED);
         CHECK(rig.client.isRoamer(ROAMER));
 
         rig.sends.clear();
@@ -482,7 +482,7 @@ TEST_CASE("P25 roaming client refresh and link resynchronisation", "[p25][roamin
         rig.client.clock(1U);
         rig.capable = true;
         const SUID other = { 0xBB800U, 0x002U, 1003U };
-        REQUIRE(rig.client.requestRegistration(other, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(other, true) == RoamingClient::RequestResult::SENT);
 
         rig.sends.clear();
         rig.client.clock(1U);
@@ -497,13 +497,13 @@ TEST_CASE("P25 roaming client refresh and link resynchronisation", "[p25][roamin
         rig.client.clock(1U);
         rig.capable = true;
         const SUID other = { 0xBB800U, 0x002U, 1004U };
-        REQUIRE(rig.client.requestRegistration(other, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(other, true) == RoamingClient::RequestResult::SENT);
 
         rig.capable = false;
         rig.client.clock(1U);
         REQUIRE(rig.outcomes.size() == 1U);
         CHECK(rig.outcomes[0U].suid == other);
-        CHECK(rig.outcomes[0U].outcome == P25RoamingClient::Outcome::FAILED);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::FAILED);
         CHECK_FALSE(rig.client.isPending(other));
     }
 }
@@ -559,10 +559,10 @@ TEST_CASE("P25 roaming client Home Deregistration, Query and Serving Deregistrat
         REQUIRE(alias.pack() == ROAMER.pack());
 
         rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x80U, RoamQueryType::FORCED);
-        CHECK(rig.client.requestRegistration(alias, true) == P25RoamingClient::RequestResult::NOT_CAPABLE);
+        CHECK(rig.client.requestRegistration(alias, true) == RoamingClient::RequestResult::NOT_CAPABLE);
         CHECK_FALSE(rig.client.isRoamer(alias));
         CHECK_FALSE(rig.client.isPending(alias));
-        P25RoamingClient::Profile aliasProfile;
+        RoamingClient::Profile aliasProfile;
         CHECK_FALSE(rig.client.roamerProfile(alias, aliasProfile));
         CHECK_FALSE(rig.client.servingDeregistration(alias));
         rig.client.forget(alias);
@@ -578,11 +578,11 @@ TEST_CASE("P25 roaming client Home Deregistration, Query and Serving Deregistrat
         const SUID alias = { ROAMER.netId, ROAMER.sysId | (ROAM_MAX_SYSID + 1U), ROAMER.unitId };
         REQUIRE(alias.pack() == ROAMER.pack());
 
-        REQUIRE(rig.client.requestRegistration(ROAMER, false) == P25RoamingClient::RequestResult::SENT);
-        CHECK(rig.client.requestRegistration(alias, true) == P25RoamingClient::RequestResult::NOT_CAPABLE);
+        REQUIRE(rig.client.requestRegistration(ROAMER, false) == RoamingClient::RequestResult::SENT);
+        CHECK(rig.client.requestRegistration(alias, true) == RoamingClient::RequestResult::NOT_CAPABLE);
         rig.respond(RoamResult::SUCCESS);
         REQUIRE_FALSE(rig.outcomes.empty());
-        CHECK(rig.outcomes.back().outcome == P25RoamingClient::Outcome::SUCCESS);
+        CHECK(rig.outcomes.back().outcome == RoamingClient::Outcome::SUCCESS);
         CHECK_FALSE(rig.outcomes.back().onAir);
     }
 
@@ -619,7 +619,7 @@ TEST_CASE("P25 roaming client Home Deregistration, Query and Serving Deregistrat
 
     SECTION("Forced_Query_Answered_By_Reregistration") {
         rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7CU, RoamQueryType::FORCED);
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         rig.respond(RoamResult::SUCCESS);
         rig.client.clock(5000U);
         CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_DEREG) == 0U);

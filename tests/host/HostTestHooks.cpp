@@ -694,14 +694,14 @@ void HostTestHooks::p25SetRoamingAllowUnverified(p25::Control& control, bool all
 
 /* Gets the P25 roaming client. */
 
-p25::lookups::P25RoamingClient* HostTestHooks::p25RoamingClient(p25::Control& control)
+p25::RoamingClient* HostTestHooks::p25RoamingClient(p25::Control& control)
 {
     return control.m_roamingClient;
 }
 
 /* Gets the P25 roaming group client. */
 
-p25::lookups::P25RoamingGroupClient* HostTestHooks::p25RoamingGroupClient(p25::Control& control)
+p25::RoamingGroupClient* HostTestHooks::p25RoamingGroupClient(p25::Control& control)
 {
     return control.m_roamingGroupClient;
 }

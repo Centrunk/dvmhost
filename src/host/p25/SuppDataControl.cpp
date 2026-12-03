@@ -17,8 +17,8 @@
 #include "p25/SuppDataControl.h"
 #include "p25/packet/ControlSignaling.h"
 #include "p25/lookups/P25AffiliationLookup.h"
-#include "p25/lookups/P25RoamingClient.h"
-#include "p25/lookups/P25RoamingGroupClient.h"
+#include "p25/RoamingClient.h"
+#include "p25/RoamingGroupClient.h"
 #include "p25/Control.h"
 #include "HostMain.h"
 
@@ -568,7 +568,7 @@ bool SuppDataControl::checkSource(const UnitParty& source, uint8_t lco, bool eme
 
     // the calling home refuses a source it has not registered (SDE_CALLING_NR); a roamer admitted without its home's
     //  answer is refused here the same way
-    lookups::P25RoamingClient::Profile profile;
+    RoamingClient::Profile profile;
     if (!m_p25->m_roamingClient->roamerProfile(source.suid, profile)) {
         LogWarning(LOG_RF, "P25 ROAMING SD, request from a roamer not registered with its home, lco = $%02X, srcId = %u ($%05X.$%03X.%u)",
             lco, source.address, source.suid.netId, source.suid.sysId, source.suid.unitId);
