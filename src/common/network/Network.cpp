@@ -14,6 +14,7 @@
 #include "common/Log.h"
 #include "common/Utils.h"
 #include "network/Network.h"
+#include "network/P25RoamingSuppData.h"
 
 using namespace network;
 
@@ -283,7 +284,10 @@ bool Network::writeRoaming(NET_SUBFUNC::ENUM subFunc, const uint8_t* data, uint3
         return false;
     }
 
-    if (data == nullptr || length == 0U || length > roaming::MSG_ROAM_ANY_MAX_LEN) {
+    // supplementary data messages carry parameter octets beyond the limit of every other ROAMING message
+    const uint32_t maxLen = roaming::RoamingSuppData::isSuppDataSubFunc((uint8_t)subFunc) ? roaming::MSG_ROAM_SD_MAX_LEN :
+        roaming::MSG_ROAM_ANY_MAX_LEN;
+    if (data == nullptr || length == 0U || length > maxLen) {
         return false;
     }
 

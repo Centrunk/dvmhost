@@ -11,6 +11,7 @@
 #include "common/Log.h"
 #include "common/network/FrameQueue.h"
 #include "common/network/Network.h"
+#include "common/network/P25RoamingSuppData.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/network/RTPHeader.h"
 #include "common/network/udp/Socket.h"
@@ -1250,6 +1251,15 @@ TEST_CASE("Network carries P25 roaming frames and SUID announcements only on a n
 
     std::vector<uint8_t> tooLong(roaming::MSG_ROAM_ANY_MAX_LEN + 1U, 0x00U);
     CHECK_FALSE(network.writeRoaming(NET_SUBFUNC::ROAM_SERVING_REG, tooLong.data(), (uint32_t)tooLong.size()));
+
+    // supplementary data messages alone may carry their parameter octets beyond the general limit
+    std::vector<uint8_t> sdLongest(roaming::MSG_ROAM_SD_MAX_LEN, 0x00U);
+    REQUIRE(network.writeRoaming(NET_SUBFUNC::ROAM_SD_REQ, sdLongest.data(), (uint32_t)sdLongest.size()));
+    REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::ROAMING, payload, fneHeader));
+    CHECK(fneHeader.getSubFunction() == NET_SUBFUNC::ROAM_SD_REQ);
+    CHECK(payload.size() == roaming::MSG_ROAM_SD_MAX_LEN);
+    std::vector<uint8_t> sdTooLong(roaming::MSG_ROAM_SD_MAX_LEN + 1U, 0x00U);
+    CHECK_FALSE(network.writeRoaming(NET_SUBFUNC::ROAM_SD_REQ, sdTooLong.data(), (uint32_t)sdTooLong.size()));
 
     REQUIRE(sendLoopbackFrame(masterSenderQueue, networkDestination, networkDestinationLen, reg,
         { NET_FUNC::ROAMING, NET_SUBFUNC::ROAM_SERVING_REG }, 0x2468ACE1U, 9011U, 9011U, 0U));
