@@ -215,6 +215,12 @@ uint32_t Roaming::messageLength(uint8_t subFunc)
         return MSG_ROAM_QUERY_RSP_LEN;
     case NET_SUBFUNC::ROAM_GEN_RSP:
         return MSG_ROAM_GEN_RSP_LEN;
+    case NET_SUBFUNC::ROAM_HOST_GRP_AFFIL:
+    case NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL:
+        return MSG_ROAM_HOST_GRP_REPORT_LEN;
+    case NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP:
+    case NET_SUBFUNC::ROAM_HOST_GRP_STATUS:
+        return MSG_ROAM_HOST_GRP_STATUS_LEN;
     default:
         return 0U;
     }
@@ -234,6 +240,13 @@ bool Roaming::isGroup(uint8_t subFunc)
     return subFunc >= NET_SUBFUNC::ROAM_GRP_SERVING_REG && subFunc <= NET_SUBFUNC::ROAM_GRP_QUERY_RSP;
 }
 
+/* Classifies a ROAMING sub-function as a site host's group mobility exchange with its own FNE. */
+
+bool Roaming::isHostGroup(uint8_t subFunc)
+{
+    return subFunc >= NET_SUBFUNC::ROAM_HOST_GRP_AFFIL && subFunc <= NET_SUBFUNC::ROAM_HOST_GRP_STATUS;
+}
+
 /* Encodes a ROAMING message. */
 
 uint32_t Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bufferLen)
@@ -247,6 +260,32 @@ uint32_t Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bu
     const uint32_t length = withProfile ? MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN : messageLength(msg.subFunc);
     if (buffer == nullptr || length == 0U || bufferLen < length) {
         return 0U;
+    }
+
+    // a host report names the unit by its registration identity; a status carries a defined status and a valid profile
+    if (isHostGroup(msg.subFunc)) {
+        const bool report = isRequest(msg.subFunc);
+        if (!msg.sgid.valid() || (report && !msg.suid.valid()) ||
+            (!report && (msg.groupStatus > RoamGroupStatus::REJECTED || !msg.profile.valid()))) {
+            return 0U;
+        }
+
+        ::memset(buffer, 0x00U, length);
+
+        buffer[0U] = msg.version;                                                   // Version
+        buffer[1U] = msg.hopCount;                                                  // Hop Count
+        SET_UINT32(msg.txnId, buffer, 2U);                                          // Transaction ID
+        writeSGID(msg.sgid, buffer, ROAM_HEADER_LEN);
+
+        if (report) {
+            writeSUID(msg.suid, buffer, 13U);
+        }
+        else {
+            buffer[13U] = msg.groupStatus;                                          // Group Status
+            writeProfile(msg.profile, buffer, 14U);
+        }
+
+        return length;
     }
 
     const bool group = isGroup(msg.subFunc);
@@ -381,6 +420,28 @@ RoamDecode::E Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t len
     if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         out.rejectedSubFunc = data[6U];
         out.result = data[7U];
+        msg = out;
+        return RoamDecode::OK;
+    }
+
+    if (isHostGroup(subFunc)) {
+        if (!readSGID(data, ROAM_HEADER_LEN, out.sgid)) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
+
+        if (isRequest(subFunc)) {
+            if (!readSUID(data, 13U, out.suid)) {
+                return RoamDecode::OUT_OF_RANGE;
+            }
+        }
+        else {
+            // an undefined status must not be read as a registration
+            out.groupStatus = data[13U];
+            if (out.groupStatus > RoamGroupStatus::REJECTED || !readProfile(data, 14U, out.profile)) {
+                return RoamDecode::OUT_OF_RANGE;
+            }
+        }
+
         msg = out;
         return RoamDecode::OK;
     }

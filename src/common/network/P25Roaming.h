@@ -84,6 +84,17 @@ namespace network
          *  (ROAM_GRP_SERVING_REG_RSP), in bytes; the one write limit for every ROAMING message. */
         const uint32_t MSG_ROAM_ANY_MAX_LEN = 39U;
 
+        /** @brief Total ROAM_HOST_GRP_AFFIL and ROAM_HOST_GRP_UNAFFIL length in bytes. */
+        const uint32_t MSG_ROAM_HOST_GRP_REPORT_LEN = 21U;
+        /** @brief Total ROAM_HOST_GRP_AFFIL_RSP and ROAM_HOST_GRP_STATUS length in bytes. */
+        const uint32_t MSG_ROAM_HOST_GRP_STATUS_LEN = 35U;
+        /** @brief Interval at which a site host repeats the group affiliation report of every unit it holds affiliated to a
+         *  group homed in another system, in milliseconds. */
+        const uint32_t ROAM_HOST_GRP_REFRESH_MS = 60000U;
+        /** @brief Time after which an FNE drops a host group affiliation report that was not repeated, in milliseconds
+         *  (three refresh intervals). */
+        const uint32_t ROAM_HOST_GRP_EXPIRY_MS = 180000U;
+
         /** @brief Length of UNIT_REG_SUID, UNIT_DEREG_SUID and GRP_UNAFFIL_SUID announcements in bytes. */
         const uint32_t MSG_ANNC_UNIT_REG_SUID_LEN = 8U;
         /** @brief Length of a GRP_AFFIL_SUID announcement in bytes. */
@@ -293,6 +304,27 @@ namespace network
             enum E : uint8_t {
                 AVAILABILITY_CHECK = 0U,                //!< The calling SU prefers an availability check of the called SU
                 DIRECT = 1U                             //!< The calling SU prefers a direct call
+            };
+        }
+
+        /**
+         * @brief Registration status of a group homed in another system, as an FNE reports it to a site host in
+         *  ROAM_HOST_GRP_AFFIL_RSP and ROAM_HOST_GRP_STATUS. Values 0 - 6 equal the FNE's group serving state.
+         * @ingroup network_core
+         */
+        namespace RoamGroupStatus {
+            /** @brief Group Status */
+            enum E : uint8_t {
+                REGISTERING = 0U,                       //!< The FNE's Serving Registration of the group is unanswered
+                REGISTERED = 1U,                        //!< The group home accepted; the group service profile is valid
+                UNREACHABLE = 2U,                       //!< No answer or no link toward the group home, or the registration
+                                                        //!<  lapsed; the FNE retries no sooner than RetryTime
+                DISALLOWED = 3U,                        //!< The group home answered MME_SG_REG_DISALLOWED
+                UNKNOWN = 4U,                           //!< The group home answered MME_SG_UNKNOWN
+                UNSUPPORTED = 5U,                       //!< The group home, or a link toward it, has no group mobility
+                HOME_DEREGISTERED = 6U,                 //!< The group home deregistered the group
+                REJECTED = 7U                           //!< The FNE did not take the report (a group of this system, or an
+                                                        //!<  invalid group or unit)
             };
         }
 
@@ -532,6 +564,8 @@ namespace network
             bool hasUnitProfile = false;                //!< Flag indicating a successful SERVING_REG_RSP carries the
                                                         //!<  unit service profile (27-byte form).
             UnitProfile unitProfile;                    //!< Unit service profile (SERVING_REG_RSP with hasUnitProfile).
+            uint8_t groupStatus = 0U;                   //!< Group status (RoamGroupStatus::E; HOST_GRP_AFFIL_RSP and
+                                                        //!<  HOST_GRP_STATUS, which also carry profile).
         };
 
         // ---------------------------------------------------------------------------
@@ -594,6 +628,13 @@ namespace network
              * @returns bool True for ROAM_GRP_* sub-functions; otherwise, false.
              */
             static bool isGroup(uint8_t subFunc);
+            /**
+             * @brief Classifies a ROAMING sub-function as a site host's group mobility exchange with its own FNE (subject is
+             *  an SGID; never relayed between FNEs).
+             * @param subFunc ROAMING sub-function.
+             * @returns bool True for ROAM_HOST_GRP_* sub-functions; otherwise, false.
+             */
+            static bool isHostGroup(uint8_t subFunc);
             /**
              * @brief Encodes a ROAMING message. A SERVING_REG_RSP with hasUnitProfile set is written in its 27-byte form.
              * @param msg Message to encode.

@@ -649,14 +649,14 @@ TEST_CASE("P25 roaming client Home Deregistration, Query and Serving Deregistrat
 
     SECTION("Unknown_Request_And_Malformed_Messages") {
         const uint8_t header[6U] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x42U };
-        rig.client.processMessage(0x10U, header, sizeof(header));
+        rig.client.processMessage(0x1EU, header, sizeof(header));
         const RoamingMessage gen = rig.last(NET_SUBFUNC::ROAM_GEN_RSP);
-        CHECK(gen.rejectedSubFunc == 0x10U);
+        CHECK(gen.rejectedSubFunc == 0x1EU);
         CHECK(gen.result == RoamResult::GEN_PROC_UNSUPPORTED);
         CHECK(gen.txnId == 0x42U);
 
         rig.sends.clear();
-        rig.client.processMessage(0x11U, header, sizeof(header));
+        rig.client.processMessage(0x1FU, header, sizeof(header));
         const uint8_t shortRsp[20U] = { 0x01U };
         rig.client.processMessage(NET_SUBFUNC::ROAM_SERVING_REG_RSP, shortRsp, sizeof(shortRsp));
         CHECK(rig.sends.empty());

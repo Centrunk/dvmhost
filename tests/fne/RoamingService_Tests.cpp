@@ -489,16 +489,16 @@ TEST_CASE("RoamingService answers unknown requests and drops malformed messages"
     service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U);
 
     const uint8_t header[6U] = { 0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U };
-    service.process(FNE_A, 0x10U, header, sizeof(header), 0U);
+    service.process(FNE_A, 0x1EU, header, sizeof(header), 0U);
     REQUIRE(host.sent.size() == 1U);
     const RoamingMessage gen = decodeSent(host.sent[0U]);
     CHECK(gen.subFunc == NET_SUBFUNC::ROAM_GEN_RSP);
     CHECK(gen.txnId == 0x12345678U);
-    CHECK(gen.rejectedSubFunc == 0x10U);
+    CHECK(gen.rejectedSubFunc == 0x1EU);
     CHECK(gen.result == RoamResult::GEN_PROC_UNSUPPORTED);
 
     // an unknown response, a truncated request, an out-of-range WACN and a bad version are dropped
-    service.process(FNE_A, 0x11U, header, sizeof(header), 0U);
+    service.process(FNE_A, 0x1FU, header, sizeof(header), 0U);
     std::vector<uint8_t> reg = encode(servingReg(ROAMER, SERVING_13B, 0x1201U));
     service.process(FNE_A, NET_SUBFUNC::ROAM_SERVING_REG, reg.data(), (uint32_t)reg.size() - 1U, 0U);
     std::vector<uint8_t> badWacn = reg;
