@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Digital Voice Modem - Modem Host Software
+ * GPLv2 Open Source. Use is subject to license terms.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ *  Copyright (C) 2026 David Andrzejewski
+ *
+ */
+#include "Defines.h"
+#include "common/p25/P25Defines.h"
+#include "common/Log.h"
+#include "p25/RoamingGroupControl.h"
+#include "p25/packet/ControlSignaling.h"
+#include "p25/lookups/P25AffiliationLookup.h"
+#include "p25/Control.h"
+
+using namespace p25;
+using namespace p25::defines;
+
+#include <cassert>
+
+// ---------------------------------------------------------------------------
+//  Constants
+// ---------------------------------------------------------------------------
+
+/** @brief Internal (never on air) result of a group affiliation whose answer waits for the FNE. */
+const uint8_t GRP_AFF_RSP_PENDING = 0xFFU;
+
+// ---------------------------------------------------------------------------
+//  Public Class Members
+// ---------------------------------------------------------------------------
+
+/* Initializes a new instance of the RoamingGroupControl class. */
+
+RoamingGroupControl::RoamingGroupControl(Control* p25) :
+    m_p25(p25)
+{
+    assert(p25 != nullptr);
+}
+
+/* Maps the group named by a group affiliation request to its working talkgroup here. */
+
+bool RoamingGroupControl::processAffiliation(lc::TSBK* tsbk, uint32_t srcId, bool extended, uint32_t reqNetId, uint32_t reqSysId,
+    uint32_t groupId, uint32_t& dstId, uint32_t& grpNetId, uint32_t& grpSysId)
+{
+    assert(tsbk != nullptr);
+
+    // A group homed in another system is served on the local talkgroup the operator mapped it to. Without allowRoaming
+    // the request is handled as it always was, on the same-numbered local talkgroup.
+    if (m_p25->m_allowRoaming && (extended || (m_p25->m_wuidLookup->isPoolWuid(srcId) && groupId != 0U)) &&
+        (reqNetId != m_p25->m_siteData.netId() || reqSysId != m_p25->m_siteData.sysId())) {
+        uint32_t wgid = 0U;
+        if (m_p25->resolveRoamingGroup(reqNetId, reqSysId, groupId, wgid)) {
+            grpNetId = reqNetId;
+            grpSysId = reqSysId;
+            dstId = wgid;
+
+            LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, group $%05X.$%03X.$%04X mapped to local talkgroup, srcId = %u, dstId = %u",
+                tsbk->toString(true).c_str(), grpNetId, grpSysId, groupId, srcId, dstId);
+        }
+        else if (m_p25->m_roamingStrictGroups) {
+            LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, group $%05X.$%03X.$%04X is not homed here and has no roamingGroupMap entry, srcId = %u",
+                tsbk->toString(true).c_str(), reqNetId, reqSysId, groupId, srcId);
+            ::ActivityLogEx(LOG_P25, true, "group affiliation request from %u to %s %u denied", srcId, "TG ", groupId);
+
+            m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp_Ext(srcId, 0U, reqNetId, reqSysId, groupId, ResponseCode::REFUSED);
+            return false;
+        }
+        else {
+            // still registered with the group home under its full SGID before it is accepted
+            grpNetId = reqNetId;
+            grpSysId = reqSysId;
+
+            LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, group $%05X.$%03X.$%04X is not homed here and has no roamingGroupMap entry, serving it on the same-numbered local talkgroup, srcId = %u, dstId = %u",
+                tsbk->toString(true).c_str(), reqNetId, reqSysId, groupId, srcId, dstId);
+        }
+    }
+
+    return true;
+}
+
+/* Reports an affiliation to a group homed in another system and answers it when the answer is known. */
+
+uint8_t RoamingGroupControl::processForeignAffiliation(uint32_t srcId, uint32_t dstId, uint32_t grpNetId, uint32_t grpSysId,
+    uint32_t groupId)
+{
+    const network::roaming::SGID sgid = { grpNetId, grpSysId, groupId };
+    network::roaming::SUID suid;
+
+    RoamingGroupClient::AffResult result = RoamingGroupClient::AffResult::NOT_CAPABLE;
+    if (m_p25->roamingGroupIdentity(srcId, suid)) {
+        result = m_p25->m_roamingGroupClient->affiliate(srcId, suid, sgid, dstId);
+    }
+
+    switch (result) {
+    case RoamingGroupClient::AffResult::REGISTERED:
+    {
+        network::roaming::SGID accepted;
+        uint8_t status = network::roaming::RoamGroupStatus::REGISTERED;
+        network::roaming::GroupServiceProfile profile;
+        m_p25->m_roamingGroupClient->acceptedGroup(srcId, dstId, accepted, status, profile);
+
+        const uint8_t response = m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp(srcId, dstId, grpNetId, grpSysId, groupId, &profile);
+        if (response != ResponseCode::ACCEPT) {
+            m_p25->m_roamingGroupClient->release(srcId);
+        }
+        return response;
+    }
+    case RoamingGroupClient::AffResult::PENDING:
+        // quiet SU retries while the group home is asked (TIA-102.AABD-B 6.7)
+        if (!m_p25->m_ackTSBKRequests) {
+            m_p25->m_control->writeRF_TSDU_ACK_FNE(srcId, TSBKO::IOSP_GRP_AFF, true, true);
+        }
+
+        LogInfoEx(LOG_RF, P25_TSDU_STR ", IOSP_GRP_AFF (Group Affiliation), group $%05X.$%03X.$%04X registration pending, srcId = %u, dstId = %u",
+            grpNetId, grpSysId, groupId, srcId, dstId);
+        return GRP_AFF_RSP_PENDING;
+    case RoamingGroupClient::AffResult::CONFLICT:
+        // the group is valid, but not at this site while another group homed elsewhere holds its local talkgroup
+        LogWarning(LOG_RF, P25_TSDU_STR ", IOSP_GRP_AFF (Group Affiliation) denial, group $%05X.$%03X.$%04X, local talkgroup in use by another group homed elsewhere, srcId = %u, dstId = %u",
+            grpNetId, grpSysId, groupId, srcId, dstId);
+        ::ActivityLogEx(LOG_P25, true, "group affiliation request from %u to %s %u denied", srcId, "TG ", dstId);
+        release(srcId);
+        m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp_Ext(srcId, 0U, grpNetId, grpSysId, groupId, ResponseCode::DENY);
+        return ResponseCode::DENY;
+    default:
+        // fail closed: a group whose registration cannot be asked for is not served
+        LogWarning(LOG_RF, P25_TSDU_STR ", IOSP_GRP_AFF (Group Affiliation) failed, group $%05X.$%03X.$%04X cannot be registered (no roaming capable FNE link or no registration identity), srcId = %u, dstId = %u",
+            grpNetId, grpSysId, groupId, srcId, dstId);
+        ::ActivityLogEx(LOG_P25, true, "group affiliation request from %u to %s %u failed", srcId, "TG ", dstId);
+        release(srcId);
+        m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp_Ext(srcId, 0U, grpNetId, grpSysId, groupId, ResponseCode::FAIL);
+        return ResponseCode::FAIL;
+    }
+}
+
+/* Announces an accepted affiliation of a home-registered roaming SU by its SUID. */
+
+void RoamingGroupControl::announceAffiliation(uint32_t srcId, uint32_t dstId)
+{
+    // a home-registered roamer's affiliation is announced by SUID with the local talkgroup
+    if (m_p25->m_network != nullptr) {
+        lookups::P25WuidLookup::SUID suid;
+        if (m_p25->m_wuidLookup->findByWuid(srcId, suid)) {
+            const network::roaming::SUID roamSuid = { suid.netId, suid.sysId, suid.unitId };
+            if (m_p25->m_roamingClient->isRoamer(roamSuid)) {
+                m_p25->m_network->announceGroupAffiliationSUID(roamSuid, dstId);
+            }
+        }
+    }
+}
+
+/* Answers a pending affiliation to a group homed in another system. */
+
+bool RoamingGroupControl::processOutcome(uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status,
+    const network::roaming::GroupServiceProfile& profile)
+{
+    using namespace network::roaming;
+
+    if (status == RoamGroupStatus::REGISTERED) {
+        // the unit's own checks run again: its registration may have ended while the group home was asked
+        const uint8_t response = m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp(wuid, wgid, sgid.netId, sgid.sysId, sgid.groupId, &profile);
+        if (response == ResponseCode::REFUSED && m_p25->m_demandUnitRegForRefusedAff) {
+            m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(wuid);
+        }
+        return response == ResponseCode::ACCEPT;
+    }
+
+    // DISALLOWED and UNKNOWN: the group is not valid for this system (REFUSED: the SU need not hunt for it here);
+    //  anything else leaves the group's registration unknown, which is a failure, never an acceptance
+    const uint8_t response = (status == RoamGroupStatus::DISALLOWED || status == RoamGroupStatus::UNKNOWN) ? ResponseCode::REFUSED :
+        ResponseCode::FAIL;
+
+    LogWarning(LOG_RF, P25_TSDU_STR ", IOSP_GRP_AFF (Group Affiliation) %s, group $%05X.$%03X.$%04X status %u, srcId = %u, dstId = %u",
+        (response == ResponseCode::REFUSED) ? "refused" : "failed", sgid.netId, sgid.sysId, sgid.groupId, (uint32_t)status, wuid, wgid);
+    ::ActivityLogEx(LOG_P25, true, "group affiliation request from %u to %s %u denied", wuid, "TG ", wgid);
+
+    release(wuid);
+    m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp_Ext(wuid, 0U, sgid.netId, sgid.sysId, sgid.groupId, response);
+    return false;
+}
+
+/* Releases an accepted affiliation to a group homed in another system whose registration ended. */
+
+void RoamingGroupControl::processLost(uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status)
+{
+    if (!m_p25->m_affiliations->isGroupAff(wuid, wgid)) {
+        return;
+    }
+
+    // local policy, not a standard procedure: drop the affiliation and query the unit, whose answer for a group no
+    //  longer affiliated here leads it to register and affiliate again
+    LogWarning(LOG_RF, P25_TSDU_STR ", group $%05X.$%03X.$%04X registration ended, status %u, releasing affiliation, srcId = %u, dstId = %u",
+        sgid.netId, sgid.sysId, sgid.groupId, (uint32_t)status, wuid, wgid);
+    release(wuid);
+    m_p25->m_control->writeRF_TSDU_Grp_Aff_Q(wuid);
+}
+
+/* Checks a group voice request against a group homed in another system. */
+
+bool RoamingGroupControl::checkService(uint32_t srcId, uint32_t dstId, bool emergency, bool encrypted)
+{
+    using namespace network::roaming;
+
+    SGID sgid;
+    uint8_t status = RoamGroupStatus::REGISTERING;
+    GroupServiceProfile profile;
+    if (!m_p25->m_roamingGroupClient->acceptedGroup(srcId, dstId, sgid, status, profile)) {
+        return true;
+    }
+
+    uint8_t reason = 0U;
+    if (status != RoamGroupStatus::REGISTERED) {
+        reason = ReasonCode::DENY_NO_NET_RSRC_AVAIL;
+    }
+    else if (!emergency && profile.access == 0U) {
+        reason = ReasonCode::DENY_TGT_GROUP_NOT_AUTH;
+    }
+    else if (emergency && profile.emergencyCapable == 0U) {
+        reason = ReasonCode::DENY_CALL_OPTIONS_NOT_VALID;
+    }
+    else if ((profile.security == ROAM_GSP_SEC_CLEAR && encrypted) || (profile.security == ROAM_GSP_SEC_SECURE && !encrypted)) {
+        reason = ReasonCode::DENY_PROTECT_OPTION_NOT_VALID;
+    }
+
+    if (reason == 0U) {
+        return true;
+    }
+
+    LogWarning(LOG_RF, P25_TSDU_STR ", IOSP_GRP_VCH (Group Voice Channel Request) denial, group $%05X.$%03X.$%04X status %u, reason = $%02X, srcId = %u, dstId = %u",
+        sgid.netId, sgid.sysId, sgid.groupId, (uint32_t)status, reason, srcId, dstId);
+    m_p25->m_control->writeRF_TSDU_Deny(srcId, dstId, reason, TSBKO::IOSP_GRP_VCH, true, true);
+    return false;
+}
+
+/* Finds the announcement group a unit's group affiliation query response must name. */
+
+bool RoamingGroupControl::expectedAnnouncementGroup(uint32_t srcId, uint32_t dstId, uint32_t& anncId) const
+{
+    bool checkAnncId = true;
+
+    network::roaming::SGID sgid;
+    uint8_t status = network::roaming::RoamGroupStatus::REGISTERING;
+    network::roaming::GroupServiceProfile profile;
+    if (m_p25->m_roamingGroupClient->acceptedGroup(srcId, dstId, sgid, status, profile)) {
+        checkAnncId = (status == network::roaming::RoamGroupStatus::REGISTERED);
+        anncId = announcementGroup(profile, dstId);
+    }
+
+    return checkAnncId;
+}
+
+/* Finds the address this site announces as the announcement group of a group homed in another system. */
+
+uint32_t RoamingGroupControl::announcementGroup(const network::roaming::GroupServiceProfile& profile, uint32_t groupWgid) const
+{
+    using namespace network::roaming;
+
+    // no g-agroup: the group has no announcement group, announced as null (the SU may use a provisioned one)
+    if (!profile.has(ROAM_GSP_AGROUP)) {
+        return 0U;
+    }
+
+    const SGID& agroup = profile.announcementGroup;
+    if (!agroup.valid() || agroup.groupId == 0U) {
+        return 0U;
+    }
+
+    // the same working address rules as an affiliation: Group ID for a group of this system, the operator's map
+    //  for a group homed elsewhere, and the same-numbered talkgroup only when unmapped groups are allowed
+    uint32_t wgid = 0U;
+    if (!m_p25->resolveRoamingGroup(agroup.netId, agroup.sysId, agroup.groupId, wgid)) {
+        if (m_p25->m_roamingStrictGroups) {
+            return 0U;
+        }
+
+        wgid = agroup.groupId;
+    }
+
+    // a working address serving the group itself, or another group homed elsewhere, would make the SU follow grants
+    //  of a group that is not the announcement group
+    if (wgid == groupWgid || m_p25->m_roamingGroupClient->servesOtherGroup(wgid, agroup)) {
+        LogWarning(LOG_RF, P25_TSDU_STR ", announcement group $%05X.$%03X.$%04X not announced, local talkgroup %u serves another group homed elsewhere",
+            agroup.netId, agroup.sysId, agroup.groupId, wgid);
+        return 0U;
+    }
+
+    return wgid;
+}
+
+// ---------------------------------------------------------------------------
+//  Private Class Members
+// ---------------------------------------------------------------------------
+
+/* Removes a unit's group affiliation. */
+
+void RoamingGroupControl::release(uint32_t srcId)
+{
+    // AABD 6.7.2.1: an affiliation that is not accepted removes the unit's prior affiliation
+    if (m_p25->m_affiliations->groupUnaff(srcId) && !m_p25->m_wuidLookup->isPoolWuid(srcId) && m_p25->m_network != nullptr) {
+        m_p25->m_network->announceGroupAffiliationRemoval(srcId);
+    }
+
+    m_p25->m_roamingGroupClient->release(srcId);
+}
