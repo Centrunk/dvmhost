@@ -28,7 +28,7 @@ MBT_OSP_UU_VCH_GRANT::MBT_OSP_UU_VCH_GRANT() : AMBT(),
     m_rxGrpVchId(0U),
     m_rxGrpVchNo(0U)
 {
-    m_lco = TSBKO::IOSP_GRP_VCH;
+    m_lco = TSBKO::IOSP_UU_VCH;
 }
 
 /* Decode a alternate trunking signalling block. */
