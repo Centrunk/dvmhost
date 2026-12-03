@@ -8209,7 +8209,7 @@ TEST_CASE("P25 control channel host asks the FNE for group voice on a group home
 
     SECTION("No_Answer_From_The_FNE_Times_Out") {
         requestGroupVoice(harness, 1001U, 600U);
-        HostTestHooks::p25ClockU2U(*harness.m_control, p25::packet::GROUP_CALL_ANSWER_TIMEOUT_MS - 100U);
+        HostTestHooks::p25ClockU2U(*harness.m_control, p25::GROUP_CALL_ANSWER_TIMEOUT_MS - 100U);
         CHECK(denyReasonOf(drainTSBKs(*harness.m_control)) == 0U);
         HostTestHooks::p25ClockU2U(*harness.m_control, 200U);
         CHECK(denyReasonOf(drainTSBKs(*harness.m_control)) == ReasonCode::DENY_CALL_TIMEOUT);
@@ -8332,7 +8332,7 @@ TEST_CASE("P25 group call control keeps its requests and grants consistent while
     CHECK(granted > 0U);
 
     // a request still waiting fails on the answer timer; nothing is left granted or waiting
-    groupCall->clock(p25::packet::GROUP_CALL_ANSWER_TIMEOUT_MS);
+    groupCall->clock(p25::GROUP_CALL_ANSWER_TIMEOUT_MS);
     CHECK(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 0U);
     SGID sgid;
     CHECK_FALSE(groupCall->foreignGrant(600U, sgid));
