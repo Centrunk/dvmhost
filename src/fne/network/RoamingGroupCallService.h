@@ -17,8 +17,8 @@
 #define __ROAMING_GROUP_CALL_SERVICE_H__
 
 #include "fne/Defines.h"
-#include "common/network/P25Roaming.h"
-#include "common/network/P25RoamingGroupCall.h"
+#include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingGroupCall.h"
 #include "fne/network/RoamingService.h"
 
 #include <cstdint>

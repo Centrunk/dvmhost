@@ -8,7 +8,7 @@
  *
  */
 #include "Defines.h"
-#include "network/P25RoamingSuppData.h"
+#include "network/roaming/P25RoamingSuppData.h"
 #include "network/RTPFNEHeader.h"
 
 using namespace network;

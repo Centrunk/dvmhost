@@ -18,7 +18,7 @@
 #include "common/p25/dfsi/LC.h"
 #include "common/p25/kmm/KMMModifyKey.h"
 #include "network/BaseNetwork.h"
-#include "network/P25Roaming.h"
+#include "network/roaming/P25Roaming.h"
 #include "Utils.h"
 
 using namespace network;

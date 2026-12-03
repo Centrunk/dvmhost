@@ -12,8 +12,8 @@
 #include "fne/FNETestHooks.h"
 #include "fne/network/RoamingGroupCallService.h"
 #include "fne/network/RoamingService.h"
-#include "common/network/P25Roaming.h"
-#include "common/network/P25RoamingGroupCall.h"
+#include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingGroupCall.h"
 #include "common/network/RTPFNEHeader.h"
 
 #include <deque>

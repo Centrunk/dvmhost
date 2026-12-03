@@ -15,7 +15,7 @@
 #define __P25_UNIT_PARTY_H__
 
 #include "Defines.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 
 namespace p25
 {

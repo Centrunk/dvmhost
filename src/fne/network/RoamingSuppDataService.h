@@ -17,8 +17,8 @@
 #define __ROAMING_SUPP_DATA_SERVICE_H__
 
 #include "fne/Defines.h"
-#include "common/network/P25Roaming.h"
-#include "common/network/P25RoamingSuppData.h"
+#include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingSuppData.h"
 #include "fne/network/RoamingService.h"
 
 #include <cstdint>

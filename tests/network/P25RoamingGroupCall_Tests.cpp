@@ -9,7 +9,7 @@
  */
 #include <catch2/catch_test_macros.hpp>
 
-#include "common/network/P25RoamingGroupCall.h"
+#include "common/network/roaming/P25RoamingGroupCall.h"
 #include "common/network/RTPFNEHeader.h"
 
 #include <cstring>

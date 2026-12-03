@@ -8,8 +8,8 @@
  *
  */
 #include "common/Defines.h"
-#include "common/network/P25Roaming.h"
-#include "common/network/P25RoamingCall.h"
+#include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingCall.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/json/json.h"
 

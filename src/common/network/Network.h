@@ -20,7 +20,7 @@
 #include "common/network/BaseNetwork.h"
 #include "common/network/RTPHeader.h"
 #include "common/network/RTPFNEHeader.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 #include "common/network/PacketBuffer.h"
 #include "common/lookups/RadioAliasLookup.h"
 #include "common/lookups/RadioIdLookup.h"

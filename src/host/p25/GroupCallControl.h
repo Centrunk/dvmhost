@@ -17,7 +17,7 @@
 #define __P25_GROUP_CALL_CONTROL_H__
 
 #include "Defines.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 
 #include <cstdint>
 #include <mutex>
