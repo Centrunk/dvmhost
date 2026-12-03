@@ -23,6 +23,7 @@
 #include "p25/GroupCallControl.h"
 #include "p25/SuppDataControl.h"
 #include "p25/RoamingUnitControl.h"
+#include "p25/RoamingGroupControl.h"
 #include "common/network/roaming/P25RoamingCall.h"
 #include "common/network/roaming/P25RoamingSuppData.h"
 #include "modem/ModemV24.h"
@@ -120,6 +121,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_groupCall(nullptr),
     m_suppData(nullptr),
     m_roamingUnit(nullptr),
+    m_roamingGroup(nullptr),
     m_controlChData(),
     m_idenEntry(),
     m_activeTG(),
@@ -318,6 +320,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_groupCall = new GroupCallControl(this);
     m_suppData = new SuppDataControl(this);
     m_roamingUnit = new RoamingUnitControl(this);
+    m_roamingGroup = new RoamingGroupControl(this);
     m_data = new Data(this, dumpPDUData, repeatPDU, debug, verbose);
 
     // serving-side P25 roaming; the outcome callback answers the SU on air
@@ -344,10 +347,10 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     });
     m_roamingGroupClient->setOutcomeCallback([this](uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status,
         const network::roaming::GroupServiceProfile& profile) {
-        return m_control->processRoamingGroupOutcome(wuid, wgid, sgid, status, profile);
+        return m_roamingGroup->processOutcome(wuid, wgid, sgid, status, profile);
     });
     m_roamingGroupClient->setLostCallback([this](uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status) {
-        m_control->processRoamingGroupLost(wuid, wgid, sgid, status);
+        m_roamingGroup->processLost(wuid, wgid, sgid, status);
     });
     m_roamingGroupClient->setHoldsCallback([this](uint32_t wuid, uint32_t wgid, const network::roaming::SUID& suid) {
         network::roaming::SUID current;
@@ -411,6 +414,10 @@ Control::~Control()
 
     if (m_roamingUnit != nullptr) {
         delete m_roamingUnit;
+    }
+
+    if (m_roamingGroup != nullptr) {
+        delete m_roamingGroup;
     }
 
     if (m_control != nullptr) {
