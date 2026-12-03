@@ -46,7 +46,9 @@ namespace p25
          *  set up with the site's FNE by CALL_SETUP, CALL_PROGRESS, CALL_RESULT, CALL_CONFIRM and CALL_RELEASE instead
          *  of a grant request; the host grants the voice channel itself once the call is confirmed, and every grant
          *  it makes this way stays off the network. Calls between two own units named by their addresses keep the
-         *  existing unit-to-unit path.
+         *  existing unit-to-unit path. When a party of an established call registers here, its home moves the call
+         *  to this host by an in-call roaming CALL_SETUP on an FNE-chosen segment, in either serving role; the host
+         *  answers it with RF in hand and no progress, and grants on CALL_CONFIRM with the talker the setup names.
          *  (Runs on the host main loop thread: RF processing, the network callback and the clock share it.)
          * @ingroup host_p25
          */
@@ -155,6 +157,9 @@ namespace p25
                 uint8_t serviceOptions;             //!< P25 service options of the grant (protection as answered).
                 uint8_t initialTx;                  //!< Initial transmitter (CallInitialTx::E).
                 bool rfWaitSent;                    //!< Flag indicating the wait for a voice channel was signaled.
+                bool inCallRoaming;                 //!< Flag indicating the record serves an in-call roaming segment
+                                                    //!<  (segment ID chosen by the FNE in either role; answered
+                                                    //!<  without progress, granted on CALL_CONFIRM).
                 uint32_t grantOwner;                //!< Address the grant or reservation is held under; 0 for none.
                 Timer timer;                        //!< State timer.
 
@@ -181,10 +186,12 @@ namespace p25
             /**
              * @brief Finds the record a received message belongs to.
              * @param role Role the record must have.
+             * @param fneSegment Flag indicating the record's segment ID must be one the FNE chose (a called serving
+             *  record or an in-call roaming record) rather than one this host chose.
              * @param msg Received message.
              * @returns std::vector<Call>::iterator Record, or end().
              */
-            std::vector<Call>::iterator findCall(network::roaming::CallRole::E role, const network::roaming::CallMessage& msg);
+            std::vector<Call>::iterator findCall(network::roaming::CallRole::E role, bool fneSegment, const network::roaming::CallMessage& msg);
             /**
              * @brief Finds a record in which a unit takes part by its address here.
              * @param address Address of the unit here.
@@ -205,7 +212,7 @@ namespace p25
              */
             bool send(const network::roaming::CallMessage& msg);
             /**
-             * @brief Sends CALL_RESULT for a record of the called serving role.
+             * @brief Sends CALL_RESULT for a record that answers a setup (called serving or in-call roaming).
              * @param call Call record.
              * @param result Result code (CallResult::E).
              */
@@ -258,10 +265,24 @@ namespace p25
              */
             void advanceRf(std::vector<Call>::iterator it);
             /**
-             * @brief Handles CALL_SETUP asking this host for the called serving role.
+             * @brief Handles CALL_SETUP from the FNE: the called serving role, or an in-call roaming segment.
              * @param msg Received message.
              */
             void handleSetup(const network::roaming::CallMessage& msg);
+            /**
+             * @brief Handles an in-call roaming CALL_SETUP asking this host for the called or calling serving role of
+             *  an established call whose party registered here.
+             * @param msg Received message.
+             */
+            void handleInCallSetup(const network::roaming::CallMessage& msg);
+            /**
+             * @brief Tests whether a party of an in-call roaming setup takes part in anything else at this host: a
+             *  record of another call, a grant no record of this call holds, or a local availability check.
+             * @param msg Received in-call roaming setup.
+             * @param party Party, with its address here (0 when it has none here, which is never busy).
+             * @returns bool True if the party is busy with something other than the moving call; otherwise, false.
+             */
+            bool busyOutsideCall(const network::roaming::CallMessage& msg, const UnitParty& party) const;
             /**
              * @brief Handles CALL_PROGRESS for a calling serving record.
              * @param msg Received message.
@@ -273,7 +294,7 @@ namespace p25
              */
             void handleResult(const network::roaming::CallMessage& msg);
             /**
-             * @brief Handles CALL_CONFIRM for a called serving record.
+             * @brief Handles CALL_CONFIRM for a called serving record or an in-call roaming calling serving record.
              * @param msg Received message.
              */
             void handleConfirm(const network::roaming::CallMessage& msg);

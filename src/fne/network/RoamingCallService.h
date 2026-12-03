@@ -108,15 +108,14 @@ namespace network
      *    with direction TOWARD_CALLED.
      *  - A failed or unanswered new segment ends the call: the parties' hosts receive CALL_RELEASE (reason ROAMED, or
      *    NO_RESPONSE when the new serving RFSS never answered).
-     *  The host end (p25::packet::UnitCallControl) does not take in-call roaming segments yet: handleSetup answers any
-     *  setup flagged in-call roaming, or with a role other than CALLED_SERVING, GEN_PROC_UNSUPPORTED, which ends the
-     *  call. To take them it must (1) for CALLED_SERVING with the flag, skip the answer request and CALL_PROGRESS, not
-     *  count the moving call itself as busy, reserve a channel and answer as above, and grant on CALL_CONFIRM with the
-     *  talker the initial transmitter names; (2) for CALLING_SERVING with the flag, keep a calling serving record on
-     *  the FNE-chosen segment ID apart from the segment IDs it chooses itself (its records match on role and segment
-     *  ID), answer CALL_RESULT instead of awaiting one, grant on CALL_CONFIRM, and from then on release with
-     *  TOWARD_CALLED and accept CALL_RELEASE TOWARD_CALLING on that segment. Its handling of CALL_RELEASE reason ROAMED
-     *  as the previous serving host (end an established call; deny $27 during setup) needs no change.
+     *  The host end (p25::packet::UnitCallControl) takes in-call roaming segments in both serving roles: it skips the
+     *  answer request and CALL_PROGRESS, does not count the moving call itself as busy, reserves a channel and answers
+     *  as above, and grants on CALL_CONFIRM with the talker the initial transmitter names. In the calling serving role
+     *  it keeps the record on the FNE-chosen segment ID apart from the segment IDs it chooses itself, releases with
+     *  TOWARD_CALLED and accepts CALL_RELEASE TOWARD_CALLING on that segment. It answers GEN_PROC_UNSUPPORTED when unit
+     *  call control is not negotiated and VCE_CALLED_SU_BUSY when a party is in another call, grant or availability
+     *  check there. As the previous serving host it handles CALL_RELEASE reason ROAMED as any release (end an
+     *  established call; deny $27 during setup).
      * @ingroup fne_network
      */
     class HOST_SW_API RoamingCallService {
