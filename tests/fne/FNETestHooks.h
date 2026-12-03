@@ -630,6 +630,15 @@ public:
      */
     static void registerSuidUnit(network::TrafficNetwork& network, uint32_t peerId, const network::roaming::SUID& suid);
     /**
+     * @brief Shows an emergency alarm or its cancellation from another system to the FNE's own peers, as supplementary
+     *  data does at a group home or an interested serving.
+     * @param network The TrafficNetwork instance.
+     * @param msg Group-addressed EMERG_ALARM or EMERG_ALARM_CANCEL request.
+     * @param hostPeers Host peers holding the group.
+     */
+    static void showGroupEmergency(network::TrafficNetwork& network, const network::roaming::SuppDataMessage& msg,
+        const std::vector<uint32_t>& hostPeers);
+    /**
      * @brief Tests whether a destination holds a grant in the global (own-unit keyed) grant table.
      * @param network The TrafficNetwork instance.
      * @param dstId Destination ID.
