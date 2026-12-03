@@ -38,6 +38,7 @@
 #include "common/RingBuffer.h"
 #include "common/Utils.h"
 
+#include <atomic>
 #include <string>
 #include <cstdint>
 #include <random>
@@ -167,6 +168,24 @@ namespace network
         NET_CTRL_DST_SUID = 0x02U,                  //!< P25 unit destination is named by its home WACN ID, System ID and Unit ID
         NET_CTRL_U2U = 0x01U,                       //!< Unit-to-Unit
     };
+
+    /**
+     * @brief P25 roaming content of a network message, used to keep it from a link that does not understand it.
+     * @note An older peer has no notion of any of these and would read a party named by its home identity as one of
+     *  its own units.
+     * @ingroup network_core
+     */
+    namespace P25_ROAMING_CONTENT {
+        /** @brief P25 Roaming Content */
+        enum ENUM : uint8_t {
+            NONE = 0U,                              //!< No roaming content; every link carries it
+            PROTOCOL_TAG = 1U,                      //!< Protocol byte of a unit (de)registration announcement
+            HOME_IDENTITY = 2U,                     //!< P25 party named by its home identity (NET_CTRL_SRC_SUID or
+                                                    //!<  NET_CTRL_DST_SUID, GRANT_REQ or GRANT_REL bytes 4-8, or GRANT_REQ
+                                                    //!<  byte 19 party flags)
+            NEGOTIATED = 3U                         //!< ROAMING function or SUID announcement; needs P25 roaming negotiated
+        };
+    }
 
     /**
      * @brief Grant-release status flags.
@@ -707,6 +726,7 @@ namespace network
          *
          *  Protocol is a NET_SUBFUNC::PROTOCOL_SUBFUNC_* value (0x00 DMR, 0x01 P25, 0x02 NXDN). Older hosts send
          *  the 3 byte form (MSG_ANNC_UNIT_REG) without it; a receiver decides presence by length, never by value.
+         *  The 3 byte form is also sent to a master that did not answer P25 roaming capable in the RPTC ACK.
          * \endcode
          * @param srcId Source Radio ID.
          * @param protocol Protocol the unit registration occurred on (NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR, _P25 or _NXDN).
@@ -727,6 +747,7 @@ namespace network
          *
          *  Protocol is a NET_SUBFUNC::PROTOCOL_SUBFUNC_* value (0x00 DMR, 0x01 P25, 0x02 NXDN). Older hosts send
          *  the 3 byte form (MSG_ANNC_UNIT_REG) without it; a receiver decides presence by length, never by value.
+         *  The 3 byte form is also sent to a master that did not answer P25 roaming capable in the RPTC ACK.
          * \endcode
          * @param srcId Source Radio ID.
          * @param protocol Protocol the unit deregistration occurred on (NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR, _P25 or _NXDN).
@@ -879,8 +900,16 @@ namespace network
          * @param ssrc If non-zero, overrides the RTP synchronization source ID sent in the packet to the master.
          * @returns bool True, if message was sent, otherwise false. 
          */
-        bool writeMaster(FrameQueue::OpcodePair opcode, const uint8_t* data, uint32_t length, 
+        bool writeMaster(FrameQueue::OpcodePair opcode, const uint8_t* data, uint32_t length,
             uint16_t pktSeq, uint32_t streamId, bool metadata = false, uint32_t peerId = 0U, uint32_t ssrc = 0U);
+        /**
+         * @brief Classifies the P25 roaming content of a network message as it is written to a link.
+         * @param opcode Opcode.
+         * @param[in] data Message buffer (for P25 protocol frames the 24 byte message header first).
+         * @param length Length of the message buffer in bytes.
+         * @returns P25_ROAMING_CONTENT::ENUM Roaming content; NONE for a message too short to carry any.
+         */
+        static P25_ROAMING_CONTENT::ENUM p25RoamingContent(FrameQueue::OpcodePair opcode, const uint8_t* data, uint32_t length);
 
         // Digital Mobile Radio
         /**
@@ -1145,6 +1174,14 @@ namespace network
          * @returns uint32_t New stream ID.
          */
         uint32_t createStreamId() { std::uniform_int_distribution<uint32_t> dist(DVM_RAND_MIN, DVM_RAND_MAX); return dist(m_random); }
+
+        /**
+         * @brief Tests whether the master accepts a message carrying P25 roaming content. writeMaster() drops a message
+         *  the master does not accept, and announceUnitRegistration() leaves the protocol byte off.
+         * @param content P25 roaming content of the message.
+         * @returns bool True, if the master accepts the content; the default accepts only NONE.
+         */
+        virtual bool masterAcceptsP25Roaming(P25_ROAMING_CONTENT::ENUM content) const { return content == P25_ROAMING_CONTENT::NONE; }
 
         /**
          * @brief Creates an DMR frame message.
@@ -1440,6 +1477,9 @@ namespace network
         uint16_t m_pktSeq;
 
         p25::Audio m_audio;
+
+        /** @brief Time (ms since the epoch) of the last warning for P25 roaming content not sent to the master. */
+        std::atomic<uint64_t> m_p25RoamingDropWarnMs;
     };
 } // namespace network
 

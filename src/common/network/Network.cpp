@@ -97,6 +97,7 @@ Network::Network(const std::string& address, uint16_t port, uint16_t localPort, 
     m_masterP25NetId(0U),
     m_masterP25SysId(0U),
     m_masterP25UnitCall(false),
+    m_masterP25Capable(false),
     m_p25RoamingCallback(nullptr)
 {
     assert(!address.empty());
@@ -868,6 +869,11 @@ bool Network::writeConfig()
 
     config["software"].set<std::string>(std::string(software));
 
+    // this host understands parties named by home identity even without a P25 identity of its own (conventional,
+    //  DVRS and voice channel hosts); an FNE sends such traffic and the extended RPTC ACK only to peers that say so
+    bool homeIdentity = true;
+    config["p25HomeIdentity"].set<bool>(homeIdentity);                              // P25 Home Identity Marker
+
     // offer the P25 identity for roaming negotiation; absent when not configured
     appendP25RoamingConfig(config);
 
@@ -897,4 +903,20 @@ bool Network::writePing()
         Utils::dump(1U, "Network Message, Ping", buffer, 11U);
 
     return writeMaster({ NET_FUNC::PING, NET_SUBFUNC::NOP }, buffer, 1U, RTP_END_OF_CALL_SEQ, createStreamId());
+}
+
+/* Tests whether the master accepts a message carrying P25 roaming content. */
+
+bool Network::masterAcceptsP25Roaming(P25_ROAMING_CONTENT::ENUM content) const
+{
+    switch (content) {
+    case P25_ROAMING_CONTENT::NONE:
+        return true;
+    case P25_ROAMING_CONTENT::NEGOTIATED:
+        return isP25RoamingActive();
+    default:
+        // an older master answers without the capability bit and would read a party named by its home identity as
+        //  one of its own units
+        return isP25RoamingActive() || (m_masterP25Capable && m_status == NET_STAT_RUNNING);
+    }
 }

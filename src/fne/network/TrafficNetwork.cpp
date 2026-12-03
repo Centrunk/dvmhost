@@ -44,6 +44,8 @@ const uint64_t PACKET_LATE_TIME = 250U; // 250ms
 
 const uint32_t FIXED_HA_UPDATE_INTERVAL = 30U; // 30s
 
+const uint64_t ROAMING_DROP_WARN_TIME = 60000U; // 60s between warnings per peer for P25 roaming traffic not sent
+
 // ---------------------------------------------------------------------------
 //  Static Class Members
 // ---------------------------------------------------------------------------
@@ -3801,6 +3803,11 @@ bool TrafficNetwork::writePeerQueue(udp::BufferQueue* buffers, uint32_t peerId, 
 
     PeerConnectionPtr connection = findPeer(peerId);
     if (connection != nullptr) {
+        // P25 roaming content reaches only a peer that understands it
+        if (!peerAcceptsP25Roaming(connection, opcode, data, length)) {
+            return false;
+        }
+
 #if defined(CATCH2_TEST_COMPILATION)
         if (m_testPeerPayloadWriteHandler) {
             m_testPeerPayloadWriteHandler(peerId, opcode, data, length);
@@ -3843,6 +3850,47 @@ bool TrafficNetwork::writePeerQueue(udp::BufferQueue* buffers, uint32_t peerId, 
             m_frameQueue->enqueueMessage(buffers, data, length, streamId, peerId, ssrc, opcode, pktSeq, addr, addrLen);
             return true;
         }
+    }
+
+    return false;
+}
+
+/* Helper to determine if a downstream peer accepts a message carrying P25 roaming content. */
+
+bool TrafficNetwork::peerAcceptsP25Roaming(const PeerConnectionPtr& connection, FrameQueue::OpcodePair opcode, const uint8_t* data,
+    uint32_t length) const
+{
+    const P25_ROAMING_CONTENT::ENUM content = p25RoamingContent(opcode, data, length);
+    if (content == P25_ROAMING_CONTENT::NONE || connection->p25RoamingCapable()) {
+        return true;
+    }
+
+    // a host that understands home identities shows a roaming party correctly without negotiating roaming (conventional,
+    //  DVRS and voice channel hosts); SysView and console peers receive what they always did. An FNE link carries a
+    //  home identity only when roaming is negotiated on it
+    if (content == P25_ROAMING_CONTENT::HOME_IDENTITY) {
+        const PEER_CONN_CLASS peerClass = connection->peerClass();
+        if ((peerClass != PEER_CONN_CLASS_NEIGHBOR && connection->p25HomeIdentity()) ||
+            peerClass == PEER_CONN_CLASS_SYSVIEW || peerClass == PEER_CONN_CLASS_CONSOLE) {
+            return true;
+        }
+    }
+
+    const uint32_t peerId = connection->id();
+    const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    bool warn = false;
+    {
+        std::lock_guard<std::mutex> lock(m_roamingDropWarnMutex);
+        auto it = m_roamingDropWarnTime.find(peerId);
+        if (it == m_roamingDropWarnTime.end() || now - it->second >= ROAMING_DROP_WARN_TIME) {
+            m_roamingDropWarnTime[peerId] = now;
+            warn = true;
+        }
+    }
+
+    if (warn) {
+        LogWarning(LOG_MASTER, "PEER %u (%s) did not negotiate P25 roaming, P25 roaming traffic not sent, function = $%02X, subFunction = $%02X",
+            peerId, connection->identWithQualifier().c_str(), opcode.first, opcode.second);
     }
 
     return false;
