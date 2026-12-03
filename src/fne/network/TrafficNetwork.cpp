@@ -2082,7 +2082,6 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
     case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID:
     case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID:
     case NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID:
-    case NET_SUBFUNC::ANNC_SUBFUNC_GRP_UNAFFIL_SUID:
         {
             roaming::SuidAnnouncement entry;
             if (!roaming::Roaming::decodeSuidAnnouncement(subFunc, data, length, entry)) {
@@ -2105,11 +2104,8 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
                     m_unitRouteRegistry.eraseSuid(entry.suid, peerId);
                 }
             }
-            else if (subFunc == NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID) {
-                m_suidRegistrations.affiliate(entry.suid, peerId, entry.talkgroup);
-            }
             else {
-                m_suidRegistrations.unaffiliate(entry.suid, peerId);
+                m_suidRegistrations.affiliate(entry.suid, peerId, entry.talkgroup);
             }
 
             if (m_verbose) {
@@ -2260,30 +2256,34 @@ void TrafficNetwork::erasePeer(uint32_t peerId)
     RoamingLink roamingLink;
     roamingLink.peerId = peerId;
     roamingLink.upstream = false;
-    m_roaming->linkDown(roamingLink);
-    m_roamingCall->linkDown(roamingLink);
-    m_roamingGroupCall->linkDown(roamingLink);
-    m_roamingSuppData->linkDown(roamingLink);
+    roamingLinkDown(roamingLink);
 
     // cleanup peer affiliations
     erasePeerAffiliations(peerId);
 }
 
-/* Sends an encoded ROAMING message on a downstream peer or upstream link. */
+/* Ends every roaming transaction, call and request using a link that went down. */
 
-bool TrafficNetwork::writeRoamingToLink(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
+void TrafficNetwork::roamingLinkDown(const RoamingLink& link)
 {
-    if (link.upstream) {
-        auto it = m_host->m_peerNetworks.find(link.peerId);
-        if (it == m_host->m_peerNetworks.end() || it->second == nullptr) {
-            return false;
-        }
+    m_roaming->linkDown(link);
+    m_roamingCall->linkDown(link);
+    m_roamingGroupCall->linkDown(link);
+    m_roamingSuppData->linkDown(link);
+}
 
-        return it->second->writeRoaming((NET_SUBFUNC::ENUM)subFunc, data, length);
-    }
+/* Hands a ROAMING message received on a link to the roaming service that owns its sub-function. */
 
-    return writePeer(link.peerId, m_peerId, { NET_FUNC::ROAMING, (NET_SUBFUNC::ENUM)subFunc }, data, length, RTP_END_OF_CALL_SEQ,
-        createStreamId());
+void TrafficNetwork::dispatchRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t now)
+{
+    if (roaming::RoamingSuppData::isSuppDataMessage(subFunc, data, length))
+        m_roamingSuppData->process(link, subFunc, data, length, now);
+    else if (roaming::RoamingCall::isCallMessage(subFunc, data, length))
+        m_roamingCall->process(link, subFunc, data, length, now);
+    else if (roaming::RoamingGroupCall::isGroupCallMessage(subFunc, data, length))
+        m_roamingGroupCall->process(link, subFunc, data, length, now);
+    else
+        m_roaming->process(link, subFunc, data, length, now);
 }
 
 /* Raises or drops RoamingService upstream links when an upstream PeerNetwork's negotiated state changes. */
@@ -2312,10 +2312,7 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
             m_roaming->linkUp(link, true, true, peer->getMasterP25NetId(), peer->getMasterP25SysId(), peer->isMasterP25UnitCall());
         }
         else {
-            m_roaming->linkDown(link);
-            m_roamingCall->linkDown(link);
-            m_roamingGroupCall->linkDown(link);
-            m_roamingSuppData->linkDown(link);
+            roamingLinkDown(link);
         }
     }
 }
@@ -2331,21 +2328,24 @@ void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, co
     link.peerId = peerId;
     link.upstream = true;
     const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    if (roaming::RoamingSuppData::isSuppDataMessage(subFunc, data, length))
-        m_roamingSuppData->process(link, subFunc, data, length, now);
-    else if (roaming::RoamingCall::isCallMessage(subFunc, data, length))
-        m_roamingCall->process(link, subFunc, data, length, now);
-    else if (roaming::RoamingGroupCall::isGroupCallMessage(subFunc, data, length))
-        m_roamingGroupCall->process(link, subFunc, data, length, now);
-    else
-        m_roaming->process(link, subFunc, data, length, now);
+    dispatchRoaming(link, subFunc, data, length, now);
 }
 
 /* Sends an encoded ROAMING message on a downstream peer or upstream link. */
 
 bool TrafficNetwork::RoamingHostAdapter::sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
 {
-    return m_network->writeRoamingToLink(link, subFunc, data, length);
+    if (link.upstream) {
+        auto it = m_network->m_host->m_peerNetworks.find(link.peerId);
+        if (it == m_network->m_host->m_peerNetworks.end() || it->second == nullptr) {
+            return false;
+        }
+
+        return it->second->writeRoaming((NET_SUBFUNC::ENUM)subFunc, data, length);
+    }
+
+    return m_network->writePeer(link.peerId, m_network->m_peerId, { NET_FUNC::ROAMING, (NET_SUBFUNC::ENUM)subFunc }, data, length,
+        RTP_END_OF_CALL_SEQ, m_network->createStreamId());
 }
 
 /* Checks the RID ACL: the unit must be present and enabled. */

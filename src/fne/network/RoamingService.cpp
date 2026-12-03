@@ -1011,10 +1011,7 @@ void RoamingService::queueSend(ActionList& actions, const RoamingLink& link, con
         return;
     }
 
-    RoamingServiceHost* host = m_host;
-    const uint8_t subFunc = msg.subFunc;
-    const std::vector<uint8_t> bytes(buffer, buffer + length);
-    actions.push_back([host, link, subFunc, bytes]() { host->sendRoaming(link, subFunc, bytes.data(), (uint32_t)bytes.size()); });
+    queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, length);
 }
 
 /* Queues the response to a request with a result. */
@@ -1133,7 +1130,7 @@ void RoamingService::handleRequest(ActionList& actions, const RoamingLink& ingre
     case NET_SUBFUNC::ROAM_GRP_HOME_DEREG:
     case NET_SUBFUNC::ROAM_GRP_QUERY:
         // group home requests travel from the group home toward the serving RFSS they name
-        if (msg.serving == ownServingIdentity()) {
+        if (msg.serving == ownRfss(m_netId, m_sysId)) {
             if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_HOME_DEREG) {
                 handleGroupServingHomeDereg(actions, ingress, msg, nowMs);
             }
@@ -1507,24 +1504,6 @@ void RoamingService::handleResponse(ActionList& actions, const RoamingLink& from
     }
 }
 
-/* Gets this FNE's identity as the serving RFSS of groups homed elsewhere. */
-
-RfssIdentity RoamingService::ownServingIdentity() const
-{
-    RfssIdentity rfss;
-    rfss.netId = m_netId;
-    rfss.sysId = m_sysId;
-    rfss.rfssId = 0U;
-    return rfss;
-}
-
-/* Packs an RFSS identity into a table key. */
-
-uint64_t RoamingService::rfssKey(const RfssIdentity& rfss)
-{
-    return ((uint64_t)SUID::systemKey(rfss.netId, rfss.sysId) << 8) | rfss.rfssId;
-}
-
 /* Checks the configured group authorization of a serving system. */
 
 bool RoamingService::groupSystemAllowed(uint32_t netId, uint32_t sysId, uint32_t groupId) const
@@ -1723,7 +1702,7 @@ void RoamingService::groupSendRegistration(ActionList& actions, GroupServingReco
     reg.subFunc = NET_SUBFUNC::ROAM_GRP_SERVING_REG;
     reg.txnId = nextTxnId(link);
     reg.sgid = rec.sgid;
-    reg.serving = ownServingIdentity();
+    reg.serving = ownRfss(m_netId, m_sysId);
 
     Pending pending;
     pending.egress = link;
@@ -1748,7 +1727,7 @@ void RoamingService::groupSendDeregistration(ActionList& actions, const SGID& sg
     dereg.subFunc = NET_SUBFUNC::ROAM_GRP_SERVING_DEREG;
     dereg.txnId = nextTxnId(link);
     dereg.sgid = sgid;
-    dereg.serving = ownServingIdentity();
+    dereg.serving = ownRfss(m_netId, m_sysId);
 
     Pending pending;
     pending.egress = link;
@@ -2366,21 +2345,4 @@ bool RoamingService::sameGroupProfile(const GroupServiceProfile& a, const GroupS
         a.emergencyCapable == b.emergencyCapable && a.emergencyPreemption == b.emergencyPreemption && a.rfHangTime == b.rfHangTime &&
         a.ccSetupTime == b.ccSetupTime && a.interruptMode == b.interruptMode && a.security == b.security &&
         a.interconnect == b.interconnect && a.interconnectSecure == b.interconnectSecure;
-}
-
-/* Runs deferred actions. */
-
-void RoamingService::runActions(ActionList& actions)
-{
-    for (auto& action : actions) {
-        action();
-    }
-    actions.clear();
-}
-
-/* Gets a log name for a link direction. */
-
-const char* RoamingService::linkName(const RoamingLink& link)
-{
-    return link.upstream ? "UPSTREAM" : "PEER";
 }

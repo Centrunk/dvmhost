@@ -418,11 +418,6 @@ namespace network
          */
         RoamingGroupCallService* roamingGroupCall() const { return m_roamingGroupCall; }
         /**
-         * @brief Gets the P25 roaming supplementary data service.
-         * @returns RoamingSuppDataService* Supplementary data service (never nullptr).
-         */
-        RoamingSuppDataService* roamingSuppData() const { return m_roamingSuppData; }
-        /**
          * @brief Processes a ROAMING message received from an upstream master (PeerNetwork callback).
          * @param peerId Upstream link's own peer ID (the HostFNE peer network key).
          * @param subFunc ROAMING sub-function.
@@ -1153,14 +1148,19 @@ namespace network
          */
         void erasePeer(uint32_t peerId);
         /**
-         * @brief Sends an encoded ROAMING message on a downstream peer (writePeer) or upstream link (writeRoaming).
-         * @param link Destination link.
+         * @brief Ends every roaming transaction, call and request using a link that went down.
+         * @param link Link that went down.
+         */
+        void roamingLinkDown(const RoamingLink& link);
+        /**
+         * @brief Hands a ROAMING message received on a link to the roaming service that owns its sub-function.
+         * @param link Link the message arrived on.
          * @param subFunc ROAMING sub-function.
          * @param[in] data Encoded message.
          * @param length Message length in bytes.
-         * @returns bool True if sent; otherwise, false.
+         * @param now Current time in milliseconds.
          */
-        bool writeRoamingToLink(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length);
+        void dispatchRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t now);
         /**
          * @brief Raises or drops RoamingService upstream links when an upstream PeerNetwork's negotiated state changes.
          */

@@ -1317,12 +1317,7 @@ void RoamingSuppDataService::queueSend(ActionList& actions, const RoamingLink& l
         return;
     }
 
-    std::vector<uint8_t> bytes(buffer, buffer + len);
-    RoamingServiceHost* host = m_host;
-    const uint8_t subFunc = msg.subFunc;
-    actions.push_back([host, link, subFunc, bytes]() {
-        host->sendRoaming(link, subFunc, bytes.data(), (uint32_t)bytes.size());
-    });
+    queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, len);
 }
 
 /* Queues an encoded Group SD interest registration message for sending after the lock is released. */
@@ -1336,12 +1331,7 @@ void RoamingSuppDataService::queueInterest(ActionList& actions, const RoamingLin
         return;
     }
 
-    std::vector<uint8_t> bytes(buffer, buffer + len);
-    RoamingServiceHost* host = m_host;
-    const uint8_t subFunc = msg.subFunc;
-    actions.push_back([host, link, subFunc, bytes]() {
-        host->sendRoaming(link, subFunc, bytes.data(), (uint32_t)bytes.size());
-    });
+    queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, len);
 }
 
 /* Queues showing an emergency alarm or its cancellation that another system raised to this FNE's own peers. */
@@ -1515,35 +1505,8 @@ RfssIdentity RoamingSuppDataService::ownServing() const
     RfssIdentity rfss;
     uint32_t netId = 0U, sysId = 0U;
     if (m_roaming->identity(netId, sysId)) {
-        rfss.netId = netId;
-        rfss.sysId = sysId;
-        rfss.rfssId = 0U;
+        rfss = ownRfss(netId, sysId);
     }
 
     return rfss;
-}
-
-/* Packs an RFSS identity into a table key. */
-
-uint64_t RoamingSuppDataService::rfssKey(const RfssIdentity& rfss)
-{
-    return ((uint64_t)SUID::systemKey(rfss.netId, rfss.sysId) << 8) | rfss.rfssId;
-}
-
-/* Runs deferred sends. */
-
-void RoamingSuppDataService::runActions(ActionList& actions)
-{
-    for (auto& action : actions) {
-        action();
-    }
-
-    actions.clear();
-}
-
-/* Gets a short link name for logs. */
-
-const char* RoamingSuppDataService::linkName(const RoamingLink& link)
-{
-    return link.upstream ? "UPSTREAM" : "PEER";
 }

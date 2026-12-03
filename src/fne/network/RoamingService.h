@@ -745,18 +745,6 @@ namespace network
          */
         bool systemLinkLocked(uint32_t netId, uint32_t sysId, RoamingLink& link) const;
         /**
-         * @brief Gets this FNE's identity as the serving RFSS of groups homed elsewhere: this system with RFSS ID 0
-         *  (caller holds m_mutex).
-         * @returns roaming::RfssIdentity Serving RFSS identity.
-         */
-        roaming::RfssIdentity ownServingIdentity() const;
-        /**
-         * @brief Packs an RFSS identity into a table key.
-         * @param rfss RFSS identity.
-         * @returns uint64_t (system key << 8) | RFSS ID.
-         */
-        static uint64_t rfssKey(const roaming::RfssIdentity& rfss);
-        /**
          * @brief Checks the configured group authorization of a serving system (caller holds m_mutex).
          * @param netId WACN ID of the serving system.
          * @param sysId System ID of the serving system.
@@ -992,18 +980,80 @@ namespace network
          * @returns bool True if equal; otherwise, false.
          */
         static bool sameGroupProfile(const roaming::GroupServiceProfile& a, const roaming::GroupServiceProfile& b);
-        /**
-         * @brief Runs deferred actions (no lock held).
-         * @param actions Action list.
-         */
-        static void runActions(ActionList& actions);
-        /**
-         * @brief Gets a log name for a link direction.
-         * @param link Link.
-         * @returns const char* "UPSTREAM" or "PEER".
-         */
-        static const char* linkName(const RoamingLink& link);
     };
+
+    // ---------------------------------------------------------------------------
+    //  Inline Global Functions
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Gets a log name for a link direction.
+     * @ingroup fne_network
+     * @param link Link.
+     * @returns const char* "UPSTREAM" or "PEER".
+     */
+    inline const char* linkName(const RoamingLink& link)
+    {
+        return link.upstream ? "UPSTREAM" : "PEER";
+    }
+
+    /**
+     * @brief Runs deferred actions of a roaming service (no service lock held) and clears the list.
+     * @ingroup fne_network
+     * @param actions Action list.
+     */
+    inline void runActions(std::vector<std::function<void()>>& actions)
+    {
+        for (auto& action : actions) {
+            action();
+        }
+
+        actions.clear();
+    }
+
+    /**
+     * @brief Packs an RFSS identity into a table key.
+     * @ingroup fne_network
+     * @param rfss RFSS identity.
+     * @returns uint64_t (system key << 8) | RFSS ID.
+     */
+    inline uint64_t rfssKey(const roaming::RfssIdentity& rfss)
+    {
+        return ((uint64_t)roaming::SUID::systemKey(rfss.netId, rfss.sysId) << 8) | rfss.rfssId;
+    }
+
+    /**
+     * @brief Gets this FNE's identity as the serving RFSS of groups homed elsewhere: its system with RFSS ID 0.
+     * @ingroup fne_network
+     * @param netId This system's WACN ID.
+     * @param sysId This system's System ID.
+     * @returns roaming::RfssIdentity Serving RFSS identity.
+     */
+    inline roaming::RfssIdentity ownRfss(uint32_t netId, uint32_t sysId)
+    {
+        roaming::RfssIdentity rfss;
+        rfss.netId = netId;
+        rfss.sysId = sysId;
+        rfss.rfssId = 0U;
+        return rfss;
+    }
+
+    /**
+     * @brief Queues sending an encoded ROAMING message on a link once the service lock is released.
+     * @ingroup fne_network
+     * @param actions Action list.
+     * @param host Host interface that writes the message.
+     * @param link Link to send on.
+     * @param subFunc ROAMING sub-function.
+     * @param[in] data Encoded message; copied.
+     * @param length Length of the message in bytes.
+     */
+    inline void queueRoamingSend(std::vector<std::function<void()>>& actions, RoamingServiceHost* host, const RoamingLink& link,
+        uint8_t subFunc, const uint8_t* data, uint32_t length)
+    {
+        const std::vector<uint8_t> bytes(data, data + length);
+        actions.push_back([host, link, subFunc, bytes]() { host->sendRoaming(link, subFunc, bytes.data(), (uint32_t)bytes.size()); });
+    }
 } // namespace network
 
 #endif // __ROAMING_SERVICE_H__

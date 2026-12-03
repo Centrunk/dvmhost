@@ -417,7 +417,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                         return false;
                     }
 
-                    // determine the destination ID for the call, if it is not set use the key from
+                    // determine the destination ID for the call, if it is not set use the key from 
                     // the status map
                     const uint64_t callStatusKey = it->first;
                     uint32_t dstId = it->second.dstId;
@@ -752,23 +752,12 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                         m_statusPVCall[statusKey].ssrc = ssrc;
                         m_statusPVCall[statusKey].activeCall = true;
 
-                        // find the SSRC of the peer that registered this unit; a unit named by its home identity is
-                        //  reached through its SUID route or its home system link, never a bare Unit ID route
-                        uint32_t regSSRC = 0U;
-                        if (roamingDst) {
-                            RoamingLink link;
-                            if (findForeignUnitLink(netId, sysId, dstId, link))
-                                regSSRC = link.peerId;
-                        }
-                        else {
-                            regSSRC = m_network->findPeerUnitReg(dstId);
-                        }
+                        // find the SSRC of the peer that registered this unit
+                        uint32_t regSSRC = m_network->findPeerUnitReg(dstId);
                         m_statusPVCall[statusKey].dstPeerId = regSSRC;
                         m_statusPVCall.unlock();
 
-                        // the grant table is keyed by this system's Unit IDs; a call with a party named by its home
-                        //  identity is kept out of it so a foreign Unit ID never matches an own unit of the same number
-                        if (!roamingSrc && !roamingDst && !m_network->m_globalAff->isGranted(dstId))
+                        if (!m_network->m_globalAff->isGranted(dstId))
                             m_network->m_globalAff->grantCh(dstId, srcId, ssrc, fne_lookups::GRANT_TIMER_TIMEOUT, false);
 
                         #define PRV_CALL_START_LOG "P25, Private Call Start, peer = %u, ssrc = %u, sysId = $%03X, netId = $%05X, srcId = %u, dstId = %u, streamId = %u, fromUpstream = %u", peerId, ssrc, sysId, netId, srcId, dstId, streamId, fromUpstream
@@ -866,8 +855,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 
         // a unit named by its home identity is reached only through its next hop, never by flooding
         if (roamingDst) {
-            const bool unitToUnit = (duid != DUID::TSDU) ? !control.getGroup() : unitToUnitTsbk;
-            return routeToForeignUnit(buffer, len, peerId, ssrc, pktSeq, streamId, duid, fromUpstream, unitToUnit, callStarted);
+            return routeToForeignUnit(buffer, len, peerId, ssrc, pktSeq, streamId, duid, fromUpstream, callStarted);
         }
 
         bool noConnectedPeerRepeat = false;
@@ -1190,8 +1178,7 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
         return m_network->m_roamingGroupCall->grantRequest(ccPeerId, sgid, talker, groupOptions, now);
     }
 
-    const bool roamingDst = homeSystem && unitToUnit && (roamFlags & roaming::ROAM_GRANT_REQ_DST) != 0U;
-    const bool roamingSrc = homeSystem && !(roamingDst && (roamFlags & roaming::ROAM_GRANT_REQ_SRC_OWN) != 0U);
+    const bool roamingSrc = homeSystem;
 
     if (unitToUnit) {
         if (!m_network->isUnitToUnitPeerAllowed(peerId)) {
@@ -1200,7 +1187,7 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
 
         // a unit-to-unit call with a party named by its home identity is set up by roaming call control (CALL_SETUP
         //  through both homes), never granted from a grant request
-        if (roamingSrc || roamingDst) {
+        if (roamingSrc) {
             LogWarning(LOG_P25, "PEER %u unit-to-unit grant request with a roaming party needs roaming call control, denied, srcId = %u, dstId = %u, netId = $%05X, sysId = $%03X",
                 peerId, srcId, dstId, netId, sysId);
             return false;
@@ -1212,17 +1199,8 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
     }
 
     // if we have an Rx status for the destination deny the grant
-    uint64_t key = dstId;
-    if (roamingDst) {
-        roaming::SUID suid;
-        suid.netId = netId;
-        suid.sysId = sysId;
-        suid.unitId = dstId;
-        key = suid.pack();
-    }
-
     auto it = std::find_if(m_status.begin(), m_status.end(), [&](StatusMapPair& x) {
-        if (x.first == key) {
+        if (x.first == dstId) {
             if (x.second.activeCall)
                 return true;
         }
@@ -1259,7 +1237,7 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
             return false;
         }
     }
-    else if (!roamingDst) {
+    else {
         lookups::RadioId target = m_network->m_ridLookup->find(dstId);
         if ((!target.radioDefault() && !target.radioEnabled()) ||
             (target.radioDefault() && m_network->m_rejectUnknownRID)) {
@@ -1267,34 +1245,25 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
         }
     }
 
-    if (unitToUnit && (roamingSrc || roamingDst)) {
-        // the grant table is keyed by this system's Unit IDs; a call with a party named by its home identity is
-        //  kept out of it so a foreign Unit ID never matches an own unit of the same number, but an own destination
-        //  already granted to another call stays busy
-        if (!roamingDst && m_network->m_globalAff->isGranted(dstId)) {
-            return false;
-        }
-    }
-    else {
-        // a private call remains one grant when either participant retries or
-        // becomes the next talker; group calls retain destination-only ownership
-        uint32_t grantOwner = dstId;
-        bool existingU2U = unitToUnit && m_network->m_globalAff->isGranted(dstId) && !m_network->m_globalAff->isGroup(dstId) && m_network->m_globalAff->getGrantedSrcId(dstId) == srcId;
-        if (unitToUnit && !existingU2U) {
-            grantOwner = m_network->m_globalAff->getGrantedBySrcId(dstId);
-            existingU2U = grantOwner == srcId && m_network->m_globalAff->isGranted(grantOwner) && !m_network->m_globalAff->isGroup(grantOwner);
-        }
-
-        if (existingU2U) {
-            m_network->m_globalAff->touchGrant(grantOwner);
-        }
-        else if (m_network->m_globalAff->isGranted(dstId) || !m_network->m_globalAff->grantCh(dstId, srcId, peerId, fne_lookups::GRANT_TIMER_TIMEOUT, !unitToUnit)) {
-            return false;
-        }
+    // a private call remains one grant when either participant retries or
+    // becomes the next talker; group calls retain destination-only ownership
+    uint32_t grantOwner = dstId;
+    bool existingU2U = unitToUnit && m_network->m_globalAff->isGranted(dstId) && !m_network->m_globalAff->isGroup(dstId) && m_network->m_globalAff->getGrantedSrcId(dstId) == srcId;
+    if (unitToUnit && !existingU2U) {
+        grantOwner = m_network->m_globalAff->getGrantedBySrcId(dstId);
+        existingU2U = grantOwner == srcId && m_network->m_globalAff->isGranted(grantOwner) && !m_network->m_globalAff->isGroup(grantOwner);
     }
 
-    // the grant header names each party that is a unit of the home system; the block carries home Unit IDs
-    const uint8_t partyFlags = (roamingSrc ? NET_CTRL_SRC_SUID : 0U) | (roamingDst ? NET_CTRL_DST_SUID : 0U);
+    if (existingU2U) {
+        m_network->m_globalAff->touchGrant(grantOwner);
+    }
+    else if (m_network->m_globalAff->isGranted(dstId) || !m_network->m_globalAff->grantCh(dstId, srcId, peerId, fne_lookups::GRANT_TIMER_TIMEOUT, !unitToUnit)) {
+        return false;
+    }
+
+    // the grant header names the source by its home identity when it is a unit of the home system; the block carries
+    //  its home Unit ID
+    const uint8_t partyFlags = roamingSrc ? NET_CTRL_SRC_SUID : 0U;
 
     // repeat traffic to the connected peers
     if (m_network->peerCount() > 0U) {
@@ -1524,7 +1493,7 @@ void TagP25Data::playbackParrot()
 
                 m_network->writePeerQueue(&queue, peer.first, pkt.peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, pkt.bufferLen, pkt.pktSeq, pkt.streamId);
                 if (m_debug) {
-                    LogDebug(LOG_P25, "TagP25Data::playbackParrot()", "Parrot, dstPeer = %u, len = %u, pktSeq = %u, streamId = %u",
+                    LogDebug(LOG_P25, "TagP25Data::playbackParrot()", "Parrot, dstPeer = %u, len = %u, pktSeq = %u, streamId = %u", 
                         peer.first, pkt.bufferLen, pkt.pktSeq, pkt.streamId);
                 }
 
@@ -1714,7 +1683,7 @@ void TagP25Data::writeGroupEmergency(const roaming::SuppDataMessage& msg, const 
         roaming::RoamingSuppData::functionName(msg.function), msg.source.netId, msg.source.sysId, msg.source.unitId,
         msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId, (uint32_t)peers.size());
     for (uint32_t peerId : peers) {
-        write_TSDU(peerId, tsbk.get(), netId, sysId, flags, false, true);
+        write_TSDU(peerId, tsbk.get(), netId, sysId, flags, true);
     }
 }
 
@@ -2533,7 +2502,7 @@ uint64_t TagP25Data::callKey(const lc::LC& control, bool roamingDst) const
 /* Helper to deliver traffic for a unit named by its home identity to its next hop only. */
 
 bool TagP25Data::routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
-    uint32_t streamId, DUID::E duid, bool fromUpstream, bool unitToUnit, bool callStarted)
+    uint32_t streamId, DUID::E duid, bool fromUpstream, bool callStarted)
 {
     const uint32_t srcId = GET_UINT24(buffer, 5U);
     const uint32_t dstId = GET_UINT24(buffer, 8U);
@@ -2553,14 +2522,6 @@ bool TagP25Data::routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_
     // never repeated back toward where it came from
     if ((link.upstream == fromUpstream && link.peerId == peerId) || (!link.upstream && link.peerId == ssrc)) {
         return true;
-    }
-
-    if (unitToUnit && !link.upstream && !m_network->isUnitToUnitPeerAllowed(link.peerId)) {
-        if (logged) {
-            LogWarning(LOG_P25, "PEER %u next hop PEER %u toward foreign destination $%05X.$%03X.$%06X does not permit unit-to-unit traffic, dropped, srcId = %u",
-                peerId, link.peerId, netId, sysId, dstId, srcId);
-        }
-        return false;
     }
 
     DECLARE_UINT8_ARRAY(outboundPeerBuffer, len);
@@ -3297,7 +3258,7 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
 /* Helper to write a grant packet. */
 
 bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstId,
-    uint8_t serviceOptions, bool grp, bool requestingPeer, uint32_t netId, uint32_t sysId, uint8_t partyFlags, bool upstream)
+    uint8_t serviceOptions, bool grp, bool requestingPeer, uint32_t netId, uint32_t sysId, uint8_t partyFlags)
 {
     bool emergency = ((serviceOptions & 0xFFU) & 0x80U) == 0x80U;           // Emergency Flag
     bool encryption = ((serviceOptions & 0xFFU) & 0x40U) == 0x40U;          // Encryption Flag
@@ -3337,7 +3298,7 @@ bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstI
                 iosp->toString().c_str(), iosp->getEmergency(), iosp->getEncrypted(), iosp->getPriority(), iosp->getGrpVchId(), iosp->getGrpVchNo(), iosp->getSrcId(), iosp->getDstId(), peerId);
         }
 
-        write_TSDU(peerId, iosp.get(), netId, sysId, partyFlags, upstream);
+        write_TSDU(peerId, iosp.get(), netId, sysId, partyFlags);
     }
     else {
         std::unique_ptr<lc::tsbk::IOSP_UU_VCH> iosp = std::make_unique<lc::tsbk::IOSP_UU_VCH>();
@@ -3354,7 +3315,7 @@ bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstI
                 iosp->toString().c_str(), iosp->getEmergency(), iosp->getEncrypted(), iosp->getPriority(), iosp->getGrpVchId(), iosp->getGrpVchNo(), iosp->getSrcId(), iosp->getDstId(), peerId);
         }
 
-        write_TSDU(peerId, iosp.get(), netId, sysId, partyFlags, upstream);
+        write_TSDU(peerId, iosp.get(), netId, sysId, partyFlags);
     }
 
     return true;
@@ -3404,8 +3365,7 @@ void TagP25Data::write_TSDU_Queue(uint32_t peerId, uint32_t srcId, uint32_t dstI
 
 /* Helper to write a network TSDU. */
 
-void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uint32_t sysId, uint8_t partyFlags, bool upstream,
-    bool inbound)
+void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uint32_t sysId, uint8_t partyFlags, bool inbound)
 {
     uint8_t data[P25_TSDU_FRAME_LENGTH_BYTES];
     ::memset(data, 0x00U, P25_TSDU_FRAME_LENGTH_BYTES);
@@ -3457,24 +3417,14 @@ void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uin
     uint32_t streamId = m_network->createStreamId();
     if (peerId > 0U) {
         // name the parties by home identity when the block leaves for another system
-        if (!namePartiesForLink(message.get(), peerId, upstream, isUnitAddressedTSBK(tsbk))) {
-            LogWarning(LOG_P25, "%s %u parties would need two different systems at the far end, TSDU not sent, lco = $%02X, srcId = %u, dstId = %u",
-                upstream ? "UPSTREAM" : "PEER", peerId, tsbk->getLCO(), tsbk->getSrcId(), tsbk->getDstId());
+        if (!namePartiesForLink(message.get(), peerId, false, isUnitAddressedTSBK(tsbk))) {
+            LogWarning(LOG_P25, "PEER %u parties would need two different systems at the far end, TSDU not sent, lco = $%02X, srcId = %u, dstId = %u",
+                peerId, tsbk->getLCO(), tsbk->getSrcId(), tsbk->getDstId());
             return;
         }
 
-        if (upstream) {
-            for (auto peer : m_network->m_host->m_peerNetworks) {
-                if (peer.second->getPeerId() == peerId) {
-                    peer.second->writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength, RTP_END_OF_CALL_SEQ, streamId);
-                    break;
-                }
-            }
-        }
-        else {
-            m_network->writePeer(peerId, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength,
-                RTP_END_OF_CALL_SEQ, streamId);
-        }
+        m_network->writePeer(peerId, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength,
+            RTP_END_OF_CALL_SEQ, streamId);
     } else {
         // repeat traffic to the connected peers
         if (m_network->peerCount() > 0U) {
@@ -3526,7 +3476,7 @@ void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uin
 
                 peer.second->writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, messageLength, RTP_END_OF_CALL_SEQ, streamId);
                 if (m_debug) {
-                    LogDebugEx(LOG_P25, "TagP25Data::write_TSDU()", "peer = %u, len = %u, streamId = %u",
+                    LogDebugEx(LOG_P25, "TagP25Data::write_TSDU()", "peer = %u, len = %u, streamId = %u", 
                         dstPeerId, messageLength, streamId);
                 }
             }

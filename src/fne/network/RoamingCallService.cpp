@@ -468,13 +468,6 @@ bool RoamingCallService::Location::operator==(const Location& other) const
     return kind == other.kind && linkKey == other.linkKey && serving == other.serving;
 }
 
-/* Gets a printable link kind. */
-
-const char* RoamingCallService::linkName(const RoamingLink& link)
-{
-    return link.upstream ? "UPSTREAM" : "PEER";
-}
-
 /* Compares two colliding setups. */
 
 bool RoamingCallService::collisionWins(uint8_t flagsA, uint8_t priorityA, const SUID& callingA, uint8_t flagsB, uint8_t priorityB,
@@ -493,17 +486,6 @@ bool RoamingCallService::collisionWins(uint8_t flagsA, uint8_t priorityA, const 
     }
 
     return callingA.pack() > callingB.pack();
-}
-
-/* Runs deferred actions. */
-
-void RoamingCallService::runActions(ActionList& actions)
-{
-    for (auto& action : actions) {
-        action();
-    }
-
-    actions.clear();
 }
 
 /* Builds a message naming a call. */
@@ -848,12 +830,7 @@ void RoamingCallService::queueSend(ActionList& actions, const RoamingLink& link,
         return;
     }
 
-    std::vector<uint8_t> bytes(buffer, buffer + len);
-    RoamingServiceHost* host = m_host;
-    const uint8_t subFunc = msg.subFunc;
-    actions.push_back([host, link, subFunc, bytes]() {
-        host->sendRoaming(link, subFunc, bytes.data(), (uint32_t)bytes.size());
-    });
+    queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, len);
 }
 
 /* Queues a CALL_RESULT failure toward the calling side of a segment. */
