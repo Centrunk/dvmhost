@@ -87,7 +87,8 @@ namespace {
             homeGroups(),
             groupPeers(),
             localAff(),
-            links()
+            links(),
+            shown()
         {
             mobility.setIdentity(net, sys, ROAM_DEFAULT_EXPIRES);
         }
@@ -184,6 +185,15 @@ namespace {
             auto it = groupPeers.find(groupId);
             return (it == groupPeers.end()) ? std::vector<uint32_t>() : it->second;
         }
+        /**
+         * @brief Records an emergency alarm or cancellation shown to this FNE's own peers.
+         * @param msg Request.
+         * @param hostPeers Host peers holding the group.
+         */
+        void groupEmergency(const SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) override
+        {
+            shown.push_back(std::make_pair(msg, hostPeers));
+        }
 
         /**
          * @brief Dispatches a received ROAMING message as the FNE does.
@@ -218,6 +228,7 @@ namespace {
         std::map<uint32_t, std::vector<uint32_t>> groupPeers;
         std::map<std::pair<uint32_t, uint32_t>, uint32_t> localAff;
         std::map<uint64_t, Delivery> links;
+        std::vector<std::pair<SuppDataMessage, std::vector<uint32_t>>> shown;
     };
 
     // ---------------------------------------------------------------------------
@@ -879,6 +890,57 @@ TEST_CASE("Roaming emergency alarm from a roamer reaches the group home, its sit
         chain.h2.homeGroups.insert(0x0200U);
         chain.hostS1.send(chain.hostS1.groupRequest(SuppDataFunction::EMERG_ALARM, X, SGID{ WACN, 0x222U, 0x0200U }));
         CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_NULL_TARGET);
+    }
+}
+
+TEST_CASE("Roaming emergency alarm from another system is shown once to the own peers of the group home and of every interested serving",
+    "[fne][roaming][sd][harness][emergency]")
+{
+    Chain chain;
+    chain.registerRoamers();
+    chain.groupSetup();
+    chain.clear();
+
+    SuppDataMessage alarm = chain.hostS1.groupRequest(SuppDataFunction::EMERG_ALARM, X, G);
+    setParams(alarm, { 0x81U, 0x81U });
+    chain.hostS1.send(alarm);
+
+    // the group home with the sites holding the group, and the other interested serving with its member sites
+    REQUIRE(chain.h2.shown.size() == 1U);
+    CHECK(chain.h2.shown[0U].first.function == SuppDataFunction::EMERG_ALARM);
+    CHECK(chain.h2.shown[0U].first.source == X);
+    CHECK(chain.h2.shown[0U].first.destGroup == G);
+    CHECK(paramsOf(chain.h2.shown[0U].first) == std::vector<uint8_t>({ 0x81U, 0x81U }));
+    CHECK(chain.h2.shown[0U].second == std::vector<uint32_t>({ chain.hostH2.link.peerId }));
+    REQUIRE(chain.s2.shown.size() == 1U);
+    CHECK(chain.s2.shown[0U].second == std::vector<uint32_t>({ chain.hostS2.link.peerId }));
+
+    // the originating system showed it by the trunking block its site sent; the transit home of the source shows nothing
+    CHECK(chain.s1.shown.empty());
+    CHECK(chain.h1.shown.empty());
+
+    SECTION("an emergency alarm cancel is shown the same way; a group emergency cancel has no trunking block") {
+        chain.h2.shown.clear();
+        chain.s2.shown.clear();
+        chain.hostS1.send(chain.hostS1.groupRequest(SuppDataFunction::EMERG_ALARM_CANCEL, X, G));
+        REQUIRE(chain.h2.shown.size() == 1U);
+        CHECK(chain.h2.shown[0U].first.function == SuppDataFunction::EMERG_ALARM_CANCEL);
+        REQUIRE(chain.s2.shown.size() == 1U);
+
+        chain.h2.shown.clear();
+        chain.s2.shown.clear();
+        chain.hostS1.send(chain.hostS1.groupRequest(SuppDataFunction::GROUP_EMERG_CANCEL, X, G));
+        CHECK(chain.h2.shown.empty());
+        CHECK(chain.s2.shown.empty());
+    }
+
+    SECTION("a group home with no site holding the group still shows it to its consoles") {
+        chain.h2.shown.clear();
+        chain.h2.homeGroups.insert(0x0200U);
+        chain.hostS1.send(chain.hostS1.groupRequest(SuppDataFunction::EMERG_ALARM, X, SGID{ WACN, 0x222U, 0x0200U }));
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_NULL_TARGET);
+        REQUIRE(chain.h2.shown.size() == 1U);
+        CHECK(chain.h2.shown[0U].second.empty());
     }
 }
 

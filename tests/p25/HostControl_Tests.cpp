@@ -9494,13 +9494,23 @@ TEST_CASE("P25 emergency alarm from a roamer on a group homed elsewhere is sent 
     CHECK(req.params[0U] == 0x12U);
     CHECK(req.params[1U] == 0x34U);
 
-    // acknowledged on air as a local alarm; nothing reaches the network as a trunking block
+    // acknowledged on air as a local alarm, and shown to this system's own peers by the trunking block naming the roamer
+    //  by its home identity on the talkgroup the group is served on here
     std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
     const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
     REQUIRE(ack != nullptr);
     CHECK(((*ack)[2U] & 0x3FU) == TSBKO::ISP_EMERG_ALRM_REQ);
     CHECK(getUint24(ack->data(), 7U) == 9000000U);
-    CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+    REQUIRE(harness.network()->tsduWriteCount() == tsduBefore + 1U);
+    const auto& block = harness.network()->tsduWrites().back();
+    CHECK(block.lco == TSBKO::ISP_EMERG_ALRM_REQ);
+    CHECK(block.controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_ISP));
+    CHECK(block.srcId == 2001U);
+    CHECK(block.netId == 0xBB800U);
+    CHECK(block.sysId == 0x002U);
+    CHECK(block.dstId == 600U);
+    CHECK(block.blockSrcId == 2001U);
+    CHECK(block.blockDstId == 600U);
 
     SECTION("Result_Only_Reports_Delivery") {
         answerSd(harness, req, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
@@ -9547,6 +9557,9 @@ TEST_CASE("P25 emergency alarm from a roamer on a group homed elsewhere is sent 
         CHECK(cancel.destGroup == GROUP_HOMED_ELSEWHERE);
         CHECK(cancel.paramLen == 0U);
         CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_ACK_RSP) != nullptr);
+        CHECK(harness.network()->tsduWrites().back().lco == TSBKO::ISP_CAN_SRV_REQ);
+        CHECK(harness.network()->tsduWrites().back().controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_ISP));
+        CHECK(harness.network()->tsduWrites().back().blockSrcId == 2001U);
     }
 
     p25::lc::TSBK::setSiteData(previous);
@@ -9570,6 +9583,9 @@ TEST_CASE("P25 emergency alarm from an own unit on an own talkgroup keeps the lo
     CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_ACK_RSP) != nullptr);
     CHECK(harness.network()->tsduWriteCount() == tsduBefore + 1U);
     CHECK(harness.network()->lastTSDULCO() == TSBKO::ISP_EMERG_ALRM_REQ);
+    CHECK(harness.network()->lastTSDUControlByte() == network::NET_CTRL_ISP);
+    CHECK(harness.network()->tsduWrites().back().srcId == 1001U);
+    CHECK(harness.network()->tsduWrites().back().dstId == 2001U);
     CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
 
     p25::lc::TSBK::setSiteData(previous);
@@ -9712,6 +9728,110 @@ TEST_CASE("P25 host without allowRoaming handles groups homed elsewhere as it al
         CHECK_FALSE(HostTestHooks::p25RoamingGroupHeld(*harness.m_control, GROUP_HOMED_ELSEWHERE, wgid));
         CHECK_FALSE(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB800U, 0x002U, 0x01F4U, wgid));
     }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 emergency alarm from a roamer on an own talkgroup is acknowledged, shown by the trunking block and sent as supplementary data",
+    "[p25][host][roaming][sd][emergency]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    buildEmergencyAlarmRequest(9000000U, 2001U, 0x00U, 0x01U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+
+    // acknowledged on air as before
+    const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+    const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+    REQUIRE(ack != nullptr);
+    CHECK(((*ack)[2U] & 0x3FU) == TSBKO::ISP_EMERG_ALRM_REQ);
+    CHECK(getUint24(ack->data(), 7U) == 9000000U);
+
+    // the trunking block reaches the FNE once, naming the roamer by its home identity
+    REQUIRE(harness.network()->tsduWriteCount() == tsduBefore + 1U);
+    const auto& block = harness.network()->tsduWrites().back();
+    CHECK(block.lco == TSBKO::ISP_EMERG_ALRM_REQ);
+    CHECK(block.controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_ISP));
+    CHECK(block.srcId == 2001U);
+    CHECK(block.netId == 0xBB800U);
+    CHECK(block.sysId == 0x002U);
+    CHECK(block.dstId == 2001U);
+    CHECK(block.blockSrcId == 2001U);
+
+    // and the supplementary data request carries it to the other systems
+    REQUIRE(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
+    const SuppDataMessage req = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+    CHECK(req.function == SuppDataFunction::EMERG_ALARM);
+    CHECK(req.source == SUID{ 0xBB800U, 0x002U, 2001U });
+    CHECK(req.destGroup == SGID{ 0xBB800U, 0x001U, 2001U });
+    REQUIRE(req.paramLen == 2U);
+    CHECK(req.params[1U] == 0x01U);
+
+    SECTION("Own_Request_Returned_Is_Answered_And_Not_Shown_Again") {
+        SuppDataMessage back = req;
+        back.txnId = 0x0000ABCEU;
+        back.targetRole = SuppDataRole::CALLED_SERVING;
+        injectSd(harness, back);
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore + 1U);
+        CHECK(drainTSBKs(*harness.m_control).empty());
+    }
+
+    SECTION("Alarm_Shown_By_The_FNE_Is_Not_Aired") {
+        // the block an FNE shows for an alarm raised in another system; a control channel does not repeat it
+        buildEmergencyAlarmRequest(2001U, 2001U, 0x00U, 0x01U, raw);
+        p25::lc::LC lc;
+        lc.setLCO(TSBKO::ISP_EMERG_ALRM_REQ);
+        lc.setSrcId(2001U);
+        lc.setDstId(2001U);
+        lc.setNetId(0xBB800U);
+        lc.setSysId(0x002U);
+        harness.network()->queueTSDU(lc, raw, network::NET_CTRL_SRC_SUID | network::NET_CTRL_ISP);
+        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+        CHECK(drainTSBKs(*harness.m_control).empty());
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore + 1U);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 emergency alarm from an own unit on a group homed elsewhere is shown by the trunking block and sent as supplementary data",
+    "[p25][host][roaming][sd][emergency]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    harness.network()->setMasterP25CapableForTest(true);
+    acceptHomedElsewhere(harness, GroupServiceProfile());
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    buildEmergencyAlarmRequest(1001U, 600U, 0x00U, 0x00U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_ACK_RSP) != nullptr);
+
+    // the block names the talkgroup the group is served on here; the FNE keeps it off other systems' links
+    REQUIRE(harness.network()->tsduWriteCount() == tsduBefore + 1U);
+    const auto& block = harness.network()->tsduWrites().back();
+    CHECK(block.lco == TSBKO::ISP_EMERG_ALRM_REQ);
+    CHECK(block.controlByte == network::NET_CTRL_ISP);
+    CHECK(block.srcId == 1001U);
+    CHECK(block.dstId == 600U);
+
+    const SuppDataMessage req = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+    CHECK(req.function == SuppDataFunction::EMERG_ALARM);
+    CHECK(req.source == SUID{ 0xBB800U, 0x001U, 1001U });
+    CHECK(req.destGroup == GROUP_HOMED_ELSEWHERE);
 
     p25::lc::TSBK::setSiteData(previous);
 }
