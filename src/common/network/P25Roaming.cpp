@@ -90,11 +90,97 @@ bool RfssIdentity::operator==(const RfssIdentity& other) const
     return netId == other.netId && sysId == other.sysId && rfssId == other.rfssId;
 }
 
+/* Packs the SGID into its 48-bit table key. */
+
+uint64_t SGID::pack() const
+{
+    return ((uint64_t)(netId & ROAM_MAX_WACN) << 28) | ((uint64_t)(sysId & ROAM_MAX_SYSID) << 16) |
+        (uint64_t)(groupId & ROAM_MAX_GROUP_ID);
+}
+
+/* Unpacks a 48-bit SGID table key. */
+
+SGID SGID::unpack(uint64_t key)
+{
+    SGID sgid;
+    sgid.netId = (uint32_t)((key >> 28) & ROAM_MAX_WACN);
+    sgid.sysId = (uint32_t)((key >> 16) & ROAM_MAX_SYSID);
+    sgid.groupId = (uint32_t)(key & ROAM_MAX_GROUP_ID);
+    return sgid;
+}
+
+/* Checks the WACN ID, System ID and Group ID ranges. */
+
+bool SGID::valid() const
+{
+    return SUID::validSystem(netId, sysId) && groupId <= ROAM_MAX_GROUP_ID;
+}
+
+/* Compares two SGIDs. */
+
+bool SGID::operator==(const SGID& other) const
+{
+    return netId == other.netId && sysId == other.sysId && groupId == other.groupId;
+}
+
+/* Checks the presence bits and the range of every present attribute. */
+
+bool GroupServiceProfile::valid() const
+{
+    if ((present & ~ROAM_GSP_ALL) != 0U) {
+        return false;
+    }
+
+    // the announcement group is a fully qualified SGID (BACA 3.8.1.2); Group ID 0 names no group
+    if (has(ROAM_GSP_AGROUP) && (!SUID::validIdentity(announcementGroup.netId, announcementGroup.sysId) ||
+        !announcementGroup.valid() || announcementGroup.groupId == 0U)) {
+        return false;
+    }
+
+    if (has(ROAM_GSP_PRIORITY) && (priority < ROAM_GSP_MIN_PRIORITY || priority > ROAM_GSP_MAX_PRIORITY)) {
+        return false;
+    }
+
+    if ((has(ROAM_GSP_ACCESS) && access > 1U) || (has(ROAM_GSP_ECAP) && emergencyCapable > 1U) ||
+        (has(ROAM_GSP_EPREEMPT) && emergencyPreemption > 1U) || (has(ROAM_GSP_IC) && interconnect > 1U) ||
+        (has(ROAM_GSP_ICSECSTART) && interconnectSecure > 1U)) {
+        return false;
+    }
+
+    if ((has(ROAM_GSP_RFHANGT) && rfHangTime > ROAM_GSP_MAX_TIME) || (has(ROAM_GSP_CCSETUPT) && ccSetupTime > ROAM_GSP_MAX_TIME)) {
+        return false;
+    }
+
+    if (has(ROAM_GSP_INTMODE) && interruptMode > ROAM_GSP_MAX_INTMODE) {
+        return false;
+    }
+
+    if (has(ROAM_GSP_SEC) && (security < ROAM_GSP_SEC_CLEAR || security > ROAM_GSP_SEC_BOTH)) {
+        return false;
+    }
+
+    return true;
+}
+
 /* Gets the exact length of a ROAMING message. */
 
 uint32_t Roaming::messageLength(uint8_t subFunc)
 {
     switch (subFunc) {
+    case NET_SUBFUNC::ROAM_GRP_SERVING_REG:
+        return MSG_ROAM_GRP_SERVING_REG_LEN;
+    case NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP:
+        return MSG_ROAM_GRP_SERVING_REG_RSP_LEN;
+    case NET_SUBFUNC::ROAM_GRP_SERVING_DEREG:
+        return MSG_ROAM_GRP_SERVING_DEREG_LEN;
+    case NET_SUBFUNC::ROAM_GRP_SERVING_DEREG_RSP:
+    case NET_SUBFUNC::ROAM_GRP_HOME_DEREG_RSP:
+    case NET_SUBFUNC::ROAM_GRP_QUERY_RSP:
+        return MSG_ROAM_GRP_RSP_LEN;
+    case NET_SUBFUNC::ROAM_GRP_HOME_DEREG:
+        return MSG_ROAM_GRP_HOME_DEREG_LEN;
+    case NET_SUBFUNC::ROAM_GRP_QUERY:
+        return MSG_ROAM_GRP_QUERY_LEN;
     case NET_SUBFUNC::ROAM_SERVING_REG:
         return MSG_ROAM_SERVING_REG_LEN;
     case NET_SUBFUNC::ROAM_SERVING_REG_RSP:
@@ -125,6 +211,13 @@ bool Roaming::isRequest(uint8_t subFunc)
     return (subFunc & 0x01U) == 0x00U;
 }
 
+/* Classifies a ROAMING sub-function as group mobility. */
+
+bool Roaming::isGroup(uint8_t subFunc)
+{
+    return subFunc >= NET_SUBFUNC::ROAM_GRP_SERVING_REG && subFunc <= NET_SUBFUNC::ROAM_GRP_QUERY_RSP;
+}
+
 /* Encodes a ROAMING message. */
 
 uint32_t Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bufferLen)
@@ -134,11 +227,19 @@ uint32_t Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bu
         return 0U;
     }
 
-    if (msg.subFunc != NET_SUBFUNC::ROAM_GEN_RSP && !msg.suid.valid()) {
+    const bool group = isGroup(msg.subFunc);
+    if (msg.subFunc != NET_SUBFUNC::ROAM_GEN_RSP && (group ? !msg.sgid.valid() : !msg.suid.valid())) {
         return 0U;
     }
 
-    if ((msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG || msg.subFunc == NET_SUBFUNC::ROAM_SERVING_DEREG) && !msg.serving.valid()) {
+    // every group request names a serving RFSS: the registering one, or the one a group home addresses
+    const bool withServing = (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG || msg.subFunc == NET_SUBFUNC::ROAM_SERVING_DEREG ||
+        (group && isRequest(msg.subFunc)));
+    if (withServing && !msg.serving.valid()) {
+        return 0U;
+    }
+
+    if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP && !msg.profile.valid()) {
         return 0U;
     }
 
@@ -151,6 +252,36 @@ uint32_t Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bu
     if (msg.subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         buffer[6U] = msg.rejectedSubFunc;                                           // Rejected Sub-Function
         buffer[7U] = msg.result;                                                    // Result
+        return length;
+    }
+
+    if (group) {
+        writeSGID(msg.sgid, buffer, ROAM_HEADER_LEN);
+
+        switch (msg.subFunc) {
+        case NET_SUBFUNC::ROAM_GRP_SERVING_REG:
+        case NET_SUBFUNC::ROAM_GRP_SERVING_DEREG:
+            writeRfss(msg.serving, buffer, 13U);
+            break;
+        case NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP:
+            buffer[13U] = msg.result;                                               // Result
+            SET_UINT32(msg.expires, buffer, 14U);                                   // Expires (seconds)
+            writeProfile(msg.profile, buffer, 18U);
+            break;
+        case NET_SUBFUNC::ROAM_GRP_HOME_DEREG:
+            writeRfss(msg.serving, buffer, 13U);
+            buffer[19U] = msg.qualifier;                                            // Qualifier
+            break;
+        case NET_SUBFUNC::ROAM_GRP_QUERY:
+            writeRfss(msg.serving, buffer, 13U);
+            buffer[19U] = msg.queryType;                                            // Query Type
+            break;
+        default:
+            // GRP_SERVING_DEREG_RSP, GRP_HOME_DEREG_RSP and GRP_QUERY_RSP
+            buffer[13U] = msg.result;                                               // Result
+            break;
+        }
+
         return length;
     }
 
@@ -218,6 +349,54 @@ RoamDecode::E Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t len
     if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         out.rejectedSubFunc = data[6U];
         out.result = data[7U];
+        msg = out;
+        return RoamDecode::OK;
+    }
+
+    if (isGroup(subFunc)) {
+        if (!readSGID(data, ROAM_HEADER_LEN, out.sgid)) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
+
+        switch (subFunc) {
+        case NET_SUBFUNC::ROAM_GRP_SERVING_REG:
+        case NET_SUBFUNC::ROAM_GRP_SERVING_DEREG:
+            if (!readRfss(data, 13U, out.serving)) {
+                return RoamDecode::OUT_OF_RANGE;
+            }
+            break;
+        case NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP:
+            out.result = data[13U];
+            out.expires = GET_UINT32(data, 14U);
+            if (!readProfile(data, 18U, out.profile)) {
+                return RoamDecode::OUT_OF_RANGE;
+            }
+            break;
+        case NET_SUBFUNC::ROAM_GRP_HOME_DEREG:
+            if (!readRfss(data, 13U, out.serving)) {
+                return RoamDecode::OUT_OF_RANGE;
+            }
+
+            // only Roamed (0) and Non-Roamed (1) are defined (BACA 5.5.5)
+            out.qualifier = data[19U];
+            if (out.qualifier > RoamQualifier::NON_ROAMED) {
+                return RoamDecode::OUT_OF_RANGE;
+            }
+            break;
+        case NET_SUBFUNC::ROAM_GRP_QUERY:
+            if (!readRfss(data, 13U, out.serving)) {
+                return RoamDecode::OUT_OF_RANGE;
+            }
+
+            // an undefined query type is answered GEN_PROC_UNSUPPORTED by the serving side, not dropped here
+            out.queryType = data[19U];
+            break;
+        default:
+            // GRP_SERVING_DEREG_RSP, GRP_HOME_DEREG_RSP and GRP_QUERY_RSP
+            out.result = data[13U];
+            break;
+        }
+
         msg = out;
         return RoamDecode::OK;
     }
@@ -630,6 +809,137 @@ bool Roaming::readRfss(const uint8_t* buffer, uint32_t offset, RfssIdentity& rfs
     rfss.netId = netId;
     rfss.sysId = sysId;
     rfss.rfssId = buffer[offset + 5U];
+    return true;
+}
+
+/* Writes an SGID field group. */
+
+void Roaming::writeSGID(const SGID& sgid, uint8_t* buffer, uint32_t offset)
+{
+    SET_UINT24(sgid.netId, buffer, offset);                                         // WACN ID
+    SET_UINT16(sgid.sysId, buffer, offset + 3U);                                    // System ID
+    SET_UINT16(sgid.groupId, buffer, offset + 5U);                                  // Group ID
+}
+
+/* Reads and range-checks an SGID field group. */
+
+bool Roaming::readSGID(const uint8_t* buffer, uint32_t offset, SGID& sgid)
+{
+    const uint32_t netId = GET_UINT24(buffer, offset);
+    const uint32_t sysId = GET_UINT16(buffer, offset + 3U);
+    const uint32_t groupId = GET_UINT16(buffer, offset + 5U);
+    if (!SUID::validSystem(netId, sysId)) {
+        return false;
+    }
+
+    sgid.netId = netId;
+    sgid.sysId = sysId;
+    sgid.groupId = groupId;
+    return true;
+}
+
+/* Writes a group service profile field group. */
+
+void Roaming::writeProfile(const GroupServiceProfile& profile, uint8_t* buffer, uint32_t offset)
+{
+    // an absent attribute is written as zero, whatever its value in the structure
+    SET_UINT16(profile.present, buffer, offset);                                    // Presence
+    buffer[offset + 2U] = profile.has(ROAM_GSP_ACCESS) ? profile.access : 0U;       // g-access
+    if (profile.has(ROAM_GSP_AGROUP)) {
+        writeSGID(profile.announcementGroup, buffer, offset + 3U);                  // g-agroup
+    }
+    buffer[offset + 10U] = profile.has(ROAM_GSP_PRIORITY) ? profile.priority : 0U;  // g-pri
+    buffer[offset + 11U] = profile.has(ROAM_GSP_ECAP) ? profile.emergencyCapable : 0U; // g-ecap
+    buffer[offset + 12U] = profile.has(ROAM_GSP_EPREEMPT) ? profile.emergencyPreemption : 0U; // g-eprempt
+    if (profile.has(ROAM_GSP_RFHANGT)) {
+        SET_UINT16(profile.rfHangTime, buffer, offset + 13U);                       // g-rfhangt
+    }
+    if (profile.has(ROAM_GSP_CCSETUPT)) {
+        SET_UINT16(profile.ccSetupTime, buffer, offset + 15U);                      // g-ccsetupT
+    }
+    buffer[offset + 17U] = profile.has(ROAM_GSP_INTMODE) ? profile.interruptMode : 0U; // g-intmode
+    buffer[offset + 18U] = profile.has(ROAM_GSP_SEC) ? profile.security : 0U;      // g-sec
+    buffer[offset + 19U] = profile.has(ROAM_GSP_IC) ? profile.interconnect : 0U;   // g-ic
+    buffer[offset + 20U] = profile.has(ROAM_GSP_ICSECSTART) ? profile.interconnectSecure : 0U; // g-icsecstart
+}
+
+/* Reads and range-checks a group service profile field group. */
+
+bool Roaming::readProfile(const uint8_t* buffer, uint32_t offset, GroupServiceProfile& profile)
+{
+    GroupServiceProfile out;
+    out.present = (uint16_t)GET_UINT16(buffer, offset);
+    if ((out.present & ~ROAM_GSP_ALL) != 0U) {
+        return false;
+    }
+
+    SGID agroup;
+    if (!readSGID(buffer, offset + 3U, agroup)) {
+        return false;
+    }
+
+    const uint8_t access = buffer[offset + 2U];
+    const uint8_t priority = buffer[offset + 10U];
+    const uint8_t ecap = buffer[offset + 11U];
+    const uint8_t eprempt = buffer[offset + 12U];
+    const uint16_t rfHangTime = (uint16_t)GET_UINT16(buffer, offset + 13U);
+    const uint16_t ccSetupTime = (uint16_t)GET_UINT16(buffer, offset + 15U);
+    const uint8_t intmode = buffer[offset + 17U];
+    const uint8_t sec = buffer[offset + 18U];
+    const uint8_t ic = buffer[offset + 19U];
+    const uint8_t icsec = buffer[offset + 20U];
+
+    // an absent attribute must be zero on the wire, so a field is never read without its presence bit
+    const bool agroupZero = (agroup.netId == 0U && agroup.sysId == 0U && agroup.groupId == 0U);
+    if ((!out.has(ROAM_GSP_ACCESS) && access != 0U) || (!out.has(ROAM_GSP_AGROUP) && !agroupZero) ||
+        (!out.has(ROAM_GSP_PRIORITY) && priority != 0U) || (!out.has(ROAM_GSP_ECAP) && ecap != 0U) ||
+        (!out.has(ROAM_GSP_EPREEMPT) && eprempt != 0U) || (!out.has(ROAM_GSP_RFHANGT) && rfHangTime != 0U) ||
+        (!out.has(ROAM_GSP_CCSETUPT) && ccSetupTime != 0U) || (!out.has(ROAM_GSP_INTMODE) && intmode != 0U) ||
+        (!out.has(ROAM_GSP_SEC) && sec != 0U) || (!out.has(ROAM_GSP_IC) && ic != 0U) ||
+        (!out.has(ROAM_GSP_ICSECSTART) && icsec != 0U)) {
+        return false;
+    }
+
+    // a present attribute replaces its BACA default
+    if (out.has(ROAM_GSP_ACCESS)) {
+        out.access = access;
+    }
+    if (out.has(ROAM_GSP_AGROUP)) {
+        out.announcementGroup = agroup;
+    }
+    if (out.has(ROAM_GSP_PRIORITY)) {
+        out.priority = priority;
+    }
+    if (out.has(ROAM_GSP_ECAP)) {
+        out.emergencyCapable = ecap;
+    }
+    if (out.has(ROAM_GSP_EPREEMPT)) {
+        out.emergencyPreemption = eprempt;
+    }
+    if (out.has(ROAM_GSP_RFHANGT)) {
+        out.rfHangTime = rfHangTime;
+    }
+    if (out.has(ROAM_GSP_CCSETUPT)) {
+        out.ccSetupTime = ccSetupTime;
+    }
+    if (out.has(ROAM_GSP_INTMODE)) {
+        out.interruptMode = intmode;
+    }
+    if (out.has(ROAM_GSP_SEC)) {
+        out.security = sec;
+    }
+    if (out.has(ROAM_GSP_IC)) {
+        out.interconnect = ic;
+    }
+    if (out.has(ROAM_GSP_ICSECSTART)) {
+        out.interconnectSecure = icsec;
+    }
+
+    if (!out.valid()) {
+        return false;
+    }
+
+    profile = out;
     return true;
 }
 

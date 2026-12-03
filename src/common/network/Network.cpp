@@ -280,7 +280,7 @@ bool Network::writeRoaming(NET_SUBFUNC::ENUM subFunc, const uint8_t* data, uint3
         return false;
     }
 
-    if (data == nullptr || length == 0U || length > roaming::MSG_ROAM_MAX_LEN) {
+    if (data == nullptr || length == 0U || length > roaming::MSG_ROAM_ANY_MAX_LEN) {
         return false;
     }
 
