@@ -216,6 +216,16 @@ namespace network
          */
         bool foreignSystem(const RoamingLink& link, uint32_t& netId, uint32_t& sysId) const;
         /**
+         * @brief Gets the link toward another P25 system: the FNE link that announced the system, otherwise the
+         *  default upstream link. This is the link a request toward a home system of that identity is forwarded on.
+         * @param netId WACN ID of the system.
+         * @param sysId System ID of the system.
+         * @param[out] link Link toward the system; written only on success.
+         * @returns bool True if a link toward the system exists; false for this system's own identity or when no
+         *  link reaches it.
+         */
+        bool systemLink(uint32_t netId, uint32_t sysId, RoamingLink& link) const;
+        /**
          * @brief Processes one ROAMING message received on a link.
          * @param ingress Link the message arrived on.
          * @param subFunc ROAMING sub-function.
