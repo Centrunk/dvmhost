@@ -910,7 +910,9 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                                     }
                                 }
 
-                                if (m_statusPVCall[statusKey].dstPeerId == peer.first) {
+                                // a voice channel peer is reached through the control channel peer that registered the unit
+                                if (m_statusPVCall[statusKey].dstPeerId == peer.first ||
+                                    (conn != nullptr && conn->ccPeerId() == m_statusPVCall[statusKey].dstPeerId)) {
                                     noConnectedPeerRepeat = false;
                                     break;
                                 }
@@ -982,7 +984,9 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                                 return false;
                             });
                             if (it != m_statusPVCall.end()) {
-                                if (m_statusPVCall[statusKey].dstPeerId != 0U && peer.first != m_statusPVCall[statusKey].dstPeerId) {
+                                // a voice channel peer is reached through the control channel peer that registered the unit
+                                if (m_statusPVCall[statusKey].dstPeerId != 0U && peer.first != m_statusPVCall[statusKey].dstPeerId &&
+                                    conn->ccPeerId() != m_statusPVCall[statusKey].dstPeerId) {
                                     continue;
                                 }
                             }

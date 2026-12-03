@@ -1492,6 +1492,77 @@ TEST_CASE("FNE private-call routing denies an unauthorized destination peer",
         harness.traffic, SOURCE_PEER, SOURCE_ID, DESTINATION_ID, true));
 }
 
+TEST_CASE("FNE P25 private-call voice reaches the voice channel peers of the registering control channel",
+    "[fne][callhandler][routing][u2u][p25]")
+{
+    constexpr uint32_t SOURCE_PEER = 1001U;
+    constexpr uint32_t CC_PEER = 1002U;
+    constexpr uint32_t VC_PEER = 1102U;
+    constexpr uint32_t OTHER_PEER = 1003U;
+    constexpr uint32_t SOURCE_ID = 2001U;
+    constexpr uint32_t DESTINATION_ID = 2002U;
+
+    // P25 network message: 24-octet header; an LDU carries 180 octets of voice data, a TDU the header only
+    auto message = [&](uint8_t duid) {
+        const bool ldu = duid != p25::defines::DUID::TDU;
+        std::vector<uint8_t> frame(ldu ? 204U : 32U, 0x00U);
+        ::memcpy(frame.data(), "P25D", 4U);
+        frame[4U] = p25::defines::LCO::PRIVATE;
+        SET_UINT24(SOURCE_ID, frame.data(), 5U);
+        SET_UINT24(DESTINATION_ID, frame.data(), 8U);
+        frame[14U] = network::NET_CTRL_U2U;
+        frame[22U] = duid;
+        frame[23U] = ldu ? 0xB4U : 0x18U;
+        return frame;
+    };
+
+    // peers receiving each data unit of one private call from the source peer
+    auto run = [&](bool routing) {
+        FNEHarness harness;
+        FNETestHooks::configurePrivateCallRouting(harness.traffic, routing, "reject", true, 300000U);
+        FNETestHooks::addPeer(harness.traffic, SOURCE_PEER, network::NET_STAT_RUNNING, true);
+        FNETestHooks::addPeer(harness.traffic, CC_PEER, network::NET_STAT_RUNNING, true);
+        FNETestHooks::addPeer(harness.traffic, VC_PEER, network::NET_STAT_RUNNING, true).ccPeerId(CC_PEER);
+        FNETestHooks::addPeer(harness.traffic, OTHER_PEER, network::NET_STAT_RUNNING, true);
+        harness.radios.addEntry(SOURCE_ID, true, "test source");
+        harness.radios.addEntry(DESTINATION_ID, true, "test destination");
+        FNETestHooks::registerP25Unit(harness.traffic, CC_PEER, DESTINATION_ID);
+
+        std::vector<std::vector<uint32_t>> delivered;
+        for (uint8_t duid : { p25::defines::DUID::LDU1, p25::defines::DUID::LDU2, p25::defines::DUID::TDU }) {
+            std::vector<FNETestHooks::PeerWrite> writes;
+            FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+            FNETestHooks::processP25Frame(harness.traffic, message(duid), SOURCE_PEER, 0x6001U);
+            FNETestHooks::clearPeerWriteCapture(harness.traffic);
+
+            std::vector<uint32_t> peers;
+            for (const FNETestHooks::PeerWrite& write : writes) {
+                if (write.function == network::NET_FUNC::PROTOCOL)
+                    peers.push_back(write.peerId);
+            }
+            std::sort(peers.begin(), peers.end());
+            delivered.push_back(peers);
+        }
+        return delivered;
+    };
+
+    SECTION("routing enabled delivers voice to the control channel and its voice channel only") {
+        const std::vector<std::vector<uint32_t>> delivered = run(true);
+        REQUIRE(delivered.size() == 3U);
+        CHECK(delivered[0U] == std::vector<uint32_t>{ CC_PEER, VC_PEER });
+        CHECK(delivered[1U] == std::vector<uint32_t>{ CC_PEER, VC_PEER });
+        CHECK(std::find(delivered[2U].begin(), delivered[2U].end(), VC_PEER) != delivered[2U].end());
+    }
+
+    SECTION("routing disabled still rejects private-call voice") {
+        const std::vector<std::vector<uint32_t>> delivered = run(false);
+        REQUIRE(delivered.size() == 3U);
+        CHECK(delivered[0U].empty());
+        CHECK(delivered[1U].empty());
+        CHECK(delivered[2U].empty());
+    }
+}
+
 TEST_CASE("FNE P25 uses the explicit U2U flag for late-entry voice", "[fne][callhandler][routing][u2u]")
 {
     constexpr uint32_t PEER_ID = 1001U;
