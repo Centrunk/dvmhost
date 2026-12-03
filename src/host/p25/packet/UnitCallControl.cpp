@@ -1,0 +1,953 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Digital Voice Modem - Modem Host Software
+ * GPLv2 Open Source. Use is subject to license terms.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ *  Copyright (C) 2026 David Andrzejewski
+ *
+ */
+#include "Defines.h"
+#include "common/p25/P25Defines.h"
+#include "common/network/P25Roaming.h"
+#include "common/network/RTPFNEHeader.h"
+#include "common/Log.h"
+#include "p25/packet/UnitCallControl.h"
+#include "p25/packet/ControlSignaling.h"
+#include "p25/lookups/P25AffiliationLookup.h"
+#include "p25/Control.h"
+
+using namespace p25;
+using namespace p25::defines;
+using namespace p25::packet;
+using namespace network;
+using namespace network::roaming;
+
+#include <algorithm>
+#include <cassert>
+#include <chrono>
+
+// ---------------------------------------------------------------------------
+//  Constants
+// ---------------------------------------------------------------------------
+
+/** @brief Time the called unit has to answer an availability check, in seconds (as the local unit-to-unit check). */
+const uint32_t UNIT_CALL_ANSWER_TIMEOUT = 15U;
+/** @brief Time a call waits for a voice channel at this site before it fails, in seconds; shorter than the FNE's
+ *  setup and confirm timers so the failure is signaled before the FNE gives up. */
+const uint32_t UNIT_CALL_RF_WAIT_TIMEOUT = 10U;
+/** @brief Lifetime of the voice channel a calling serving host takes for a confirmed call, in seconds (as a local
+ *  unit-to-unit grant). */
+const uint32_t UNIT_CALL_GRANT_TIMEOUT = 15U;
+/** @brief Lifetime of the voice channel a called serving host reserves until CALL_CONFIRM arrives, in seconds. */
+const uint32_t UNIT_CALL_RESERVE_TIMEOUT = ROAM_CALL_CONFIRM_TIMEOUT_MS / 1000U;
+/** @brief Service options protection (encryption) bit. */
+const uint8_t SVC_OPT_PROTECTED = 0x40U;
+/** @brief Service options emergency bit. */
+const uint8_t SVC_OPT_EMERGENCY = 0x80U;
+/** @brief Service options priority field. */
+const uint8_t SVC_OPT_PRIORITY = 0x07U;
+
+// ---------------------------------------------------------------------------
+//  Public Class Members
+// ---------------------------------------------------------------------------
+
+/* Initializes a call record. */
+
+UnitCallControl::Call::Call() :
+    role(CallRole::CALLING_SERVING),
+    state(State::SETUP_SENT),
+    segmentId(0U),
+    callId(0U),
+    origin(),
+    caller(),
+    called(),
+    flags(0U),
+    priority(0U),
+    serviceOptions(0U),
+    initialTx(CallInitialTx::NONE),
+    rfWaitSent(false),
+    grantOwner(0U),
+    timer(1000U, 0U)
+{
+    /* stub */
+}
+
+/* Initializes a new instance of the UnitCallControl class. */
+
+UnitCallControl::UnitCallControl(Control* p25) :
+    m_p25(p25),
+    m_calls(),
+    m_nextId((uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count())
+{
+    assert(p25 != nullptr);
+}
+
+/* Tests whether a unit-to-unit call between two parties runs call control. */
+
+bool UnitCallControl::isCallControlled(const UnitParty& caller, const UnitParty& called)
+{
+    return caller.foreign || caller.wuid || called.foreign || called.wuid;
+}
+
+/* Processes a unit-to-unit voice service request from RF whose parties run call control. */
+
+void UnitCallControl::processRequest(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions)
+{
+    // a request between the parties of a call already held: a repeat during setup is acknowledged again, and a
+    //  request during an established call reuses its voice channel with the requesting unit talking
+    for (auto it = m_calls.begin(); it != m_calls.end(); ++it) {
+        const bool forward = it->caller.suid == caller.suid && it->called.suid == called.suid;
+        const bool reverse = it->caller.suid == called.suid && it->called.suid == caller.suid;
+        if (!forward && !reverse) {
+            continue;
+        }
+
+        if (it->state == State::CONNECTED && it->grantOwner != 0U && m_p25->m_affiliations->isGranted(it->grantOwner)) {
+            const UnitParty& other = forward ? it->called : it->caller;
+            m_p25->m_control->writeRF_TSDU_Grant(caller.address, other.address, it->serviceOptions, false, true, false, 0U, false, 0U,
+                &caller, &other);
+            return;
+        }
+
+        if (forward && it->role == CallRole::CALLING_SERVING && it->state != State::CONNECTED) {
+            m_p25->m_control->writeRF_TSDU_ACK_FNE(caller.address, TSBKO::IOSP_UU_VCH, false, true);
+            return;
+        }
+
+        LogWarning(LOG_RF, "P25 ROAMING CALL, unit-to-unit request while a call between the units is being set up, srcId = %u, callId = %08X",
+            caller.address, it->callId);
+        denyCaller(caller.address, ReasonCode::DENY_SVC_IN_USE);
+        return;
+    }
+
+    // call control needs the FNE to have confirmed it for this link
+    if (!negotiated()) {
+        LogWarning(LOG_RF, "P25 ROAMING CALL, unit-to-unit request with a roaming or foreign unit, unit call control not negotiated with the FNE, srcId = %u",
+            caller.address);
+        denyCaller(caller.address, ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
+        return;
+    }
+
+    // the calling serving RFSS registers the calling SU with its home before any call (BACA 6.5.1); a roamer
+    //  admitted without that registration has no unit-to-unit service
+    lookups::P25RoamingClient::Profile profile;
+    const bool held = caller.wuid && m_p25->m_roamingClient->roamerProfile(caller.suid, profile);
+    if (caller.wuid && !held) {
+        LogWarning(LOG_RF, "P25 ROAMING CALL, unit-to-unit request from a roamer not registered with its home, srcId = %u ($%05X.$%03X.%u)",
+            caller.address, caller.suid.netId, caller.suid.sysId, caller.suid.unitId);
+        denyCaller(caller.address, ReasonCode::DENY_REQ_UNIT_NOT_REG_HOME);
+        return;
+    }
+
+    const bool protectedAudio = (serviceOptions & SVC_OPT_PROTECTED) != 0U;
+    if (held && profile.hasUnitProfile && protectedAudio && !profile.unitProfile.secure) {
+        LogWarning(LOG_RF, "P25 ROAMING CALL, protected unit-to-unit request from a roamer whose profile has no secure operation, srcId = %u",
+            caller.address);
+        denyCaller(caller.address, ReasonCode::DENY_PROTECT_OPTION_NOT_VALID);
+        return;
+    }
+
+    // a unit starting another call gives up a call still being set up; an established call keeps it busy
+    auto busy = findByAddress(caller.address);
+    if (busy != m_calls.end()) {
+        if (busy->state == State::CONNECTED) {
+            denyCaller(caller.address, ReasonCode::DENY_SVC_IN_USE);
+            return;
+        }
+
+        sendRelease(*busy, (busy->role == CallRole::CALLING_SERVING) ? CallReleaseReason::CANCEL : CallReleaseReason::NORMAL);
+        erase(busy);
+    }
+
+    // the setup preference is the caller's u-prefsetup; an own unit has no profile here and follows the site's
+    //  availability check setting
+    bool direct = !m_p25->m_control->m_unitToUnitAvailCheck;
+    uint8_t priority = serviceOptions & SVC_OPT_PRIORITY;
+    if (caller.wuid) {
+        direct = profile.hasUnitProfile && profile.unitProfile.prefSetup == RoamPrefSetup::DIRECT;
+        if (profile.hasUnitProfile && profile.unitProfile.priority != 0U) {
+            priority = profile.unitProfile.priority;
+        }
+    }
+
+    Call call;
+    call.role = CallRole::CALLING_SERVING;
+    call.state = State::SETUP_SENT;
+    call.segmentId = allocateId();
+    call.callId = allocateId();
+    call.origin.netId = m_p25->m_siteData.netId();
+    call.origin.sysId = m_p25->m_siteData.sysId();
+    call.origin.rfssId = m_p25->m_siteData.rfssId();
+    call.caller = caller;
+    call.called = called;
+    call.flags = (uint8_t)((direct ? ROAM_CALL_FLAG_DIRECT : 0U) | (protectedAudio ? ROAM_CALL_FLAG_PROTECTED : 0U) |
+        (((serviceOptions & SVC_OPT_EMERGENCY) != 0U) ? ROAM_CALL_FLAG_EMERGENCY : 0U));
+    call.priority = priority;
+    call.serviceOptions = serviceOptions;
+
+    CallMessage msg = messageFor(call, NET_SUBFUNC::ROAM_CALL_SETUP);
+    msg.targetRole = CallRole::CALLING_SERVING;
+    msg.flags = call.flags;
+    msg.priority = call.priority;
+    msg.serviceOptions = call.serviceOptions;
+    msg.initialTx = CallInitialTx::NONE;
+    if (!send(msg)) {
+        LogWarning(LOG_RF, "P25 ROAMING CALL, unit-to-unit setup not sent, no FNE link, srcId = %u", caller.address);
+        denyCaller(caller.address, ReasonCode::DENY_NO_NET_RSRC_AVAIL);
+        return;
+    }
+
+    LogInfoEx(LOG_RF, "P25 ROAMING CALL, setup sent, callId = %08X, calling = $%05X.$%03X.%u (address %u), called = $%05X.$%03X.%u (address %u), direct = %u",
+        call.callId, caller.suid.netId, caller.suid.sysId, caller.suid.unitId, caller.address, called.suid.netId, called.suid.sysId,
+        called.suid.unitId, called.address, direct);
+
+    call.timer.setTimeout(ROAM_CALL_SETUP_TIMEOUT_MS / 1000U);
+    call.timer.start();
+    m_calls.push_back(call);
+
+    // the FNE is working on the request (TIA-102.AABD-B 7.3.2.1)
+    m_p25->m_control->writeRF_TSDU_ACK_FNE(caller.address, TSBKO::IOSP_UU_VCH, false, true);
+}
+
+/* Processes a unit-to-unit answer response from RF. */
+
+bool UnitCallControl::processAnswer(const UnitParty& answerer, const UnitParty& caller, uint8_t response)
+{
+    auto it = std::find_if(m_calls.begin(), m_calls.end(), [&](const Call& call) {
+        return call.role == CallRole::CALLED_SERVING && call.called.suid == answerer.suid && call.caller.suid == caller.suid;
+    });
+    if (it == m_calls.end()) {
+        return false;
+    }
+
+    if (it->state != State::AWAIT_ANSWER) {
+        return true;
+    }
+
+    switch (response) {
+    case ResponseCode::ANS_PROCEED:
+        LogInfoEx(LOG_RF, "P25 ROAMING CALL, called unit proceeds, callId = %08X, address = %u", it->callId, answerer.address);
+        advanceRf(it);
+        break;
+    case ResponseCode::ANS_DENY:
+        LogInfoEx(LOG_RF, "P25 ROAMING CALL, called unit refuses, callId = %08X, address = %u", it->callId, answerer.address);
+        sendResult(*it, CallResult::VCE_CALLED_SU_REFUSE_CALL);
+        erase(it);
+        break;
+    case ResponseCode::ANS_WAIT:
+    {
+        // the called unit is alerting its user; each wait restarts the answer timer
+        CallMessage msg = messageFor(*it, NET_SUBFUNC::ROAM_CALL_PROGRESS);
+        msg.progress = CallProgress::RINGING;
+        send(msg);
+        it->timer.start();
+    }
+    break;
+    default:
+        LogWarning(LOG_RF, "P25 ROAMING CALL, invalid answer response = $%02X ignored, callId = %08X", response, it->callId);
+        break;
+    }
+
+    return true;
+}
+
+/* Finds the calling unit of an availability check aired to a unit when the calling unit has no address here. */
+
+bool UnitCallControl::pendingCaller(uint32_t calledAddress, UnitParty& caller) const
+{
+    for (const Call& call : m_calls) {
+        if (call.role == CallRole::CALLED_SERVING && call.state == State::AWAIT_ANSWER && call.called.address == calledAddress &&
+            call.caller.address == 0U) {
+            caller = call.caller;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Processes a cancel service request for unit-to-unit service from RF. */
+
+bool UnitCallControl::processCancel(uint32_t srcId)
+{
+    auto it = findByAddress(srcId);
+    if (it == m_calls.end()) {
+        return false;
+    }
+
+    LogInfoEx(LOG_RF, "P25 ROAMING CALL, cancelled by unit %u, callId = %08X", srcId, it->callId);
+    const bool setup = it->role == CallRole::CALLING_SERVING && it->state != State::CONNECTED;
+    sendRelease(*it, setup ? CallReleaseReason::CANCEL : CallReleaseReason::NORMAL);
+    erase(it);
+    return true;
+}
+
+/* Processes a call control message received from the FNE. */
+
+void UnitCallControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint32_t length)
+{
+    if (data == nullptr || length == 0U) {
+        return;
+    }
+
+    // a general response rejecting one of our call control messages
+    if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
+        RoamingMessage gen;
+        if (Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
+            LogWarning(LOG_NET, "P25 ROAMING CALL, malformed general response, dropped");
+            return;
+        }
+
+        handleRejected(gen.txnId, gen.rejectedSubFunc);
+        return;
+    }
+
+    CallMessage msg;
+    const RoamDecode::E status = RoamingCall::decode(subFunc, data, length, msg);
+    if (status != RoamDecode::OK) {
+        LogWarning(LOG_NET, "P25 ROAMING CALL, malformed or unsupported subFunc = $%02X, len = %u, status = %u, dropped", subFunc, length,
+            (uint32_t)status);
+        return;
+    }
+
+    switch (subFunc) {
+    case NET_SUBFUNC::ROAM_CALL_SETUP:
+        handleSetup(msg);
+        break;
+    case NET_SUBFUNC::ROAM_CALL_PROGRESS:
+        handleProgress(msg);
+        break;
+    case NET_SUBFUNC::ROAM_CALL_RESULT:
+        handleResult(msg);
+        break;
+    case NET_SUBFUNC::ROAM_CALL_CONFIRM:
+        handleConfirm(msg);
+        break;
+    case NET_SUBFUNC::ROAM_CALL_RELEASE:
+        handleRelease(msg);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Notifies the class that a unit-to-unit grant or channel reservation was released. */
+
+void UnitCallControl::grantReleased(uint32_t dstId)
+{
+    if (dstId == 0U) {
+        return;
+    }
+
+    for (auto it = m_calls.begin(); it != m_calls.end(); ) {
+        if (it->grantOwner != dstId) {
+            ++it;
+            continue;
+        }
+
+        // the call ends with its voice channel; a reservation that lapsed before the confirm ends the setup
+        LogInfoEx(LOG_RF, "P25 ROAMING CALL, voice channel released, callId = %08X", it->callId);
+        sendRelease(*it, (it->state == State::CONNECTED) ? CallReleaseReason::NORMAL : CallReleaseReason::NO_RESPONSE);
+        it = m_calls.erase(it);
+    }
+}
+
+/* Updates the call timers by the passed number of milliseconds. */
+
+void UnitCallControl::clock(uint32_t ms)
+{
+    for (size_t i = 0U; i < m_calls.size(); ) {
+        auto it = m_calls.begin() + i;
+        it->timer.clock(ms);
+
+        // a call waiting for a voice channel takes one as soon as one is free
+        if (it->state == State::WAIT_RF && !it->timer.hasExpired() && m_p25->m_affiliations->rfCh()->isRFChAvailable()) {
+            const size_t before = m_calls.size();
+            advanceRf(it);
+            if (m_calls.size() == before) {
+                i++;
+            }
+            continue;
+        }
+
+        if (!it->timer.isRunning() || !it->timer.hasExpired()) {
+            i++;
+            continue;
+        }
+
+        LogWarning(LOG_RF, "P25 ROAMING CALL, timer expired, state = %u, callId = %08X", (uint32_t)it->state, it->callId);
+        switch (it->state) {
+        case State::SETUP_SENT:
+            denyCaller(it->caller.address, ReasonCode::DENY_CALL_TIMEOUT);
+            sendRelease(*it, CallReleaseReason::CANCEL);
+            break;
+        case State::AWAIT_ANSWER:
+            // no answer from the called unit (BACA 6.5.2.4)
+            sendResult(*it, CallResult::VCE_CALLED_SU_BUSY);
+            break;
+        case State::WAIT_RF:
+            if (it->role == CallRole::CALLING_SERVING) {
+                denyCaller(it->caller.address, ReasonCode::DENY_NO_RF_RSRC_AVAIL);
+                sendRelease(*it, CallReleaseReason::CANCEL);
+            }
+            else {
+                sendResult(*it, CallResult::VCE_NO_RF);
+            }
+            break;
+        case State::AWAIT_CONFIRM:
+            sendRelease(*it, CallReleaseReason::NO_RESPONSE);
+            break;
+        default:
+            break;
+        }
+
+        erase(it);
+    }
+}
+
+/* Forgets every call without signaling. */
+
+void UnitCallControl::reset()
+{
+    m_calls.clear();
+}
+
+// ---------------------------------------------------------------------------
+//  Private Class Members
+// ---------------------------------------------------------------------------
+
+/* Tests whether unit call control is negotiated with the FNE. */
+
+bool UnitCallControl::negotiated() const
+{
+    return m_p25->m_network != nullptr && m_p25->m_network->isP25RoamingActive() && m_p25->m_network->isMasterP25UnitCall();
+}
+
+/* Allocates a nonzero segment or call ID. */
+
+uint32_t UnitCallControl::allocateId()
+{
+    m_nextId++;
+    if (m_nextId == 0U) {
+        m_nextId++;
+    }
+
+    return m_nextId;
+}
+
+/* Finds the record a received message belongs to. */
+
+std::vector<UnitCallControl::Call>::iterator UnitCallControl::findCall(CallRole::E role, const CallMessage& msg)
+{
+    return std::find_if(m_calls.begin(), m_calls.end(), [&](const Call& call) {
+        return call.role == role && call.segmentId == msg.segmentId && call.callId == msg.callId && call.origin == msg.origin &&
+            call.caller.suid == msg.calling && call.called.suid == msg.called;
+    });
+}
+
+/* Finds a record in which a unit takes part by its address here. */
+
+std::vector<UnitCallControl::Call>::iterator UnitCallControl::findByAddress(uint32_t address)
+{
+    if (address == 0U) {
+        return m_calls.end();
+    }
+
+    return std::find_if(m_calls.begin(), m_calls.end(), [&](const Call& call) {
+        return call.caller.address == address || call.called.address == address;
+    });
+}
+
+/* Builds a message naming a record's call. */
+
+CallMessage UnitCallControl::messageFor(const Call& call, uint8_t subFunc)
+{
+    CallMessage msg;
+    msg.subFunc = subFunc;
+    msg.segmentId = call.segmentId;
+    msg.callId = call.callId;
+    msg.origin = call.origin;
+    msg.calling = call.caller.suid;
+    msg.called = call.called.suid;
+    return msg;
+}
+
+/* Encodes and sends a call control message to the FNE. */
+
+bool UnitCallControl::send(const CallMessage& msg)
+{
+    if (m_p25->m_network == nullptr) {
+        return false;
+    }
+
+    uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
+    const uint32_t len = RoamingCall::encode(msg, buffer, MSG_ROAM_CALL_MAX_LEN);
+    if (len == 0U) {
+        LogError(LOG_NET, "P25 ROAMING CALL, subFunc = $%02X could not be encoded, callId = %08X", msg.subFunc, msg.callId);
+        return false;
+    }
+
+    return m_p25->m_network->writeRoaming((NET_SUBFUNC::ENUM)msg.subFunc, buffer, len);
+}
+
+/* Sends CALL_RESULT for a record of the called serving role. */
+
+void UnitCallControl::sendResult(const Call& call, uint8_t result)
+{
+    CallMessage msg = messageFor(call, NET_SUBFUNC::ROAM_CALL_RESULT);
+    msg.result = result;
+    if (result == CallResult::SUCCESS) {
+        // half duplex only: the grant this host airs carries no duplex service option
+        msg.flags = (uint8_t)(ROAM_CALL_FLAG_RF_AVAILABLE | (call.flags & ROAM_CALL_FLAG_PROTECTED));
+        msg.initialTx = call.initialTx;
+    }
+    else {
+        LogInfoEx(LOG_NET, "P25 ROAMING CALL, called serving answers result = $%02X, callId = %08X", result, call.callId);
+    }
+
+    send(msg);
+}
+
+/* Sends CALL_RELEASE for a record in the direction its role releases toward. */
+
+void UnitCallControl::sendRelease(const Call& call, uint8_t reason)
+{
+    CallMessage msg = messageFor(call, NET_SUBFUNC::ROAM_CALL_RELEASE);
+    msg.direction = (call.role == CallRole::CALLING_SERVING) ? CallReleaseDir::TOWARD_CALLED : CallReleaseDir::TOWARD_CALLING;
+    msg.reason = reason;
+    send(msg);
+}
+
+/* Writes a deny response to the calling unit of a calling serving record. */
+
+void UnitCallControl::denyCaller(uint32_t callerId, uint8_t reason)
+{
+    if (callerId == 0U) {
+        return;
+    }
+
+    // the target is not named: TIA-102.AABC-D gives the additional information as zero when the units are not both
+    //  at home
+    m_p25->m_control->writeRF_TSDU_Deny(callerId, 0U, reason, TSBKO::IOSP_UU_VCH, false, false, true);
+}
+
+/* Gets the talking and listening parties of a call by its initial transmitter. */
+
+void UnitCallControl::grantOrder(const Call& call, const UnitParty*& talker, const UnitParty*& listener)
+{
+    // the grant source is first to talk (TIA-102.AABD-B 7.3.6)
+    if (call.initialTx == CallInitialTx::CALLED) {
+        talker = &call.called;
+        listener = &call.caller;
+    }
+    else {
+        talker = &call.caller;
+        listener = &call.called;
+    }
+}
+
+/* Reserves a voice channel for a call, or finds the one already held for it. */
+
+bool UnitCallControl::reserve(Call& call, uint32_t timeoutSeconds)
+{
+    if (call.grantOwner != 0U && m_p25->m_affiliations->isGranted(call.grantOwner)) {
+        return true;
+    }
+
+    const UnitParty* talker = nullptr;
+    const UnitParty* listener = nullptr;
+    grantOrder(call, talker, listener);
+
+    // a grant with a unit that has no address here is held under the other unit's address
+    const uint32_t owner = (listener->address != 0U) ? listener->address : talker->address;
+    const uint32_t source = (listener->address != 0U) ? talker->address : 0U;
+    if (owner == 0U) {
+        return false;
+    }
+
+    // both serving roles of one call at this host share one voice channel
+    const uint32_t existing = m_p25->m_affiliations->getU2UGrantOwner(talker->address, listener->address);
+    if (existing != 0U) {
+        for (const Call& other : m_calls) {
+            if (&other != &call && other.callId == call.callId && other.origin == call.origin && other.grantOwner == existing) {
+                call.grantOwner = existing;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    if (!m_p25->m_affiliations->rfCh()->isRFChAvailable()) {
+        return false;
+    }
+
+    if (!m_p25->m_affiliations->grantCh(owner, source, timeoutSeconds, false, false)) {
+        return false;
+    }
+
+    m_p25->m_siteData.setChCnt(m_p25->m_affiliations->rfCh()->rfChSize() + m_p25->m_affiliations->getGrantedRFChCnt());
+    call.grantOwner = owner;
+    return true;
+}
+
+/* Grants the reserved voice channel on air. */
+
+bool UnitCallControl::grant(Call& call)
+{
+    const UnitParty* talker = nullptr;
+    const UnitParty* listener = nullptr;
+    grantOrder(call, talker, listener);
+
+    // the grant uses the held channel and stays off the network; the FNE learns of the call by call control
+    return m_p25->m_control->writeRF_TSDU_Grant(talker->address, listener->address, call.serviceOptions, false, true, true, 0U, false, 0U,
+        talker, listener);
+}
+
+/* Releases a record's grant or reservation, if no other record holds it. */
+
+void UnitCallControl::releaseChannel(const Call& call)
+{
+    if (call.grantOwner == 0U || !m_p25->m_affiliations->isGranted(call.grantOwner)) {
+        return;
+    }
+
+    for (const Call& other : m_calls) {
+        if (other.grantOwner == call.grantOwner) {
+            return;
+        }
+    }
+
+    m_p25->m_affiliations->releaseGrant(call.grantOwner, false);
+}
+
+/* Erases a record and releases its channel. */
+
+void UnitCallControl::erase(std::vector<Call>::iterator it)
+{
+    const Call call = *it;
+    m_calls.erase(it);
+    releaseChannel(call);
+}
+
+/* Handles the voice channel step of a record. */
+
+void UnitCallControl::advanceRf(std::vector<Call>::iterator it)
+{
+    const bool calling = it->role == CallRole::CALLING_SERVING;
+    if (reserve(*it, calling ? UNIT_CALL_GRANT_TIMEOUT : UNIT_CALL_RESERVE_TIMEOUT)) {
+        if (!calling) {
+            // success is answered only with RF in hand (BACA 6.5.2.4); the grant waits for the confirm
+            sendResult(*it, CallResult::SUCCESS);
+            it->state = State::AWAIT_CONFIRM;
+            it->timer.setTimeout(ROAM_CALL_CONFIRM_TIMEOUT_MS / 1000U);
+            it->timer.start();
+            return;
+        }
+
+        // calling serving: grant on air, then confirm with RF available (BACA 6.5.2.1)
+        if (!grant(*it)) {
+            LogWarning(LOG_RF, "P25 ROAMING CALL, voice channel grant failed, callId = %08X", it->callId);
+            denyCaller(it->caller.address, ReasonCode::DENY_NO_RF_RSRC_AVAIL);
+            sendRelease(*it, CallReleaseReason::CANCEL);
+            erase(it);
+            return;
+        }
+
+        CallMessage msg = messageFor(*it, NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        msg.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        send(msg);
+
+        LogInfoEx(LOG_RF, "P25 ROAMING CALL, call established at the calling serving site, callId = %08X", it->callId);
+        it->state = State::CONNECTED;
+        it->timer.stop();
+        return;
+    }
+
+    // no voice channel yet: say so once and wait for one
+    if (!it->rfWaitSent) {
+        it->rfWaitSent = true;
+        if (calling) {
+            m_p25->m_control->writeRF_TSDU_Queue(it->caller.address, 0U, ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL, TSBKO::IOSP_UU_VCH,
+                false, false, true);
+        }
+        else {
+            CallMessage msg = messageFor(*it, NET_SUBFUNC::ROAM_CALL_PROGRESS);
+            msg.progress = CallProgress::NO_RF_AT_CALLED_SERV;
+            send(msg);
+        }
+    }
+
+    if (it->state != State::WAIT_RF) {
+        it->state = State::WAIT_RF;
+        it->timer.setTimeout(UNIT_CALL_RF_WAIT_TIMEOUT);
+        it->timer.start();
+    }
+}
+
+/* Handles CALL_SETUP asking this host for the called serving role. */
+
+void UnitCallControl::handleSetup(const CallMessage& msg)
+{
+    Call call;
+    call.role = CallRole::CALLED_SERVING;
+    call.segmentId = msg.segmentId;
+    call.callId = msg.callId;
+    call.origin = msg.origin;
+    call.caller.suid = msg.calling;
+    call.called.suid = msg.called;
+
+    // a repeated setup is ignored
+    if (findCall(CallRole::CALLED_SERVING, msg) != m_calls.end()) {
+        return;
+    }
+
+    if (msg.targetRole != CallRole::CALLED_SERVING || (msg.flags & ROAM_CALL_FLAG_IN_CALL_ROAMING) != 0U) {
+        LogWarning(LOG_NET, "P25 ROAMING CALL, setup for role %u or in-call roaming not taken by a host, callId = %08X", msg.targetRole,
+            msg.callId);
+        sendResult(call, CallResult::GEN_PROC_UNSUPPORTED);
+        return;
+    }
+
+    // the called SU must be registered at this site: an own unit by its Unit ID, a roamer by its WUID
+    UnitParty called;
+    if (!m_p25->homeUnitParty(msg.called, called) || called.address == 0U || !m_p25->m_affiliations->isUnitReg(called.address)) {
+        LogWarning(LOG_NET, "P25 ROAMING CALL, called unit $%05X.$%03X.%u not registered at this site, callId = %08X", msg.called.netId,
+            msg.called.sysId, msg.called.unitId, msg.callId);
+        sendResult(call, CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV);
+        return;
+    }
+
+    UnitParty caller;
+    if (!m_p25->homeUnitParty(msg.calling, caller)) {
+        LogWarning(LOG_NET, "P25 ROAMING CALL, calling unit $%05X.$%03X.%u cannot be named here, callId = %08X", msg.calling.netId,
+            msg.calling.sysId, msg.calling.unitId, msg.callId);
+        sendResult(call, CallResult::GEN_PROC_UNSUPPORTED);
+        return;
+    }
+
+    // a called unit already in another call, call setup or voice channel is busy (BACA 6.5.2.4)
+    bool busy = m_p25->m_affiliations->getU2UGrantOwner(called.address) != 0U ||
+        m_p25->m_affiliations->getGrantedBySrcId(called.address) != 0U;
+    for (const Call& other : m_calls) {
+        if ((other.callId != msg.callId || !(other.origin == msg.origin)) &&
+            (other.caller.address == called.address || other.called.address == called.address)) {
+            busy = true;
+        }
+    }
+
+    for (const auto& transaction : m_p25->m_control->m_u2uAvailabilityTransactions) {
+        if (transaction.callerId == called.address || transaction.calledId == called.address) {
+            busy = true;
+        }
+    }
+
+    if (busy) {
+        LogInfoEx(LOG_NET, "P25 ROAMING CALL, called unit %u busy, callId = %08X", called.address, msg.callId);
+        sendResult(call, CallResult::VCE_CALLED_SU_BUSY);
+        return;
+    }
+
+    call.caller = caller;
+    call.called = called;
+    call.flags = msg.flags;
+    call.priority = msg.priority;
+    call.serviceOptions = (uint8_t)((msg.serviceOptions & ~SVC_OPT_PROTECTED) |
+        (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? SVC_OPT_PROTECTED : 0U));
+    call.initialTx = (msg.initialTx == CallInitialTx::CALLED) ? CallInitialTx::CALLED : CallInitialTx::CALLING;
+
+    LogInfoEx(LOG_NET, "P25 ROAMING CALL, called serving setup, callId = %08X, calling = $%05X.$%03X.%u (address %u), called address = %u, direct = %u",
+        call.callId, caller.suid.netId, caller.suid.sysId, caller.suid.unitId, caller.address, called.address,
+        (msg.flags & ROAM_CALL_FLAG_DIRECT) != 0U);
+
+    m_calls.push_back(call);
+    auto it = m_calls.end() - 1;
+
+    // a direct call skips the availability check (BACA 6.5.2.4)
+    if ((msg.flags & ROAM_CALL_FLAG_DIRECT) != 0U) {
+        advanceRf(it);
+        return;
+    }
+
+    // a calling unit with no address here is named by its full identity in the extended answer request
+    m_p25->m_control->writeRF_TSDU_UU_Ans_Req(it->caller, it->called, it->serviceOptions, true);
+    it->state = State::AWAIT_ANSWER;
+    it->timer.setTimeout(UNIT_CALL_ANSWER_TIMEOUT);
+    it->timer.start();
+}
+
+/* Handles CALL_PROGRESS for a calling serving record. */
+
+void UnitCallControl::handleProgress(const CallMessage& msg)
+{
+    auto it = findCall(CallRole::CALLING_SERVING, msg);
+    if (it == m_calls.end() || it->state != State::SETUP_SENT) {
+        return;
+    }
+
+    // ringing: the target unit queued the call; no RF at the called site: channel resources not available
+    //  (TIA-102.AABD-B 7.3.2.1, 7.3.5)
+    const uint8_t reason = (msg.progress == CallProgress::RINGING) ? ReasonCode::QUE_TGT_UNIT_QUEUED : ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL;
+    m_p25->m_control->writeRF_TSDU_Queue(it->caller.address, 0U, reason, TSBKO::IOSP_UU_VCH, false, false, true);
+    it->timer.start();
+}
+
+/* Handles CALL_RESULT for a calling serving record. */
+
+void UnitCallControl::handleResult(const CallMessage& msg)
+{
+    auto it = findCall(CallRole::CALLING_SERVING, msg);
+    if (it == m_calls.end() || it->state != State::SETUP_SENT) {
+        return;
+    }
+
+    if (msg.result != CallResult::SUCCESS || (msg.flags & ROAM_CALL_FLAG_RF_AVAILABLE) == 0U) {
+        const uint8_t result = (msg.result != CallResult::SUCCESS) ? msg.result : (uint8_t)CallResult::VCE_NO_RF;
+        LogInfoEx(LOG_NET, "P25 ROAMING CALL, setup failed, result = $%02X, callId = %08X", result, it->callId);
+        denyCaller(it->caller.address, denyReasonFor(result));
+
+        // a calling SU its home or serving RFSS does not hold is asked to register again (BACA 6.5.2.1)
+        if (result == CallResult::VCE_CALLING_SU_NOT_REG || result == CallResult::VCE_CALLING_SU_UNKNOWN) {
+            m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(it->caller.address, it->caller.wuid);
+        }
+
+        erase(it);
+        return;
+    }
+
+    // honour the protection and initial transmitter the called home chose; the grant is half duplex
+    it->flags = msg.flags;
+    it->initialTx = (msg.initialTx == CallInitialTx::CALLED) ? CallInitialTx::CALLED : CallInitialTx::CALLING;
+    it->serviceOptions = (uint8_t)((it->serviceOptions & ~SVC_OPT_PROTECTED) |
+        (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? SVC_OPT_PROTECTED : 0U));
+    advanceRf(it);
+}
+
+/* Handles CALL_CONFIRM for a called serving record. */
+
+void UnitCallControl::handleConfirm(const CallMessage& msg)
+{
+    auto it = findCall(CallRole::CALLED_SERVING, msg);
+    if (it == m_calls.end() || it->state != State::AWAIT_CONFIRM) {
+        return;
+    }
+
+    if ((msg.flags & ROAM_CALL_FLAG_RF_AVAILABLE) == 0U) {
+        LogWarning(LOG_NET, "P25 ROAMING CALL, confirm without RF available, callId = %08X", it->callId);
+        erase(it);
+        return;
+    }
+
+    // the grant follows the final confirm (BACA 6.5.2.4)
+    if (!grant(*it)) {
+        LogWarning(LOG_RF, "P25 ROAMING CALL, voice channel grant failed, callId = %08X", it->callId);
+        sendRelease(*it, CallReleaseReason::POLICY);
+        erase(it);
+        return;
+    }
+
+    LogInfoEx(LOG_RF, "P25 ROAMING CALL, call established at the called serving site, callId = %08X", it->callId);
+    it->state = State::CONNECTED;
+    it->timer.stop();
+}
+
+/* Handles CALL_RELEASE for either role. */
+
+void UnitCallControl::handleRelease(const CallMessage& msg)
+{
+    const CallRole::E role = (msg.direction == CallReleaseDir::TOWARD_CALLING) ? CallRole::CALLING_SERVING : CallRole::CALLED_SERVING;
+    auto it = findCall(role, msg);
+    if (it == m_calls.end()) {
+        return;
+    }
+
+    LogInfoEx(LOG_NET, "P25 ROAMING CALL, released by the network, reason = %u, callId = %08X", msg.reason, it->callId);
+    if (role == CallRole::CALLING_SERVING && it->state != State::CONNECTED) {
+        denyCaller(it->caller.address, denyReasonForRelease(msg.reason));
+    }
+
+    // releasing the voice channel ends an established call on air
+    erase(it);
+}
+
+/* Handles a general response rejecting a call control message this host sent. */
+
+void UnitCallControl::handleRejected(uint32_t segmentId, uint8_t rejectedSubFunc)
+{
+    auto it = std::find_if(m_calls.begin(), m_calls.end(), [&](const Call& call) { return call.segmentId == segmentId; });
+    if (it == m_calls.end()) {
+        return;
+    }
+
+    LogWarning(LOG_NET, "P25 ROAMING CALL, FNE rejected subFunc = $%02X, callId = %08X", rejectedSubFunc, it->callId);
+    if (it->role == CallRole::CALLING_SERVING && it->state != State::CONNECTED) {
+        denyCaller(it->caller.address, ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
+    }
+
+    erase(it);
+}
+
+/* Maps a call result to the deny reason aired to the calling unit. */
+
+uint8_t UnitCallControl::denyReasonFor(uint8_t result)
+{
+    switch (result) {
+    case CallResult::VCE_NO_RTP:
+        return ReasonCode::DENY_NO_NET_RSRC_AVAIL;
+    case CallResult::VCE_NO_RF:
+    case CallResult::VCE_NO_RF_AT_CALLED_SERV:
+        return ReasonCode::DENY_NO_RF_RSRC_AVAIL;
+    case CallResult::VCE_CALLING_SU_INHIBITED:                  // closest available
+    case CallResult::VCE_CALLING_SU_NOT_AUTHOR:
+        return ReasonCode::DENY_REQ_UNIT_NOT_AUTH;
+    case CallResult::VCE_CALLING_SU_NOT_REG:
+        return ReasonCode::DENY_REQ_UNIT_NOT_REG_HOME;
+    case CallResult::VCE_CALLING_SU_UNKNOWN:
+        return ReasonCode::DENY_REQ_UNIT_NOT_VALID;
+    case CallResult::VCE_CALLED_SU_NOT_REG:
+        return ReasonCode::DENY_TGT_UNIT_NOT_REG_HOME;
+    case CallResult::VCE_CALLED_SU_INHIBITED:                   // closest available
+    case CallResult::VCE_CALLED_SU_NOT_AUTHOR:
+        return ReasonCode::DENY_TGT_UNIT_NOT_AUTH;
+    case CallResult::VCE_CALLED_SU_UNKNOWN:
+        return ReasonCode::DENY_TGT_UNIT_NOT_VALID;
+    case CallResult::VCE_CALLED_HOME_UNKNOWN:
+        return ReasonCode::DENY_TGT_HOME_UNKNOWN;
+    case CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV:             // closest available
+    case CallResult::VCE_CALLED_SU_BUSY:                        // closest available
+        return ReasonCode::DENY_TGT_UNIT_UNAVAILABLE;
+    case CallResult::VCE_COLLIDING_CALL:
+        return ReasonCode::DENY_SVC_IN_USE;
+    case CallResult::VCE_CALLED_SU_REFUSE_CALL:
+        return ReasonCode::DENY_TGT_UNIT_REFUSED;
+    case CallResult::VCE_CANNOT_PROTECT_AUDIO:
+    case CallResult::VCE_CANNOT_UNPROTECT_AUDIO:
+        return ReasonCode::DENY_PROTECT_OPTION_NOT_VALID;
+    case CallResult::VCE_VOCODER_MODES_UNACCEPTED:              // closest available
+    case CallResult::GEN_PROC_UNSUPPORTED:
+    default:
+        return ReasonCode::DENY_SYS_UNSUPPORTED_SVC;
+    }
+}
+
+/* Maps a release reason received during setup to the deny reason aired to the calling unit. */
+
+uint8_t UnitCallControl::denyReasonForRelease(uint8_t reason)
+{
+    switch (reason) {
+    case CallReleaseReason::NORMAL:
+    case CallReleaseReason::CANCEL:
+        return ReasonCode::DENY_SU_TERMINATED;
+    case CallReleaseReason::HANG_TIME:
+    case CallReleaseReason::NO_RESPONSE:
+        return ReasonCode::DENY_CALL_TIMEOUT;
+    case CallReleaseReason::ROAMED:
+        return ReasonCode::DENY_TGT_UNIT_UNAVAILABLE;
+    case CallReleaseReason::LINK_DOWN:
+    case CallReleaseReason::POLICY:
+    default:
+        return ReasonCode::DENY_NO_NET_RSRC_AVAIL;
+    }
+}

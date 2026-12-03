@@ -313,8 +313,7 @@ bool Voice::process(uint8_t* data, uint32_t len)
             if (!group) {
                 // validate the target RID; a roaming or foreign target is authorized by its home system
                 UnitNaming naming;
-                const bool foreignTarget = m_p25->rfUnitVoiceNaming(srcId, dstId, naming) &&
-                    (naming.controlFlags & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID;
+                const bool foreignTarget = m_p25->rfUnitVoiceNaming(srcId, dstId, naming) && naming.dstForeign;
                 if (!foreignTarget && !acl::AccessControl::validateSrcId(dstId)) {
                     if (m_lastRejectId == 0 || m_lastRejectId != dstId) {
                         LogWarning(LOG_RF, P25_HDU_STR " denial, RID rejection, dstId = %u", dstId);

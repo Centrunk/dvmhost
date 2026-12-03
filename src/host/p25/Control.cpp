@@ -19,6 +19,8 @@
 #include "common/Log.h"
 #include "common/Utils.h"
 #include "p25/Control.h"
+#include "p25/packet/UnitCallControl.h"
+#include "common/network/P25RoamingCall.h"
 #include "modem/ModemV24.h"
 #include "HostMain.h"
 #include "Host.h"
@@ -236,11 +238,12 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
 
             // a unit destination may be named by its home identity rather than by an address of this system
             const bool dstSuid = (data[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID;
+            const bool hdrSrcSuid = (data[14U] & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID;
             const uint32_t hdrNetId = GET_UINT24(data, 16U);
             const uint32_t hdrSysId = GET_UINT16(data, 11U);
 
             // enforce the permitted destination for non-authoritative hosts
-            if (!m_authoritative && m_permittedDstId != 0U && !isPermittedNetworkTarget(dstId, dstSuid, hdrNetId, hdrSysId)) {
+            if (!m_authoritative && m_permittedDstId != 0U && !isPermittedNetworkTarget(dstId, dstSuid, hdrSrcSuid, hdrNetId, hdrSysId)) {
                 if (m_debug)
                     LogDebug(LOG_NET, "[NON-AUTHORITATIVE] P25 packet denial, destination rejection, dstId = %u, permittedDstId = %u",
                         dstId, m_permittedDstId);
@@ -654,6 +657,11 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
         }
 
         m_control->m_telIntGrants.erase(dstId);
+
+        // a call set up by unit call control ends with its voice channel
+        if (unitToUnit) {
+            m_control->m_unitCall->grantReleased(dstId);
+        }
 
         // clear the TG permit on the selected remote voice channel
         ::lookups::VoiceChData voiceChData = m_affiliations->rfCh()->getRFChData(chNo);
@@ -2073,6 +2081,19 @@ void Control::processNetwork()
         }
     }
 
+    // on a voice channel, an unflagged destination of a permitted unit-to-unit call may be a unit of another system:
+    //  when the talker of yet another system is flagged, the FNE names the listener by its bare home Unit ID
+    if (!m_authoritative && m_permittedU2U && !m_netDstRoaming && m_netSourceRoaming) {
+        for (const UnitParty* party : { &m_permittedSrcParty, &m_permittedDstParty }) {
+            if (party->foreign && party->address != 0U && party->suid.unitId == dstId) {
+                m_netDstRoaming = true;
+                m_netDstSuid = party->suid;
+                dstId = party->address;
+                break;
+            }
+        }
+    }
+
     // if the netId or sysId is missing; default to our netId and sysId
     if (netId == 0U) {
         netId = lc::LC::getSiteData().netId();
@@ -3125,7 +3146,10 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
         }
 
         m_network->setP25RoamingCallback(nullptr);
+        m_network->setP25RoamingUnitCall(false);
     }
+
+    m_control->m_unitCall->reset();
 
     if (!allow) {
         return true;
@@ -3181,7 +3205,16 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
     // roaming is in effect: offer it with this site's identity
     if (m_network != nullptr) {
         m_network->setP25RoamingIdentity(m_siteData.netId(), m_siteData.sysId(), m_siteData.rfssId());
+        // a control channel also offers unit call control, so units roaming here or of other systems can take part in
+        //  unit-to-unit calls
+        m_network->setP25RoamingUnitCall(m_enableControl);
         m_network->setP25RoamingCallback([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
+            // unit-to-unit call control messages, and general responses rejecting them, go to unit call control
+            if (network::roaming::RoamingCall::isCallMessage(subFunc, data, length)) {
+                m_control->m_unitCall->processNetwork(subFunc, data, length);
+                return;
+            }
+
             // the host group exchange has its own client; a general response may answer either client's request
             if (network::roaming::Roaming::isHostGroup(subFunc)) {
                 m_roamingGroupClient->processMessage(subFunc, data, length);
@@ -3533,36 +3566,28 @@ bool Control::homeUnitParty(const network::roaming::SUID& suid, UnitParty& party
     return true;
 }
 
-/* Names two parties of a unit-addressed service for a network message. */
+/* Names the talker and listener of unit-to-unit voice for a network message. */
 
-bool Control::unitNaming(const UnitParty& src, const UnitParty& dst, UnitNaming& naming)
+void Control::unitNaming(const UnitParty& src, const UnitParty& dst, UnitNaming& naming)
 {
     naming = UnitNaming();
     naming.srcId = src.suid.unitId;
     naming.dstId = dst.suid.unitId;
+    naming.dstForeign = dst.foreign;
 
-    // one message names a single home system for its flagged parties
-    if (src.foreign && dst.foreign && (src.suid.netId != dst.suid.netId || src.suid.sysId != dst.suid.sysId)) {
-        return false;
-    }
-
+    // one header names one home system; with parties of two foreign systems only the talker is flagged and the
+    //  FNE finds the call by the bare Unit IDs
     if (src.foreign) {
         naming.netId = src.suid.netId;
         naming.sysId = src.suid.sysId;
         naming.controlFlags |= network::NET_CTRL_SRC_SUID;
     }
 
-    if (dst.foreign) {
+    if (dst.foreign && (!src.foreign || (src.suid.netId == dst.suid.netId && src.suid.sysId == dst.suid.sysId))) {
         naming.netId = dst.suid.netId;
         naming.sysId = dst.suid.sysId;
         naming.controlFlags |= network::NET_CTRL_DST_SUID;
-        naming.roamFlags = network::roaming::ROAM_GRANT_REQ_DST;
-        if (!src.foreign) {
-            naming.roamFlags |= network::roaming::ROAM_GRANT_REQ_SRC_OWN;
-        }
     }
-
-    return true;
 }
 
 /* Records both parties of the unit-to-unit call permitted on a non-authoritative host. */
@@ -3584,20 +3609,25 @@ void Control::permittedUnitParties(const UnitParty& src, const UnitParty& dst)
 
 /* Tests a network destination against the current voice-channel permit. */
 
-bool Control::isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, uint32_t netId, uint32_t sysId) const
+bool Control::isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, bool srcSuid, uint32_t netId, uint32_t sysId) const
 {
     if (!m_permittedU2U) {
         return dstId == m_permittedDstId;
     }
 
-    // either party of the call may be the destination, as the network names it
+    // either party of the call may be the destination, by its home Unit ID; a flagged destination must also name
+    //  its home system, and an unflagged one may be a foreign listener when the talker of another system is flagged
     for (const UnitParty* party : { &m_permittedSrcParty, &m_permittedDstParty }) {
+        if (dstId == 0U || party->suid.unitId != dstId) {
+            continue;
+        }
+
         if (dstSuid) {
-            if (party->foreign && party->suid.netId == netId && party->suid.sysId == sysId && party->suid.unitId == dstId) {
+            if (party->foreign && party->suid.netId == netId && party->suid.sysId == sysId) {
                 return true;
             }
         }
-        else if (!party->foreign && dstId != 0U && party->suid.unitId == dstId) {
+        else if (!party->foreign || srcSuid) {
             return true;
         }
     }
@@ -3628,7 +3658,8 @@ bool Control::rfUnitVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& nami
         return false;
     }
 
-    return unitNaming(src, dst, naming);
+    unitNaming(src, dst, naming);
+    return true;
 }
 
 /* Helper to process a unit de-registration from the affiliation table. */
