@@ -1019,6 +1019,48 @@ Deregistration of interest is not sent.
 The group home also delivers to its own sites holding an affiliation to the group. A serving FNE
 delivers to the sites with members in its group Serving Registration.
 
+### Emergency alarm visibility
+
+An emergency alarm, or its cancellation, is shown to an FNE's own peers as the emergency alarm
+trunking block (`ISP_EMERG_ALRM_REQ`, or `ISP_CAN_SRV_REQ` for `EMERG_ALRM_REQ`), the block a
+local alarm has always produced. Supplementary data only carries it between systems.
+
+- Originating system: the host sends the trunking block as well as `ROAM_SD_REQ`. A roamer is
+  named by its home identity (`NET_CTRL_SRC_SUID`). An own unit on a group homed elsewhere is named
+  plainly on the talkgroup the site serves that group on. The FNE repeats the block to its own
+  peers as any local alarm: sites, consoles and SysView. It never repeats it on another system's
+  link. A roamer's block is kept off because the source is flagged. An own unit's block is kept
+  off when its host has reported that unit on a group homed elsewhere.
+- Destination system: the group home, and every serving with a Group SD interest registration,
+  writes the block itself. It goes to the host peers holding the group (at the group home, the
+  sites with an affiliation to it; at a serving, the sites with members in its group Serving
+  Registration) and to every console and SysView peer, once each. The block is marked inbound
+  (`NET_CTRL_ISP`).
+  - A group of this system is named by its talkgroup. A source of another system is flagged with
+    its home identity.
+  - A group of another system is named by its home identity (`NET_CTRL_DST_SUID`), as group voice
+    is. The source is flagged when it is a unit of the group's system and plain when it is an own
+    unit. A source of a third system has Unit ID 0 in the header, because the header holds only
+    one system.
+  - The special information octets are carried into the block.
+  - The group emergency cancel (`e-gcan`) has no trunking block and is not shown.
+  - An alarm whose tag names an RFSS of this system is not shown again. Its site's block already
+    reached these peers.
+  - The block is written even when no host holds the group, so consoles see it. Consoles see it
+    even when the request is refused with `SDE_NULL_TARGET`.
+- A control channel host that receives the block logs it and does not air it, as for any inbound
+  network alarm.
+- A conventional or DVRS host holding a group of another system by its group report is among the
+  host peers at a serving FNE. It does not air a block naming that group by its home identity: it
+  logs that service to a roaming unit is not supported. Consoles still receive the block from the FNE.
+- Older peers: a block that names a roamer is flagged, so an older host, bridge or patch peer never
+  receives it. Such a peer sees nothing of a roamer's alarm; it never sees the roamer as an own unit
+  with the same number. It does receive an own unit's alarm, as before. Console and SysView peers
+  always receive flagged blocks (see [Compatibility with older peers](#compatibility-with-older-peers)).
+  A console built without home identity support therefore shows the roamer's home Unit ID as an
+  ordinary source ID. Upgrade such consoles and hosts before enabling roaming where roamers raise
+  alarms.
+
 ### Host contract
 
 Both sides are in place; the host's handling is described under "Supplementary data host behavior"
@@ -1037,12 +1079,18 @@ below.
   answer. A `ROAM_SD_SRSP` ends any retry. A host may receive a group request it originated (its
   own tag) and does not repeat it.
 - The emergency functions are acknowledged on air by the host as today; the result only reports
-  delivery.
+  delivery. The host also sends the emergency alarm trunking block (see "Emergency alarm
+  visibility" above).
 - A host that does not send `ROAM_SD_REQ` (built before the host side, or a host that is not a
-  control channel) may still send supplementary data as a trunking block. A block with a roaming party (a
-  flagged source or destination, or an own unit registered in another system) is delivered to
-  this FNE's own sites only and never repeated to another system's link; a flagged destination
-  reached only through another system is dropped. One warning is logged per block.
+  control channel) may still send supplementary data as a trunking block. Some blocks are delivered
+  to this FNE's own sites only and never repeated to another system's link:
+  - a block with a roaming party (a flagged source or destination, or an own unit registered in
+    another system);
+  - an emergency alarm or its cancellation from an own unit that its host reported on a group homed
+    elsewhere.
+
+  A flagged destination reached only through another system is dropped. One warning is logged per
+  block.
 
 | SD result | On air (to the requester) |
 | --- | --- |
@@ -1094,8 +1142,10 @@ Calling serving (requests from RF):
   (seeded from the clock at start-up), the full source and destination identities, and the group
   the source is affiliated to here by its home identity (zero when it has none).
 - When the request is sent, the requester gets `ACK_RSP_FNE` sourced by the FNE (pending). The
-  emergency functions get the same acknowledgement as a local alarm. A repeat of a pending request
-  is acknowledged again but not sent again.
+  emergency functions get the same acknowledgement as a local alarm. They also go to the FNE as
+  the emergency alarm trunking block that the local path writes, with a roamer named by its home
+  identity, so this system's own peers see the alarm. A repeat of a pending request is
+  acknowledged again but not sent again.
 - On `ROAM_SD_RSP` (matched by transaction ID, tag sequence and function):
   - Success is aired as `ACK_RSP_FNE` sourced by the target unit (additional information = the
     target's address here).
@@ -1125,13 +1175,14 @@ Destination serving (`ROAM_SD_REQ` with target role called serving):
   control channel does not air a network emergency alarm. If the group has a talkgroup here, the
   host logs the request (an activity log line for an emergency alarm) and answers `SUCCESS`;
   otherwise it answers `SDE_UNSUCCESSFUL_FWD`. Its own group request coming back (its own tag) is
-  answered `SUCCESS` and not repeated.
+  answered `SUCCESS` and not repeated. Consoles at the destination see the alarm because the FNE
+  writes the trunking block itself (see "Emergency alarm visibility").
 
 Host limitations (not verified over the air):
 
-- An emergency alarm from a roamer, or from an own unit on a group homed elsewhere, no longer
-  reaches the FNE as a trunking block. Dispatch consoles that read the trunking block do not see
-  it. A delivered group alarm is answered but not shown to anything at the site.
+- A console or other peer built without home identity support shows a roamer's alarm under the
+  roamer's home Unit ID as an ordinary source ID. Older hosts, bridges and patch peers do not
+  receive it at all (see "Emergency alarm visibility").
 - Units that have no address here can be named on air only by the extended (SUID) forms, and the
   host does not encode the extended `ACK_RSP_FNE`, `CALL_ALRT`, `MSG_UPDT`, `STS_UPDT` or
   `RAD_MON_CMD`. So:
