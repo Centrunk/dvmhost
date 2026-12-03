@@ -672,6 +672,19 @@ public:
      */
     static size_t p25UnitCallCount(const p25::Control& control);
     /**
+     * @brief Gets the number of P25 supplementary data requests waiting for the FNE's response.
+     * @param control P25 control instance.
+     * @returns size_t Number of pending requests.
+     */
+    static size_t p25SuppDataRequestCount(const p25::Control& control);
+    /**
+     * @brief Gets the number of P25 supplementary data deliveries held (waiting for the SU, or answered and kept for
+     *  repeats).
+     * @param control P25 control instance.
+     * @returns size_t Number of delivery records.
+     */
+    static size_t p25SuppDataDeliveryCount(const p25::Control& control);
+    /**
      * @brief Tells P25 unit call control a unit-to-unit grant is being released, as the grant release callback
      *  installed by setOptions() (which the harness does not call) does.
      * @param control P25 control instance.

@@ -29,6 +29,7 @@
 #include "host/p25/packet/Data.h"
 #include "host/p25/packet/UnitCallControl.h"
 #include "host/p25/packet/GroupCallControl.h"
+#include "host/p25/packet/SuppDataControl.h"
 #include "host/p25/packet/Voice.h"
 
 #include <cstring>
@@ -902,6 +903,20 @@ size_t HostTestHooks::p25PendingU2UCount(const p25::Control& control)
 size_t HostTestHooks::p25UnitCallCount(const p25::Control& control)
 {
     return control.m_control->m_unitCall->callCount();
+}
+
+/* Gets the number of P25 supplementary data requests waiting for the FNE's response. */
+
+size_t HostTestHooks::p25SuppDataRequestCount(const p25::Control& control)
+{
+    return control.m_control->m_suppData->requestCount();
+}
+
+/* Gets the number of P25 supplementary data deliveries held. */
+
+size_t HostTestHooks::p25SuppDataDeliveryCount(const p25::Control& control)
+{
+    return control.m_control->m_suppData->deliveryCount();
 }
 
 /* Tells P25 unit call control a unit-to-unit grant is being released. */

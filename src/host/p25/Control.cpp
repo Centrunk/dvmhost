@@ -21,7 +21,9 @@
 #include "p25/Control.h"
 #include "p25/packet/UnitCallControl.h"
 #include "p25/packet/GroupCallControl.h"
+#include "p25/packet/SuppDataControl.h"
 #include "common/network/P25RoamingCall.h"
+#include "common/network/P25RoamingSuppData.h"
 #include "modem/ModemV24.h"
 #include "HostMain.h"
 #include "Host.h"
@@ -3293,6 +3295,7 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
     }
 
     m_control->m_unitCall->reset();
+    m_control->m_suppData->reset();
 
     if (!allow) {
         return true;
@@ -3355,6 +3358,12 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
             // unit-to-unit call control messages, and general responses rejecting them, go to unit call control
             if (network::roaming::RoamingCall::isCallMessage(subFunc, data, length)) {
                 m_control->m_unitCall->processNetwork(subFunc, data, length);
+                return;
+            }
+
+            // supplementary data between systems, and general responses rejecting it, go to supplementary data control
+            if (network::roaming::RoamingSuppData::isSuppDataMessage(subFunc, data, length)) {
+                m_control->m_suppData->processNetwork(subFunc, data, length);
                 return;
             }
 
