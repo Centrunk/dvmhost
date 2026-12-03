@@ -951,6 +951,101 @@ namespace p25
          *  SU; otherwise, false.
          */
         bool isPlainUnitVoice(uint32_t srcId, uint32_t dstId) const;
+        /**
+         * @brief Names the source of a message from RF for the network: a roaming SU by its home Unit ID with its home
+         *  system (NET_CTRL_SRC_SUID); any other source as received.
+         * @param[in,out] netLC Link control for the network, holding the on-air source address; rewritten in place.
+         * @param[in,out] controlByte Network message control byte; NET_CTRL_SRC_SUID is added for a roaming SU.
+         * @returns bool True if the message can be sent to the network; false for a pool WUID without a roaming SU,
+         *  which never leaves the site.
+         */
+        bool rfSourceNetworkNaming(lc::LC& netLC, uint8_t& controlByte) const;
+        /**
+         * @brief Names both units of unit-to-unit traffic from RF for the network, each as the network knows it.
+         *  Own units the lookup cannot describe (such as address 0) are left as received.
+         * @param[in,out] netLC Link control for the network, holding the on-air source and destination addresses;
+         *  rewritten in place.
+         * @param[in,out] controlByte Network message control byte; the naming message header flags are added.
+         * @returns bool True if the traffic can be sent to the network; false if the units cannot be named and are
+         *  not own units only.
+         */
+        bool rfUnitNetworkNaming(lc::LC& netLC, uint8_t& controlByte) const;
+        /**
+         * @brief Names voice from RF for the network: a group homed in another system by its home identity, a roaming
+         *  talker on a group of this system by its home identity, and unit-to-unit voice by each unit as the network
+         *  knows it.
+         * @param[in,out] netLC Link control for the network, a copy of the RF voice link control; rewritten in place.
+         * @param[in,out] controlByte Network message control byte (0 on entry); the naming message header flags are added.
+         * @param terminator Flag indicating the frame is a terminator, on which voice that is not sent is logged.
+         * @returns bool True if the voice can be sent to the network; otherwise, false.
+         */
+        bool rfVoiceNetworkNaming(lc::LC& netLC, uint8_t& controlByte, bool terminator) const;
+        /**
+         * @brief Names a terminator with link control from RF for the network: a private call by each unit as the
+         *  network knows it, any other by its source. A terminator that names no source is left as received.
+         * @param[in,out] netLC Link control for the network, holding the terminator's LCO and on-air addresses;
+         *  rewritten in place.
+         * @param[in,out] controlByte Network message control byte (0 on entry); the naming message header flags are added.
+         * @returns bool True if the terminator can be sent to the network; otherwise, false.
+         */
+        bool rfTerminatorNetworkNaming(lc::LC& netLC, uint8_t& controlByte) const;
+        /**
+         * @brief Tests whether voice from RF may be offered to the network at all: neither the talker nor the
+         *  destination of unit-to-unit voice may be a pool WUID, which never leaves the site.
+         * @param srcId On-air source address.
+         * @param dstId On-air destination address.
+         * @param group Flag indicating group voice.
+         * @returns bool True if no pool WUID is involved; otherwise, false.
+         */
+        bool isRFVoiceNetworkAddressable(uint32_t srcId, uint32_t dstId, bool group) const;
+        /**
+         * @brief Names a grant demand for voice from RF for the network: a group homed in another system by its home
+         *  identity.
+         * @param srcId On-air source address.
+         * @param dstId Destination address.
+         * @param group Flag indicating group voice.
+         * @param[in,out] demandLC Link control of the grant demand; rewritten in place for a group homed elsewhere.
+         * @param[in,out] controlByte Network message control byte; the naming message header flags are added.
+         * @returns bool True if the grant demand can be sent; false for a talker that cannot be named on a group homed
+         *  in another system.
+         */
+        bool rfGrantDemandNaming(uint32_t srcId, uint32_t dstId, bool group, lc::LC& demandLC, uint8_t& controlByte) const;
+        /**
+         * @brief Names the source of a request from RF for the network: a roaming SU by its home identity, never by
+         *  its WUID.
+         * @param srcId On-air source address.
+         * @param roaming Flag indicating the source is a roaming SU candidate (a pool WUID); when false the source is
+         *  named as received without a lookup.
+         * @returns network::roaming::SUID Home identity of a roaming SU; otherwise the address with WACN ID and
+         *  System ID 0 (own system).
+         */
+        network::roaming::SUID rfNetworkSource(uint32_t srcId, bool roaming) const;
+        /**
+         * @brief Names the source of a grant release returned to the network for a network grant: the source as the
+         *  network named it, a roaming source with its home system.
+         * @param srcId Source as the network named it.
+         * @returns network::roaming::SUID Source with its home system when the network source is roaming; otherwise
+         *  with WACN ID and System ID 0 (own system).
+         */
+        network::roaming::SUID networkGrantSource(uint32_t srcId) const;
+        /**
+         * @brief Fills the roaming fields of a group voice channel permit request. The voice channel has no WUID
+         *  table, so the site's pool and the roaming source of the call are named, and a group homed in another
+         *  system is named by its home identity.
+         * @param[in,out] req Permit request.
+         * @param srcId On-air source address of the grant.
+         * @param dstId Granted talkgroup.
+         */
+        void fillGroupPermitRoaming(json::object& req, uint32_t srcId, uint32_t dstId) const;
+        /**
+         * @brief Fills the roaming fields of a unit-to-unit voice channel permit request: the site's pool, and each
+         *  unit that is not an own unit named by its address (a roaming SU here by its WUID and home identity, a
+         *  foreign SU elsewhere by its home identity).
+         * @param[in,out] req Permit request.
+         * @param src Party named as the source of the permit.
+         * @param dst Party named as the destination of the permit.
+         */
+        void fillUnitPermitRoaming(json::object& req, const UnitParty& src, const UnitParty& dst) const;
 
         /**
          * @brief Helper to process a unit de-registration from the affiliation table.

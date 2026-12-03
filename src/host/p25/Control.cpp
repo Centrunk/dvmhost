@@ -4127,6 +4127,227 @@ bool Control::isPlainUnitVoice(uint32_t srcId, uint32_t dstId) const
         !permit.dstParty.foreign && !permit.dstParty.wuid;
 }
 
+/* Names the source of a message from RF for the network. */
+
+bool Control::rfSourceNetworkNaming(lc::LC& netLC, uint8_t& controlByte) const
+{
+    // the network knows a roaming SU by its home identity; a pool WUID never leaves the site
+    const uint32_t srcId = netLC.getSrcId();
+    network::roaming::SUID suid;
+    if (roamingSource(srcId, suid)) {
+        netLC.setSrcId(suid.unitId);
+        netLC.setNetId(suid.netId);
+        netLC.setSysId(suid.sysId);
+        controlByte |= network::NET_CTRL_SRC_SUID;
+        return true;
+    }
+
+    return !isRoamingWuid(srcId);
+}
+
+/* Names both units of unit-to-unit traffic from RF for the network. */
+
+bool Control::rfUnitNetworkNaming(lc::LC& netLC, uint8_t& controlByte) const
+{
+    const uint32_t srcId = netLC.getSrcId();
+    const uint32_t dstId = netLC.getDstId();
+    UnitNaming naming;
+    if (!rfUnitVoiceNaming(srcId, dstId, naming)) {
+        // own units the lookup cannot describe (such as address 0) cross the network as received
+        return isPlainUnitVoice(srcId, dstId);
+    }
+
+    netLC.setSrcId(naming.srcId);
+    netLC.setDstId(naming.dstId);
+    if (naming.controlFlags != 0U) {
+        netLC.setNetId(naming.netId);
+        netLC.setSysId(naming.sysId);
+    }
+
+    controlByte |= naming.controlFlags;
+    return true;
+}
+
+/* Names voice from RF for the network. */
+
+bool Control::rfVoiceNetworkNaming(lc::LC& netLC, uint8_t& controlByte, bool terminator) const
+{
+    const uint32_t srcId = netLC.getSrcId();
+    const uint32_t dstId = netLC.getDstId();
+    if (netLC.getGroup()) {
+        UnitNaming groupNaming;
+        bool foreignGroup = false;
+        if (!rfGroupVoiceNaming(srcId, dstId, groupNaming, foreignGroup)) {
+            if (terminator) {
+                LogWarning(LOG_RF, P25_TDU_STR ", group voice not sent to the network, talker cannot be named on the group homed elsewhere, srcId = %u, dstId = %u",
+                    srcId, dstId);
+            }
+            return false;
+        }
+
+        if (foreignGroup) {
+            // a group homed in another system is named by its home identity, never as this system's talkgroup
+            netLC.setSrcId(groupNaming.srcId);
+            netLC.setDstId(groupNaming.dstId);
+            netLC.setNetId(groupNaming.netId);
+            netLC.setSysId(groupNaming.sysId);
+            controlByte |= groupNaming.controlFlags;
+            return true;
+        }
+
+        return rfSourceNetworkNaming(netLC, controlByte);
+    }
+
+    // unit-to-unit voice names each unit as the network knows it; on a voice channel the far unit is the
+    //  permitted unit that is not talking
+    if (!rfUnitNetworkNaming(netLC, controlByte)) {
+        if (terminator) {
+            LogWarning(LOG_RF, P25_TDU_STR ", unit-to-unit voice not sent to the network, units cannot be named, srcId = %u, dstId = %u",
+                srcId, dstId);
+        }
+        return false;
+    }
+
+    return true;
+}
+
+/* Names a terminator with link control from RF for the network. */
+
+bool Control::rfTerminatorNetworkNaming(lc::LC& netLC, uint8_t& controlByte) const
+{
+    // the network knows a roaming SU by its home identity, as on the voice path; a pool WUID never leaves the site.
+    //  A terminator that names no source (such as call termination) is sent as received.
+    if (netLC.getSrcId() == 0U) {
+        return true;
+    }
+
+    if (netLC.getLCO() == LCO::PRIVATE) {
+        return rfUnitNetworkNaming(netLC, controlByte);
+    }
+
+    return rfSourceNetworkNaming(netLC, controlByte);
+}
+
+/* Tests whether voice from RF may be offered to the network at all. */
+
+bool Control::isRFVoiceNetworkAddressable(uint32_t srcId, uint32_t dstId, bool group) const
+{
+    return !m_wuidLookup->isPoolWuid(srcId) && (group || !m_wuidLookup->isPoolWuid(dstId));
+}
+
+/* Names a grant demand for voice from RF for the network. */
+
+bool Control::rfGrantDemandNaming(uint32_t srcId, uint32_t dstId, bool group, lc::LC& demandLC, uint8_t& controlByte) const
+{
+    // a group homed in another system is named by its home identity; a talker that cannot be named on
+    //  it sends no grant demand
+    UnitNaming naming;
+    bool foreignGroup = false;
+    const bool named = !group || rfGroupVoiceNaming(srcId, dstId, naming, foreignGroup);
+    if (foreignGroup && named) {
+        demandLC.setSrcId(naming.srcId);
+        demandLC.setDstId(naming.dstId);
+        demandLC.setNetId(naming.netId);
+        demandLC.setSysId(naming.sysId);
+        controlByte |= naming.controlFlags;
+    }
+
+    return named;
+}
+
+/* Names the source of a request from RF for the network. */
+
+network::roaming::SUID Control::rfNetworkSource(uint32_t srcId, bool roaming) const
+{
+    // the network knows a roaming SU by its home identity, never by its WUID
+    network::roaming::SUID suid;
+    if (roaming && roamingSource(srcId, suid)) {
+        return suid;
+    }
+
+    network::roaming::SUID own;
+    own.unitId = srcId;
+    return own;
+}
+
+/* Names the source of a grant release returned to the network for a network grant. */
+
+network::roaming::SUID Control::networkGrantSource(uint32_t srcId) const
+{
+    // the network's own identities are returned, a roaming source with its home system; a WUID never leaves the site
+    const bool roamingSrc = m_netSourceRoaming;
+    network::roaming::SUID suid;
+    suid.netId = roamingSrc ? m_netSourceSuid.netId : 0U;
+    suid.sysId = roamingSrc ? m_netSourceSuid.sysId : 0U;
+    suid.unitId = srcId;
+    return suid;
+}
+
+/* Fills the roaming fields of a group voice channel permit request. */
+
+void Control::fillGroupPermitRoaming(json::object& req, uint32_t srcId, uint32_t dstId) const
+{
+    // the voice channel has no WUID table; name the site's pool and the roaming source of this call
+    if (m_wuidLookup->poolStart() != 0U) {
+        uint32_t poolStart = m_wuidLookup->poolStart();
+        uint32_t poolEnd = m_wuidLookup->poolEnd();
+        req["roamPoolStart"].set<uint32_t>(poolStart);
+        req["roamPoolEnd"].set<uint32_t>(poolEnd);
+
+        lookups::P25WuidLookup::SUID suid;
+        if (m_wuidLookup->findByWuid(srcId, suid)) {
+            uint32_t wuid = srcId;
+            req["roamWuid"].set<uint32_t>(wuid);
+            req["roamNetId"].set<uint32_t>(suid.netId);
+            req["roamSysId"].set<uint32_t>(suid.sysId);
+            req["roamUnitId"].set<uint32_t>(suid.unitId);
+        }
+    }
+
+    // a grant for a group homed in another system names the group, which its voice crosses the network by
+    network::roaming::SGID grantGroup;
+    if (m_groupCall->foreignGrant(dstId, grantGroup)) {
+        req["roamGrpNetId"].set<uint32_t>(grantGroup.netId);
+        req["roamGrpSysId"].set<uint32_t>(grantGroup.sysId);
+        req["roamGrpId"].set<uint32_t>(grantGroup.groupId);
+    }
+}
+
+/* Fills the roaming fields of a unit-to-unit voice channel permit request. */
+
+void Control::fillUnitPermitRoaming(json::object& req, const UnitParty& src, const UnitParty& dst) const
+{
+    // the voice channel has no WUID table; describe each unit that is not an own unit named by its
+    //  address: a roaming SU here by its WUID and home identity, a foreign SU elsewhere by its identity
+    if (m_wuidLookup->poolStart() != 0U) {
+        uint32_t poolStart = m_wuidLookup->poolStart();
+        uint32_t poolEnd = m_wuidLookup->poolEnd();
+        req["roamPoolStart"].set<uint32_t>(poolStart);
+        req["roamPoolEnd"].set<uint32_t>(poolEnd);
+    }
+
+    const auto describe = [&req](const char* wuidKey, const char* netKey, const char* sysKey, const char* unitKey,
+        const UnitParty& party) {
+        if (!party.foreign && !party.wuid) {
+            return;
+        }
+
+        uint32_t netId = party.suid.netId;
+        uint32_t sysId = party.suid.sysId;
+        uint32_t unitId = party.suid.unitId;
+        if (party.address != 0U) {
+            uint32_t wuid = party.address;
+            req[wuidKey].set<uint32_t>(wuid);
+        }
+        req[netKey].set<uint32_t>(netId);
+        req[sysKey].set<uint32_t>(sysId);
+        req[unitKey].set<uint32_t>(unitId);
+    };
+
+    describe("roamWuid", "roamNetId", "roamSysId", "roamUnitId", src);
+    describe("roamDstWuid", "roamDstNetId", "roamDstSysId", "roamDstUnitId", dst);
+}
+
 /* Helper to process a unit de-registration from the affiliation table. */
 
 void Control::processUnitDereg(uint32_t srcId, bool automatic)

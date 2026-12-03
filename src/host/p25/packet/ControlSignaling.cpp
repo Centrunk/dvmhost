@@ -314,14 +314,9 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 if (m_p25->isGrantAuthoritative()) {
                     writeRF_TSDU_Grant(srcId, dstId, serviceOptions, true);
                 } else {
-                    // the network knows a roaming SU by its home identity, never by its WUID
-                    network::roaming::SUID suid;
-                    if (roamingSrc && m_p25->roamingSource(srcId, suid)) {
-                        m_p25->m_network->writeGrantReq(modem::DVM_STATE::STATE_P25, suid.unitId, dstId, 0U, false, serviceOptions,
-                            suid.netId, suid.sysId);
-                    } else {
-                        m_p25->m_network->writeGrantReq(modem::DVM_STATE::STATE_P25, srcId, dstId, 0U, false, serviceOptions);
-                    }
+                    const network::roaming::SUID netSrc = m_p25->rfNetworkSource(srcId, roamingSrc);
+                    m_p25->m_network->writeGrantReq(modem::DVM_STATE::STATE_P25, netSrc.unitId, dstId, 0U, false, serviceOptions,
+                        netSrc.netId, netSrc.sysId);
                 }
             }
             break;
@@ -1458,11 +1453,9 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
 
                                 const bool granted = writeRF_TSDU_Grant(srcId, dstId, serviceOptions, group, true);
                                 if (!granted && m_p25->m_network != nullptr) {
-                                    // the network's own identities are returned, a roaming source with its home system; a
-                                    //  WUID never leaves the site
-                                    const bool roamingSrc = m_p25->m_netSourceRoaming;
-                                    m_p25->m_network->writeGrantRelease(modem::DVM_STATE::STATE_P25, tsbk->getSrcId(), tsbk->getDstId(), 0U, !group, true,
-                                        roamingSrc ? m_p25->m_netSourceSuid.netId : 0U, roamingSrc ? m_p25->m_netSourceSuid.sysId : 0U);
+                                    const network::roaming::SUID netSrc = m_p25->networkGrantSource(tsbk->getSrcId());
+                                    m_p25->m_network->writeGrantRelease(modem::DVM_STATE::STATE_P25, netSrc.unitId, tsbk->getDstId(), 0U, !group, true,
+                                        netSrc.netId, netSrc.sysId);
                                 }
                             }
                         }
@@ -2312,18 +2305,8 @@ void ControlSignaling::writeNetworkRF(lc::TSBK* tsbk, const uint8_t* data, bool 
     lc.setDstId(tsbk->getDstId());
 
     uint8_t controlByte = inbound ? network::NET_CTRL_ISP : 0U;
-
-    // the network knows a roaming SU by its home identity; a pool WUID never leaves the site
-    network::roaming::SUID suid;
-    if (m_p25->roamingSource(tsbk->getSrcId(), suid)) {
-        lc.setSrcId(suid.unitId);
-        lc.setNetId(suid.netId);
-        lc.setSysId(suid.sysId);
-        controlByte |= network::NET_CTRL_SRC_SUID;
-    }
-    else if (m_p25->isRoamingWuid(tsbk->getSrcId())) {
+    if (!m_p25->rfSourceNetworkNaming(lc, controlByte))
         return;
-    }
 
     m_p25->m_network->writeP25TSDU(lc, data, controlByte);
     if (autoReset)
@@ -2352,41 +2335,9 @@ void ControlSignaling::writeNetworkRF(lc::TDULC* tduLc, const uint8_t* data, boo
     lc.setSrcId(tduLc->getSrcId());
     lc.setDstId(tduLc->getDstId());
 
-    // the network knows a roaming SU by its home identity, as on the voice path; a pool WUID never leaves the site.
-    //  A terminator that names no source (such as call termination) is sent as received.
     uint8_t controlByte = 0U;
-    const uint32_t srcId = tduLc->getSrcId();
-    const uint32_t dstId = tduLc->getDstId();
-    if (srcId != 0U) {
-        if (tduLc->getLCO() == LCO::PRIVATE) {
-            UnitNaming naming;
-            if (m_p25->rfUnitVoiceNaming(srcId, dstId, naming)) {
-                lc.setSrcId(naming.srcId);
-                lc.setDstId(naming.dstId);
-                if (naming.controlFlags != 0U) {
-                    lc.setNetId(naming.netId);
-                    lc.setSysId(naming.sysId);
-                }
-
-                controlByte = naming.controlFlags;
-            }
-            else if (!m_p25->isPlainUnitVoice(srcId, dstId)) {
-                return;
-            }
-        }
-        else {
-            network::roaming::SUID suid;
-            if (m_p25->roamingSource(srcId, suid)) {
-                lc.setSrcId(suid.unitId);
-                lc.setNetId(suid.netId);
-                lc.setSysId(suid.sysId);
-                controlByte = network::NET_CTRL_SRC_SUID;
-            }
-            else if (m_p25->isRoamingWuid(srcId)) {
-                return;
-            }
-        }
-    }
+    if (!m_p25->rfTerminatorNetworkNaming(lc, controlByte))
+        return;
 
     m_p25->m_network->writeP25TDULC(lc, data, controlByte);
     if (autoReset)
@@ -3452,31 +3403,7 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
                     chNo != m_p25->m_siteData.channelNo()) {
                     json::object req = json::object();
                     req["dstId"].set<uint32_t>(dstId);
-
-                    // the voice channel has no WUID table; name the site's pool and the roaming source of this call
-                    if (m_p25->m_wuidLookup->poolStart() != 0U) {
-                        uint32_t poolStart = m_p25->m_wuidLookup->poolStart();
-                        uint32_t poolEnd = m_p25->m_wuidLookup->poolEnd();
-                        req["roamPoolStart"].set<uint32_t>(poolStart);
-                        req["roamPoolEnd"].set<uint32_t>(poolEnd);
-
-                        lookups::P25WuidLookup::SUID suid;
-                        if (m_p25->m_wuidLookup->findByWuid(srcId, suid)) {
-                            uint32_t wuid = srcId;
-                            req["roamWuid"].set<uint32_t>(wuid);
-                            req["roamNetId"].set<uint32_t>(suid.netId);
-                            req["roamSysId"].set<uint32_t>(suid.sysId);
-                            req["roamUnitId"].set<uint32_t>(suid.unitId);
-                        }
-                    }
-
-                    // a grant for a group homed in another system names the group, which its voice crosses the network by
-                    network::roaming::SGID grantGroup;
-                    if (m_p25->m_groupCall->foreignGrant(dstId, grantGroup)) {
-                        req["roamGrpNetId"].set<uint32_t>(grantGroup.netId);
-                        req["roamGrpSysId"].set<uint32_t>(grantGroup.sysId);
-                        req["roamGrpId"].set<uint32_t>(grantGroup.groupId);
-                    }
+                    m_p25->fillGroupPermitRoaming(req, srcId, dstId);
 
                     // send blocking RPC request
                     bool requestFailed = !g_RPC->req(RPC_PERMIT_P25_TG, req, [=, &requestFailed](json::object& req, json::object& reply) {
@@ -3591,37 +3518,10 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
                         req["telInt"].set<bool>(telInt);
                     }
 
-                    // the voice channel has no WUID table; describe each unit that is not an own unit named by its
-                    //  address: a roaming SU here by its WUID and home identity, a foreign SU elsewhere by its identity
+                    // the permit names its parties in the order of the grant held for the call
                     if (unitParties) {
-                        if (m_p25->m_wuidLookup->poolStart() != 0U) {
-                            uint32_t poolStart = m_p25->m_wuidLookup->poolStart();
-                            uint32_t poolEnd = m_p25->m_wuidLookup->poolEnd();
-                            req["roamPoolStart"].set<uint32_t>(poolStart);
-                            req["roamPoolEnd"].set<uint32_t>(poolEnd);
-                        }
-
-                        const auto describe = [&req](const char* wuidKey, const char* netKey, const char* sysKey, const char* unitKey,
-                            const UnitParty& party) {
-                            if (!party.foreign && !party.wuid) {
-                                return;
-                            }
-
-                            uint32_t netId = party.suid.netId;
-                            uint32_t sysId = party.suid.sysId;
-                            uint32_t unitId = party.suid.unitId;
-                            if (party.address != 0U) {
-                                uint32_t wuid = party.address;
-                                req[wuidKey].set<uint32_t>(wuid);
-                            }
-                            req[netKey].set<uint32_t>(netId);
-                            req[sysKey].set<uint32_t>(sysId);
-                            req[unitKey].set<uint32_t>(unitId);
-                        };
-
                         const bool swapped = grantDstId != dstId;
-                        describe("roamWuid", "roamNetId", "roamSysId", "roamUnitId", swapped ? *dstParty : *srcParty);
-                        describe("roamDstWuid", "roamDstNetId", "roamDstSysId", "roamDstUnitId", swapped ? *srcParty : *dstParty);
+                        m_p25->fillUnitPermitRoaming(req, swapped ? *dstParty : *srcParty, swapped ? *srcParty : *dstParty);
                     }
 
                     // send blocking RPC request
@@ -5108,10 +5008,7 @@ void ControlSignaling::writeNet_TSDU_From_RF(lc::TSBK* tsbk, uint8_t* data)
 
     // the copy for the network names a roaming SU by its home Unit ID; the message header carries its home system
     const uint32_t rfSrcId = tsbk->getSrcId();
-    network::roaming::SUID suid;
-    if (m_p25->roamingSource(rfSrcId, suid)) {
-        tsbk->setSrcId(suid.unitId);
-    }
+    tsbk->setSrcId(m_p25->rfNetworkSource(rfSrcId, true).unitId);
 
     // regenerate TSDU Data
     tsbk->setLastBlock(true); // always set last block -- this a Single Block TSDU
