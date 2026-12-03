@@ -223,7 +223,8 @@ call control between systems"):
   site) and forwarded to the network under the SU's home identity, whatever its service profile:
   the message header is flagged as for group voice and the trunking block carries the home Unit
   ID. The FNE logs the alarm by SUID and does not record it as a subscriber operation of one of its
-  own units. A host never repeats such a block on air.
+  own units. A host never repeats such a block on air. The FNE delivers such a block to its own
+  sites only; it never repeats it to another system (see "Supplementary data between systems").
 - Acknowledgement, status query, group affiliation query, authentication, and radio monitor
   responses from a roaming SU are ignored (logged only in verbose mode).
 - A request from an unassigned pool WUID (including the responses above) is answered with a
@@ -751,6 +752,163 @@ is not yet hooked up.
 | TEndLoss, TFirstPacketTime | 7.9.7 | A granted talk spurt with no voice for 5 s, or 1 s after its last voice, ends. |
 | g-eprempt | 7.9.1 | Emergency always takes over a non-emergency talker. |
 | RequestTimeout | 7.10.1 | A request unanswered after 1 s is denied, not granted. |
+
+## Supplementary data between systems
+
+Supplementary data (SD) with a roaming party, or with a destination in another system, follows the
+TIA-102.BACD-B SD Distribution roles over the FNE ROAMING function: calling serving, calling home,
+destination home, destination serving. Adjacent roles in one FNE collapse into one transaction;
+an FNE that holds no role relays the request along its system table. Supplementary data between
+own units at own sites is unchanged and never uses these messages.
+
+### Services
+
+| BACD function | Name | Addressed to | Request octets | Response octets |
+| --- | --- | --- | --- | --- |
+| e-alarm (`0x01`) | Emergency Alarm | group | 0 or 2 (B-1 special information, Man-Down) | 0 |
+| e-acan (`0x02`) | Emergency Alarm Cancel | group | 0 | 0 |
+| e-gcan (`0x03`) | Group Emergency Cancel | group | 0 | 0 |
+| c-alert (`0x04`) | Call Alert | unit | 0 | 0 |
+| msg (`0x05`) | Short Message | unit or group | 2 | 0 |
+| s-qry (`0x06`) | Status Query | unit | 0 | 2 |
+| s-up (`0x07`) | Status Update | unit or group | 2 | 0 |
+| r-um (`0x08`) | Radio Unit Monitor | unit | 1, 2 or 11 (enhanced) | 0 |
+| r-chk (`0x09`) | Radio Check | unit | 0 | 0 |
+| r-det (`0x0A`) | Radio Detach | unit | 0 | 0 |
+| r-inh (`0x0B`) | Radio Inhibit | unit | 0 | 0 |
+| r-uinh (`0x0C`) | Radio Uninhibit | unit | 0 | 0 |
+| i-rgrp (`0x0D`) | Individual Regroup (B-2) | unit | 6 | 6 |
+| i-rcan (`0x0E`) | Individual Regroup Cancel (B-2) | unit | 0 | 0 |
+
+Parameter octets pass unchanged at every hop, so the Man-Down flag arrives bit-exact. Any other
+function code, a request to a General FNE address (Unit ID `$FFFFFC` and above, refused with
+`SDE_CALLED_UNKNOWN`), a group-addressed unit function, or a parameter count other than the
+table's, is refused. Unassigned sub-functions in `0x60`-`0x6F` are answered `GEN_PROC_UNSUPPORTED`.
+
+### Messages
+
+| Sub-function | Value | Meaning |
+| --- | --- | --- |
+| `ROAM_SD_REQ` | `0x60` | SD Distribution Request toward the destination, naming the role asked of the receiver. |
+| `ROAM_SD_RSP` | `0x61` | SD Distribution Response (success, `SDE_RESPONSE_TIMEOUT`, `SDE_UNSUCCESSFUL_FWD`) or a hop rejection with an `SDE_*` code. |
+| `ROAM_SD_SRSP` | `0x63` | Secondary response from the destination home to every serving still waiting. |
+| `ROAM_SD_INTEREST_REG` | `0x64` | Group SD interest registration (serving to group home). |
+| `ROAM_SD_INTEREST_REG_RSP` | `0x65` | Its answer: success with the lifetime, `MME_OBJECT_UNKNOWN`, `MME_OBJECT_REG_DISALLOWED` or `GEN_PROC_UNSUPPORTED`. |
+| `ROAM_SD_INTEREST_DEREG` | `0x66` | Group SD interest deregistration. |
+| `ROAM_SD_INTEREST_DEREG_RSP` | `0x67` | Its answer: success, `MME_OBJ_NOT_REG_AT_SERV` or `GEN_PROC_UNSUPPORTED`. |
+
+`ROAM_SD_REQ`, `ROAM_SD_RSP` and `ROAM_SD_SRSP` share one layout (49 bytes plus 0-11 parameter
+octets, at most 60): version, hop count, hop transaction ID, SD tag (calling serving RFSS identity
+and a 32-bit sequence), source SUID, destination flags (bit 7 = group), destination SUID or SGID,
+affiliated SGID (all zero when not affiliated), function, target role or result, the destination
+serving RFSS of a group request, the parameter count and the parameter octets. These are the only
+ROAMING messages larger than 39 bytes; an upstream link accepts them up to 60 bytes.
+
+### Roles, checks and timers
+
+| Role | Checks (failure code) |
+| --- | --- |
+| Calling serving | Holds the source's registration: an own unit registered at the sending host, or a roamer whose served-roamer record names the sending host and its RFSS (`SDE_CALLING_NR`). Fills the affiliated group. |
+| Calling home | Source in the RID ACL (`SDE_CALLING_UNKNOWN`); registered over the arriving link from the tagged RFSS (`SDE_CALLING_NR`); destination home reachable (`SDE_HOME_RFSS_UNKNOWN`). |
+| Destination home (unit) | Unit in the RID ACL and not a General FNE address (`SDE_CALLED_UNKNOWN`); registered (`SDE_CALLED_NR`). |
+| Destination home (group) | Group active here (`SDE_GROUP_UNKNOWN`); at least one interested serving or own site holding the group (`SDE_NULL_TARGET`). |
+| Destination serving (unit) | Holds the unit's registration (`SDE_SU_NR_AT_SERVING`). |
+| Destination serving (group) | Holds a registered Group SD interest for the group (`SDE_GROUP_UNKNOWN`). |
+
+Inhibit and SD authorization (`SDE_*_INHIBITED`, `SDE_*_NOT_AUTH`) have no source at the FNE and
+are never raised. The destination home returns the first success and sends a secondary response
+to every other serving still waiting; when every serving answered unsuccessfully it returns the
+last unsuccessful response, and when none answered at all (every one refused or its link failed)
+`SDE_TRANSPORT_FAILURE` (some refused) or `SDE_DOWNSTREAM_TIMEOUT` (all failed).
+
+| Timer | Value | Where | Expiry |
+| --- | --- | --- | --- |
+| SD_End2End_Timeout | 3.8 s | Calling serving FNE | `SDE_DOWNSTREAM_TIMEOUT` to the host. |
+| SD_CalledHome_Timeout | 3.5 s | Destination home | `SDE_RESPONSE_TIMEOUT` back, and as a secondary to the servings. |
+| SD_CalledServing_Timeout | 3.8 s | Every FNE after answering | A secondary response is relayed only within it; repeats of the request are answered again within it. |
+| Local timeout | 3.0 s | Destination serving FNE | A host that has not answered counts as `SDE_UNSUCCESSFUL_FWD`. |
+| Relay guard | 10 s | Calling home, transit | `SDE_DOWNSTREAM_TIMEOUT` back. |
+
+A link that goes down fails every leg on it (`SDE_DOWNSTREAM_TIMEOUT` toward the source) and
+drops transactions that arrived on it. A request repeated on the same hop is answered again once
+answered and ignored while open; the same tag arriving on another hop for the same role is dropped
+with a warning. There are no application-level retries.
+
+### Group SD interest registration
+
+The group home sends group SD to every serving RFSS that holds a Group SD interest registration
+(BACA mobility object class 4), which is separate from the group voice registration (BACA 2.1.4.1:
+the Group mobility object does not apply to SD). An FNE registers interest in a group homed in
+another system while its group Serving Registration for that group is registered and has members
+(its sites are then Tracking RFSSs, BACA-B-1 1.4), names the same serving RFSS identity, refreshes
+at 80% of the returned lifetime, retries 10 s after an unanswered request (5 s), stops on
+`MME_OBJECT_UNKNOWN`, `MME_OBJECT_REG_DISALLOWED` or `GEN_PROC_UNSUPPORTED` until the trigger
+returns, and deregisters when the trigger ends. The group home accepts it only for a group active
+here and only from a serving RFSS holding a group Serving Registration over the same link (local
+authorization policy), answers with the default lifetime (18000 s), and drops it at expiry, on
+deregistration, when that group registration ends, or when the link goes down. A transit FNE
+relays registrations and keeps the serving RFSS's route to deliver group requests. Home
+Deregistration of interest is not sent.
+
+The group home also delivers to its own sites holding an affiliation to the group. A serving FNE
+delivers to the sites with members in its group Serving Registration.
+
+### Host contract
+
+The host hookup is a later change; the FNE side is in place.
+
+- Calling side: for a request whose source is a roamer, whose destination unit is foreign or
+  away, or whose destination group is homed in another system, the host sends `ROAM_SD_REQ` with
+  target role calling serving, its own transaction ID, the tag (its own RFSS identity and a
+  sequence it increments), source and destination by full identity, the function and its
+  parameter octets. The affiliated group may be zero; the FNE fills it from the host's group
+  report or the unit's local affiliation. The FNE answers exactly one `ROAM_SD_RSP`.
+- Called side: the FNE sends `ROAM_SD_REQ` with target role called serving for an SU (or a group)
+  at the host's site. The host delivers it on air and answers one `ROAM_SD_RSP` within 3 s: success
+  on the SU's acknowledgement (with the s-qry or i-rgrp response octets; for a group, once sent),
+  `SDE_SU_NR_AT_SERVING` when the SU is not at the site, or `SDE_UNSUCCESSFUL_FWD` when it did not
+  answer. A `ROAM_SD_SRSP` ends any retry. A host may receive a group request it originated (its
+  own tag) and does not repeat it.
+- The emergency functions are acknowledged on air by the host as today; the result only reports
+  delivery.
+- Until hosts send `ROAM_SD_REQ`, a supplementary data trunking block with a roaming party (a
+  flagged source or destination, or an own unit registered in another system) is delivered to
+  this FNE's own sites only and never repeated to another system's link; a flagged destination
+  reached only through another system is dropped. One warning is logged per block.
+
+| SD result | On air (to the requester) |
+| --- | --- |
+| Success | `ACK_RSP_FNE`, or the forwarded response (s-qry status) |
+| `SDE_CALLING_NR` (`0x14`) | `DENY_REQ_UNIT_NOT_REG_HOME` |
+| `SDE_CALLING_UNKNOWN` (`0x1E`) | `DENY_REQ_UNIT_NOT_VALID` |
+| `SDE_CALLING_INHIBITED` (`0x13`) | `DENY_REQ_UNIT_NOT_VALID` (closest available) |
+| `SDE_CALLING_NOT_AUTH` (`0x16`) | `DENY_REQ_UNIT_NOT_AUTH` (closest available) |
+| `SDE_CALLED_NR` (`0x15`) | `DENY_TGT_UNIT_NOT_REG_HOME` |
+| `SDE_CALLED_UNKNOWN` (`0x1F`, obsolete `0x73`) | `DENY_TGT_UNIT_NOT_VALID` |
+| `SDE_CALLED_INHIBITED` (`0x1D`) | `DENY_TGT_UNIT_NOT_VALID` (closest available) |
+| `SDE_CALLED_NOT_AUTH` (`0x17`) | `DENY_TGT_UNIT_NOT_AUTH` (closest available) |
+| `SDE_HOME_RFSS_UNKNOWN` (`0x20`) | `DENY_TGT_HOME_UNKNOWN` (unit); `DENY_TGT_GROUP_NOT_VALID` (group, closest available) |
+| `SDE_GROUP_UNKNOWN` (`0x21`, obsolete `0x72`) | `DENY_TGT_GROUP_NOT_VALID` |
+| `SDE_NULL_TARGET` (`0x74`) | `DENY_TGT_GROUP_NOT_VALID` (closest available) |
+| `SDE_SU_NR_AT_SERVING` (`0x23`) | `DENY_TGT_UNIT_UNAVAILABLE` (closest available) |
+| `SDE_UNSUCCESSFUL_FWD` (`0x78`) | `DENY_TGT_UNIT_UNAVAILABLE` (closest available) |
+| `SDE_RESPONSE_TIMEOUT` (`0x77`) | `DENY_CALL_TIMEOUT` (closest available) |
+| `SDE_TRANSPORT_FAILURE` (`0x75`), `SDE_DOWNSTREAM_TIMEOUT` (`0x79`) | `DENY_NO_NET_RSRC_AVAIL` (closest available) |
+| `SDE_REQUEST_UNKNOWN` (`0x70`), obsolete `0x71` | `DENY_SYS_UNSUPPORTED_SVC` (closest available) |
+
+### Departures from TIA-102.BACD-B
+
+| Item | BACD | Behavior instead |
+| --- | --- | --- |
+| Transport | 3, 4 | DVM ROAMING messages, one transaction ID per hop, instead of SIP MESSAGE and 200 OK. A hop rejection is an `ROAM_SD_RSP` with the code. |
+| SD Monitor messages | 5.5 | Not sent; the FNE logs identifiers and codes only. |
+| `SDE_PREVIOUS_RESPONDER` | 5.4.3(4c) | A later success is ignored, not answered (there is no response acknowledgement). |
+| `SDE_REQUEST_UNKNOWN` | 5.3.4 | An unmatched response is dropped and logged. |
+| SD_CalledHome_Timeout start | 5.4.3(3b iii) | Started when the request is forwarded (there is no 200 OK). |
+| Inhibit and authorization checks | 5.4.2, 5.4.3 | Not performed (no data source at the FNE). |
+| General FNE destinations | 3.9.1 | Refused with `SDE_CALLED_UNKNOWN`. |
+| Group short message and status update | Table 1 | Accepted on the group path like the emergency functions. |
+| Group SD interest Query, Home Deregistration | BACA 5.5 | Not used. |
 
 ## Behavior changes regardless of `allowRoaming`
 
