@@ -28,6 +28,7 @@
 #include "host/p25/packet/ControlSignaling.h"
 #include "host/p25/packet/Data.h"
 #include "host/p25/packet/UnitCallControl.h"
+#include "host/p25/packet/GroupCallControl.h"
 #include "host/p25/packet/Voice.h"
 
 #include <cstring>
@@ -908,6 +909,55 @@ size_t HostTestHooks::p25UnitCallCount(const p25::Control& control)
 void HostTestHooks::p25UnitCallGrantReleased(p25::Control& control, uint32_t dstId)
 {
     control.m_control->m_unitCall->grantReleased(dstId);
+}
+
+/* Finds a group grant request on a group homed in another system that P25 group call control waits on. */
+
+bool HostTestHooks::p25GroupCallRequest(const p25::Control& control, uint32_t srcId, uint32_t wgid, uint32_t& netSrcId, uint8_t& roamFlags,
+    network::roaming::SGID& sgid)
+{
+    for (const auto& req : control.m_control->m_groupCall->m_requests) {
+        if (req.srcId == srcId && req.wgid == wgid) {
+            netSrcId = req.netSrcId;
+            roamFlags = req.roamFlags;
+            sgid = req.sgid;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Gets the number of group grant requests P25 group call control waits on. */
+
+size_t HostTestHooks::p25GroupCallRequestCount(const p25::Control& control)
+{
+    return control.m_control->m_groupCall->m_requests.size();
+}
+
+/* Finds the group homed in another system P25 group call control granted a talkgroup for. */
+
+bool HostTestHooks::p25GroupCallGrant(const p25::Control& control, uint32_t wgid, network::roaming::SGID& sgid)
+{
+    return control.m_control->m_groupCall->foreignGrant(wgid, sgid);
+}
+
+/* Tells P25 group call control a grant is being released. */
+
+bool HostTestHooks::p25GroupCallGrantReleased(p25::Control& control, uint32_t wgid)
+{
+    return control.m_control->m_groupCall->grantReleased(wgid);
+}
+
+/* Gets the group homed in another system the current P25 voice channel permit names. */
+
+network::roaming::SGID HostTestHooks::p25PermittedGroup(const p25::Control& control) { return control.m_permittedGroup; }
+
+/* Finds the local talkgroup a group homed in another system is served on at this P25 site. */
+
+bool HostTestHooks::p25RoamingGroupHeld(const p25::Control& control, const network::roaming::SGID& sgid, uint32_t& wgid)
+{
+    return control.roamingGroupHeld(sgid, wgid);
 }
 
 /* Delivers a voice-channel permit RPC request to a P25 controller. */
