@@ -211,8 +211,9 @@ unit-to-unit mobility across systems is not yet supported:
   function requests are denied with `DENY_SYS_UNSUPPORTED_SVC`.
 - An abbreviated Group Affiliation Request names only the group's System ID (TIA-102.AABC-D
   6.1.9.1) and is not translated: the SU affiliates to the same-numbered local talkgroup, and the
-  host logs the group and site System IDs when they differ. Extended requests are translated as
-  described under "Groups homed in other systems".
+  host logs the group and site System IDs when they differ; the group is not registered with a group
+  home. Extended requests are translated, and registered, as described under "Groups homed in
+  other systems".
 - PDU-borne SNDCP control data (for example context activation) and conventional data
   registration from a pool WUID are logged as denied. No local SNDCP state is created, nothing is
   forwarded, and no response is sent (both responses are FNE-owned).
@@ -261,12 +262,37 @@ for any requesting SU:
    the extended format (TIA-102.AABC-D 6.2.8.2): it names the group by its home identity and
    carries the local talkgroup as the Group Address.
 3. Any other group is refused (extended format, `AFF_REFUSED`) when `roamingStrictGroups` is
-   enabled. Otherwise it affiliates the same-numbered local talkgroup and is answered in the
-   abbreviated format, as before.
+   enabled. Otherwise it is served on the same-numbered local talkgroup.
 
-The mapped talkgroup is then subject to the same talkgroup rules as any other affiliation. Working
-talkgroups are not assigned from a pool, and a host affiliation does not yet register the group
-with its home system (the FNE's serving role below has no host trigger yet).
+The local talkgroup is then subject to the same talkgroup rules as any other affiliation. Working
+talkgroups are not assigned from a pool. A group of cases 2 and 3 is accepted only once the FNE
+holds its registration with the group home (see *Site host group reports* below): the site sends
+`ACK_RSP_FNE` while it waits, and answers in the extended format when the FNE gives the group's
+status.
+
+| Group status from the FNE | Extended response | Notes |
+| --- | --- | --- |
+| registered | `ACCEPT` | the unit's own checks run again first |
+| `MME_SG_REG_DISALLOWED` at the group home | `AFF_REFUSED` | |
+| `MME_SG_UNKNOWN` at the group home | `AFF_REFUSED` | AABC GAV %11: the group address is invalid |
+| unreachable, unsupported, home deregistered, rejected by the FNE | `AFF_FAIL` | |
+| no answer within `roamingHomeTimeout`, or the FNE link lost | `AFF_FAIL` | |
+| no FNE link that negotiated roaming, or no registration identity | `AFF_FAIL` | at once |
+| another group homed elsewhere holds the local talkgroup at this site | `AFF_DENY` | logged |
+
+A response other than `ACCEPT` removes the unit's previous affiliation (TIA-102.AABD-B 6.7). A group
+already registered is accepted at once. While a unit stays accepted, a group voice request on the
+group is denied with `$53` (no network resources) unless the group is registered, `$31` when
+`g-access` allows emergency calls only and the request is not an emergency, `$F0` when `g-ecap`
+forbids an emergency request, and `$F1` when the request's protection does not match `g-sec`.
+`g-pri`, `g-rfhangt`, `g-agroup` and the remaining attributes are not applied at the site.
+
+When the group home deregisters this system, or the group becomes unknown, disallowed or
+unsupported, the site removes each accepted unit's affiliation and sends a Group Affiliation Query;
+the unit's answer for a group no longer affiliated draws a deny and a registration command, after
+which it registers and affiliates again. This is a local choice, not a procedure the standards
+define. An unreachable group home keeps the affiliations and only refuses voice until the group is
+registered again.
 
 ## Group voice
 
@@ -357,8 +383,41 @@ named by the profile is registered as well. `MME_SG_REG_DISALLOWED`, `GEN_PROC_U
 Home Deregistration stop registration until a new affiliation; `MME_SG_UNKNOWN` stops it while any
 affiliation remains; no answer within 10 seconds, or no link, marks the group home unreachable and
 the next attempt waits 10 seconds (RetryTime). A Home Query is answered from the affiliations held
-(`SUCCESS` or `MME_SG_UNKNOWN`); a Forced query also re-registers. The affiliation entry points exist
-in the FNE, but host affiliations do not call them yet.
+(`SUCCESS` or `MME_SG_UNKNOWN`); a Forced query also re-registers. A group home that went unreachable
+still holds off the next attempt for RetryTime when its last affiliation leaves and a new one comes.
+
+**Site host group reports.** A site host reports each unit's affiliation to a group homed elsewhere
+to its own FNE, and the FNE counts it as one affiliation of that host. These sub-functions are used
+only between a host and its FNE: an FNE link never carries them, and the FNE never accepts the
+answers from a host.
+
+| Sub-function | Message | Direction | Length |
+| --- | --- | --- | --- |
+| `0x10` | Host Group Affiliation Report | host to FNE | 21 |
+| `0x11` | Host Group Affiliation Report Response | FNE to host | 35 |
+| `0x12` | Host Group Affiliation Removal (not answered) | host to FNE | 21 |
+| `0x13` | Host Group Status (unsolicited) | FNE to host | 35 |
+
+Every message starts with the version, hop count and transaction ID (bytes 0 - 5) and the SGID
+(bytes 6 - 12: WACN ID, System ID, Group ID). A report or removal carries the unit's registration
+identity at bytes 13 - 20 (WACN ID, System ID, Unit ID): the home SUID of a roaming SU, or this
+system's identity and the unit's address. A response or status carries the group status at byte
+13 (0 registering, 1 registered, 2 unreachable, 3 disallowed, 4 unknown, 5 unsupported, 6 home
+deregistered, 7 rejected) and the group service profile at bytes 14 - 34, in the layout of the
+Group Serving Registration response; it is all zero unless the status is registered.
+
+The FNE answers each report at once with the group's current status, and pushes a status whenever
+the status or profile of a group changes afterwards (never "registering") to every host holding
+affiliations to it. A report for a group of this system, Group ID 0 or an invalid unit identity is
+answered "rejected". A report naming another group for the same unit moves the affiliation.
+
+The count cannot stay wrong: the host repeats each accepted report every 60 seconds and the FNE
+drops a report not repeated within 180 seconds; the host checks each accepted unit's local
+affiliation every second and sends a removal when it is gone (deregistration, registration expiry,
+another group, site reset); a host logging in again, or its link going down, drops all of its
+reports at the FNE; and a host whose roaming link returns reports every accepted unit again. An
+FNE whose ROAMING function predates these messages answers a report with `GEN_PROC_UNSUPPORTED`,
+which the site treats as unsupported (`AFF_FAIL`).
 
 **Transit.** An FNE between the two relays group requests like unit mobility requests, and learns
 from each successful registration it relays which link leads back to the serving RFSS, so the group
