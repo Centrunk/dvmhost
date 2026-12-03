@@ -36,8 +36,8 @@ RoamingCallService::RoamingCallService(RoamingService* roaming, RoamingServiceHo
     m_host(host),
     m_mutex(),
     m_calls(),
-    m_byPrev(),
-    m_byNext(),
+    m_byIn(),
+    m_byOut(),
     m_nextRecordId(0U),
     m_nextSegmentId(0U),
     m_voiceWarned(),
@@ -116,9 +116,10 @@ void RoamingCallService::process(const RoamingLink& ingress, uint8_t subFunc, co
         return;
     }
 
-    // registration and authorization lookups reach into the FNE tables, so they are made before the lock is taken
+    // registration and authorization lookups reach into the FNE tables, so they are made before the lock is taken (a
+    //  release needs them where a home must tell a previous serving RFSS's teardown from the end of the call)
     PartyView calling, called;
-    if (subFunc == NET_SUBFUNC::ROAM_CALL_SETUP) {
+    if (subFunc == NET_SUBFUNC::ROAM_CALL_SETUP || subFunc == NET_SUBFUNC::ROAM_CALL_RELEASE) {
         calling = viewParty(msg.calling, netId, sysId);
         called = viewParty(msg.called, netId, sysId);
     }
@@ -139,7 +140,7 @@ void RoamingCallService::process(const RoamingLink& ingress, uint8_t subFunc, co
             handleConfirm(actions, ingress, msg, nowMs);
             break;
         case NET_SUBFUNC::ROAM_CALL_RELEASE:
-            handleRelease(actions, ingress, msg);
+            handleRelease(actions, ingress, msg, calling, called, nowMs);
             break;
         default:
             break;
@@ -159,25 +160,29 @@ void RoamingCallService::linkDown(const RoamingLink& link)
 
         std::vector<uint64_t> ids;
         for (const auto& entry : m_calls) {
-            if (entry.second.prev.link == link || entry.second.next.link == link) {
+            if (entry.second.prev.link == link || entry.second.next.link == link || entry.second.roam.link == link) {
                 ids.push_back(entry.first);
             }
         }
 
         for (uint64_t id : ids) {
-            const Call& call = m_calls[id];
+            Call& call = m_calls[id];
             LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u down, call released, callId = %08X, calling = $%05X.$%03X.$%06X, called = $%05X.$%03X.$%06X",
                 linkName(link), link.peerId, call.callId, call.calling.netId, call.calling.sysId, call.calling.unitId,
                 call.called.netId, call.called.sysId, call.called.unitId);
 
-            // lost connectivity to a neighbour tears the call down toward the other one (BACA 6.5.5 - 6.5.8)
-            if (call.prev.link.valid() && call.prev.link != link) {
-                queueRelease(actions, call, call.prev, CallReleaseDir::TOWARD_CALLING, CallReleaseReason::LINK_DOWN);
+            // lost connectivity to a neighbour tears the call down toward the others (BACA 6.5.5 - 6.5.8); a lost
+            //  in-call roaming segment is a failed one, which ends the call (BACA 6.3.1.2.4(2))
+            if (call.prev.link == link) {
+                detachHop(id, call.prev);
             }
-            if (call.next.link.valid() && call.next.link != link) {
-                queueRelease(actions, call, call.next, CallReleaseDir::TOWARD_CALLED, CallReleaseReason::LINK_DOWN);
+            if (call.next.link == link) {
+                detachHop(id, call.next);
             }
-            eraseCall(id);
+            if (call.roam.link == link) {
+                detachHop(id, call.roam);
+            }
+            releaseBoth(actions, id, CallReleaseReason::LINK_DOWN);
         }
     }
 
@@ -197,12 +202,28 @@ void RoamingCallService::clock(uint64_t nowMs)
         uint64_t id;
         bool calling;
         SUID suid;
-        Location at;
     };
     std::vector<Watch> watches;
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+
+        // an in-call roaming segment the new serving RFSS never answered is a failed one, which ends the call (BACA
+        //  6.3.1.2.4(2), timeout)
+        std::vector<uint64_t> roamExpired;
+        for (const auto& entry : m_calls) {
+            if (entry.second.roam.link.valid() && nowMs >= entry.second.roamDeadlineMs) {
+                roamExpired.push_back(entry.first);
+            }
+        }
+
+        for (uint64_t id : roamExpired) {
+            const Call& call = m_calls[id];
+            LogWarning(LOG_MASTER, "P25 ROAMING CALL, in-call roaming segment not answered, call released, callId = %08X, calling = $%05X.$%03X.$%06X, called = $%05X.$%03X.$%06X",
+                call.callId, call.calling.netId, call.calling.sysId, call.calling.unitId, call.called.netId, call.called.sysId,
+                call.called.unitId);
+            releaseBoth(actions, id, CallReleaseReason::NO_RESPONSE);
+        }
 
         std::vector<uint64_t> expired;
         for (const auto& entry : m_calls) {
@@ -241,10 +262,10 @@ void RoamingCallService::clock(uint64_t nowMs)
             m_lastWatchMs = nowMs;
             for (const auto& entry : m_calls) {
                 if (entry.second.watchCalling) {
-                    watches.push_back({ entry.first, true, entry.second.calling, entry.second.callingAt });
+                    watches.push_back({ entry.first, true, entry.second.calling });
                 }
                 if (entry.second.watchCalled) {
-                    watches.push_back({ entry.first, false, entry.second.called, entry.second.calledAt });
+                    watches.push_back({ entry.first, false, entry.second.called });
                 }
             }
         }
@@ -274,16 +295,39 @@ void RoamingCallService::clock(uint64_t nowMs)
                 continue;
             }
 
-            if (locate(watches[i].suid, views[i]) == watches[i].at) {
+            const Call& call = it->second;
+            const bool calling = watches[i].calling;
+            const char* side = calling ? "calling" : "called";
+            const bool home = (call.roles & roleBit(calling ? CallRole::CALLING_HOME : CallRole::CALLED_HOME)) != 0U;
+
+            // a home that finds its party radio inhibited while awaiting the final response cancels the setup and
+            //  fails it (BACA 6.5.2.2(7), 6.5.2.3(8)); later, the call is released
+            if (home && views[i].inhibited) {
+                LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s SU $%05X.$%03X.$%06X radio inhibited during the call, callId = %08X", side,
+                    watches[i].suid.netId, watches[i].suid.sysId, watches[i].suid.unitId, call.callId);
+                if (call.state == SETUP) {
+                    failCall(actions, watches[i].id, calling ? CallResult::VCE_CALLING_SU_INHIBITED : CallResult::VCE_CALLED_SU_INHIBITED);
+                }
+                else {
+                    releaseBoth(actions, watches[i].id, CallReleaseReason::POLICY);
+                }
                 continue;
             }
 
-            // in-call roaming (BACA 6.5.3 / 6.5.4) is not implemented: the call is released rather than left on a
-            //  segment toward a serving RFSS that no longer holds the party
-            const Call& call = it->second;
-            LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s SU $%05X.$%03X.$%06X moved during the call, in-call roaming not supported, call released, callId = %08X",
-                watches[i].calling ? "calling" : "called", watches[i].suid.netId, watches[i].suid.sysId, watches[i].suid.unitId,
-                call.callId);
+            const Location loc = locate(watches[i].suid, views[i]);
+            if (loc == (calling ? call.callingAt : call.calledAt)) {
+                continue;
+            }
+
+            if (home) {
+                partyMoved(actions, watches[i].id, calling, loc, nowMs);
+                continue;
+            }
+
+            // a serving role whose party left tears the call down toward both neighbours (BACA 6.3.1.2.5(7)); the
+            //  party's home keeps the call for the new serving RFSS
+            LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s SU $%05X.$%03X.$%06X left this serving RFSS during the call, segment released, callId = %08X",
+                side, watches[i].suid.netId, watches[i].suid.sysId, watches[i].suid.unitId, call.callId);
             releaseBoth(actions, watches[i].id, CallReleaseReason::ROAMED);
         }
     }
@@ -332,7 +376,22 @@ CallVoiceRoute::E RoamingCallService::routeVoice(const RoamingLink& ingress, uin
         Call& call = m_calls[found];
 
         // voice keeps the call alive; at the called home it restarts Tu2uhangtime (BACA 6.5.2.3(16))
-        call.deadlineMs = nowMs + (((call.roles & roleBit(CallRole::CALLED_HOME)) != 0U) ? ROAM_CALL_HANG_TIME_MS : ROAM_CALL_IDLE_TIMEOUT_MS);
+        const bool talkerMoved = sideMoved(call, foundToCalled);
+        if (!talkerMoved) {
+            call.deadlineMs = nowMs + (((call.roles & roleBit(CallRole::CALLED_HOME)) != 0U) ? ROAM_CALL_HANG_TIME_MS : ROAM_CALL_IDLE_TIMEOUT_MS);
+        }
+
+        // a party that left the serving RFSS the call used neither talks from it nor hears through it; the home
+        //  bridges the new segment only once it is up (BACA 6.5.3.2)
+        if (talkerMoved || sideMoved(call, !foundToCalled)) {
+            const SegmentKey key(ingress.key(), streamId);
+            if (m_voiceWarned.find(key) == m_voiceWarned.end()) {
+                LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u unit-to-unit voice while a party moves to a new serving RFSS, dropped, callId = %08X, srcId = %u, dstId = %u, streamId = %u",
+                    linkName(ingress), ingress.peerId, call.callId, srcId, dstId, streamId);
+            }
+            m_voiceWarned[key] = nowMs;
+            return CallVoiceRoute::DROP;
+        }
 
         hop.link = foundToCalled ? call.next.link : call.prev.link;
         hop.talker = foundToCalled ? call.calling : call.called;
@@ -461,6 +520,44 @@ CallMessage RoamingCallService::messageFor(const Call& call, uint8_t subFunc)
     return msg;
 }
 
+/* Rebuilds a link from its map key. */
+
+RoamingLink RoamingCallService::linkOfKey(uint64_t key)
+{
+    RoamingLink link;
+    link.peerId = (uint32_t)(key & 0xFFFFFFFFULL);
+    link.upstream = (key & 0x100000000ULL) != 0U;
+    return link;
+}
+
+/* Checks that a message names a call record's call. */
+
+bool RoamingCallService::sameCall(const Call& call, const CallMessage& msg)
+{
+    return call.callId == msg.callId && call.origin == msg.origin && call.calling == msg.calling && call.called == msg.called;
+}
+
+/* Checks whether a hop is a link and segment. */
+
+bool RoamingCallService::isHop(const Hop& hop, const RoamingLink& link, uint32_t segmentId)
+{
+    return hop.link.valid() && hop.link == link && hop.segmentId == segmentId;
+}
+
+/* Gets the hop a record's CALL_SETUP arrived on. */
+
+const RoamingCallService::Hop& RoamingCallService::inHop(const Call& call)
+{
+    return call.prev.sent ? call.next : call.prev;
+}
+
+/* Gets the hop a record's CALL_SETUP was sent on. */
+
+const RoamingCallService::Hop& RoamingCallService::outHop(const Call& call)
+{
+    return call.prev.sent ? call.prev : call.next;
+}
+
 /* Makes the host-side lookups for a party. */
 
 RoamingCallService::PartyView RoamingCallService::viewParty(const SUID& suid, uint32_t netId, uint32_t sysId) const
@@ -469,6 +566,7 @@ RoamingCallService::PartyView RoamingCallService::viewParty(const SUID& suid, ui
     view.own = suid.netId == netId && suid.sysId == sysId;
     if (view.own) {
         view.authorized = m_host->isHomeUnitAuthorized(suid.unitId);
+        view.inhibited = m_host->isHomeUnitInhibited(suid.unitId);
         view.localPeer = m_host->findLocalUnitPeer(suid.unitId);
         view.profile = m_host->homeUnitProfile(suid.unitId);
     }
@@ -518,7 +616,7 @@ uint32_t RoamingCallService::allocateSegment(const RoamingLink& link)
             continue;
         }
 
-        if (m_byNext.find(SegmentKey(link.key(), m_nextSegmentId)) == m_byNext.end()) {
+        if (m_byOut.find(SegmentKey(link.key(), m_nextSegmentId)) == m_byOut.end()) {
             return m_nextSegmentId;
         }
     }
@@ -526,12 +624,14 @@ uint32_t RoamingCallService::allocateSegment(const RoamingLink& link)
 
 /* Stores a call record and indexes its hops. */
 
-void RoamingCallService::storeCall(const Call& call)
+uint64_t RoamingCallService::storeCall(const Call& call)
 {
     const uint64_t id = ++m_nextRecordId;
     m_calls[id] = call;
-    m_byPrev[SegmentKey(call.prev.link.key(), call.prev.segmentId)] = id;
-    m_byNext[SegmentKey(call.next.link.key(), call.next.segmentId)] = id;
+    indexHop(id, call.prev);
+    indexHop(id, call.next);
+    indexHop(id, call.roam);
+    return id;
 }
 
 /* Removes a call record and its segment index entries. */
@@ -543,9 +643,198 @@ void RoamingCallService::eraseCall(uint64_t id)
         return;
     }
 
-    m_byPrev.erase(SegmentKey(it->second.prev.link.key(), it->second.prev.segmentId));
-    m_byNext.erase(SegmentKey(it->second.next.link.key(), it->second.next.segmentId));
+    unindexHop(id, it->second.prev);
+    unindexHop(id, it->second.next);
+    unindexHop(id, it->second.roam);
     m_calls.erase(it);
+}
+
+/* Adds a hop to the segment index its sent flag selects. */
+
+void RoamingCallService::indexHop(uint64_t id, const Hop& hop)
+{
+    if (!hop.link.valid()) {
+        return;
+    }
+
+    (hop.sent ? m_byOut : m_byIn)[SegmentKey(hop.link.key(), hop.segmentId)] = id;
+}
+
+/* Removes a hop's segment index entry when it belongs to the record. */
+
+void RoamingCallService::unindexHop(uint64_t id, const Hop& hop)
+{
+    if (!hop.link.valid()) {
+        return;
+    }
+
+    std::map<SegmentKey, uint64_t>& index = hop.sent ? m_byOut : m_byIn;
+    auto it = index.find(SegmentKey(hop.link.key(), hop.segmentId));
+    if (it != index.end() && it->second == id) {
+        index.erase(it);
+    }
+}
+
+/* Removes a hop from a record without sending on it. */
+
+void RoamingCallService::detachHop(uint64_t id, Hop& hop)
+{
+    unindexHop(id, hop);
+    hop = Hop();
+}
+
+/* Checks whether one party of a call has left the serving RFSS the call uses at this FNE. */
+
+bool RoamingCallService::sideMoved(const Call& call, bool calling) const
+{
+    // a pending in-call roaming segment, or a segment the previous serving RFSS already tore down
+    if (call.roam.link.valid() && call.roamCalling == calling) {
+        return true;
+    }
+
+    const Hop& hop = calling ? call.prev : call.next;
+    if (!hop.link.valid()) {
+        return true;
+    }
+
+    // the party's home also sees a new registration before its location check runs
+    if ((call.roles & roleBit(calling ? CallRole::CALLING_HOME : CallRole::CALLED_HOME)) == 0U) {
+        return false;
+    }
+
+    const Location& at = calling ? call.callingAt : call.calledAt;
+    RoamingService::HomeRecord rec;
+    const bool recorded = m_roaming->homeRecord(calling ? call.calling : call.called, rec);
+    if (at.kind == LOC_HOME_RECORD) {
+        return !recorded || rec.link.key() != at.linkKey || !(rec.serving == at.serving);
+    }
+
+    if (at.kind == LOC_LOCAL_PEER) {
+        return recorded;
+    }
+
+    return false;
+}
+
+/* Acts as the party's home on finding it at a new location. */
+
+void RoamingCallService::partyMoved(ActionList& actions, uint64_t id, bool calling, const Location& loc, uint64_t nowMs)
+{
+    Call& call = m_calls[id];
+    const SUID& suid = calling ? call.calling : call.called;
+    const char* side = calling ? "calling" : "called";
+
+    // a call still being set up is ended (BACA 6.5.3.2(3), 6.5.4)
+    if (call.state != CONNECTED) {
+        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s SU $%05X.$%03X.$%06X moved during call setup, call released, callId = %08X", side,
+            suid.netId, suid.sysId, suid.unitId, call.callId);
+        releaseBoth(actions, id, CallReleaseReason::ROAMED);
+        return;
+    }
+
+    // BACA leaves out a party that is no longer registered anywhere, and one that moves again before the first
+    //  in-call roaming segment is up; both end the call
+    if (loc.kind == LOC_NONE || call.roam.link.valid()) {
+        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s SU $%05X.$%03X.$%06X %s, call released, callId = %08X", side, suid.netId, suid.sysId,
+            suid.unitId, (loc.kind == LOC_NONE) ? "no longer registered" : "moved again during in-call roaming", call.callId);
+        releaseBoth(actions, id, CallReleaseReason::ROAMED);
+        return;
+    }
+
+    // a new serving RFSS that cannot take the segment fails it, and a failed segment ends the call (BACA 6.5.3.2(2),
+    //  6.3.1.2.4(2))
+    const RoamingLink egress = linkOfKey(loc.linkKey);
+    bool fne = false;
+    if (!m_roaming->linkCallControl(egress, fne)) {
+        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s SU $%05X.$%03X.$%06X moved behind %s %u without unit call control, call released, callId = %08X",
+            side, suid.netId, suid.sysId, suid.unitId, linkName(egress), egress.peerId, call.callId);
+        releaseBoth(actions, id, CallReleaseReason::ROAMED);
+        return;
+    }
+
+    // the home sets up a segment toward the new serving RFSS marked as in-call roaming and carrying its initial
+    //  transmitter choice; the previous segment stays until the new one is up (BACA 6.5.3.2(1), 6.5.4)
+    call.roam.link = egress;
+    call.roam.segmentId = allocateSegment(egress);
+    call.roam.sent = true;
+    call.roamCalling = calling;
+    call.roamDeadlineMs = nowMs + ROAM_CALL_SETUP_TIMEOUT_MS;
+    if (calling) {
+        call.callingAt = loc;
+    }
+    else {
+        call.calledAt = loc;
+    }
+    indexHop(id, call.roam);
+
+    CallMessage msg = messageFor(call, NET_SUBFUNC::ROAM_CALL_SETUP);
+    msg.segmentId = call.roam.segmentId;
+    msg.targetRole = calling ? CallRole::CALLING_SERVING : CallRole::CALLED_SERVING;
+    msg.flags = (uint8_t)(call.flags | ROAM_CALL_FLAG_IN_CALL_ROAMING);
+    msg.priority = call.priority;
+    msg.serviceOptions = call.serviceOptions;
+    msg.initialTx = call.initialTx;
+
+    LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s SU $%05X.$%03X.$%06X moved, in-call roaming setup to %s %u, segmentId = %08X, callId = %08X",
+        side, suid.netId, suid.sysId, suid.unitId, linkName(egress), egress.peerId, call.roam.segmentId, call.callId);
+    queueSend(actions, egress, msg);
+}
+
+/* Handles the new serving RFSS's CALL_RESULT on the home's in-call roaming segment. */
+
+void RoamingCallService::handleRoamResult(ActionList& actions, uint64_t id, const CallMessage& msg)
+{
+    Call& call = m_calls[id];
+
+    // a failed segment ends the call: the home tears down its other segments (BACA 6.5.3.2(2), 6.3.1.2.4(2)); a
+    //  success without RF available is no success (BACA 6.5.3.1(3))
+    if (msg.result != CallResult::SUCCESS || (msg.flags & ROAM_CALL_FLAG_RF_AVAILABLE) == 0U) {
+        LogWarning(LOG_MASTER, "P25 ROAMING CALL, in-call roaming segment failed, result = $%02X, call released, callId = %08X", msg.result,
+            call.callId);
+        if (msg.result == CallResult::SUCCESS) {
+            queueRelease(actions, call, call.roam, call.roamCalling ? CallReleaseDir::TOWARD_CALLING : CallReleaseDir::TOWARD_CALLED,
+                CallReleaseReason::POLICY);
+        }
+        detachHop(id, call.roam);
+        releaseBoth(actions, id, CallReleaseReason::ROAMED);
+        return;
+    }
+
+    roamComplete(actions, id);
+}
+
+/* Completes in-call roaming at the home. */
+
+void RoamingCallService::roamComplete(ActionList& actions, uint64_t id)
+{
+    Call& call = m_calls[id];
+    const bool calling = call.roamCalling;
+    Hop& side = calling ? call.prev : call.next;
+
+    // the home completes the setup with the new serving RFSS (BACA 6.3.1.3.1(3))
+    CallMessage confirm = messageFor(call, NET_SUBFUNC::ROAM_CALL_CONFIRM);
+    confirm.segmentId = call.roam.segmentId;
+    confirm.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+    queueSend(actions, call.roam.link, confirm);
+
+    // then bridges the new segment in and tears down the one toward the previous serving RFSS (BACA 6.5.3.2)
+    if (side.link.valid()) {
+        queueRelease(actions, call, side, calling ? CallReleaseDir::TOWARD_CALLING : CallReleaseDir::TOWARD_CALLED,
+            CallReleaseReason::ROAMED);
+        unindexHop(id, side);
+    }
+
+    side = call.roam;
+    call.roam = Hop();
+
+    // the home is also the serving role when the new serving RFSS is one of its own hosts
+    bool fne = false;
+    m_roaming->linkCallControl(side.link, fne);
+    const uint8_t servingRole = roleBit(calling ? CallRole::CALLING_SERVING : CallRole::CALLED_SERVING);
+    call.roles = fne ? (uint8_t)(call.roles & ~servingRole) : (uint8_t)(call.roles | servingRole);
+
+    LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, in-call roaming complete, %s SU now via %s %u, callId = %08X", calling ? "calling" : "called",
+        linkName(side.link), side.link.peerId, call.callId);
 }
 
 /* Queues a call control message for sending after the lock is released. */
@@ -615,6 +904,12 @@ void RoamingCallService::releaseBoth(ActionList& actions, uint64_t id, uint8_t r
         queueRelease(actions, it->second, it->second.next, CallReleaseDir::TOWARD_CALLED, reason);
     }
 
+    // a pending in-call roaming segment is still being set up, so it is cancelled
+    if (it->second.roam.link.valid()) {
+        queueRelease(actions, it->second, it->second.roam, it->second.roamCalling ? CallReleaseDir::TOWARD_CALLING : CallReleaseDir::TOWARD_CALLED,
+            CallReleaseReason::CANCEL);
+    }
+
     eraseCall(id);
 }
 
@@ -628,9 +923,12 @@ void RoamingCallService::failCall(ActionList& actions, uint64_t id, uint8_t resu
     }
 
     const Call& call = it->second;
-    queueFailure(actions, call.prev.link, call.prev.segmentId, messageFor(call, NET_SUBFUNC::ROAM_CALL_RESULT), result);
-    if (call.next.link.valid()) {
-        queueRelease(actions, call, call.next, CallReleaseDir::TOWARD_CALLED, CallReleaseReason::CANCEL);
+    const Hop& in = inHop(call);
+    const Hop& out = outHop(call);
+    queueFailure(actions, in.link, in.segmentId, messageFor(call, NET_SUBFUNC::ROAM_CALL_RESULT), result);
+    if (out.link.valid()) {
+        queueRelease(actions, call, out, (&out == &call.next) ? CallReleaseDir::TOWARD_CALLED : CallReleaseDir::TOWARD_CALLING,
+            CallReleaseReason::CANCEL);
     }
 
     eraseCall(id);
@@ -642,26 +940,30 @@ void RoamingCallService::handleSetup(ActionList& actions, const RoamingLink& ing
     const PartyView& calling, const PartyView& called, uint64_t nowMs)
 {
     // a repeated setup on a segment already open is ignored
-    if (m_byPrev.find(SegmentKey(ingress.key(), msg.segmentId)) != m_byPrev.end()) {
+    if (m_byIn.find(SegmentKey(ingress.key(), msg.segmentId)) != m_byIn.end()) {
         LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u repeated setup, segmentId = %08X, callId = %08X, ignored", linkName(ingress),
             ingress.peerId, msg.segmentId, msg.callId);
         return;
     }
 
-    // a host asks only for its calling serving role, and only an FNE asks for the others (an RFSS asked to take a role
-    //  it is not configured for fails the request, BACA 3.5.15)
-    const bool hostRole = msg.targetRole == CallRole::CALLING_SERVING;
-    if (ingressFne == hostRole) {
-        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u role %u not taken from this link, callId = %08X", linkName(ingress), ingress.peerId,
-            msg.targetRole, msg.callId);
-        queueFailure(actions, ingress, msg.segmentId, msg, CallResult::GEN_PROC_UNSUPPORTED);
-        return;
+    // a host asks only for its calling serving role, and only an FNE asks for the others; an in-call roaming segment
+    //  comes from a home toward a new serving RFSS only (an RFSS asked to take a role it is not configured for fails
+    //  the request, BACA 3.5.15; in-call roaming, BACA 6.5.3.1 and 6.5.4)
+    const bool inCallRoaming = (msg.flags & ROAM_CALL_FLAG_IN_CALL_ROAMING) != 0U;
+    bool roleAllowed = false;
+    if (!ingressFne) {
+        roleAllowed = msg.targetRole == CallRole::CALLING_SERVING && !inCallRoaming;
+    }
+    else if (inCallRoaming) {
+        roleAllowed = msg.targetRole == CallRole::CALLING_SERVING || msg.targetRole == CallRole::CALLED_SERVING;
+    }
+    else {
+        roleAllowed = msg.targetRole != CallRole::CALLING_SERVING;
     }
 
-    // in-call roaming segments are not set up here (BACA 6.5.3 / 6.5.4 not implemented)
-    if ((msg.flags & ROAM_CALL_FLAG_IN_CALL_ROAMING) != 0U) {
-        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u in-call roaming setup not supported, callId = %08X", linkName(ingress), ingress.peerId,
-            msg.callId);
+    if (!roleAllowed) {
+        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u role %u%s not taken from this link, callId = %08X", linkName(ingress), ingress.peerId,
+            msg.targetRole, inCallRoaming ? " (in-call roaming)" : "", msg.callId);
         queueFailure(actions, ingress, msg.segmentId, msg, CallResult::GEN_PROC_UNSUPPORTED);
         return;
     }
@@ -676,7 +978,16 @@ void RoamingCallService::handleSetup(ActionList& actions, const RoamingLink& ing
         return;
     }
 
-    if (!resolveCollision(actions, ingress, msg)) {
+    // an in-call roaming segment moves a call already set up, so it never collides with a new one
+    if (!inCallRoaming && !resolveCollision(actions, ingress, msg)) {
+        return;
+    }
+
+    // the hop count bounds a setup that a misconfigured system table would loop
+    const uint8_t hops = ingressFne ? (uint8_t)((msg.hopCount > 0U) ? (msg.hopCount - 1U) : 0U) : ROAM_DEFAULT_HOP_COUNT;
+
+    if (inCallRoaming && msg.targetRole == CallRole::CALLING_SERVING) {
+        handleRoamingCallingSetup(actions, ingress, msg, calling, hops, nowMs);
         return;
     }
 
@@ -691,9 +1002,6 @@ void RoamingCallService::handleSetup(ActionList& actions, const RoamingLink& ing
     call.priority = msg.priority;
     call.serviceOptions = msg.serviceOptions;
     call.initialTx = msg.initialTx;
-
-    // the hop count bounds a setup that a misconfigured system table would loop
-    const uint8_t hops = ingressFne ? (uint8_t)((msg.hopCount > 0U) ? (msg.hopCount - 1U) : 0U) : ROAM_DEFAULT_HOP_COUNT;
 
     uint8_t role = msg.targetRole;
     RoamingLink calledHost;
@@ -725,7 +1033,7 @@ void RoamingCallService::handleSetup(ActionList& actions, const RoamingLink& ing
                 return;
             }
 
-            forwardSetup(actions, call, egress, CallRole::CALLING_HOME, hops, nowMs);
+            forwardSetup(actions, call, egress, CallRole::CALLING_HOME, hops, false, nowMs);
             return;
         }
 
@@ -739,17 +1047,22 @@ void RoamingCallService::handleSetup(ActionList& actions, const RoamingLink& ing
                     return;
                 }
 
-                forwardSetup(actions, call, egress, CallRole::CALLING_HOME, hops, nowMs);
+                forwardSetup(actions, call, egress, CallRole::CALLING_HOME, hops, false, nowMs);
                 return;
             }
 
-            // calling home checks, in BACA 6.5.2.2 order; the radio inhibit and media resource checks have no source
-            //  at the FNE and never fail
+            // calling home checks, in BACA 6.5.2.2 order; radio inhibited is a unit the RID ACL lists as disabled, and
+            //  the media resource check has no source at the FNE and never fails
             const Location loc = locate(msg.calling, calling);
             const bool registered = ((call.roles & roleBit(CallRole::CALLING_SERVING)) != 0U) ||
                 (loc.kind == LOC_HOME_RECORD && loc.linkKey == ingress.key() && loc.serving == msg.origin);
             if (!registered) {
                 queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_CALLING_SU_NOT_REG);
+                return;
+            }
+
+            if (calling.inhibited) {
+                queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_CALLING_SU_INHIBITED);
                 return;
             }
 
@@ -777,7 +1090,7 @@ void RoamingCallService::handleSetup(ActionList& actions, const RoamingLink& ing
                 continue;
             }
 
-            forwardSetup(actions, call, calledHome, CallRole::CALLED_HOME, hops, nowMs);
+            forwardSetup(actions, call, calledHome, CallRole::CALLED_HOME, hops, false, nowMs);
             return;
         }
 
@@ -791,14 +1104,20 @@ void RoamingCallService::handleSetup(ActionList& actions, const RoamingLink& ing
                     return;
                 }
 
-                forwardSetup(actions, call, egress, CallRole::CALLED_HOME, hops, nowMs);
+                forwardSetup(actions, call, egress, CallRole::CALLED_HOME, hops, false, nowMs);
                 return;
             }
 
-            // called home checks, in BACA 6.5.2.3 order; the location comes from this home's own records only
+            // called home checks, in BACA 6.5.2.3 order; the location comes from this home's own records only, and
+            //  radio inhibited is a unit the RID ACL lists as disabled
             const Location loc = locate(msg.called, called);
             if (loc.kind != LOC_HOME_RECORD && loc.kind != LOC_LOCAL_PEER) {
                 queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_CALLED_SU_NOT_REG);
+                return;
+            }
+
+            if (called.inhibited) {
+                queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_CALLED_SU_INHIBITED);
                 return;
             }
 
@@ -853,7 +1172,7 @@ void RoamingCallService::handleSetup(ActionList& actions, const RoamingLink& ing
                         return;
                     }
 
-                    forwardSetup(actions, call, rec.link, CallRole::CALLED_SERVING, hops, nowMs);
+                    forwardSetup(actions, call, rec.link, CallRole::CALLED_SERVING, hops, false, nowMs);
                     return;
                 }
 
@@ -891,7 +1210,7 @@ void RoamingCallService::handleSetup(ActionList& actions, const RoamingLink& ing
                         return;
                     }
 
-                    forwardSetup(actions, call, rec.link, CallRole::CALLED_SERVING, hops, nowMs);
+                    forwardSetup(actions, call, rec.link, CallRole::CALLED_SERVING, hops, false, nowMs);
                     return;
                 }
 
@@ -908,7 +1227,7 @@ void RoamingCallService::handleSetup(ActionList& actions, const RoamingLink& ing
 
             call.roles |= roleBit(CallRole::CALLED_SERVING);
             call.watchCalled = true;
-            forwardSetup(actions, call, calledHost, CallRole::CALLED_SERVING, ROAM_DEFAULT_HOP_COUNT, nowMs);
+            forwardSetup(actions, call, calledHost, CallRole::CALLED_SERVING, ROAM_DEFAULT_HOP_COUNT, false, nowMs);
             return;
         }
 
@@ -926,7 +1245,8 @@ bool RoamingCallService::resolveCollision(ActionList& actions, const RoamingLink
     std::vector<uint64_t> losers;
     for (const auto& entry : m_calls) {
         const Call& call = entry.second;
-        if (call.state != SETUP || !(call.calling == msg.called) || !(call.called == msg.calling)) {
+        if (call.state != SETUP || (call.flags & ROAM_CALL_FLAG_IN_CALL_ROAMING) != 0U || !(call.calling == msg.called) ||
+            !(call.called == msg.calling)) {
             continue;
         }
 
@@ -950,27 +1270,75 @@ bool RoamingCallService::resolveCollision(ActionList& actions, const RoamingLink
     return true;
 }
 
-/* Sends a call's CALL_SETUP on a link and stores the record. */
+/* Handles an in-call roaming CALL_SETUP asking for the calling serving role. */
 
-void RoamingCallService::forwardSetup(ActionList& actions, Call& call, const RoamingLink& egress, uint8_t targetRole, uint8_t hopCount,
-    uint64_t nowMs)
+void RoamingCallService::handleRoamingCallingSetup(ActionList& actions, const RoamingLink& ingress, const CallMessage& msg,
+    const PartyView& calling, uint8_t hops, uint64_t nowMs)
 {
-    bool fne = false;
-    if (!m_roaming->linkCallControl(egress, fne)) {
-        // the neighbour cannot take the procedure
-        queueFailure(actions, call.prev.link, call.prev.segmentId, messageFor(call, NET_SUBFUNC::ROAM_CALL_SETUP),
-            CallResult::GEN_PROC_UNSUPPORTED);
+    // the calling home sets up the segment toward the new calling serving RFSS, which must have registered the calling
+    //  SU with it (BACA 6.5.4, applying 6.5.3.1 with calling and called transposed); Table 47 has no transposed code,
+    //  so the called serving code answers
+    RoamingService::ServingRecord rec;
+    if (calling.own || !m_roaming->servingRecord(msg.calling, rec)) {
+        queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV);
         return;
     }
 
-    call.next.link = egress;
-    call.next.segmentId = allocateSegment(egress);
+    bool fne = false;
+    if (!m_roaming->linkCallControl(rec.link, fne)) {
+        queueFailure(actions, ingress, msg.segmentId, msg, CallResult::GEN_PROC_UNSUPPORTED);
+        return;
+    }
+
+    // the served-roamer record of a transit FNE points on toward the serving FNE
+    if (fne && (hops == 0U || rec.link == ingress)) {
+        queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV);
+        return;
+    }
+
+    Call call;
+    call.callId = msg.callId;
+    call.origin = msg.origin;
+    call.calling = msg.calling;
+    call.called = msg.called;
+    call.next.link = ingress;
+    call.next.segmentId = msg.segmentId;
+    call.flags = msg.flags;
+    call.priority = msg.priority;
+    call.serviceOptions = msg.serviceOptions;
+    call.initialTx = msg.initialTx;
+    if (!fne) {
+        call.roles |= roleBit(CallRole::CALLING_SERVING);
+        call.watchCalling = true;
+        call.callingAt = locate(msg.calling, calling);
+    }
+
+    forwardSetup(actions, call, rec.link, CallRole::CALLING_SERVING, fne ? hops : ROAM_DEFAULT_HOP_COUNT, true, nowMs);
+}
+
+/* Sends a call's CALL_SETUP on a link and stores the record. */
+
+void RoamingCallService::forwardSetup(ActionList& actions, Call& call, const RoamingLink& egress, uint8_t targetRole, uint8_t hopCount,
+    bool towardCalling, uint64_t nowMs)
+{
+    const Hop& in = towardCalling ? call.next : call.prev;
+    bool fne = false;
+    if (!m_roaming->linkCallControl(egress, fne)) {
+        // the neighbour cannot take the procedure
+        queueFailure(actions, in.link, in.segmentId, messageFor(call, NET_SUBFUNC::ROAM_CALL_SETUP), CallResult::GEN_PROC_UNSUPPORTED);
+        return;
+    }
+
+    Hop& out = towardCalling ? call.prev : call.next;
+    out.link = egress;
+    out.segmentId = allocateSegment(egress);
+    out.sent = true;
     call.state = SETUP;
     call.deadlineMs = nowMs + ROAM_CALL_SETUP_TIMEOUT_MS;
 
     CallMessage msg = messageFor(call, NET_SUBFUNC::ROAM_CALL_SETUP);
     msg.hopCount = hopCount;
-    msg.segmentId = call.next.segmentId;
+    msg.segmentId = out.segmentId;
     msg.targetRole = targetRole;
     msg.flags = call.flags;
     msg.priority = call.priority;
@@ -978,7 +1346,7 @@ void RoamingCallService::forwardSetup(ActionList& actions, Call& call, const Roa
     msg.initialTx = call.initialTx;
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, setup, roles = $%02X, %s %u -> %s %u, target = %u, callId = %08X, calling = $%05X.$%03X.$%06X, called = $%05X.$%03X.$%06X",
-        call.roles, linkName(call.prev.link), call.prev.link.peerId, linkName(egress), egress.peerId, targetRole, call.callId,
+        call.roles, linkName(in.link), in.link.peerId, linkName(egress), egress.peerId, targetRole, call.callId,
         call.calling.netId, call.calling.sysId, call.calling.unitId, call.called.netId, call.called.sysId, call.called.unitId);
 
     storeCall(call);
@@ -990,18 +1358,24 @@ void RoamingCallService::forwardSetup(ActionList& actions, Call& call, const Roa
 void RoamingCallService::handleProgress(ActionList& actions, const RoamingLink& ingress, const CallMessage& msg, uint64_t nowMs)
 {
     uint64_t id = 0U;
-    if (!findCall(m_byNext, ingress, msg, id) || m_calls[id].state != SETUP) {
+    if (!findCall(m_byOut, ingress, msg, id)) {
+        return;
+    }
+
+    // a home ignores progress on an in-call roaming segment (BACA 6.3.1.2.1(2), 6.3.1.2.2(2))
+    Call& call = m_calls[id];
+    if (isHop(call.roam, ingress, msg.segmentId) || call.state != SETUP) {
         return;
     }
 
     // each provisional answer restarts the setup timer
-    Call& call = m_calls[id];
     call.deadlineMs = nowMs + ROAM_CALL_SETUP_TIMEOUT_MS;
 
+    const Hop& in = inHop(call);
     CallMessage fwd = msg;
     fwd.hopCount = ROAM_DEFAULT_HOP_COUNT;
-    fwd.segmentId = call.prev.segmentId;
-    queueSend(actions, call.prev.link, fwd);
+    fwd.segmentId = in.segmentId;
+    queueSend(actions, in.link, fwd);
 }
 
 /* Handles a CALL_RESULT. */
@@ -1009,30 +1383,44 @@ void RoamingCallService::handleProgress(ActionList& actions, const RoamingLink& 
 void RoamingCallService::handleResult(ActionList& actions, const RoamingLink& ingress, const CallMessage& msg, uint64_t nowMs)
 {
     uint64_t id = 0U;
-    if (!findCall(m_byNext, ingress, msg, id) || m_calls[id].state != SETUP) {
+    if (!findCall(m_byOut, ingress, msg, id)) {
         return;
     }
 
     Call& call = m_calls[id];
+    if (isHop(call.roam, ingress, msg.segmentId)) {
+        handleRoamResult(actions, id, msg);
+        return;
+    }
+
+    if (call.state != SETUP) {
+        return;
+    }
+
+    // the answer travels back toward the hop the setup came from: the calling side, or the called side for an in-call
+    //  roaming segment toward a new calling serving RFSS
+    const Hop in = inHop(call);
+    const Hop out = outHop(call);
 
     // failures travel back unchanged (BACA 6.5.2.2(13), 6.5.2.3(14))
     if (msg.result != CallResult::SUCCESS) {
         CallMessage fwd = msg;
         fwd.hopCount = ROAM_DEFAULT_HOP_COUNT;
-        fwd.segmentId = call.prev.segmentId;
+        fwd.segmentId = in.segmentId;
         LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u result = $%02X relayed, callId = %08X", linkName(ingress), ingress.peerId, msg.result,
             msg.callId);
-        queueSend(actions, call.prev.link, fwd);
+        queueSend(actions, in.link, fwd);
         eraseCall(id);
         return;
     }
 
-    // a success always means RF is ready at the called serving (BACA 6.5.2.4)
+    // a success always means RF is ready at the called serving (BACA 6.5.2.4) or the new serving (BACA 6.5.3.1(3))
     if ((msg.flags & ROAM_CALL_FLAG_RF_AVAILABLE) == 0U) {
         LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u success without RF available, callId = %08X", linkName(ingress), ingress.peerId,
             msg.callId);
-        queueFailure(actions, call.prev.link, call.prev.segmentId, msg, CallResult::VCE_NO_RF);
-        queueRelease(actions, call, call.next, CallReleaseDir::TOWARD_CALLED, CallReleaseReason::POLICY);
+        queueFailure(actions, in.link, in.segmentId, msg, CallResult::VCE_NO_RF);
+        queueRelease(actions, call, out, call.prev.sent ? CallReleaseDir::TOWARD_CALLING : CallReleaseDir::TOWARD_CALLED,
+            CallReleaseReason::POLICY);
         eraseCall(id);
         return;
     }
@@ -1053,16 +1441,17 @@ void RoamingCallService::handleResult(ActionList& actions, const RoamingLink& in
     call.deadlineMs = nowMs + ROAM_CALL_CONFIRM_TIMEOUT_MS;
 
     fwd.hopCount = ROAM_DEFAULT_HOP_COUNT;
-    fwd.segmentId = call.prev.segmentId;
-    queueSend(actions, call.prev.link, fwd);
+    fwd.segmentId = in.segmentId;
+    queueSend(actions, in.link, fwd);
 }
 
 /* Handles a CALL_CONFIRM. */
 
 void RoamingCallService::handleConfirm(ActionList& actions, const RoamingLink& ingress, const CallMessage& msg, uint64_t nowMs)
 {
+    // the confirmation follows the setup: it arrives on the hop the setup came from
     uint64_t id = 0U;
-    if (!findCall(m_byPrev, ingress, msg, id) || m_calls[id].state != AWAIT_CONFIRM) {
+    if (!findCall(m_byIn, ingress, msg, id) || m_calls[id].state != AWAIT_CONFIRM) {
         return;
     }
 
@@ -1083,55 +1472,145 @@ void RoamingCallService::handleConfirm(ActionList& actions, const RoamingLink& i
         call.roles, call.callId, call.calling.netId, call.calling.sysId, call.calling.unitId, call.called.netId, call.called.sysId,
         call.called.unitId);
 
+    const Hop& out = outHop(call);
     CallMessage fwd = msg;
     fwd.hopCount = ROAM_DEFAULT_HOP_COUNT;
-    fwd.segmentId = call.next.segmentId;
-    queueSend(actions, call.next.link, fwd);
+    fwd.segmentId = out.segmentId;
+    queueSend(actions, out.link, fwd);
 }
 
 /* Handles a CALL_RELEASE. */
 
-void RoamingCallService::handleRelease(ActionList& actions, const RoamingLink& ingress, const CallMessage& msg)
+void RoamingCallService::handleRelease(ActionList& actions, const RoamingLink& ingress, const CallMessage& msg, const PartyView& calling,
+    const PartyView& called, uint64_t nowMs)
 {
     const bool towardCalled = msg.direction == CallReleaseDir::TOWARD_CALLED;
     uint64_t id = 0U;
-    if (!findCall(towardCalled ? m_byPrev : m_byNext, ingress, msg, id)) {
+    uint8_t position = HOP_PREV;
+    if (!findReleased(ingress, msg, id, position)) {
         return;
     }
 
-    // a release (or a cancel during setup) travels hop by hop along the chain (BACA 6.5.5 - 6.5.8)
-    const Call& call = m_calls[id];
-    const Hop& out = towardCalled ? call.next : call.prev;
+    Call& call = m_calls[id];
     LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u release, reason = %u, callId = %08X", linkName(ingress), ingress.peerId, msg.reason,
         msg.callId);
-    queueRelease(actions, call, out, msg.direction, msg.reason);
+
+    // the new serving RFSS refused or ended the in-call roaming segment: a failed segment ends the call (BACA
+    //  6.5.3.2(2), 6.3.1.2.4(2))
+    if (position == HOP_ROAM) {
+        detachHop(id, call.roam);
+        releaseBoth(actions, id, CallReleaseReason::ROAMED);
+        return;
+    }
+
+    // at the party's home, the segment toward a serving RFSS the party has left is torn down by that serving RFSS
+    //  (BACA 6.3.1.2.5(7)); the call stays for the new serving RFSS (BACA 6.5.3.2, 6.5.4)
+    const bool fromCalling = towardCalled;
+    if ((call.roles & roleBit(fromCalling ? CallRole::CALLING_HOME : CallRole::CALLED_HOME)) != 0U) {
+        const bool pending = call.roam.link.valid() && call.roamCalling == fromCalling;
+        const Location loc = locate(fromCalling ? call.calling : call.called, fromCalling ? calling : called);
+        if (pending || !(loc == (fromCalling ? call.callingAt : call.calledAt))) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, previous serving segment of the %s SU torn down, callId = %08X",
+                fromCalling ? "calling" : "called", call.callId);
+            detachHop(id, fromCalling ? call.prev : call.next);
+            if (!pending) {
+                partyMoved(actions, id, fromCalling, loc, nowMs);
+            }
+            return;
+        }
+    }
+
+    // a release (or a cancel during setup) travels hop by hop along the chain (BACA 6.5.5 - 6.5.8)
+    const Hop& out = towardCalled ? call.next : call.prev;
+    if (out.link.valid()) {
+        queueRelease(actions, call, out, msg.direction, msg.reason);
+    }
+    if (call.roam.link.valid()) {
+        queueRelease(actions, call, call.roam, call.roamCalling ? CallReleaseDir::TOWARD_CALLING : CallReleaseDir::TOWARD_CALLED,
+            CallReleaseReason::CANCEL);
+    }
     eraseCall(id);
+}
+
+/* Finds the record and hop a CALL_RELEASE arrived on. */
+
+bool RoamingCallService::findReleased(const RoamingLink& ingress, const CallMessage& msg, uint64_t& id, uint8_t& position) const
+{
+    const bool towardCalled = msg.direction == CallReleaseDir::TOWARD_CALLED;
+    const SegmentKey key(ingress.key(), msg.segmentId);
+    bool keyed = false;
+
+    // the segment key alone may name a segment in each index (one chosen by each end), so the call and the hop's
+    //  position decide
+    const std::map<SegmentKey, uint64_t>* indexes[2U] = { &m_byIn, &m_byOut };
+    for (uint32_t i = 0U; i < 2U; i++) {
+        auto it = indexes[i]->find(key);
+        if (it == indexes[i]->end()) {
+            continue;
+        }
+
+        keyed = true;
+        auto call = m_calls.find(it->second);
+        if (call == m_calls.end() || !sameCall(call->second, msg)) {
+            continue;
+        }
+
+        const bool sent = (i == 1U);
+        const Call& c = call->second;
+        if (sent && isHop(c.roam, ingress, msg.segmentId) && towardCalled == c.roamCalling) {
+            id = it->second;
+            position = HOP_ROAM;
+            return true;
+        }
+
+        const Hop& hop = towardCalled ? c.prev : c.next;
+        if (isHop(hop, ingress, msg.segmentId) && hop.sent == sent) {
+            id = it->second;
+            position = towardCalled ? HOP_PREV : HOP_NEXT;
+            return true;
+        }
+    }
+
+    if (keyed) {
+        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u release does not match the call on segmentId = %08X, dropped", linkName(ingress),
+            ingress.peerId, msg.segmentId);
+    }
+
+    return false;
 }
 
 /* Handles a general response rejecting a CALL_SETUP this FNE sent. */
 
 void RoamingCallService::handleRejected(ActionList& actions, const RoamingLink& ingress, uint32_t segmentId, uint8_t rejectedSubFunc)
 {
-    auto it = m_byNext.find(SegmentKey(ingress.key(), segmentId));
-    if (it == m_byNext.end()) {
+    auto it = m_byOut.find(SegmentKey(ingress.key(), segmentId));
+    if (it == m_byOut.end()) {
         return;
     }
 
     const uint64_t id = it->second;
+    Call& call = m_calls[id];
     LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u rejected subFunc = $%02X, callId = %08X", linkName(ingress), ingress.peerId,
-        rejectedSubFunc, m_calls[id].callId);
+        rejectedSubFunc, call.callId);
+
+    // a new serving RFSS that does not take the in-call roaming segment fails it, which ends the call (BACA
+    //  6.3.1.2.4(2))
+    if (isHop(call.roam, ingress, segmentId)) {
+        detachHop(id, call.roam);
+        releaseBoth(actions, id, CallReleaseReason::ROAMED);
+        return;
+    }
 
     // the neighbour does not take the procedure: the setup fails back; an established call is released
-    const Call& call = m_calls[id];
     if (rejectedSubFunc == NET_SUBFUNC::ROAM_CALL_SETUP && call.state == SETUP) {
-        queueFailure(actions, call.prev.link, call.prev.segmentId, messageFor(call, NET_SUBFUNC::ROAM_CALL_RESULT),
-            CallResult::GEN_PROC_UNSUPPORTED);
+        const Hop& in = inHop(call);
+        queueFailure(actions, in.link, in.segmentId, messageFor(call, NET_SUBFUNC::ROAM_CALL_RESULT), CallResult::GEN_PROC_UNSUPPORTED);
         eraseCall(id);
         return;
     }
 
-    queueRelease(actions, call, call.prev, CallReleaseDir::TOWARD_CALLING, CallReleaseReason::POLICY);
-    eraseCall(id);
+    detachHop(id, isHop(call.prev, ingress, segmentId) ? call.prev : call.next);
+    releaseBoth(actions, id, CallReleaseReason::POLICY);
 }
 
 /* Finds a record by segment and checks the message names the same call. */
@@ -1149,8 +1628,7 @@ bool RoamingCallService::findCall(const std::map<SegmentKey, uint64_t>& index, c
         return false;
     }
 
-    if (call->second.callId != msg.callId || !(call->second.origin == msg.origin) || !(call->second.calling == msg.calling) ||
-        !(call->second.called == msg.called)) {
+    if (!sameCall(call->second, msg)) {
         LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u subFunc = $%02X does not match the call on segmentId = %08X, dropped", linkName(ingress),
             ingress.peerId, msg.subFunc, msg.segmentId);
         return false;

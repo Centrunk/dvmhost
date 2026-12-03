@@ -43,7 +43,8 @@ namespace network
         enum E : uint8_t {
             NOT_CALL_CONTROLLED = 0U,                   //!< No party is away from home; the existing private call path applies
             FORWARD = 1U,                               //!< The frame belongs to an established call; send it to the given hop only
-            DROP = 2U                                   //!< A party is away from home and the frame maps to no established call
+            DROP = 2U                                   //!< A party is away from home and the frame maps to no established
+                                                        //!<  call, or to one whose party is leaving the serving RFSS it used
         };
     }
 
@@ -88,6 +89,34 @@ namespace network
      *    from the called side); a release during setup is a cancel.
      *  - Voice is ordinary P25 unit-to-unit traffic naming home Unit IDs; the FNE maps it by the call record and
      *    delivers it to the call's other hop only, which may be the same host when both parties are at one site.
+     *
+     *  In-call roaming (BACA 6.5.3, 6.5.4): when a party of an established call registers at a new serving RFSS, the
+     *  party's home sets up a new segment toward it with ROAM_CALL_FLAG_IN_CALL_ROAMING, bridges it once it is up and
+     *  then tears down the segment toward the previous serving RFSS. The other party's side sees nothing.
+     *  - Previous serving host: receives CALL_RELEASE with reason ROAMED (TOWARD_CALLED at a called host,
+     *    TOWARD_CALLING at a calling host) and ends the call on air. A party that moves before the call is
+     *    established ends the call: both hosts receive CALL_RELEASE with reason ROAMED.
+     *  - New serving host of a called SU: receives CALL_SETUP with target role CALLED_SERVING, the in-call roaming
+     *    flag, the original call ID, origin and parties, the call's duplex and protection, and the initial
+     *    transmitter. It runs no availability check and sends no CALL_PROGRESS; it answers one CALL_RESULT: success
+     *    with the RF available flag once it can grant, VCE_NO_RF when its local timer expires first, or
+     *    VCE_SU_NOT_REG_BY_CALLED_SERV. CALL_CONFIRM from the FNE means grant now, telling the SU whether it talks
+     *    first. Afterwards it is the called side of the call.
+     *  - New serving host of a calling SU: receives CALL_SETUP with target role CALLING_SERVING and the in-call
+     *    roaming flag on an FNE-chosen segment (the origin still names the RFSS that first set up the call) and answers
+     *    exactly as above; CALL_CONFIRM means grant now. Afterwards it is the calling side of the call: it releases
+     *    with direction TOWARD_CALLED.
+     *  - A failed or unanswered new segment ends the call: the parties' hosts receive CALL_RELEASE (reason ROAMED, or
+     *    NO_RESPONSE when the new serving RFSS never answered).
+     *  The host end (p25::packet::UnitCallControl) does not take in-call roaming segments yet: handleSetup answers any
+     *  setup flagged in-call roaming, or with a role other than CALLED_SERVING, GEN_PROC_UNSUPPORTED, which ends the
+     *  call. To take them it must (1) for CALLED_SERVING with the flag, skip the answer request and CALL_PROGRESS, not
+     *  count the moving call itself as busy, reserve a channel and answer as above, and grant on CALL_CONFIRM with the
+     *  talker the initial transmitter names; (2) for CALLING_SERVING with the flag, keep a calling serving record on
+     *  the FNE-chosen segment ID apart from the segment IDs it chooses itself (its records match on role and segment
+     *  ID), answer CALL_RESULT instead of awaiting one, grant on CALL_CONFIRM, and from then on release with
+     *  TOWARD_CALLED and accept CALL_RELEASE TOWARD_CALLING on that segment. Its handling of CALL_RELEASE reason ROAMED
+     *  as the previous serving host (end an established call; deny $27 during setup) needs no change.
      * @ingroup fne_network
      */
     class HOST_SW_API RoamingCallService {
@@ -125,12 +154,16 @@ namespace network
          */
         void linkDown(const RoamingLink& link);
         /**
-         * @brief Runs the setup, confirm, hang and idle timers, and releases calls whose party left the serving RFSS.
+         * @brief Runs the setup, confirm, hang and idle timers and the in-call roaming setup timer, and checks where the
+         *  parties of each call are: a home sets up an in-call roaming segment for a party that moved, and fails or
+         *  releases a call whose party it finds radio inhibited; another role releases a call whose party left it.
          * @param nowMs Current time in milliseconds.
          */
         void clock(uint64_t nowMs);
         /**
-         * @brief Maps a unit-to-unit voice frame to an established call.
+         * @brief Maps a unit-to-unit voice frame to an established call. While a party moves to a new serving RFSS its
+         *  voice is not taken from, and nothing is sent toward, the previous serving RFSS; the new segment carries
+         *  voice once it is up.
          * @param ingress Link the frame arrived on (a voice channel already normalized to its control channel host).
          * @param srcId Source Unit ID from the frame header.
          * @param dstId Destination Unit ID from the frame header.
@@ -202,8 +235,20 @@ namespace network
         struct PartyView {
             bool own = false;                           //!< Flag indicating the party is a unit of this system.
             bool authorized = false;                    //!< Home RID ACL result (own parties only).
+            bool inhibited = false;                     //!< Flag indicating the home RID ACL lists the party as disabled,
+                                                        //!<  read as radio inhibited (own parties only).
             uint32_t localPeer = 0U;                    //!< Host peer holding the party's P25 registration (own parties only).
             roaming::UnitProfile profile;               //!< Unit service profile this home states (own parties only).
+        };
+
+        /**
+         * @brief Position of a hop within a call record.
+         * @ingroup fne_network
+         */
+        enum HopPosition : uint8_t {
+            HOP_PREV = 0U,                              //!< The hop toward the calling side
+            HOP_NEXT = 1U,                              //!< The hop toward the called side
+            HOP_ROAM = 2U                               //!< The home's in-call roaming segment still being set up
         };
 
         /**
@@ -213,6 +258,8 @@ namespace network
         struct Hop {
             RoamingLink link;                           //!< Link.
             uint32_t segmentId = 0U;                    //!< Segment ID on the link.
+            bool sent = false;                          //!< Flag indicating this FNE sent the segment's CALL_SETUP and so
+                                                        //!<  chose its segment ID; otherwise the far end did.
         };
 
         /**
@@ -234,9 +281,16 @@ namespace network
             uint8_t initialTx = 0U;                     //!< Initial transmitter (CallInitialTx::E).
             uint64_t deadlineMs = 0U;                   //!< Time the state timer expires, in milliseconds.
             bool watchCalling = false;                  //!< Flag indicating the calling SU location is watched.
-            Location callingAt;                         //!< Calling SU location when the role was taken.
+            Location callingAt;                         //!< Calling SU location when the role was taken, or the new
+                                                        //!<  serving location an in-call roaming segment was set up to.
             bool watchCalled = false;                   //!< Flag indicating the called SU location is watched.
-            Location calledAt;                          //!< Called SU location when the role was taken.
+            Location calledAt;                          //!< Called SU location when the role was taken, or the new
+                                                        //!<  serving location an in-call roaming segment was set up to.
+            Hop roam;                                   //!< In-call roaming segment the home is setting up toward the
+                                                        //!<  party's new serving RFSS; no link when none is pending.
+            bool roamCalling = false;                   //!< Flag indicating the pending segment serves the calling SU.
+            uint64_t roamDeadlineMs = 0U;               //!< Time the pending segment's setup timer expires, in
+                                                        //!<  milliseconds.
         };
 
         /** @brief Deferred send or other action run after the lock is released. */
@@ -249,8 +303,8 @@ namespace network
 
         mutable std::mutex m_mutex;
         std::map<uint64_t, Call> m_calls;
-        std::map<SegmentKey, uint64_t> m_byPrev;
-        std::map<SegmentKey, uint64_t> m_byNext;
+        std::map<SegmentKey, uint64_t> m_byIn;          // segments whose CALL_SETUP this FNE received
+        std::map<SegmentKey, uint64_t> m_byOut;         // segments whose CALL_SETUP this FNE sent
         uint64_t m_nextRecordId;
         uint32_t m_nextSegmentId;
         std::map<SegmentKey, uint64_t> m_voiceWarned;
@@ -293,6 +347,39 @@ namespace network
          * @returns roaming::CallMessage Message.
          */
         static roaming::CallMessage messageFor(const Call& call, uint8_t subFunc);
+        /**
+         * @brief Rebuilds a link from its map key.
+         * @param key RoamingLink::key() value.
+         * @returns RoamingLink Link.
+         */
+        static RoamingLink linkOfKey(uint64_t key);
+        /**
+         * @brief Checks that a message names a call record's call (call ID, origin and parties).
+         * @param call Call record.
+         * @param msg Message.
+         * @returns bool True if the message names the call; otherwise, false.
+         */
+        static bool sameCall(const Call& call, const roaming::CallMessage& msg);
+        /**
+         * @brief Checks whether a hop is a link and segment.
+         * @param hop Hop.
+         * @param link Link.
+         * @param segmentId Segment ID.
+         * @returns bool True if the hop uses that link and segment ID; otherwise, false.
+         */
+        static bool isHop(const Hop& hop, const RoamingLink& link, uint32_t segmentId);
+        /**
+         * @brief Gets the hop a record's CALL_SETUP arrived on (the far end chose its segment ID).
+         * @param call Call record that has not sent CALL_SETUP on both hops.
+         * @returns const Hop& The previous hop for a setup that came from the calling side; otherwise, the next hop.
+         */
+        static const Hop& inHop(const Call& call);
+        /**
+         * @brief Gets the hop a record's CALL_SETUP was sent on (this FNE chose its segment ID).
+         * @param call Call record that has not sent CALL_SETUP on both hops.
+         * @returns const Hop& The next hop for a setup that came from the calling side; otherwise, the previous hop.
+         */
+        static const Hop& outHop(const Call& call);
 
         /**
          * @brief Makes the host-side lookups for a party (called without the service lock).
@@ -310,7 +397,8 @@ namespace network
          */
         Location locate(const roaming::SUID& suid, const PartyView& view) const;
         /**
-         * @brief Allocates a segment ID not in use as a next hop on a link (caller holds m_mutex).
+         * @brief Allocates a segment ID this FNE does not already use for a segment it set up on a link (caller holds
+         *  m_mutex).
          * @param link Link.
          * @returns uint32_t Segment ID (never 0).
          */
@@ -318,13 +406,66 @@ namespace network
         /**
          * @brief Stores a call record and indexes its hops (caller holds m_mutex).
          * @param call Call record.
+         * @returns uint64_t Record ID.
          */
-        void storeCall(const Call& call);
+        uint64_t storeCall(const Call& call);
         /**
          * @brief Removes a call record and its segment index entries (caller holds m_mutex).
          * @param id Record ID.
          */
         void eraseCall(uint64_t id);
+        /**
+         * @brief Adds a hop to the segment index its sent flag selects (caller holds m_mutex).
+         * @param id Record ID.
+         * @param hop Hop; ignored without a link.
+         */
+        void indexHop(uint64_t id, const Hop& hop);
+        /**
+         * @brief Removes a hop's segment index entry when it belongs to the record (caller holds m_mutex).
+         * @param id Record ID.
+         * @param hop Hop; ignored without a link.
+         */
+        void unindexHop(uint64_t id, const Hop& hop);
+        /**
+         * @brief Removes a hop from a record without sending on it (caller holds m_mutex).
+         * @param id Record ID.
+         * @param[in,out] hop Hop of the record; left without a link.
+         */
+        void detachHop(uint64_t id, Hop& hop);
+        /**
+         * @brief Checks whether one party of a call has left the serving RFSS the call uses at this FNE: a pending or
+         *  detached segment on its side, or, where this FNE is the party's home, a home location that no longer
+         *  matches (RoamingService lookups only; caller holds m_mutex).
+         * @param call Call record.
+         * @param calling Flag selecting the calling SU; otherwise, the called SU.
+         * @returns bool True if the party's side carries no voice; otherwise, false.
+         */
+        bool sideMoved(const Call& call, bool calling) const;
+        /**
+         * @brief Acts as the party's home on finding it at a new location: ends a call still in setup, sets up the
+         *  in-call roaming segment toward the new serving RFSS of an established call, or ends the call where that
+         *  cannot be done (caller holds m_mutex).
+         * @param actions Deferred action list.
+         * @param id Record ID.
+         * @param calling Flag selecting the calling SU; otherwise, the called SU.
+         * @param loc Party's new location.
+         * @param nowMs Current time in milliseconds.
+         */
+        void partyMoved(ActionList& actions, uint64_t id, bool calling, const Location& loc, uint64_t nowMs);
+        /**
+         * @brief Handles the new serving RFSS's CALL_RESULT on the home's in-call roaming segment (caller holds m_mutex).
+         * @param actions Deferred action list.
+         * @param id Record ID.
+         * @param msg Message.
+         */
+        void handleRoamResult(ActionList& actions, uint64_t id, const roaming::CallMessage& msg);
+        /**
+         * @brief Completes in-call roaming at the home: confirms the new segment, tears down the previous one and puts
+         *  the new segment in its place (caller holds m_mutex).
+         * @param actions Deferred action list.
+         * @param id Record ID.
+         */
+        void roamComplete(ActionList& actions, uint64_t id);
         /**
          * @brief Queues a call control message for sending after the lock is released.
          * @param actions Deferred action list.
@@ -352,15 +493,16 @@ namespace network
          */
         void queueRelease(ActionList& actions, const Call& call, const Hop& hop, uint8_t direction, uint8_t reason) const;
         /**
-         * @brief Releases a call record toward both of its hops and removes it (caller holds m_mutex).
+         * @brief Releases a call record toward both of its hops, cancels a pending in-call roaming segment, and removes
+         *  the record (caller holds m_mutex).
          * @param actions Deferred action list.
          * @param id Record ID.
          * @param reason Release reason (CallReleaseReason::E).
          */
         void releaseBoth(ActionList& actions, uint64_t id, uint8_t reason);
         /**
-         * @brief Fails a call record during setup: CALL_RESULT toward the calling side, cancel toward the called side,
-         *  and removes it (caller holds m_mutex).
+         * @brief Fails a call record during setup: CALL_RESULT toward the hop the setup came from, cancel toward the hop
+         *  it was sent on, and removes it (caller holds m_mutex).
          * @param actions Deferred action list.
          * @param id Record ID.
          * @param result Failure code (CallResult::E).
@@ -387,16 +529,31 @@ namespace network
          */
         bool resolveCollision(ActionList& actions, const RoamingLink& ingress, const roaming::CallMessage& msg);
         /**
-         * @brief Sends a call's CALL_SETUP on a link, records the next hop and stores the record (caller holds m_mutex).
+         * @brief Handles an in-call roaming CALL_SETUP asking for the calling serving role, which arrives from the
+         *  called side (caller holds m_mutex).
+         * @param actions Deferred action list.
+         * @param ingress Link the message arrived on (toward the calling home).
+         * @param msg Message.
+         * @param calling Host-side lookups for the calling SU.
+         * @param hops Hop count left for forwarding.
+         * @param nowMs Current time in milliseconds.
+         */
+        void handleRoamingCallingSetup(ActionList& actions, const RoamingLink& ingress, const roaming::CallMessage& msg,
+            const PartyView& calling, uint8_t hops, uint64_t nowMs);
+        /**
+         * @brief Sends a call's CALL_SETUP on a link, records the hop it was sent on and stores the record (caller holds
+         *  m_mutex).
          * @param actions Deferred action list.
          * @param call Call record (not yet stored).
          * @param egress Link toward the target role.
          * @param targetRole Role asked of the receiver (CallRole::E).
          * @param hopCount Hop count to send.
+         * @param towardCalling Flag indicating the setup travels toward the calling side (an in-call roaming segment
+         *  for the calling SU); otherwise, toward the called side.
          * @param nowMs Current time in milliseconds.
          */
         void forwardSetup(ActionList& actions, Call& call, const RoamingLink& egress, uint8_t targetRole, uint8_t hopCount,
-            uint64_t nowMs);
+            bool towardCalling, uint64_t nowMs);
         /**
          * @brief Handles a CALL_PROGRESS (caller holds m_mutex).
          * @param actions Deferred action list.
@@ -426,8 +583,22 @@ namespace network
          * @param actions Deferred action list.
          * @param ingress Link the message arrived on.
          * @param msg Message.
+         * @param calling Host-side lookups for the calling SU.
+         * @param called Host-side lookups for the called SU.
+         * @param nowMs Current time in milliseconds.
          */
-        void handleRelease(ActionList& actions, const RoamingLink& ingress, const roaming::CallMessage& msg);
+        void handleRelease(ActionList& actions, const RoamingLink& ingress, const roaming::CallMessage& msg, const PartyView& calling,
+            const PartyView& called, uint64_t nowMs);
+        /**
+         * @brief Finds the record and hop a CALL_RELEASE arrived on: the previous hop for TOWARD_CALLED, the next hop for
+         *  TOWARD_CALLING, or the home's pending in-call roaming segment (caller holds m_mutex).
+         * @param ingress Link the message arrived on.
+         * @param msg Message.
+         * @param[out] id Record ID; written only on success.
+         * @param[out] position Hop position (HopPosition); written only on success.
+         * @returns bool True if a matching record exists; otherwise, false.
+         */
+        bool findReleased(const RoamingLink& ingress, const roaming::CallMessage& msg, uint64_t& id, uint8_t& position) const;
         /**
          * @brief Handles a general response rejecting a CALL_SETUP this FNE sent (caller holds m_mutex).
          * @param actions Deferred action list.
@@ -438,7 +609,7 @@ namespace network
         void handleRejected(ActionList& actions, const RoamingLink& ingress, uint32_t segmentId, uint8_t rejectedSubFunc);
         /**
          * @brief Finds a record by segment and checks the message names the same call (caller holds m_mutex).
-         * @param index Segment index (m_byPrev or m_byNext).
+         * @param index Segment index (m_byIn or m_byOut).
          * @param ingress Link the message arrived on.
          * @param msg Message.
          * @param[out] id Record ID; written only on success.

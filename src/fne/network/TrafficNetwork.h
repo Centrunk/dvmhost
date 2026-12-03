@@ -574,6 +574,13 @@ namespace network
              * @returns roaming::UnitProfile Unit service profile.
              */
             roaming::UnitProfile homeUnitProfile(uint32_t unitId) override;
+            /**
+             * @brief Checks whether the RID ACL lists a home unit but disables it, which unit call control reads as radio
+             *  inhibited.
+             * @param unitId Home Unit ID.
+             * @returns bool True if the unit has a RID ACL entry that is disabled; otherwise, false.
+             */
+            bool isHomeUnitInhibited(uint32_t unitId) override;
 
         private:
             TrafficNetwork* m_network;
