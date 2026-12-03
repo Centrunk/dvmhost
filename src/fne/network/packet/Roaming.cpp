@@ -46,5 +46,10 @@ void TrafficNetwork::PacketHandler::roaming(TrafficNetwork* network, NetPacketRe
     RoamingLink link;
     link.peerId = peerId;
     link.upstream = false;
-    network->m_roaming->process(link, req->fneHeader.getSubFunction(), req->buffer, static_cast<uint32_t>(req->length), now);
+    const uint8_t subFunc = req->fneHeader.getSubFunction();
+    const uint32_t length = static_cast<uint32_t>(req->length);
+    if (roaming::RoamingCall::isCallMessage(subFunc, req->buffer, length))
+        network->m_roamingCall->process(link, subFunc, req->buffer, length, now);
+    else
+        network->m_roaming->process(link, subFunc, req->buffer, length, now);
 }

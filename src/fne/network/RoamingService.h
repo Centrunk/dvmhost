@@ -159,6 +159,13 @@ namespace network
             (void)profile;
             return false;
         }
+        /**
+         * @brief Gets the unit-to-unit service profile this home states for one of its units (BACA 3.8.2). The default
+         *  states nothing, which BACA reads as no unit-to-unit permission (3.8.2.5) and default values otherwise.
+         * @param unitId Home Unit ID.
+         * @returns roaming::UnitProfile Unit service profile.
+         */
+        virtual roaming::UnitProfile homeUnitProfile(uint32_t unitId) { (void)unitId; return roaming::UnitProfile(); }
     };
 
     // ---------------------------------------------------------------------------
@@ -182,6 +189,7 @@ namespace network
             RoamingLink link;                           //!< Link toward the serving RFSS.
             uint64_t expiresAtMs = 0U;                  //!< Record expiry time in milliseconds.
             uint32_t lastTxnId = 0U;                    //!< Transaction ID of the registration that created or refreshed the record.
+            roaming::UnitProfile profile;               //!< Unit service profile given with the registration.
         };
 
         /**
@@ -192,6 +200,9 @@ namespace network
             roaming::SUID suid;                         //!< Roaming SU.
             RoamingLink link;                           //!< Link toward the serving host.
             uint64_t requestSeq = 0U;                   //!< Arrival order of the Serving Registration that created the record.
+            roaming::RfssIdentity serving;              //!< Serving RFSS identity the Serving Registration named.
+            bool hasProfile = false;                    //!< Flag indicating the home gave a unit service profile.
+            roaming::UnitProfile profile;               //!< Unit service profile from the home (BACA defaults when absent).
         };
 
         /**
@@ -277,8 +288,9 @@ namespace network
          * @param fne Flag indicating the far end is an FNE (another system) rather than a host.
          * @param netId Far-end WACN ID.
          * @param sysId Far-end System ID.
+         * @param unitCall Flag indicating unit call control was negotiated on the link as well.
          */
-        void linkUp(const RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId);
+        void linkUp(const RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall = false);
         /**
          * @brief Removes a link; its pending transactions complete as FAILED (a group Serving Registration as a
          *  timeout), its served and transit records are dropped, and the group affiliations of a host link are removed.
@@ -291,6 +303,34 @@ namespace network
          * @returns bool True if capable; otherwise, false.
          */
         bool isLinkCapable(const RoamingLink& link) const;
+        /**
+         * @brief Gets whether a link negotiated P25 roaming with unit call control.
+         * @param link Link.
+         * @param[out] fne Flag indicating the far end is an FNE; written only on success.
+         * @returns bool True if the link negotiated both; otherwise, false.
+         */
+        bool linkCallControl(const RoamingLink& link, bool& fne) const;
+        /**
+         * @brief Gets this FNE's system identity.
+         * @param[out] netId WACN ID.
+         * @param[out] sysId System ID.
+         * @returns bool True if the service has a system identity; otherwise, false.
+         */
+        bool identity(uint32_t& netId, uint32_t& sysId) const;
+        /**
+         * @brief Gets the home location record of a home SU served elsewhere.
+         * @param suid Home SUID.
+         * @param[out] record Record; written only on success.
+         * @returns bool True if a record exists; otherwise, false.
+         */
+        bool homeRecord(const roaming::SUID& suid, HomeRecord& record) const;
+        /**
+         * @brief Gets the served-roamer record of a roamer registered behind this FNE.
+         * @param suid Roaming SUID.
+         * @param[out] record Record; written only on success.
+         * @returns bool True if a record exists; otherwise, false.
+         */
+        bool servingRecord(const roaming::SUID& suid, ServingRecord& record) const;
         /**
          * @brief Gets the identity of the other system reached over an FNE link that negotiated P25 roaming.
          * @param link Link.
@@ -456,6 +496,7 @@ namespace network
             bool fne = false;                           //!< Far end is an FNE.
             uint32_t netId = 0U;                        //!< Far-end WACN ID.
             uint32_t sysId = 0U;                        //!< Far-end System ID.
+            bool unitCall = false;                      //!< Unit call control negotiated.
         };
 
         /**
@@ -469,7 +510,8 @@ namespace network
             uint64_t suid = 0U;                         //!< Packed subject: the SUID, or the SGID of a group request.
             uint64_t startedMs = 0U;                    //!< Time the request was sent.
             uint64_t requestSeq = 0U;                   //!< Arrival order of the request at this FNE.
-            roaming::RfssIdentity serving;              //!< Serving RFSS named by a group request.
+            roaming::RfssIdentity serving;              //!< Serving RFSS named by the request (forwarded Serving Registration
+                                                        //!<  or group request).
         };
 
         /** @brief Deferred sends and host updates run after the service lock is released. */
@@ -516,6 +558,12 @@ namespace network
          */
         bool linkCapableLocked(const RoamingLink& link) const;
         /**
+         * @brief Checks whether a link negotiated unit call control (caller holds m_mutex).
+         * @param link Link.
+         * @returns bool True if negotiated; otherwise, false.
+         */
+        bool linkUnitCallLocked(const RoamingLink& link) const;
+        /**
          * @brief Chooses a new upstream default among capable upstream links (caller holds m_mutex).
          */
         void selectUpstreamDefault();
@@ -542,11 +590,15 @@ namespace network
          */
         void queueReply(ActionList& actions, const RoamingLink& link, const roaming::RoamingMessage& request, uint8_t result) const;
         /**
-         * @brief Builds the home's success response to a Serving Registration (caller holds m_mutex).
+         * @brief Builds the home's success response to a Serving Registration (caller holds m_mutex). The unit service
+         *  profile is carried only toward a link that negotiated unit call control.
          * @param request Serving Registration.
+         * @param ingress Link the response is sent on.
+         * @param profile Unit service profile of the SU.
          * @returns roaming::RoamingMessage Response.
          */
-        roaming::RoamingMessage successResponse(const roaming::RoamingMessage& request) const;
+        roaming::RoamingMessage successResponse(const roaming::RoamingMessage& request, const RoamingLink& ingress,
+            const roaming::UnitProfile& profile) const;
         /**
          * @brief Dispatches a decoded request (caller holds m_mutex).
          * @param actions Action list.
@@ -557,9 +609,11 @@ namespace network
          * @param localPeer Home site holding the unit (SERVING_REG for this system only).
          * @param groupHomed Group directory result (GRP_SERVING_REG for this system only).
          * @param groupProfile Group service profile of a group homed here (GRP_SERVING_REG for this system only).
+         * @param unitProfile Unit service profile (SERVING_REG for this system only).
          */
         void handleRequest(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
-            bool authorized, uint32_t localPeer, bool groupHomed, const roaming::GroupServiceProfile& groupProfile);
+            bool authorized, uint32_t localPeer, bool groupHomed, const roaming::GroupServiceProfile& groupProfile,
+            const roaming::UnitProfile& unitProfile);
         /**
          * @brief Home handling of a Serving Registration (caller holds m_mutex). A previous serving RFSS behind a
          *  different link receives a Roamed Home Deregistration from the home; one behind the same link is
@@ -570,9 +624,10 @@ namespace network
          * @param nowMs Current time in milliseconds.
          * @param authorized Home RID ACL result.
          * @param localPeer Home site holding the unit, or 0.
+         * @param profile Unit service profile of the SU.
          */
         void handleHomeServingReg(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
-            bool authorized, uint32_t localPeer);
+            bool authorized, uint32_t localPeer, const roaming::UnitProfile& profile);
         /**
          * @brief Home handling of a Serving Deregistration (caller holds m_mutex).
          * @param actions Action list.

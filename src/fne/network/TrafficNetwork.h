@@ -50,6 +50,7 @@
 #include "fne/network/RoamingConfig.h"
 #include "fne/network/SuidRegistrationTable.h"
 #include "fne/network/RoamingService.h"
+#include "fne/network/RoamingCallService.h"
 #include "fne/network/HAParameters.h"
 #include "fne/PatchStatusRegistry.h"
 #include "fne/CryptoContainer.h"
@@ -405,6 +406,11 @@ namespace network
          */
         RoamingService* roaming() const { return m_roaming; }
         /**
+         * @brief Gets the P25 roaming unit-to-unit call control service.
+         * @returns RoamingCallService* Call control service (never nullptr).
+         */
+        RoamingCallService* roamingCall() const { return m_roamingCall; }
+        /**
          * @brief Processes a ROAMING message received from an upstream master (PeerNetwork callback).
          * @param peerId Upstream link's own peer ID (the HostFNE peer network key).
          * @param subFunc ROAMING sub-function.
@@ -556,12 +562,19 @@ namespace network
              * @returns bool True if an active talkgroup rule holds the group; otherwise, false.
              */
             bool findHomeGroup(uint32_t groupId, roaming::GroupServiceProfile& profile) override;
+            /**
+             * @brief Gets the unit-to-unit service profile this home states for its units (from the roaming configuration).
+             * @param unitId Home Unit ID.
+             * @returns roaming::UnitProfile Unit service profile.
+             */
+            roaming::UnitProfile homeUnitProfile(uint32_t unitId) override;
 
         private:
             TrafficNetwork* m_network;
         };
         RoamingHostAdapter* m_roamingHost;
         RoamingService* m_roaming;
+        RoamingCallService* m_roamingCall;
         Timer m_roamingRevalidateTimer;
         std::unordered_map<uint32_t, bool> m_upstreamRoamingState;
         std::mutex m_upstreamRoamingMutex;

@@ -358,7 +358,7 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         roamingLink.peerId = peerId;
                         roamingLink.upstream = false;
                         network->m_roaming->linkUp(roamingLink, roamingLogin == RoamingLogin::CAPABLE, neighborOffer,
-                            peerRoaming.netId, peerRoaming.sysId);
+                            peerRoaming.netId, peerRoaming.sysId, peerRoaming.unitCall);
 
                         network->writePeerACK(peerId, streamId, buffer, ackLength);
                         LogInfoEx(LOG_MASTER, "PEER %u RPTC ACK, completed the configuration exchange", peerId);
