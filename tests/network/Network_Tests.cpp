@@ -1248,7 +1248,7 @@ TEST_CASE("Network carries P25 roaming frames and SUID announcements only on a n
     CHECK(fneHeader.getStreamId() != 0U);
     CHECK(std::vector<uint8_t>(payload.begin(), payload.end()) == reg);
 
-    std::vector<uint8_t> tooLong(roaming::MSG_ROAM_MAX_LEN + 1U, 0x00U);
+    std::vector<uint8_t> tooLong(roaming::MSG_ROAM_ANY_MAX_LEN + 1U, 0x00U);
     CHECK_FALSE(network.writeRoaming(NET_SUBFUNC::ROAM_SERVING_REG, tooLong.data(), (uint32_t)tooLong.size()));
 
     REQUIRE(sendLoopbackFrame(masterSenderQueue, networkDestination, networkDestinationLen, reg,
