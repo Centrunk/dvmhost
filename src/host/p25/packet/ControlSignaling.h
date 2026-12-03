@@ -174,9 +174,9 @@ namespace p25
             friend class packet::Data;
             friend class p25::Control;
             friend class lookups::P25AffiliationLookup;
-            friend class UnitCallControl;
-            friend class GroupCallControl;
-            friend class SuppDataControl;
+            friend class p25::UnitCallControl;
+            friend class p25::GroupCallControl;
+            friend class p25::SuppDataControl;
 
             /**
              * @brief Manufacturer identity retained for an asynchronous control transaction.
