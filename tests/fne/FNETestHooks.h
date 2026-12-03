@@ -59,6 +59,28 @@ public:
      */
     static void capturePeerWriteData(network::TrafficNetwork& network, std::vector<PeerWrite>& writes);
     /**
+     * @brief Processes a P25 network message through the P25 call handler, as if received from a peer.
+     * @param network The TrafficNetwork instance.
+     * @param message P25 network message.
+     * @param peerId Peer ID identifying the packet origin.
+     * @param streamId Call stream ID.
+     * @param fromUpstream Flag indicating traffic is from an upstream master.
+     * @returns bool True if the frame was processed, otherwise false.
+     */
+    static bool processP25Frame(network::TrafficNetwork& network, const std::vector<uint8_t>& message, uint32_t peerId,
+        uint32_t streamId, bool fromUpstream = false);
+    /**
+     * @brief Marks a link in the P25 roaming service as up.
+     * @param network The TrafficNetwork instance.
+     * @param peerId Peer ID of the link.
+     * @param upstream Flag indicating the link is an upstream master.
+     * @param fne Flag indicating the far end is an FNE.
+     * @param netId Far-end WACN ID.
+     * @param sysId Far-end System ID.
+     */
+    static void roamingLinkUp(network::TrafficNetwork& network, uint32_t peerId, bool upstream, bool fne,
+        uint32_t netId, uint32_t sysId);
+    /**
      * @brief Starts the shared traffic worker pool for ordered-task tests.
      * @param network The TrafficNetwork instance.
      */

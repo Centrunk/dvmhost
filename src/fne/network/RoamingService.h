@@ -206,6 +206,15 @@ namespace network
          */
         bool isLinkCapable(const RoamingLink& link) const;
         /**
+         * @brief Gets the identity of the other system reached over an FNE link that negotiated P25 roaming.
+         * @param link Link.
+         * @param[out] netId Far-end WACN ID.
+         * @param[out] sysId Far-end System ID.
+         * @returns bool True if the link is an FNE link that negotiated P25 roaming with a system other than
+         *  this one; otherwise, false.
+         */
+        bool foreignSystem(const RoamingLink& link, uint32_t& netId, uint32_t& sysId) const;
+        /**
          * @brief Processes one ROAMING message received on a link.
          * @param ingress Link the message arrived on.
          * @param subFunc ROAMING sub-function.
