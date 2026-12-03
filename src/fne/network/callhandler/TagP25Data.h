@@ -101,12 +101,15 @@ namespace network
              * @param peerId Peer ID.
              * @param pktSeq RTP packet sequence.
              * @param streamId Stream ID.
-             * @param srcNetId Home WACN ID of a roaming source (0 when the source belongs to this system).
-             * @param srcSysId Home System ID of a roaming source (0 when the source belongs to this system).
+             * @param netId Home WACN ID of the party or parties named by home identity (0 when both belong to this system).
+             * @param sysId Home System ID of the party or parties named by home identity (0 when both belong to this system).
+             * @param roamFlags GRANT_REQ party flags (roaming::ROAM_GRANT_REQ_DST, roaming::ROAM_GRANT_REQ_SRC_OWN); zero
+             *  with a home system names the source only.
              * @returns bool True, if the grant was processed, otherwise false.
              */
             bool processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit, uint8_t serviceOptions,
-                uint32_t peerId, uint16_t pktSeq, uint32_t streamId, uint32_t srcNetId = 0U, uint32_t srcSysId = 0U);
+                uint32_t peerId, uint16_t pktSeq, uint32_t streamId, uint32_t netId = 0U, uint32_t sysId = 0U,
+                uint8_t roamFlags = 0U);
 
             /**
              * @brief Helper to trigger a call takeover from a In-Call control event.
@@ -322,10 +325,12 @@ namespace network
                     callTakeover = false;
                 }
             };
-            typedef std::pair<const uint32_t, RxStatus> StatusMapPair;
-            concurrent::unordered_map<uint32_t, RxStatus> m_status;
-            concurrent::unordered_map<uint32_t, RxStatus> m_statusPVCall;
-            concurrent::unordered_map<uint32_t, std::vector<uint32_t>> m_rejectedCallStreams;
+            // call state is keyed by destination: a talkgroup or own unit by its ID, and a unit named by its home
+            //  identity by its packed SUID (always above 24 bits), so it never shares a key with an own unit
+            typedef std::pair<const uint64_t, RxStatus> StatusMapPair;
+            concurrent::unordered_map<uint64_t, RxStatus> m_status;
+            concurrent::unordered_map<uint64_t, RxStatus> m_statusPVCall;
+            concurrent::unordered_map<uint64_t, std::vector<uint32_t>> m_rejectedCallStreams;
 
             friend class packetdata::P25PacketData;
             packetdata::P25PacketData* m_packetData;
@@ -377,17 +382,17 @@ namespace network
             bool processTSDUToNeighbor(uint8_t* buffer, uint32_t srcPeerId, uint32_t dstPeerId, uint8_t duid);
 
             /**
-             * @brief Helper to determine if a peer may present traffic from a roaming SU named by its home identity.
-             *  Only a site that negotiated P25 roaming, or a voice channel announced by such a site, may do so, and
-             *  never for a unit of this system.
+             * @brief Helper to determine if a peer may present traffic naming a party (source or unit destination) by
+             *  its home identity. Only a site that negotiated P25 roaming, a voice channel announced by such a site, or
+             *  an FNE link to another system that negotiated P25 roaming may do so, and never for a unit of this system.
              * @param peerId Peer ID.
-             * @param netId Home WACN ID of the roaming source.
-             * @param sysId Home System ID of the roaming source.
-             * @param srcId Home Unit ID of the roaming source.
+             * @param netId Home WACN ID of the party.
+             * @param sysId Home System ID of the party.
+             * @param unitId Home Unit ID of the party.
              * @param fromUpstream Flag indicating traffic is from a upstream master.
-             * @returns bool True, if the roaming source is accepted from the peer, otherwise false.
+             * @returns bool True, if the party is accepted from the peer, otherwise false.
              */
-            bool isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t srcId, bool fromUpstream) const;
+            bool isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t unitId, bool fromUpstream) const;
             /**
              * @brief Helper to determine if a link reaches another P25 system over an FNE link that negotiated P25 roaming.
              * @param peerId Peer ID of the link.
@@ -398,14 +403,80 @@ namespace network
              */
             bool isForeignSystemLink(uint32_t peerId, bool upstream, uint32_t& netId, uint32_t& sysId) const;
             /**
-             * @brief Helper to name the source of traffic leaving for another system by its home identity.
-             *  A unit of this system is flagged with this system's WACN ID and System ID; a source that is already
-             *  named by its home identity is left alone.
-             * @param buffer P25 network message (at least 24 octets).
+             * @brief Helper to name the parties of a message arriving from a link as this system sees them. An
+             *  unflagged unit party is a unit of the sending system and is flagged with it unless that is this system;
+             *  a party flagged with this system's identity is one of our own units and is unflagged.
+             * @param[in,out] buffer P25 network message (at least 24 octets); header octets 11-12, 14 and 16-18 are
+             *  rewritten.
+             * @param unitDst Flag indicating the destination is a unit rather than a talkgroup or system address.
+             * @param fromNetId WACN ID of the sending system.
+             * @param fromSysId System ID of the sending system.
+             * @returns bool True, if the parties can be named with one home system, otherwise false (buffer unchanged).
+             */
+            bool namePartiesFromLink(uint8_t* buffer, bool unitDst, uint32_t fromNetId, uint32_t fromSysId) const;
+            /**
+             * @brief Helper to name the parties of traffic leaving for another system by their home identity. When no
+             *  party is named by home identity, units of this system are flagged with this system's identity;
+             *  otherwise units of this system stay unflagged (units of the sending system) beside the flagged party.
+             * @param[in,out] buffer P25 network message (at least 24 octets); header octets 11-12, 14 and 16-18 are
+             *  rewritten for a link to another system.
              * @param peerId Peer ID of the destination link.
              * @param upstream Flag indicating the destination link is an upstream master.
+             * @param unitDst Flag indicating the destination is a unit rather than a talkgroup or system address.
+             * @returns bool True, if the message may cross the link, otherwise false: a unit of this system beside a
+             *  unit of a third system would need two different systems at the far end.
              */
-            void markSourceForForeignLink(uint8_t* buffer, uint32_t peerId, bool upstream) const;
+            bool namePartiesForLink(uint8_t* buffer, uint32_t peerId, bool upstream, bool unitDst) const;
+            /**
+             * @brief Helper to determine if the destination of a P25 network message is a unit. Voice and terminators
+             *  use the unit-to-unit control flag; a trunking block uses its opcode.
+             * @param[in] buffer P25 network message.
+             * @param len Length of the message in bytes.
+             * @param duid DUID.
+             * @returns bool True, if the destination is a unit, otherwise false.
+             */
+            bool isUnitAddressed(const uint8_t* buffer, uint32_t len, P25DEF::DUID::E duid) const;
+            /**
+             * @brief Helper to determine if a trunking block addresses a unit as its destination.
+             * @param[in] tsbk Instance of p25::lc::TSBK (may be nullptr).
+             * @returns bool True, if the block is a standard unit-addressed block, otherwise false.
+             */
+            static bool isUnitAddressedTSBK(const p25::lc::TSBK* tsbk);
+            /**
+             * @brief Helper to find the next hop toward a unit named by its home identity: its SUID route, otherwise
+             *  the link toward its home system.
+             * @param netId Home WACN ID of the unit.
+             * @param sysId Home System ID of the unit.
+             * @param unitId Home Unit ID of the unit.
+             * @param[out] link Next-hop link; written only on success.
+             * @returns bool True, if a next hop exists, otherwise false.
+             */
+            bool findForeignUnitLink(uint32_t netId, uint32_t sysId, uint32_t unitId, RoamingLink& link) const;
+            /**
+             * @brief Helper to compute the call state key of a destination.
+             * @param control Instance of p25::lc::LC; for a destination named by home identity its WACN ID and
+             *  System ID carry the home system.
+             * @param roamingDst Flag indicating the destination is a unit named by its home identity.
+             * @returns uint64_t Destination ID, or the packed SUID of a destination named by its home identity.
+             */
+            uint64_t callKey(const p25::lc::LC& control, bool roamingDst) const;
+            /**
+             * @brief Helper to deliver traffic for a unit named by its home identity to its next hop only; such a
+             *  destination is never flooded.
+             * @param[in] buffer P25 network message.
+             * @param len Length of the message in bytes.
+             * @param peerId Peer ID the message arrived from.
+             * @param ssrc RTP synchronization source ID.
+             * @param pktSeq RTP packet sequence.
+             * @param streamId Stream ID.
+             * @param duid DUID.
+             * @param fromUpstream Flag indicating the message arrived from an upstream master.
+             * @param unitToUnit Flag indicating a unit-to-unit service, which needs unit-to-unit permission on the next hop.
+             * @param callStarted Flag indicating the message started a call (for call metrics).
+             * @returns bool True, if the message was delivered or needs no delivery, otherwise false.
+             */
+            bool routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
+                uint32_t streamId, P25DEF::DUID::E duid, bool fromUpstream, bool unitToUnit, bool callStarted);
 
             /**
              * @brief Helper to determine if the peer is permitted for traffic.
@@ -427,10 +498,12 @@ namespace network
              * @param streamId Stream ID.
              * @param roamingSrc Flag indicating the source is a roaming SU named by its home identity; its home
              *  system authorizes it, so the RID ACL of this system does not apply.
+             * @param roamingDst Flag indicating the unit destination is named by its home identity (WACN ID and
+             *  System ID in the LC); it is routed by its SUID and the RID ACL of this system does not apply.
              * @returns bool True, if valid, otherwise false.
              */
             bool validate(uint32_t peerId, p25::lc::LC& control, P25DEF::DUID::E duid, const p25::lc::TSBK* tsbk, uint8_t frameType, uint32_t streamId,
-                bool roamingSrc = false);
+                bool roamingSrc = false, bool roamingDst = false);
 
             /**
              * @brief Helper to determine if the P25 traffic is telephone interconnect traffic.
@@ -467,12 +540,16 @@ namespace network
              * @param serviceOptions Service Options.
              * @param grp Flag indicating the destination ID is a talkgroup.
              * @param requestingPeer Flag indicating routing checks were already satisfied by the grant request.
-             * @param srcNetId Home WACN ID of a roaming source (0 when the source belongs to this system).
-             * @param srcSysId Home System ID of a roaming source (0 when the source belongs to this system).
+             * @param netId Home WACN ID of the parties named by home identity (ignored when partyFlags is zero).
+             * @param sysId Home System ID of the parties named by home identity (ignored when partyFlags is zero).
+             * @param partyFlags NET_CTRL_SRC_SUID and NET_CTRL_DST_SUID flags naming the parties that are units of
+             *  the home system; the block carries their home Unit IDs.
+             * @param upstream Flag indicating peerId is an upstream master link.
              * @returns True, if granted, otherwise false.
              */
             bool write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstId,
-                uint8_t serviceOptions, bool grp, bool requestingPeer = false, uint32_t srcNetId = 0U, uint32_t srcSysId = 0U);
+                uint8_t serviceOptions, bool grp, bool requestingPeer = false, uint32_t netId = 0U, uint32_t sysId = 0U,
+                uint8_t partyFlags = 0U, bool upstream = false);
             /**
              * @brief Helper to write a deny packet.
              * @param peerId Peer ID.
@@ -500,10 +577,14 @@ namespace network
              * @brief Helper to write a network TSDU.
              * @param peerId Peer ID.
              * @param tsbk Instance of p25::lc::TSBK.
-             * @param srcNetId Home WACN ID of a roaming source (0 when the source belongs to this system).
-             * @param srcSysId Home System ID of a roaming source (0 when the source belongs to this system).
+             * @param netId Home WACN ID of the parties named by home identity (ignored when partyFlags is zero).
+             * @param sysId Home System ID of the parties named by home identity (ignored when partyFlags is zero).
+             * @param partyFlags NET_CTRL_SRC_SUID and NET_CTRL_DST_SUID flags naming the parties that are units of
+             *  the home system.
+             * @param upstream Flag indicating peerId is an upstream master link (ignored when peerId is zero).
              */
-            void write_TSDU(uint32_t peerId, p25::lc::TSBK* tsbk, uint32_t srcNetId = 0U, uint32_t srcSysId = 0U);
+            void write_TSDU(uint32_t peerId, p25::lc::TSBK* tsbk, uint32_t netId = 0U, uint32_t sysId = 0U,
+                uint8_t partyFlags = 0U, bool upstream = false);
         };
     } // namespace callhandler
 } // namespace network

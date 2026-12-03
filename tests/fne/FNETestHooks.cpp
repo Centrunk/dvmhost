@@ -1328,6 +1328,38 @@ void FNETestHooks::addSuidAffiliation(TrafficNetwork& network, uint32_t peerId, 
     network.m_suidRegistrations.affiliate(suid, peerId, talkgroup);
 }
 
+/* Registers a foreign SU behind a peer and points its SUID route at that peer. */
+
+void FNETestHooks::registerSuidUnit(TrafficNetwork& network, uint32_t peerId, const roaming::SUID& suid)
+{
+    const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    network.m_suidRegistrations.registerUnit(suid, peerId);
+    network.m_unitRouteRegistry.updateSuid(suid, peerId, peerId, now);
+}
+
+/* Tests whether a destination holds a grant in the global grant table. */
+
+bool FNETestHooks::isGranted(TrafficNetwork& network, uint32_t dstId)
+{
+    return network.m_globalAff->isGranted(dstId);
+}
+
+/* Names the parties of a P25 network message arriving from a link. */
+
+bool FNETestHooks::nameP25PartiesFromLink(TrafficNetwork& network, std::vector<uint8_t>& message, bool unitDst,
+    uint32_t fromNetId, uint32_t fromSysId)
+{
+    return network.m_tagP25->namePartiesFromLink(message.data(), unitDst, fromNetId, fromSysId);
+}
+
+/* Names the parties of a P25 network message leaving toward a link. */
+
+bool FNETestHooks::nameP25PartiesForLink(TrafficNetwork& network, std::vector<uint8_t>& message, uint32_t peerId,
+    bool upstream, bool unitDst)
+{
+    return network.m_tagP25->namePartiesForLink(message.data(), peerId, upstream, unitDst);
+}
+
 /* Starts the shared traffic worker pool for ordered-task tests. */
 
 void FNETestHooks::startTrafficWorkerPool(TrafficNetwork& network)
