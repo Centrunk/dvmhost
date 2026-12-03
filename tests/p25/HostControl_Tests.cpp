@@ -18,6 +18,7 @@
 #include "common/network/Network.h"
 #include "common/network/P25Roaming.h"
 #include "common/network/P25RoamingCall.h"
+#include "common/network/P25RoamingSuppData.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/edac/CRC.h"
 #include "common/edac/Trellis.h"
@@ -1205,6 +1206,18 @@ public:
     {
         return masterAcceptsP25Roaming(network::BaseNetwork::p25RoamingContent({ network::NET_FUNC::PROTOCOL,
             network::NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.data(), (uint32_t)message.size()));
+    }
+
+    /**
+     * @brief Tests whether the master link accepts a ROAMING message, as BaseNetwork::writeMaster() decides it.
+     * @param subFunc ROAMING sub-function.
+     * @param message Encoded message.
+     * @returns bool True, if the message would be sent to the master; otherwise, false.
+     */
+    bool masterAcceptsRoamingMessage(uint8_t subFunc, const std::vector<uint8_t>& message) const
+    {
+        return masterAcceptsP25Roaming(network::BaseNetwork::p25RoamingContent({ network::NET_FUNC::ROAMING,
+            (network::NET_SUBFUNC::ENUM)subFunc }, message.data(), (uint32_t)message.size()));
     }
 
     /**
@@ -3885,20 +3898,16 @@ TEST_CASE("P25 roaming unit services before identity translation", "[p25][host][
         CHECK(harness.network()->tsduWriteCount() == tsduBefore);
     }
 
-    SECTION("Emergency_Alarm_Acknowledged_And_Forwarded_Under_The_Home_Identity") {
+    SECTION("Emergency_Alarm_Denied_Without_Roaming_Negotiated") {
+        // a roamer's emergency alarm is supplementary data with another system, which runs only when the FNE
+        //  negotiated roaming on this link; it is never served as a local-only action and nothing reaches the network
         buildEmergencyAlarmRequest(9000000U, 2001U, 0x00U, 0x00U, raw);
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        CHECK(drainForTSBK(*harness.m_control, p25::defines::TSBKO::IOSP_ACK_RSP, rsp, pduSeen));
-
-        // the network sees the home Unit ID in the message header and in the block; the WUID never leaves the site
-        REQUIRE(harness.network()->tsduWriteCount() == tsduBefore + 1U);
-        CHECK(harness.network()->lastTSDULCO() == p25::defines::TSBKO::ISP_EMERG_ALRM_REQ);
-        CHECK(harness.network()->lastTSDUControlByte() == (network::NET_CTRL_ISP | network::NET_CTRL_SRC_SUID));
-        CHECK(harness.network()->lastTSDULC().getSrcId() == 1001U);
-        CHECK(harness.network()->lastTSDULC().getNetId() == 0xBB800U);
-        CHECK(harness.network()->lastTSDULC().getSysId() == 0x002U);
-        CHECK(harness.network()->lastTSDULC().getDstId() == 2001U);
-        CHECK(harness.network()->lastTSDUBlockSrcId() == 1001U);
+        REQUIRE(drainForTSBK(*harness.m_control, p25::defines::TSBKO::OSP_DENY_RSP, rsp, pduSeen));
+        CHECK(rsp[3U] == p25::defines::ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
+        CHECK(getUint24(rsp, 7U) == 9000000U);
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+        CHECK(harness.network()->roamingWrites().empty());
     }
 
     SECTION("Unassigned_Pool_WUID_Commanded_To_Register") {
@@ -8592,6 +8601,882 @@ TEST_CASE("P25 host without control names a mapped group homed elsewhere by its 
     uint32_t wgid = 0U;
     CHECK(HostTestHooks::p25RoamingGroupHeld(*harness.m_control, GROUP_HOMED_ELSEWHERE, wgid));
     CHECK(wgid == 600U);
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+// ---------------------------------------------------------------------------
+//  Supplementary Data Between Systems
+// ---------------------------------------------------------------------------
+
+/** @brief Identity of the site the supplementary data tests run on ($BB800.$001, RFSS 1). */
+static const network::roaming::RfssIdentity SD_SITE = { 0xBB800U, 0x001U, 1U };
+
+/**
+ * @brief Decodes every captured supplementary data write of a sub-function.
+ * @param harness Harness.
+ * @param subFunc ROAMING sub-function.
+ * @returns std::vector<network::roaming::SuppDataMessage> Decoded messages, in write order.
+ */
+static std::vector<network::roaming::SuppDataMessage> sdWrites(P25HostHarness& harness, uint8_t subFunc)
+{
+    std::vector<network::roaming::SuppDataMessage> msgs;
+    for (const auto& write : harness.network()->roamingWrites()) {
+        if (write.subFunc != subFunc) {
+            continue;
+        }
+
+        network::roaming::SuppDataMessage msg;
+        REQUIRE(network::roaming::RoamingSuppData::decode(subFunc, write.data.data(), (uint32_t)write.data.size(), msg) ==
+            network::roaming::RoamDecode::OK);
+        msgs.push_back(msg);
+    }
+
+    return msgs;
+}
+
+/**
+ * @brief Decodes the last captured supplementary data write of a sub-function (REQUIREs one exists).
+ * @param harness Harness.
+ * @param subFunc ROAMING sub-function.
+ * @returns network::roaming::SuppDataMessage Decoded message.
+ */
+static network::roaming::SuppDataMessage lastSdWrite(P25HostHarness& harness, uint8_t subFunc)
+{
+    const std::vector<network::roaming::SuppDataMessage> msgs = sdWrites(harness, subFunc);
+    REQUIRE_FALSE(msgs.empty());
+    return msgs.back();
+}
+
+/**
+ * @brief Delivers a supplementary data message to the host as if received from its FNE.
+ * @param harness Harness.
+ * @param msg Message.
+ */
+static void injectSd(P25HostHarness& harness, const network::roaming::SuppDataMessage& msg)
+{
+    uint8_t buffer[network::roaming::MSG_ROAM_SD_MAX_LEN];
+    const uint32_t length = network::roaming::RoamingSuppData::encode(msg, buffer, sizeof(buffer));
+    REQUIRE(length > 0U);
+    harness.network()->injectRoamingForTest(msg.subFunc, std::vector<uint8_t>(buffer, buffer + length));
+}
+
+/**
+ * @brief Answers a request the host sent with the FNE's SD_RSP, echoing the request.
+ * @param harness Harness.
+ * @param req Request the host sent.
+ * @param result Result code.
+ */
+static void answerSd(P25HostHarness& harness, const network::roaming::SuppDataMessage& req, uint8_t result)
+{
+    network::roaming::SuppDataMessage rsp = req;
+    rsp.subFunc = network::NET_SUBFUNC::ROAM_SD_RSP;
+    rsp.result = result;
+    rsp.paramLen = 0U;
+    injectSd(harness, rsp);
+}
+
+/**
+ * @brief Builds an SD_REQ from the FNE asking this host for the destination serving role.
+ * @param function Function.
+ * @param source Source SUID.
+ * @param dest Destination unit SUID.
+ * @param txnId Transaction ID.
+ * @returns network::roaming::SuppDataMessage Request.
+ */
+static network::roaming::SuppDataMessage sdDelivery(uint8_t function, const network::roaming::SUID& source,
+    const network::roaming::SUID& dest, uint32_t txnId = 0x00C0FFEEU)
+{
+    network::roaming::SuppDataMessage msg;
+    msg.subFunc = network::NET_SUBFUNC::ROAM_SD_REQ;
+    msg.txnId = txnId;
+    msg.tagSeq = 0x00000777U;
+    msg.tagRfss = { 0xBB800U, 0x002U, 1U };
+    msg.source = source;
+    msg.groupDest = false;
+    msg.destUnit = dest;
+    msg.function = function;
+    msg.targetRole = network::roaming::SuppDataRole::CALLED_SERVING;
+    return msg;
+}
+
+/**
+ * @brief Builds an independently encoded unit-addressed supplementary data ISP TSBK (CALL_ALRT_REQ, MSG_UPDT_REQ,
+ *  STS_UPDT_REQ, RAD_MON_REQ or STS_Q_RSP; TIA-102.AABC-D 6.1): octets 2-3 value, 4-6 Target Address, 7-9 Source
+ *  Address.
+ * @param opcode Opcode.
+ * @param srcId Source Address.
+ * @param dstId Target Address.
+ * @param value Message, status or TX multiplier value.
+ * @param raw The buffer to store the constructed TSBK.
+ */
+static void buildUnitSdRequest(uint8_t opcode, uint32_t srcId, uint32_t dstId, uint16_t value, uint8_t* raw)
+{
+    ::memset(raw, 0x00U, p25::defines::P25_TSBK_LENGTH_BYTES);
+    raw[0U] = 0x80U | opcode;
+    raw[1U] = p25::defines::MFG_STANDARD;
+    SET_UINT16(value, raw, 2U);
+    SET_UINT24(dstId, raw, 4U);
+    SET_UINT24(srcId, raw, 7U);
+    edac::CRC::addCCITT162(raw, p25::defines::P25_TSBK_LENGTH_BYTES);
+}
+
+/**
+ * @brief Builds an independently encoded EXT_FNCT_RSP ISP TSBK (TIA-102.AABC-D 6.1.7): octets 2-3 Extended
+ *  Function, 4-6 Argument, 7-9 Source Address (the responding unit).
+ * @param function Extended function acknowledgement.
+ * @param argument Argument.
+ * @param responderId Responding unit.
+ * @param raw The buffer to store the constructed TSBK.
+ */
+static void buildExtFunctionResponse(uint16_t function, uint32_t argument, uint32_t responderId, uint8_t* raw)
+{
+    ::memset(raw, 0x00U, p25::defines::P25_TSBK_LENGTH_BYTES);
+    raw[0U] = 0x80U | p25::defines::TSBKO::IOSP_EXT_FNCT;
+    raw[1U] = p25::defines::MFG_STANDARD;
+    SET_UINT16(function, raw, 2U);
+    SET_UINT24(argument, raw, 4U);
+    SET_UINT24(responderId, raw, 7U);
+    edac::CRC::addCCITT162(raw, p25::defines::P25_TSBK_LENGTH_BYTES);
+}
+
+/**
+ * @brief Builds an independently encoded ACK_RSP_U ISP TSBK (TIA-102.AABC-D 6.1.1): octet 2 AIV and Service Type,
+ *  octets 4-6 Target Address (the unit acknowledged), 7-9 Source Address (the acknowledging unit).
+ * @param senderId Acknowledging unit.
+ * @param targetId Unit acknowledged.
+ * @param service Service type acknowledged.
+ * @param raw The buffer to store the constructed TSBK.
+ */
+static void buildAckResponseUnit(uint32_t senderId, uint32_t targetId, uint8_t service, uint8_t* raw)
+{
+    ::memset(raw, 0x00U, p25::defines::P25_TSBK_LENGTH_BYTES);
+    raw[0U] = 0x80U | p25::defines::TSBKO::IOSP_ACK_RSP;
+    raw[1U] = p25::defines::MFG_STANDARD;
+    raw[2U] = 0x80U | (service & 0x3FU);
+    SET_UINT24(targetId, raw, 4U);
+    SET_UINT24(senderId, raw, 7U);
+    edac::CRC::addCCITT162(raw, p25::defines::P25_TSBK_LENGTH_BYTES);
+}
+
+/**
+ * @brief Builds an extended CALL_ALRT_REQ AMBT in the layout MBT_IOSP_CALL_ALRT::decodeMBT() reads: header octets
+ *  8-9 and data octet 0 (b7-b4) the WACN ID, data octet 0 (b3-b0)-1 the System ID, data octets 2-4 the Target ID.
+ *  This layout is the existing decoder's, not an independent vector.
+ * @param srcId Source Address.
+ * @param netId Target WACN ID.
+ * @param sysId Target System ID.
+ * @param unitId Target Unit ID.
+ * @returns std::unique_ptr<p25::lc::AMBT> Decoded AMBT.
+ */
+static std::unique_ptr<p25::lc::AMBT> buildExtendedCallAlertRequest(uint32_t srcId, uint32_t netId, uint32_t sysId, uint32_t unitId)
+{
+    p25::data::DataHeader header;
+    header.setFormat(p25::defines::PDUFormatType::AMBT);
+    header.setSAP(p25::defines::PDUSAP::TRUNK_CTRL);
+    header.setMFId(p25::defines::MFG_STANDARD);
+    header.setOutbound(false);
+    header.setLLId(srcId);
+    header.setBlocksToFollow(1U);
+    header.setAMBTOpcode(p25::defines::TSBKO::IOSP_CALL_ALRT);
+    header.setAMBTField8((uint8_t)((netId >> 12) & 0xFFU));
+    header.setAMBTField9((uint8_t)((netId >> 4) & 0xFFU));
+
+    uint8_t raw[p25::defines::P25_PDU_UNCONFIRMED_LENGTH_BYTES] = { 0U };
+    raw[0U] = (uint8_t)(((netId & 0x0FU) << 4) | ((sysId >> 8) & 0x0FU));
+    raw[1U] = (uint8_t)(sysId & 0xFFU);
+    SET_UINT24(unitId, raw, 2U);
+
+    p25::data::DataBlock blocks[1U];
+    blocks[0U].setFormat(header);
+    blocks[0U].setData(raw);
+
+    std::unique_ptr<p25::lc::AMBT> ambt = p25::lc::tsbk::TSBKFactory::createAMBT(header, blocks);
+    REQUIRE(ambt != nullptr);
+    return ambt;
+}
+
+/**
+ * @brief Prepares a control channel host with roaming negotiated, own unit 1001 registered, and a roamer of System
+ *  $002 (Unit ID 2001) registered through its home as WUID 9000000.
+ * @param harness Harness.
+ */
+static void prepareSuppData(P25HostHarness& harness)
+{
+    prepareMobility(harness);
+    harness.network()->setMasterP25CapableForTest(true);
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+    REQUIRE(registerRoamerOf(harness, 0x002U, 2001U) == 9000000U);
+    drainTSBKs(*harness.m_control);
+}
+
+TEST_CASE("P25 supplementary data from a roamer is sent to the FNE, acknowledged as pending, and answered on air", "[p25][host][roaming][sd]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    struct Service {
+        uint8_t lco;
+        uint16_t value;
+        uint8_t function;
+        uint8_t paramLen;
+        uint8_t p0;
+        uint8_t p1;
+    };
+    const Service services[] = {
+        { TSBKO::IOSP_CALL_ALRT, 0x0000U, SuppDataFunction::CALL_ALERT, 0U, 0x00U, 0x00U },
+        { TSBKO::IOSP_MSG_UPDT, 0x1234U, SuppDataFunction::SHORT_MESSAGE, 2U, 0x12U, 0x34U },
+        { TSBKO::IOSP_STS_UPDT, 0xA55AU, SuppDataFunction::STATUS_UPDATE, 2U, 0xA5U, 0x5AU },
+        { TSBKO::IOSP_RAD_MON, 0x0002U, SuppDataFunction::RADIO_UNIT_MONITOR, 1U, 0x02U, 0x00U },
+    };
+
+    for (const Service& svc : services) {
+        DYNAMIC_SECTION("lco_" << (uint32_t)svc.lco) {
+            const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+            P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+            prepareSuppData(harness);
+            const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
+            uint8_t raw[P25_TSBK_LENGTH_BYTES];
+            buildUnitSdRequest(svc.lco, 9000000U, 1001U, svc.value, raw);
+            REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+
+            // SD_REQ: calling serving role, the roamer's home identity, the own unit's identity, this site's tag
+            const SuppDataMessage req = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+            CHECK(req.targetRole == SuppDataRole::CALLING_SERVING);
+            CHECK(req.function == svc.function);
+            CHECK(req.source == SUID{ 0xBB800U, 0x002U, 2001U });
+            CHECK_FALSE(req.groupDest);
+            CHECK(req.destUnit == SUID{ 0xBB800U, 0x001U, 1001U });
+            CHECK(req.tagRfss == SD_SITE);
+            CHECK(req.txnId != 0U);
+            REQUIRE(req.paramLen == svc.paramLen);
+            if (svc.paramLen > 0U) {
+                CHECK(req.params[0U] == svc.p0);
+            }
+            if (svc.paramLen > 1U) {
+                CHECK(req.params[1U] == svc.p1);
+            }
+
+            // ACK_RSP_FNE sourced by the FNE: the request is pending (octets 4-6 the system, 7-9 the requester)
+            std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+            const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+            REQUIRE(ack != nullptr);
+            CHECK(((*ack)[2U] & 0x3FU) == svc.lco);
+            CHECK(getUint24(ack->data(), 4U) == WUID_SYSTEM);
+            CHECK(getUint24(ack->data(), 7U) == 9000000U);
+            CHECK(findTSBK(tsbks, TSBKO::OSP_DENY_RSP) == nullptr);
+            CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 1U);
+
+            // the request never reaches the network as a trunking block naming the WUID
+            CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+            // the target accepted: ACK_RSP_FNE sourced by the target unit (octets 4-6 the target)
+            answerSd(harness, req, SuppDataResult::SUCCESS);
+            tsbks = drainTSBKs(*harness.m_control);
+            ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+            REQUIRE(ack != nullptr);
+            CHECK(((*ack)[2U] & 0xC0U) == 0x80U);
+            CHECK(((*ack)[2U] & 0x3FU) == svc.lco);
+            CHECK(getUint24(ack->data(), 4U) == 1001U);
+            CHECK(getUint24(ack->data(), 7U) == 9000000U);
+            CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
+
+            p25::lc::TSBK::setSiteData(previous);
+        }
+    }
+}
+
+TEST_CASE("P25 supplementary data result codes from the FNE are aired as the mapped deny reason", "[p25][host][roaming][sd]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const std::pair<uint8_t, uint8_t> table[] = {
+        { SuppDataResult::SDE_CALLING_NR, ReasonCode::DENY_REQ_UNIT_NOT_REG_HOME },
+        { SuppDataResult::SDE_CALLING_UNKNOWN, ReasonCode::DENY_REQ_UNIT_NOT_VALID },
+        { SuppDataResult::SDE_CALLING_INHIBITED, ReasonCode::DENY_REQ_UNIT_NOT_VALID },
+        { SuppDataResult::SDE_CALLING_NOT_AUTH, ReasonCode::DENY_REQ_UNIT_NOT_AUTH },
+        { SuppDataResult::SDE_CALLED_NR, ReasonCode::DENY_TGT_UNIT_NOT_REG_HOME },
+        { SuppDataResult::SDE_CALLED_UNKNOWN, ReasonCode::DENY_TGT_UNIT_NOT_VALID },
+        { SuppDataResult::SDE_OBSOLETE_CALLED_UNKNOWN, ReasonCode::DENY_TGT_UNIT_NOT_VALID },
+        { SuppDataResult::SDE_CALLED_INHIBITED, ReasonCode::DENY_TGT_UNIT_NOT_VALID },
+        { SuppDataResult::SDE_CALLED_NOT_AUTH, ReasonCode::DENY_TGT_UNIT_NOT_AUTH },
+        { SuppDataResult::SDE_HOME_RFSS_UNKNOWN, ReasonCode::DENY_TGT_HOME_UNKNOWN },
+        { SuppDataResult::SDE_GROUP_UNKNOWN, ReasonCode::DENY_TGT_GROUP_NOT_VALID },
+        { SuppDataResult::SDE_OBSOLETE_GROUP_UNKNOWN, ReasonCode::DENY_TGT_GROUP_NOT_VALID },
+        { SuppDataResult::SDE_NULL_TARGET, ReasonCode::DENY_TGT_GROUP_NOT_VALID },
+        { SuppDataResult::SDE_SU_NR_AT_SERVING, ReasonCode::DENY_TGT_UNIT_UNAVAILABLE },
+        { SuppDataResult::SDE_UNSUCCESSFUL_FWD, ReasonCode::DENY_TGT_UNIT_UNAVAILABLE },
+        { SuppDataResult::SDE_RESPONSE_TIMEOUT, ReasonCode::DENY_CALL_TIMEOUT },
+        { SuppDataResult::SDE_TRANSPORT_FAILURE, ReasonCode::DENY_NO_NET_RSRC_AVAIL },
+        { SuppDataResult::SDE_DOWNSTREAM_TIMEOUT, ReasonCode::DENY_NO_NET_RSRC_AVAIL },
+        { SuppDataResult::SDE_REQUEST_UNKNOWN, ReasonCode::DENY_SYS_UNSUPPORTED_SVC },
+        { SuppDataResult::SDE_OBSOLETE_UNKNOWN_ROLE, ReasonCode::DENY_SYS_UNSUPPORTED_SVC },
+    };
+
+    for (const auto& entry : table) {
+        DYNAMIC_SECTION("result_" << (uint32_t)entry.first) {
+            const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+            P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+            prepareSuppData(harness);
+
+            uint8_t raw[P25_TSBK_LENGTH_BYTES];
+            buildCallAlertRequest(9000000U, 1001U, raw);
+            REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+            const SuppDataMessage req = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+            drainTSBKs(*harness.m_control);
+
+            answerSd(harness, req, entry.first);
+            std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+            const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+            REQUIRE(deny != nullptr);
+            // DENY_RSP: octet 2 service type, octet 3 reason, octets 7-9 the requester
+            CHECK(((*deny)[2U] & 0x3FU) == TSBKO::IOSP_CALL_ALRT);
+            CHECK((*deny)[3U] == entry.second);
+            CHECK(getUint24(deny->data(), 7U) == 9000000U);
+            CHECK(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) == nullptr);
+            CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
+
+            p25::lc::TSBK::setSiteData(previous);
+        }
+    }
+}
+
+TEST_CASE("P25 supplementary data request fails on air when the FNE does not answer or rejects it", "[p25][host][roaming][sd]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    buildCallAlertRequest(9000000U, 1001U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    const SuppDataMessage req = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+    drainTSBKs(*harness.m_control);
+
+    SECTION("Repeat_While_Pending_Acknowledged_Not_Resent") {
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) != nullptr);
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
+    }
+
+    SECTION("No_Response_Times_Out") {
+        // the FNE always answers within its end-to-end timer; the host's own guard is longer
+        HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_SD_END2END_TIMEOUT_MS);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::OSP_DENY_RSP) == nullptr);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1500U);
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == ReasonCode::DENY_NO_NET_RSRC_AVAIL);
+        CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
+
+        // a late answer is dropped
+        answerSd(harness, req, SuppDataResult::SUCCESS);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_ACK_RSP) == nullptr);
+    }
+
+    SECTION("General_Response_Rejecting_The_Request") {
+        RoamingMessage gen;
+        gen.subFunc = network::NET_SUBFUNC::ROAM_GEN_RSP;
+        gen.txnId = req.txnId;
+        gen.rejectedSubFunc = network::NET_SUBFUNC::ROAM_SD_REQ;
+        gen.result = RoamResult::GEN_PROC_UNSUPPORTED;
+        injectRoaming(harness, gen);
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
+        CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Response_With_Another_Tag_Dropped") {
+        SuppDataMessage wrong = req;
+        wrong.tagSeq = req.tagSeq + 1U;
+        answerSd(harness, wrong, SuppDataResult::SUCCESS);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_ACK_RSP) == nullptr);
+        CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 1U);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 supplementary data with another system is denied on air when roaming is not negotiated", "[p25][host][roaming][sd][compat]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+    harness.network()->deactivateRoamingForTest();
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+    const size_t writesBefore = harness.network()->roamingWrites().size();
+
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    SECTION("Call_Alert_From_A_Roamer") {
+        buildCallAlertRequest(9000000U, 1001U, raw);
+    }
+    SECTION("Call_Alert_To_A_Roamer") {
+        buildCallAlertRequest(1001U, 9000000U, raw);
+    }
+    SECTION("Emergency_Alarm_From_A_Roamer") {
+        buildEmergencyAlarmRequest(9000000U, 2001U, 0x00U, 0x00U, raw);
+    }
+
+    HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+    std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+    const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+    REQUIRE(deny != nullptr);
+    CHECK((*deny)[3U] == ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
+    CHECK(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) == nullptr);
+    CHECK(harness.network()->roamingWrites().size() == writesBefore);
+    CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+    // the link itself refuses the ROAMING function without negotiation (BaseNetwork::writeMaster)
+    SuppDataMessage msg = sdDelivery(SuppDataFunction::CALL_ALERT, SUID{ 0xBB800U, 0x002U, 2001U }, SUID{ 0xBB800U, 0x001U, 1001U });
+    msg.targetRole = SuppDataRole::CALLING_SERVING;
+    uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
+    const uint32_t length = RoamingSuppData::encode(msg, buffer, sizeof(buffer));
+    REQUIRE(length > 0U);
+    const std::vector<uint8_t> encoded(buffer, buffer + length);
+    CHECK_FALSE(harness.network()->masterAcceptsRoamingMessage(network::NET_SUBFUNC::ROAM_SD_REQ, encoded));
+    harness.network()->activateRoamingForTest(0xBB800U, 0x001U);
+    CHECK(harness.network()->masterAcceptsRoamingMessage(network::NET_SUBFUNC::ROAM_SD_REQ, encoded));
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 supplementary data from a roamer is checked against its home registration and profile", "[p25][host][roaming][sd]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    uint8_t expected = 0U;
+
+    SECTION("Admitted_Without_Its_Home_Answer") {
+        // admitted with REG_FAIL when no home could be reached: its home holds no registration (SDE_CALLING_NR)
+        prepareMobility(harness, true);
+        REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+        buildUnitRegRequest(0xBB800U, 0x002U, 2001U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        drainTSBKs(*harness.m_control);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 5000U);
+        drainTSBKs(*harness.m_control);
+        REQUIRE(HostTestHooks::p25IsUnitReg(*harness.m_control, 9000000U));
+        expected = ReasonCode::DENY_REQ_UNIT_NOT_REG_HOME;
+    }
+
+    SECTION("Emergency_Only_Access") {
+        prepareMobility(harness);
+        REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+        buildUnitRegRequest(0xBB800U, 0x002U, 2001U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        drainTSBKs(*harness.m_control);
+        const RoamingMessage reg = lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_SERVING_REG);
+        RoamingMessage rsp;
+        rsp.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+        rsp.txnId = reg.txnId;
+        rsp.suid = reg.suid;
+        rsp.result = RoamResult::SUCCESS;
+        rsp.expires = ROAM_DEFAULT_EXPIRES;
+        rsp.access = RoamAccess::EMERGENCY_ONLY;
+        injectRoaming(harness, rsp);
+        drainTSBKs(*harness.m_control);
+        REQUIRE(HostTestHooks::p25IsUnitReg(*harness.m_control, 9000000U));
+        expected = ReasonCode::DENY_REQ_UNIT_NOT_AUTH;
+    }
+
+    const size_t writesBefore = sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).size();
+    buildCallAlertRequest(9000000U, 1001U, raw);
+    HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+    std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+    const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+    REQUIRE(deny != nullptr);
+    CHECK((*deny)[3U] == expected);
+    CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).size() == writesBefore);
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 supplementary data between own units keeps the local path", "[p25][host][roaming][sd]")
+{
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1002U) == 1002U);
+    drainTSBKs(*harness.m_control);
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    buildCallAlertRequest(1001U, 1002U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+    const std::vector<uint8_t>* osp = findTSBK(tsbks, TSBKO::IOSP_CALL_ALRT);
+    REQUIRE(osp != nullptr);
+    CHECK(getUint24(osp->data(), 4U) == 1002U);
+    CHECK(getUint24(osp->data(), 7U) == 1001U);
+
+    CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
+    CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
+    CHECK(harness.network()->tsduWriteCount() == tsduBefore + 1U);
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 supplementary data to a unit of another system names it by its full identity", "[p25][host][roaming][sd]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+
+    // an own unit alerts Unit ID 3003 of System $003, which has no address at this site
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control,
+        buildExtendedCallAlertRequest(1001U, 0xBB800U, 0x003U, 3003U)));
+    const SuppDataMessage req = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+    CHECK(req.source == SUID{ 0xBB800U, 0x001U, 1001U });
+    CHECK(req.destUnit == SUID{ 0xBB800U, 0x003U, 3003U });
+    CHECK(req.function == SuppDataFunction::CALL_ALERT);
+    std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+    REQUIRE(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) != nullptr);
+
+    // the extended ACK_RSP_FNE is not encoded here: the acceptance is aired as sourced by the FNE
+    answerSd(harness, req, SuppDataResult::SUCCESS);
+    tsbks = drainTSBKs(*harness.m_control);
+    const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+    REQUIRE(ack != nullptr);
+    CHECK(getUint24(ack->data(), 4U) == WUID_SYSTEM);
+    CHECK(getUint24(ack->data(), 7U) == 1001U);
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit and answered on its acknowledgement", "[p25][host][roaming][sd]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+    const SUID own = { 0xBB800U, 0x001U, 1001U };
+    const SUID roamer = { 0xBB800U, 0x002U, 2001U };
+    const SUID foreign = { 0xBB800U, 0x003U, 3003U };
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+
+    SECTION("Call_Alert_From_A_Roamer_Here_To_An_Own_Unit") {
+        injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own));
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* osp = findTSBK(tsbks, TSBKO::IOSP_CALL_ALRT);
+        REQUIRE(osp != nullptr);
+        CHECK(getUint24(osp->data(), 4U) == 1001U);
+        CHECK(getUint24(osp->data(), 7U) == 9000000U);
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
+
+        // ACK_RSP_U from the unit: SD_RSP SUCCESS echoing the request
+        buildAckResponseUnit(1001U, 9000000U, TSBKO::IOSP_CALL_ALRT, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        const SuppDataMessage rsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(rsp.result == SuppDataResult::SUCCESS);
+        CHECK(rsp.txnId == 0x00C0FFEEU);
+        CHECK(rsp.tagSeq == 0x00000777U);
+        CHECK(rsp.function == SuppDataFunction::CALL_ALERT);
+        CHECK(rsp.source == roamer);
+        CHECK(rsp.destUnit == own);
+        CHECK(rsp.paramLen == 0U);
+
+        // a repeated request is answered again without airing anything
+        injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own));
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size() == 2U);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) == nullptr);
+
+        // the record lingers, then goes
+        HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_SD_LINGER_MS);
+        CHECK(HostTestHooks::p25SuppDataDeliveryCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Short_Message_From_An_Own_Unit_To_A_Roamer_Here") {
+        SuppDataMessage msg = sdDelivery(SuppDataFunction::SHORT_MESSAGE, SUID{ 0xBB800U, 0x001U, 1002U }, roamer);
+        msg.paramLen = 2U;
+        msg.params[0U] = 0xBEU;
+        msg.params[1U] = 0x01U;
+        injectSd(harness, msg);
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* osp = findTSBK(tsbks, TSBKO::IOSP_MSG_UPDT);
+        REQUIRE(osp != nullptr);
+        CHECK(osp->at(2U) == 0xBEU);
+        CHECK(osp->at(3U) == 0x01U);
+        CHECK(getUint24(osp->data(), 4U) == 9000000U);
+        CHECK(getUint24(osp->data(), 7U) == 1002U);
+
+        buildAckResponseUnit(9000000U, 1002U, TSBKO::IOSP_MSG_UPDT, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+    }
+
+    SECTION("Status_Query_Answered_With_The_Unit_Status") {
+        injectSd(harness, sdDelivery(SuppDataFunction::STATUS_QUERY, roamer, own));
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* osp = findTSBK(tsbks, TSBKO::OSP_STS_Q);
+        REQUIRE(osp != nullptr);
+        CHECK(getUint24(osp->data(), 4U) == 1001U);
+        CHECK(getUint24(osp->data(), 7U) == 9000000U);
+
+        // STS_Q_RSP: octets 2-3 user and unit status, 4-6 target, 7-9 the responding unit
+        buildUnitSdRequest(TSBKO::ISP_STS_Q_RSP, 1001U, 9000000U, 0x4321U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        const SuppDataMessage rsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(rsp.result == SuppDataResult::SUCCESS);
+        REQUIRE(rsp.paramLen == 2U);
+        CHECK(rsp.params[0U] == 0x43U);
+        CHECK(rsp.params[1U] == 0x21U);
+    }
+
+    SECTION("Radio_Inhibit_From_A_Source_With_No_Address_Here") {
+        // a console of another system: the system-directed extended function names the FNE as its argument
+        injectSd(harness, sdDelivery(SuppDataFunction::RADIO_INHIBIT, foreign, own));
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* osp = findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT);
+        REQUIRE(osp != nullptr);
+        CHECK((((uint32_t)osp->at(2U) << 8) | osp->at(3U)) == ExtendedFunctions::INHIBIT);
+        CHECK(getUint24(osp->data(), 4U) == WUID_FNE);
+        CHECK(getUint24(osp->data(), 7U) == 1001U);
+
+        const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+        buildExtFunctionResponse((uint16_t)ExtendedFunctions::INHIBIT_ACK, WUID_FNE, 1001U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+    }
+
+    SECTION("Radio_Uninhibit_And_Check_Acknowledged") {
+        injectSd(harness, sdDelivery(SuppDataFunction::RADIO_CHECK, own, roamer, 0x1U));
+        injectSd(harness, sdDelivery(SuppDataFunction::RADIO_UNINHIBIT, own, roamer, 0x2U));
+        drainTSBKs(*harness.m_control);
+
+        buildExtFunctionResponse((uint16_t)ExtendedFunctions::UNINHIBIT_ACK, 1001U, 9000000U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        SuppDataMessage rsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(rsp.txnId == 0x2U);
+        CHECK(rsp.function == SuppDataFunction::RADIO_UNINHIBIT);
+        CHECK(rsp.result == SuppDataResult::SUCCESS);
+
+        buildExtFunctionResponse((uint16_t)ExtendedFunctions::CHECK_ACK, 1001U, 9000000U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        rsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(rsp.txnId == 0x1U);
+        CHECK(rsp.result == SuppDataResult::SUCCESS);
+    }
+
+    SECTION("Radio_Unit_Monitor_Not_Delivered") {
+        // IOSP_RAD_MON::encode() does not lay out a usable RAD_MON_CMD, so nothing is aired
+        SuppDataMessage msg = sdDelivery(SuppDataFunction::RADIO_UNIT_MONITOR, own, roamer);
+        msg.paramLen = 1U;
+        msg.params[0U] = 0x03U;
+        injectSd(harness, msg);
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+        CHECK(drainTSBKs(*harness.m_control).empty());
+    }
+
+    SECTION("No_Acknowledgement_Repeated_Then_Unsuccessful") {
+        injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own));
+        REQUIRE(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) != nullptr);
+
+        // aired again each second, answered before the FNE's local timer
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) != nullptr);
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1500U);
+        const SuppDataMessage rsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(rsp.result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+
+        // a late acknowledgement is not answered again
+        buildAckResponseUnit(1001U, 9000000U, TSBKO::IOSP_CALL_ALRT, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size() == 1U);
+    }
+
+    SECTION("Secondary_Response_Ends_The_Repeats") {
+        SuppDataMessage msg = sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own);
+        injectSd(harness, msg);
+        drainTSBKs(*harness.m_control);
+        msg.subFunc = network::NET_SUBFUNC::ROAM_SD_SRSP;
+        msg.targetRole = 0U;
+        msg.result = SuppDataResult::SUCCESS;
+        injectSd(harness, msg);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) == nullptr);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 2000U);
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
+    }
+
+    SECTION("Unit_Not_Registered_Here") {
+        injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, SUID{ 0xBB800U, 0x001U, 1005U }));
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_SU_NR_AT_SERVING);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) == nullptr);
+
+        injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, foreign, 0x2U));
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_SU_NR_AT_SERVING);
+    }
+
+    SECTION("Functions_Not_Delivered_By_A_Host") {
+        const uint8_t functions[] = { SuppDataFunction::RADIO_DETACH, SuppDataFunction::INDIV_REGROUP,
+            SuppDataFunction::INDIV_REGROUP_CANCEL };
+        uint32_t txnId = 0x10U;
+        for (uint8_t function : functions) {
+            SuppDataMessage msg = sdDelivery(function, own, roamer, txnId++);
+            if (function == SuppDataFunction::INDIV_REGROUP) {
+                msg.paramLen = 6U;
+            }
+            injectSd(harness, msg);
+            CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+        }
+
+        // the enhanced (eleven octet) radio unit monitor, and a call alert from a unit with no address here
+        SuppDataMessage msg = sdDelivery(SuppDataFunction::RADIO_UNIT_MONITOR, own, roamer, txnId++);
+        msg.paramLen = 11U;
+        injectSd(harness, msg);
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+        injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, foreign, own, txnId++));
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+        CHECK(drainTSBKs(*harness.m_control).empty());
+    }
+
+    SECTION("Calling_Serving_Role_Not_Taken") {
+        SuppDataMessage msg = sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own);
+        msg.targetRole = SuppDataRole::CALLING_SERVING;
+        injectSd(harness, msg);
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
+        CHECK(drainTSBKs(*harness.m_control).empty());
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 emergency alarm from a roamer on a group homed elsewhere is sent as supplementary data and delivered at another site", "[p25][host][roaming][sd][emergency]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    harness.network()->setMasterP25CapableForTest(true);
+    REQUIRE(registerRoamerOf(harness, 0x002U, 2001U) == 9000000U);
+
+    // the roamer affiliates to its home group $BB800.$002.$01F4, served here on talkgroup 600
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(9000000U, 0xBB800U, 0x002U, 0x01F4U)));
+    answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REGISTERED);
+    REQUIRE(HostTestHooks::p25IsGroupAff(*harness.m_control, 9000000U, 600U));
+    drainTSBKs(*harness.m_control);
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    buildEmergencyAlarmRequest(9000000U, 600U, 0x12U, 0x34U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+
+    const SuppDataMessage req = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+    CHECK(req.function == SuppDataFunction::EMERG_ALARM);
+    CHECK(req.targetRole == SuppDataRole::CALLING_SERVING);
+    CHECK(req.source == SUID{ 0xBB800U, 0x002U, 2001U });
+    CHECK(req.groupDest);
+    CHECK(req.destGroup == GROUP_HOMED_ELSEWHERE);
+    CHECK(req.affGroup == GROUP_HOMED_ELSEWHERE);
+    CHECK(req.tagRfss == SD_SITE);
+    REQUIRE(req.paramLen == 2U);
+    CHECK(req.params[0U] == 0x12U);
+    CHECK(req.params[1U] == 0x34U);
+
+    // acknowledged on air as a local alarm; nothing reaches the network as a trunking block
+    std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+    const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+    REQUIRE(ack != nullptr);
+    CHECK(((*ack)[2U] & 0x3FU) == TSBKO::ISP_EMERG_ALRM_REQ);
+    CHECK(getUint24(ack->data(), 7U) == 9000000U);
+    CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+    SECTION("Result_Only_Reports_Delivery") {
+        answerSd(harness, req, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+        CHECK(drainTSBKs(*harness.m_control).empty());
+        CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Own_Request_Returned_Not_Repeated") {
+        SuppDataMessage back = req;
+        back.txnId = 0x0000ABCDU;
+        back.targetRole = SuppDataRole::CALLED_SERVING;
+        injectSd(harness, back);
+        const SuppDataMessage rsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(rsp.txnId == 0x0000ABCDU);
+        CHECK(rsp.result == SuppDataResult::SUCCESS);
+        CHECK(drainTSBKs(*harness.m_control).empty());
+    }
+
+    SECTION("Delivered_At_Another_Site") {
+        // the same alarm sent by another site's host: the group has a talkgroup here, so the site takes it
+        SuppDataMessage other = req;
+        other.txnId = 0x0000BEEFU;
+        other.tagRfss = { 0xBB800U, 0x001U, 2U };
+        other.targetRole = SuppDataRole::CALLED_SERVING;
+        injectSd(harness, other);
+        const SuppDataMessage rsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(rsp.txnId == 0x0000BEEFU);
+        CHECK(rsp.result == SuppDataResult::SUCCESS);
+        CHECK(rsp.destGroup == GROUP_HOMED_ELSEWHERE);
+        CHECK(drainTSBKs(*harness.m_control).empty());
+
+        // a group with no talkgroup here is not delivered
+        other.txnId = 0x0000BEF0U;
+        other.destGroup = { 0xBB800U, 0x003U, 0x0101U };
+        injectSd(harness, other);
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+    }
+
+    SECTION("Cancellation_Sent_Too") {
+        buildEmergencyAlarmCancel(9000000U, 600U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        const SuppDataMessage cancel = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+        CHECK(cancel.function == SuppDataFunction::EMERG_ALARM_CANCEL);
+        CHECK(cancel.destGroup == GROUP_HOMED_ELSEWHERE);
+        CHECK(cancel.paramLen == 0U);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_ACK_RSP) != nullptr);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 emergency alarm from an own unit on an own talkgroup keeps the local path", "[p25][host][roaming][sd][emergency]")
+{
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    buildGroupAffRequest(1001U, 0x001U, 2001U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    drainTSBKs(*harness.m_control);
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
+    buildEmergencyAlarmRequest(1001U, 2001U, 0x00U, 0x00U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_ACK_RSP) != nullptr);
+    CHECK(harness.network()->tsduWriteCount() == tsduBefore + 1U);
+    CHECK(harness.network()->lastTSDULCO() == TSBKO::ISP_EMERG_ALRM_REQ);
+    CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
 
     p25::lc::TSBK::setSiteData(previous);
 }

@@ -25,6 +25,7 @@
 #include "p25/packet/ControlSignaling.h"
 #include "p25/packet/UnitCallControl.h"
 #include "p25/packet/GroupCallControl.h"
+#include "p25/packet/SuppDataControl.h"
 #include "p25/lookups/P25AffiliationLookup.h"
 #include "HostMain.h"
 #include "Host.h"
@@ -241,6 +242,18 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
         }
 
         m_lastMFID = tsbk->getMFId();
+
+        // supplementary data with a roaming SU, a unit of another system or a group homed elsewhere runs through the
+        //  FNE, and acknowledgements of supplementary data delivered from the FNE are answered to it
+        if (m_suppData->processRF(tsbk.get(), srcId, dstId)) {
+            if (!m_p25->m_ccRunning) {
+                m_p25->writeRF_Nulls();
+            }
+
+            m_inbound = false;
+            m_p25->m_rfState = prevRfState;
+            return true;
+        }
 
         // roaming SUs are served locally; U_REG_REQ and U_DE_REG_REQ carry the SUID rather than the WUID
         //  (TIA-102.AABC-D 2.3.28) and are classified in their own cases below
@@ -2156,6 +2169,7 @@ ControlSignaling::ControlSignaling(Control* p25, bool dumpTSBKData, bool debug, 
     m_telIntGrants(),
     m_unitCall(nullptr),
     m_groupCall(nullptr),
+    m_suppData(nullptr),
     m_convFallbackPacketDelay(0U),
     m_convFallback(false),
     m_adjSiteUpdateTimer(1000U),
@@ -2176,6 +2190,7 @@ ControlSignaling::ControlSignaling(Control* p25, bool dumpTSBKData, bool debug, 
 
     m_unitCall = new UnitCallControl(p25);
     m_groupCall = new GroupCallControl(p25);
+    m_suppData = new SuppDataControl(p25);
 
     m_adjSiteTable.clear();
     m_adjSiteUpdateCnt.clear();
@@ -2200,6 +2215,7 @@ ControlSignaling::~ControlSignaling()
     delete[] m_rfMBF;
     delete m_unitCall;
     delete m_groupCall;
+    delete m_suppData;
 }
 
 /* Updates and expires pending unit-to-unit availability transactions. */
@@ -2219,6 +2235,9 @@ void ControlSignaling::clock(uint32_t ms)
 
     // answer timers of group grant requests on groups homed in other systems
     m_groupCall->clock(ms);
+
+    // supplementary data request, delivery and repeat timers
+    m_suppData->clock(ms);
 
     // update and expire pending unit-to-unit availability transactions based on the response timer
     for (auto it = m_u2uAvailabilityTransactions.begin(); it != m_u2uAvailabilityTransactions.end(); ) {

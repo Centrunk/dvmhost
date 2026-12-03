@@ -77,6 +77,7 @@ namespace p25
     namespace packet { class HOST_SW_API Trunk; }
     namespace packet { class HOST_SW_API UnitCallControl; }
     namespace packet { class HOST_SW_API GroupCallControl; }
+    namespace packet { class HOST_SW_API SuppDataControl; }
     namespace lookups { class HOST_SW_API P25AffiliationLookup; }
 
     // ---------------------------------------------------------------------------
@@ -349,6 +350,7 @@ namespace p25
         friend class packet::ControlSignaling;
         friend class packet::UnitCallControl;
         friend class packet::GroupCallControl;
+        friend class packet::SuppDataControl;
         packet::ControlSignaling* m_control;
         friend class lookups::P25AffiliationLookup;
 
