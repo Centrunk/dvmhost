@@ -1661,15 +1661,8 @@ void Control::permittedTG(uint32_t dstId, bool dataPermit, bool telInt, uint32_t
     m_permittedSrcParty = UnitParty();
     m_permittedDstParty = UnitParty();
     if (m_permittedU2U) {
-        m_permittedSrcParty.address = m_permittedSrcId;
-        m_permittedSrcParty.suid.netId = m_siteData.netId();
-        m_permittedSrcParty.suid.sysId = m_siteData.sysId();
-        m_permittedSrcParty.suid.unitId = m_permittedSrcId;
-
-        m_permittedDstParty.address = dstId;
-        m_permittedDstParty.suid.netId = m_siteData.netId();
-        m_permittedDstParty.suid.sysId = m_siteData.sysId();
-        m_permittedDstParty.suid.unitId = dstId;
+        m_permittedSrcParty = ownUnitParty(m_permittedSrcId);
+        m_permittedDstParty = ownUnitParty(dstId);
     }
 
     // is this a data permit?
@@ -3691,10 +3684,7 @@ bool Control::airUnitParty(uint32_t address, UnitParty& party) const
         return false;
     }
 
-    party.address = address;
-    party.suid.netId = m_siteData.netId();
-    party.suid.sysId = m_siteData.sysId();
-    party.suid.unitId = address;
+    party = ownUnitParty(address);
     return true;
 }
 
@@ -3712,10 +3702,7 @@ bool Control::homeUnitParty(const network::roaming::SUID& suid, UnitParty& party
             return false;
         }
 
-        party.address = suid.unitId;
-        party.suid.netId = m_siteData.netId();
-        party.suid.sysId = m_siteData.sysId();
-        party.suid.unitId = suid.unitId;
+        party = ownUnitParty(suid.unitId);
         return true;
     }
 
@@ -3728,6 +3715,18 @@ bool Control::homeUnitParty(const network::roaming::SUID& suid, UnitParty& party
     party.address = networkSourceToAir(suid);
     party.wuid = party.address != 0U;
     return true;
+}
+
+/* Describes an own unit named by its Unit ID as a party of a unit-addressed service. */
+
+UnitParty Control::ownUnitParty(uint32_t unitId) const
+{
+    UnitParty party;
+    party.address = unitId;
+    party.suid.netId = m_siteData.netId();
+    party.suid.sysId = m_siteData.sysId();
+    party.suid.unitId = unitId;
+    return party;
 }
 
 /* Names the talker and listener of unit-to-unit voice for a network message. */
@@ -3977,6 +3976,14 @@ bool Control::rfUnitVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& nami
 
     unitNaming(src, dst, naming);
     return true;
+}
+
+/* Tests whether unit-to-unit voice from RF that cannot be named for the network is between own units only. */
+
+bool Control::isPlainUnitVoice(uint32_t srcId, uint32_t dstId) const
+{
+    return !isRoamingWuid(srcId) && !isRoamingWuid(dstId) && !m_permittedSrcParty.foreign && !m_permittedSrcParty.wuid &&
+        !m_permittedDstParty.foreign && !m_permittedDstParty.wuid;
 }
 
 /* Helper to process a unit de-registration from the affiliation table. */

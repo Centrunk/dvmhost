@@ -760,14 +760,6 @@ void HostTestHooks::p25WriteTerminator(p25::Control& control, const p25::lc::LC&
     control.writeRF_TDU(false);
 }
 
-/* Runs the RF voice call termination timer out for a finished call and clocks the controller. */
-
-void HostTestHooks::p25ExpireCallTermination(p25::Control& control, uint32_t srcId, uint32_t dstId)
-{
-    p25ArmCallTermination(control, srcId, dstId);
-    p25RunOutCallTermination(control);
-}
-
 /* Arms the RF voice call termination timer for a finished call as the RF terminator does. */
 
 void HostTestHooks::p25ArmCallTermination(p25::Control& control, uint32_t srcId, uint32_t dstId)

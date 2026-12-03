@@ -86,15 +86,9 @@ uint32_t RoamingCall::encode(const CallMessage& msg, uint8_t* buffer, uint32_t b
     buffer[1U] = msg.hopCount;                                                      // Hop Count
     SET_UINT32(msg.segmentId, buffer, 2U);                                          // Segment ID
     SET_UINT32(msg.callId, buffer, 6U);                                             // Call ID
-    SET_UINT24(msg.origin.netId, buffer, 10U);                                      // Originating RFSS WACN ID
-    SET_UINT16(msg.origin.sysId, buffer, 13U);                                      // Originating RFSS System ID
-    buffer[15U] = msg.origin.rfssId;                                                // Originating RFSS ID
-    SET_UINT24(msg.calling.netId, buffer, 16U);                                     // Calling WACN ID
-    SET_UINT16(msg.calling.sysId, buffer, 19U);                                     // Calling System ID
-    SET_UINT24(msg.calling.unitId, buffer, 21U);                                    // Calling Unit ID
-    SET_UINT24(msg.called.netId, buffer, 24U);                                      // Called WACN ID
-    SET_UINT16(msg.called.sysId, buffer, 27U);                                      // Called System ID
-    SET_UINT24(msg.called.unitId, buffer, 29U);                                     // Called Unit ID
+    Roaming::writeRfss(msg.origin, buffer, 10U);                                    // Originating RFSS
+    Roaming::writeSUID(msg.calling, buffer, 16U);                                   // Calling SUID
+    Roaming::writeSUID(msg.called, buffer, 24U);                                    // Called SUID
 
     switch (msg.subFunc) {
     case NET_SUBFUNC::ROAM_CALL_SETUP:
@@ -150,15 +144,10 @@ RoamDecode::E RoamingCall::decode(uint8_t subFunc, const uint8_t* data, uint32_t
     }
 
     out.callId = GET_UINT32(data, 6U);
-    out.origin.netId = GET_UINT24(data, 10U);
-    out.origin.sysId = GET_UINT16(data, 13U);
-    out.origin.rfssId = data[15U];
-    out.calling.netId = GET_UINT24(data, 16U);
-    out.calling.sysId = GET_UINT16(data, 19U);
-    out.calling.unitId = GET_UINT24(data, 21U);
-    out.called.netId = GET_UINT24(data, 24U);
-    out.called.sysId = GET_UINT16(data, 27U);
-    out.called.unitId = GET_UINT24(data, 29U);
+    if (!Roaming::readRfss(data, 10U, out.origin) || !Roaming::readSUID(data, 16U, out.calling) ||
+        !Roaming::readSUID(data, 24U, out.called)) {
+        return RoamDecode::OUT_OF_RANGE;
+    }
 
     switch (subFunc) {
     case NET_SUBFUNC::ROAM_CALL_SETUP:
@@ -236,7 +225,7 @@ bool RoamingCall::isKnownResult(uint8_t result)
 bool RoamingCall::validate(const CallMessage& msg)
 {
     // every call names its parties and its calling serving RFSS by assigned, in-range identities (BACA Table 6)
-    if (!validParty(msg.calling) || !validParty(msg.called) || !SUID::validIdentity(msg.origin.netId, msg.origin.sysId)) {
+    if (!Roaming::validParty(msg.calling) || !Roaming::validParty(msg.called) || !SUID::validIdentity(msg.origin.netId, msg.origin.sysId)) {
         return false;
     }
 
@@ -260,11 +249,4 @@ bool RoamingCall::validate(const CallMessage& msg)
     default:
         return false;
     }
-}
-
-/* Checks that a SUID names an assigned system and fits its field widths. */
-
-bool RoamingCall::validParty(const SUID& suid)
-{
-    return suid.valid() && suid.unitId != 0U && SUID::validIdentity(suid.netId, suid.sysId);
 }

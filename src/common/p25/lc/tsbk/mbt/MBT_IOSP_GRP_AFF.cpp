@@ -89,8 +89,6 @@ void MBT_IOSP_GRP_AFF::encodeMBT(data::DataHeader& dataHeader, uint8_t* pduUserD
     AMBT::encode(dataHeader, pduUserData);
 }
 
-/* Returns a string that represents the current TSBK. */
-
 /* Sets the home system of the group named by a response. */
 
 void MBT_IOSP_GRP_AFF::setGroupSystem(uint32_t netId, uint32_t sysId)
@@ -99,7 +97,7 @@ void MBT_IOSP_GRP_AFF::setGroupSystem(uint32_t netId, uint32_t sysId)
     m_sysId = sysId & 0xFFFU;
 }
 
-/* Returns a string that represents the current AMBT. */
+/* Returns a string that represents the current TSBK. */
 
 std::string MBT_IOSP_GRP_AFF::toString(bool isp)
 {

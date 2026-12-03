@@ -61,9 +61,6 @@ namespace network
         /** @brief SD_CalledHome_Timeout: time the destination home RFSS waits for responses from the destination serving
          *  RFSSs, in milliseconds (BACD 5.6, Table 35 default). */
         const uint32_t ROAM_SD_CALLED_HOME_TIMEOUT_MS = 3500U;
-        /** @brief SD_CalledServing_Timeout: time a destination serving RFSS waits for the secondary response after it
-         *  sent an error response, in milliseconds (BACD 5.6, Table 35 default). */
-        const uint32_t ROAM_SD_CALLED_SERVING_TIMEOUT_MS = 3800U;
         /** @brief Time a destination serving FNE waits for its site hosts to answer a delivery before it answers
          *  SDE_UNSUCCESSFUL_FWD, in milliseconds (BACD 5.4.4 "local timeout", local policy; kept below
          *  SD_CalledHome_Timeout so the error response reaches the destination home first). */
@@ -362,12 +359,6 @@ namespace network
              * @returns bool True if every field the sub-function carries is in range; otherwise, false.
              */
             static bool validateInterest(const SuppDataInterestMessage& msg);
-            /**
-             * @brief Checks that a SUID names an assigned system and a nonzero Unit ID and fits its field widths.
-             * @param suid SUID to check.
-             * @returns bool True if valid; otherwise, false.
-             */
-            static bool validParty(const SUID& suid);
             /**
              * @brief Checks that an SGID names an assigned system and a nonzero Group ID and fits its field widths.
              * @param sgid SGID to check.

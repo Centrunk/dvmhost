@@ -20,7 +20,6 @@
 #include "common/Log.h"
 #include "common/Utils.h"
 #include "p25/lc/tsbk/OSP_DVM_GIT_HASH.h"
-#include "p25/lc/tsbk/ISP_UU_ANS_RSP.h"
 #include "p25/packet/Voice.h"
 #include "p25/packet/ControlSignaling.h"
 #include "p25/packet/UnitCallControl.h"
@@ -375,14 +374,14 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
 
                 // a call with a roaming SU or an SU of another system is set up with the FNE by unit call control;
                 //  calls between own units keep the path below
-                if (UnitCallControl::isCallControlled(caller, called)) {
+                if (!isPlainUnitPair(caller, called)) {
                     m_unitCall->processRequest(caller, called, serviceOptions);
                     break;
                 }
 
                 const uint32_t calledId = called.address;
 
-                if (isU2UCallActive(caller, called)) {
+                if (m_p25->m_affiliations->isU2UGranted(caller.address, called.address)) {
                     // control-channel continuation of an active message-trunked U2U call;
                     // address the existing assignment to the requesting SU and do not
                     // restart target availability checking
@@ -403,7 +402,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
 
                 if (m_unitToUnitAvailCheck) {
                     startU2UAvailabilityTransaction(caller, called, serviceOptions, true, true, tsbk->getMFId());
-                    writeRF_TSDU_UU_Ans_Req(caller, called, serviceOptions, false);
+                    writeRF_TSDU_UU_Ans_Req(caller, called, serviceOptions);
                 }
                 else {
                     // some SUs use manual-answer signaling even when the FNE grants an unchecked
@@ -1468,17 +1467,8 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                     case TSBKO::IOSP_UU_ANS:
                     {
                         // both units are own units named by their Unit IDs (roaming parties were dropped above)
-                        const auto ownUnit = [this](uint32_t unitId) {
-                            UnitParty party;
-                            party.address = unitId;
-                            party.suid.netId = m_p25->m_siteData.netId();
-                            party.suid.sysId = m_p25->m_siteData.sysId();
-                            party.suid.unitId = unitId;
-                            return party;
-                        };
-
-                        const UnitParty netSrc = ownUnit(tsbk->getSrcId());
-                        const UnitParty netDst = ownUnit(tsbk->getDstId());
+                        const UnitParty netSrc = m_p25->ownUnitParty(tsbk->getSrcId());
+                        const UnitParty netDst = m_p25->ownUnitParty(tsbk->getDstId());
                         if (tsbk->getResponse() > 0U) {
                             // in a response the answering unit is the source and the calling unit the destination
                             if (m_verbose) {
@@ -2031,10 +2021,6 @@ bool ControlSignaling::processRoamingUnit(lc::TSBK* tsbk, uint32_t srcId, uint32
     case TSBKO::ISP_EMERG_ALRM_REQ:
         // an emergency alarm is served for every registered roamer, whatever its service profile; it reaches the
         // network under the SU's home identity
-        LogWarning(LOG_RF, P25_TSDU_STR ", %s, roaming unit emergency alarm, netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u, dstId = %u, siteId = $%02X",
-            tsbk->toString(true).c_str(), suid.netId, suid.sysId, suid.unitId, srcId, dstId, m_p25->m_siteData.siteId());
-        ::ActivityLogEx(LOG_P25, true, "emergency alarm request from roaming unit %u ($%05X.$%03X), wuid = %u, site $%02X",
-            suid.unitId, suid.netId, suid.sysId, srcId, m_p25->m_siteData.siteId());
         m_p25->m_affiliations->touchUnitRegTimer(srcId);
         return true;
 
@@ -2403,13 +2389,8 @@ void ControlSignaling::writeNetworkRF(lc::TDULC* tduLc, const uint8_t* data, boo
 
                 controlByte = naming.controlFlags;
             }
-            else {
-                const UnitParty& permitSrc = m_p25->m_permittedSrcParty;
-                const UnitParty& permitDst = m_p25->m_permittedDstParty;
-                const bool plainUnits = !m_p25->isRoamingWuid(srcId) && !m_p25->isRoamingWuid(dstId) &&
-                    !permitSrc.foreign && !permitSrc.wuid && !permitDst.foreign && !permitDst.wuid;
-                if (!plainUnits)
-                    return;
+            else if (!m_p25->isPlainUnitVoice(srcId, dstId)) {
+                return;
             }
         }
         else {
@@ -3815,7 +3796,7 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
                             iosp->toString().c_str(), iosp->getEmergency(), iosp->getEncrypted(), iosp->getPriority(), iosp->getGrpVchId(), iosp->getGrpVchNo(), srcId, dstId);
                     }
 
-                    // transmit private grant; a WUID never leaves the site, so the network copy is written below
+                    // transmit private grant
                     writeRF_TSDU_SBF_Imm(iosp.get(), true);
                     if (m_redundantGrant) {
                         for (int i = 0; i < 3; i++)
@@ -4120,8 +4101,7 @@ bool ControlSignaling::writeRF_TSDU_SNDCP_Grant(uint32_t srcId, bool skip, uint3
 
 /* Helper to write a unit to unit answer request packet. */
 
-void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions,
-    bool noNet)
+void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions)
 {
     const uint32_t srcId = caller.address;
     const uint32_t dstId = called.address;
@@ -4134,7 +4114,7 @@ void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const Un
 
     VERBOSE_LOG_TSBK(iosp->toString(), srcId, dstId);
     if (isPlainUnitPair(caller, called)) {
-        writeRF_TSDU_SBF_Imm(iosp.get(), noNet);
+        writeRF_TSDU_SBF_Imm(iosp.get(), false);
         return;
     }
 
@@ -4164,11 +4144,6 @@ void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const Un
         else {
             writeRF_TSDU_SBF_Imm(iosp.get(), true);
         }
-    }
-
-    // an answer request with a roaming or foreign unit never goes to the network
-    if (!noNet) {
-        LogWarning(LOG_RF, P25_TSDU_STR ", %s, answer request with a roaming or foreign unit not sent to the network", iosp->toString().c_str());
     }
 }
 
@@ -5217,13 +5192,6 @@ std::vector<ControlSignaling::U2UAvailabilityTransaction>::iterator ControlSigna
         });
 }
 
-/* Tests whether two units are the parties of an active unit-to-unit grant at this site. */
-
-bool ControlSignaling::isU2UCallActive(const UnitParty& first, const UnitParty& second) const
-{
-    return m_p25->m_affiliations->isU2UGranted(first.address, second.address);
-}
-
 /* Requests a unit-to-unit voice channel for two own units. */
 
 bool ControlSignaling::requestU2UGrant(const UnitParty& src, const UnitParty& dst, uint8_t serviceOptions,
@@ -5242,8 +5210,6 @@ bool ControlSignaling::isPlainUnitPair(const UnitParty& first, const UnitParty& 
 {
     return !first.foreign && !first.wuid && !second.foreign && !second.wuid;
 }
-
-
 
 /* Produces the ordered key for retained transaction MFID state. */
 

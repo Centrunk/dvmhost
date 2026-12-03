@@ -486,15 +486,13 @@ namespace p25
             /**
              * @brief Helper to write a unit to unit answer request packet.
              *  The request is aired when the called unit has an address here, in the extended form when the calling
-             *  unit has none; the network copy names both units as the network knows them.
+             *  unit has none; only a request between two own units named by their addresses goes to the network.
              * @param caller Calling unit.
              * @param called Called unit.
              * @param serviceOptions Service Options of the request, carried when either unit is not an own unit
              *  named by its address.
-             * @param noNet Flag indicating the request came from the network and is only aired.
              */
-            void writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions,
-                bool noNet);
+            void writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions);
             /**
              * @brief Helper to write a acknowledge packet.
              * @param dstId Target Radio ID (WUID, or the SUID Unit ID when a SUID is given).
@@ -750,13 +748,6 @@ namespace p25
              */
             std::vector<U2UAvailabilityTransaction>::iterator findU2UTransaction(const UnitParty& caller,
                 const UnitParty& called);
-            /**
-             * @brief Tests whether two own units are the parties of an active unit-to-unit grant at this site.
-             * @param first One unit.
-             * @param second The other unit.
-             * @returns bool True if the grant is active for these two units; otherwise, false.
-             */
-            bool isU2UCallActive(const UnitParty& first, const UnitParty& second) const;
             /**
              * @brief Requests a unit-to-unit voice channel for two own units: grants locally when this site owns grant
              *  decisions, otherwise asks the network by the units' addresses.

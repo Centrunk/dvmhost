@@ -61,14 +61,6 @@ namespace p25
             explicit UnitCallControl(Control* p25);
 
             /**
-             * @brief Tests whether a unit-to-unit call between two parties runs call control.
-             * @param caller Calling unit.
-             * @param called Called unit.
-             * @returns bool True if either party is a roaming SU or an SU of another system; otherwise, false.
-             */
-            static bool isCallControlled(const UnitParty& caller, const UnitParty& called);
-
-            /**
              * @brief Processes a unit-to-unit voice service request from RF whose parties run call control
              *  (calling serving role).
              * @param caller Requesting unit (its address is the RF source).

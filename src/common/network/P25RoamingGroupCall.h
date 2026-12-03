@@ -39,12 +39,6 @@ namespace network
         /** @brief Last ROAMING sub-function reserved for group call control (0x50 - 0x5F). */
         const uint8_t ROAM_GRP_CALL_SUBFUNC_LAST = 0x5FU;
 
-        /** @brief Length of the fields every group call message carries after the ROAMING common header (call ID 4,
-         *  SGID 7, segment serving RFSS 6) in bytes. */
-        const uint32_t ROAM_GRP_CALL_COMMON_LEN = 17U;
-        /** @brief Byte offset of the first sub-function specific field of a group call message. */
-        const uint32_t ROAM_GRP_CALL_BODY_OFFSET = ROAM_HEADER_LEN + ROAM_GRP_CALL_COMMON_LEN;
-
         /** @brief Total ROAM_GRP_CALL_SETUP length in bytes. */
         const uint32_t MSG_ROAM_GRP_CALL_SETUP_LEN = 31U;
         /** @brief Total ROAM_GRP_CALL_RESULT length in bytes. */
@@ -162,7 +156,6 @@ namespace network
                 HANG_TIME = 1U,                         //!< Tgchhangtime expired at the group home
                 NO_RESPONSE = 2U,                       //!< A neighbour did not answer in time
                 LINK_DOWN = 3U,                         //!< Connectivity to a neighbour was lost
-                POLICY = 4U,                            //!< Released by local policy
                 DEREGISTERED = 5U,                      //!< The serving RFSS is no longer registered for the group
                 NO_MEMBERS = 6U                         //!< The serving RFSS holds no affiliation to the group
             };
@@ -260,12 +253,6 @@ namespace network
              * @returns bool True if every field the sub-function carries is in range; otherwise, false.
              */
             static bool validate(const GroupCallMessage& msg);
-            /**
-             * @brief Checks that a SUID names an assigned system and a nonzero Unit ID and fits its field widths.
-             * @param suid SUID to check.
-             * @returns bool True if valid; otherwise, false.
-             */
-            static bool validTalker(const SUID& suid);
         };
     } // namespace roaming
 } // namespace network

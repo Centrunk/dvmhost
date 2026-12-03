@@ -245,19 +245,6 @@ bool P25RoamingClient::isPending(const SUID& suid) const
     return m_pending.find(suid.pack()) != m_pending.end();
 }
 
-/* Gets whether a roamer's home granted emergency access only. */
-
-bool P25RoamingClient::isEmergencyOnly(const SUID& suid) const
-{
-    if (!suid.valid()) {
-        return false;
-    }
-
-    std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_roamers.find(suid.pack());
-    return it != m_roamers.end() && it->second.profile.access == RoamAccess::EMERGENCY_ONLY;
-}
-
 /* Gets the service profile the home returned for a roamer registered here. */
 
 bool P25RoamingClient::roamerProfile(const SUID& suid, Profile& profile) const
