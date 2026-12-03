@@ -1246,7 +1246,22 @@ void Control::clock()
         p25::data::LowSpeedData lsd = p25::data::LowSpeedData();
 
         uint8_t controlByte = 0x00U;
-        m_network->writeP25TDU(lc, lsd);
+
+        // the network knows a roaming SU by its home identity; a pool WUID never leaves the site
+        bool sendTerminator = true;
+        network::roaming::SUID suid;
+        if (roamingSource(m_rfCallTermSrcId, suid)) {
+            lc.setSrcId(suid.unitId);
+            lc.setNetId(suid.netId);
+            lc.setSysId(suid.sysId);
+            controlByte |= network::NET_CTRL_SRC_SUID;
+        }
+        else if (isRoamingWuid(m_rfCallTermSrcId)) {
+            sendTerminator = false;
+        }
+
+        if (sendTerminator)
+            m_network->writeP25TDU(lc, lsd, controlByte);
 
         m_rfCallTermDstId = 0U;
         m_rfCallTermSrcId = 0U;
