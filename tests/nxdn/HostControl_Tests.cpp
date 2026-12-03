@@ -191,8 +191,7 @@ public:
     NXDNTestNetwork(uint16_t localPort = 0U, uint32_t peerId = 1U, bool disallowUnitToUnit = false) :
         network::Network("127.0.0.1", 1U, localPort, peerId, "test", true, true, false, false, true, false, true, true, false, false, false, false, disallowUnitToUnit),
         m_resetNXDNCount(0U),
-        m_unitRegProtocols(),
-        m_unitDeregProtocols()
+        m_unitRegProtocols()
     {
         // keep protocol gates deterministic for this NXDN-focused harness
         m_dmrEnabled = false;
@@ -434,28 +433,12 @@ public:
         return network::Network::announceUnitRegistration(srcId, protocol);
     }
 
-    /**
-     * @brief Records the protocol of a unit deregistration announcement before sending it.
-     * @param srcId Source radio ID.
-     * @param protocol Deregistering protocol.
-     * @returns bool True, if the announcement was sent; otherwise, false.
-     */
-    bool announceUnitDeregistration(uint32_t srcId, network::NET_SUBFUNC::ENUM protocol) override
-    {
-        m_unitDeregProtocols.push_back(protocol);
-        return network::Network::announceUnitDeregistration(srcId, protocol);
-    }
-
     /** @brief Gets the protocol carried by each unit registration announcement. */
     const std::vector<network::NET_SUBFUNC::ENUM>& unitRegProtocols() const { return m_unitRegProtocols; }
-
-    /** @brief Gets the protocol carried by each unit deregistration announcement. */
-    const std::vector<network::NET_SUBFUNC::ENUM>& unitDeregProtocols() const { return m_unitDeregProtocols; }
 
 private:
     uint32_t m_resetNXDNCount;
     std::vector<network::NET_SUBFUNC::ENUM> m_unitRegProtocols;
-    std::vector<network::NET_SUBFUNC::ENUM> m_unitDeregProtocols;
 };
 
 // ---------------------------------------------------------------------------

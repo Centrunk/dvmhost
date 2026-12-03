@@ -90,11 +90,6 @@ namespace p25
              * @returns size_t Number of pending requests.
              */
             size_t requestCount() const { return m_requests.size(); }
-            /**
-             * @brief Gets the number of deliveries held (waiting for the SU, or answered and kept for repeats).
-             * @returns size_t Number of delivery records.
-             */
-            size_t deliveryCount() const { return m_deliveries.size(); }
 
         private:
             /**

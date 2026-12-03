@@ -27,6 +27,19 @@ using namespace p25::lc::tsbk;
 #include <catch2/catch_test_macros.hpp>
 #include <cstring>
 
+/**
+ * @brief Compares encoded octets 2-9 with a hand-derived known answer.
+ * @param[in] raw Encoded bytes.
+ * @param[in] expected Expected octets.
+ */
+static void checkOctets(const uint8_t* raw, const uint8_t (&expected)[8U])
+{
+    for (uint32_t i = 0U; i < 8U; i++) {
+        INFO("octet " << (i + 2U));
+        CHECK(raw[i + 2U] == expected[i]);
+    }
+}
+
 TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
     // known-answer vectors are derived by hand from TIA-102.AABC-D figures, not from round trips
     const SiteData previousSiteData = TSBK::getSiteData();
@@ -44,10 +57,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
 
         const uint8_t expected[8U] = { 0x02U, 0xABU, 0xCDU, 0x12U, 0x34U, 0x0FU, 0x42U, 0x40U };
         CHECK((raw[0U] & 0x3FU) == TSBKO::OSP_LOC_REG_RSP);
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     SECTION("U_REG_RSP_Abbreviated_Roaming_Known_Bytes_Figure_6_2_21_1") {
@@ -63,10 +73,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
 
         const uint8_t expected[8U] = { 0x22U, 0xA5U, 0x0FU, 0x42U, 0x40U, 0x7AU, 0x12U, 0x00U };
         CHECK((raw[0U] & 0x3FU) == TSBKO::IOSP_U_REG);
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     SECTION("U_REG_RSP_Abbreviated_Home_Unchanged") {
@@ -80,10 +87,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
         iosp.encode(raw, true, true);
 
         const uint8_t expected[8U] = { 0x02U, 0xA5U, 0x00U, 0x03U, 0xE9U, 0x00U, 0x03U, 0xE9U };
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     SECTION("U_REG_RSP_Extended_Known_Bytes_Figure_6_2_21_2") {
@@ -127,10 +131,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
 
         const uint8_t expected[8U] = { 0x00U, 0x12U, 0x34U, 0x56U, 0xB7U, 0x0FU, 0x42U, 0x40U };
         CHECK((raw[0U] & 0x3FU) == TSBKO::OSP_U_DEREG_ACK);
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     SECTION("U_DEREG_ACK_Home_Unchanged") {
@@ -142,10 +143,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
         osp.encode(raw, true, true);
 
         const uint8_t expected[8U] = { 0x00U, 0xBBU, 0x80U, 0x02U, 0xA5U, 0x00U, 0x03U, 0xE9U };
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     SECTION("ACK_RSP_FNE_Target_SUID_Known_Bytes_Figure_6_2_1_2") {
@@ -163,10 +161,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
 
         const uint8_t expected[8U] = { 0xECU, 0x12U, 0x34U, 0x56U, 0xB7U, 0x0FU, 0x42U, 0x40U };
         CHECK((raw[0U] & 0x3FU) == TSBKO::IOSP_ACK_RSP);
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     SECTION("ACK_RSP_FNE_Extended_Home_Unchanged") {
@@ -181,10 +176,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
         iosp.encode(raw, true, true);
 
         const uint8_t expected[8U] = { 0xECU, 0xBBU, 0x80U, 0x02U, 0xA5U, 0x00U, 0x03U, 0xE9U };
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     // a non-home SUID carrying System ID $000 must be echoed as $000, not replaced by the site System ID
@@ -202,10 +194,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
         iosp.encode(raw, true, true);
 
         const uint8_t expected[8U] = { 0xECU, 0xBBU, 0x80U, 0x00U, 0x00U, 0x0FU, 0x42U, 0x40U };
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     SECTION("U_DEREG_ACK_SUID_WACN_And_System_ID_Zero_Echoed") {
@@ -219,10 +208,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
         osp.encode(raw, true, true);
 
         const uint8_t expected[8U] = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x0FU, 0x42U, 0x40U };
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     SECTION("U_REG_RSP_Abbreviated_System_ID_Zero_Echoed") {
@@ -237,10 +223,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
         iosp.encode(raw, true, true);
 
         const uint8_t expected[8U] = { 0x20U, 0x00U, 0x0FU, 0x42U, 0x40U, 0x00U, 0x00U, 0x00U };
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     SECTION("U_REG_RSP_REG_FAIL_Known_Bytes_Figure_6_2_21_1") {
@@ -256,10 +239,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
 
         const uint8_t expected[8U] = { 0x19U, 0x11U, 0x0FU, 0x42U, 0x40U, 0x89U, 0x54U, 0x40U };
         CHECK((raw[0U] & 0x3FU) == TSBKO::IOSP_U_REG);
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     SECTION("U_REG_CMD_Known_Bytes") {
@@ -273,10 +253,7 @@ TEST_CASE("TSBK registration responses", "[p25][tsbk][registration]") {
 
         const uint8_t expected[8U] = { 0x00U, 0x00U, 0x89U, 0x54U, 0x40U, 0xFFU, 0xFFU, 0xFCU };
         CHECK((raw[0U] & 0x3FU) == TSBKO::OSP_U_REG_CMD);
-        for (uint32_t i = 0U; i < 8U; i++) {
-            INFO("octet " << (i + 2U));
-            CHECK(raw[i + 2U] == expected[i]);
-        }
+        checkOctets(raw, expected);
     }
 
     TSBK::setSiteData(previousSiteData);

@@ -483,12 +483,6 @@ public:
      */
     static void p25SetRoamingAllowUnverified(p25::Control& control, bool allow);
     /**
-     * @brief Sets roamingHomeTimeout.
-     * @param control P25 controller.
-     * @param ms Timeout in milliseconds.
-     */
-    static void p25SetRoamingHomeTimeout(p25::Control& control, uint32_t ms);
-    /**
      * @brief Gets the P25 roaming client.
      * @param control P25 controller.
      * @returns p25::lookups::P25RoamingClient* Roaming client.
@@ -520,17 +514,6 @@ public:
      * @param ack Flag indicating requests are acknowledged.
      */
     static void p25SetAckTSBKRequests(p25::Control& control, bool ack);
-    /**
-     * @brief Applies a Serving Registration outcome on air as the roaming client's outcome callback does.
-     * @param control P25 controller.
-     * @param suid Roaming SUID.
-     * @param outcome Outcome.
-     * @param profile Service profile from the home.
-     * @param onAir Flag indicating an SU request is waiting for an on-air answer.
-     * @returns bool True if the SU is admitted locally; otherwise, false.
-     */
-    static bool p25ProcessRoamingOutcome(p25::Control& control, const network::roaming::SUID& suid,
-        p25::lookups::P25RoamingClient::Outcome outcome, const p25::lookups::P25RoamingClient::Profile& profile, bool onAir);
     /**
      * @brief Writes an RF voice LDU1 to the network using the given link control.
      * @param control P25 controller.
@@ -675,13 +658,6 @@ public:
      * @returns size_t Number of pending requests.
      */
     static size_t p25SuppDataRequestCount(const p25::Control& control);
-    /**
-     * @brief Gets the number of P25 supplementary data deliveries held (waiting for the SU, or answered and kept for
-     *  repeats).
-     * @param control P25 control instance.
-     * @returns size_t Number of delivery records.
-     */
-    static size_t p25SuppDataDeliveryCount(const p25::Control& control);
     /**
      * @brief Tells P25 unit call control a unit-to-unit grant is being released, as the grant release callback
      *  installed by setOptions() (which the harness does not call) does.
