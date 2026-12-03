@@ -1387,6 +1387,13 @@ void FNETestHooks::registerSuidUnit(TrafficNetwork& network, uint32_t peerId, co
     network.m_unitRouteRegistry.updateSuid(suid, peerId, peerId, now);
 }
 
+/* Shows an emergency alarm or its cancellation from another system to the FNE's own peers. */
+
+void FNETestHooks::showGroupEmergency(TrafficNetwork& network, const roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers)
+{
+    network.m_roamingSuppDataHost->groupEmergency(msg, hostPeers);
+}
+
 /* Tests whether a destination holds a grant in the global grant table. */
 
 bool FNETestHooks::isGranted(TrafficNetwork& network, uint32_t dstId)

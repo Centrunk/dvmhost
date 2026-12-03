@@ -21,10 +21,14 @@
 #include "common/network/P25Roaming.h"
 #include "common/network/P25RoamingCall.h"
 #include "common/network/P25RoamingGroupCall.h"
+#include "common/network/P25RoamingSuppData.h"
 #include "common/p25/P25Utils.h"
 #include "common/p25/Sync.h"
 #include "common/p25/lc/tsbk/IOSP_STS_UPDT.h"
 #include "common/p25/lc/tsbk/IOSP_UU_ANS.h"
+#include "common/p25/lc/tsbk/ISP_CAN_SRV_REQ.h"
+#include "common/p25/lc/tsbk/ISP_EMERG_ALRM_REQ.h"
+#include "common/p25/lc/tsbk/TSBKFactory.h"
 #include "common/yaml/Yaml.h"
 
 #include <algorithm>
@@ -2553,6 +2557,332 @@ TEST_CASE("FNE keeps supplementary data blocks with a roaming party off other sy
             U2U_SITE_B, 0x2103U);
         CHECK(find(writes, U2U_SITE_A) != nullptr);
         CHECK(find(writes, U2U_LINK_911) == nullptr);
+    }
+}
+
+namespace {
+    const uint32_t EMERG_CONSOLE = 1004U;                                           // console peer
+    const uint32_t EMERG_GROUP = 0x0100U;                                           // talkgroup of DEE00.13B
+
+    /**
+     * @brief Sets up the unit-to-unit peers plus a console peer.
+     * @param harness Harness to set up.
+     */
+    void setUpEmergency(RoamingFNEHarness& harness)
+    {
+        setUpUnitToUnit(harness);
+        FNETestHooks::addPeer(harness.traffic, EMERG_CONSOLE, network::NET_STAT_RUNNING, true).peerClass(network::PEER_CONN_CLASS_CONSOLE);
+    }
+
+    /**
+     * @brief Gets the P25 writes to one peer.
+     * @param writes P25 writes.
+     * @param peerId Peer ID.
+     * @returns std::vector<FNETestHooks::PeerWrite> Writes to the peer.
+     */
+    std::vector<FNETestHooks::PeerWrite> writesTo(const std::vector<FNETestHooks::PeerWrite>& writes, uint32_t peerId)
+    {
+        std::vector<FNETestHooks::PeerWrite> out;
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == peerId)
+                out.push_back(write);
+        }
+        return out;
+    }
+
+    /**
+     * @brief Reads a 24-bit header field (source at 5, destination at 8) of a P25 network message.
+     * @param message Message bytes.
+     * @param offset Field offset.
+     * @returns uint32_t Field value.
+     */
+    uint32_t headerIdAt(const std::vector<uint8_t>& message, uint32_t offset)
+    {
+        return GET_UINT24(message.data(), offset);
+    }
+
+    /**
+     * @brief Decodes the trunking block of a P25 network TSDU message.
+     * @param message Message bytes.
+     * @returns std::unique_ptr<p25::lc::TSBK> Decoded block (REQUIREs success).
+     */
+    std::unique_ptr<p25::lc::TSBK> blockOf(const std::vector<uint8_t>& message)
+    {
+        REQUIRE(message.size() >= 24U + p25::defines::P25_TSDU_FRAME_LENGTH_BYTES);
+        std::vector<uint8_t> data(message.begin() + 24U, message.begin() + 24U + p25::defines::P25_TSDU_FRAME_LENGTH_BYTES);
+        std::unique_ptr<p25::lc::TSBK> tsbk = p25::lc::tsbk::TSBKFactory::createTSBK(data.data());
+        REQUIRE(tsbk != nullptr);
+        return tsbk;
+    }
+} // namespace
+
+TEST_CASE("FNE shows an emergency alarm with a roaming party to its own peers once and keeps it off other systems' links",
+    "[fne][roaming][traffic][sd][emergency]")
+{
+    RoamingFNEHarness harness;
+    setUpEmergency(harness);
+    FNETestHooks::registerSuidUnit(harness.traffic, U2U_SITE_A, SUID{ 0xDEE00U, 0x911U, U2U_ROAMER });
+
+    auto run = [&](const std::vector<uint8_t>& message, uint32_t peerId, uint32_t streamId) {
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::processP25Frame(harness.traffic, message, peerId, streamId);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        return p25Writes(writes);
+    };
+
+    const uint8_t roamer = network::NET_CTRL_SRC_SUID | network::NET_CTRL_ISP;
+
+    SECTION("A_Roamers_Alarm_Reaches_Each_Own_Peer_Once_By_Home_Identity") {
+        p25::lc::tsbk::ISP_EMERG_ALRM_REQ alarm;
+        alarm.setSpecialInfo1(0x01U);
+        alarm.setSrcId(U2U_ROAMER);
+        alarm.setDstId(EMERG_GROUP);
+        const std::vector<FNETestHooks::PeerWrite> writes = run(tsduMessage(alarm, 0xDEE00U, 0x911U, roamer), U2U_SITE_A, 0x2201U);
+        for (uint32_t peerId : { U2U_SITE_B, EMERG_CONSOLE }) {
+            const std::vector<FNETestHooks::PeerWrite> to = writesTo(writes, peerId);
+            REQUIRE(to.size() == 1U);
+            CHECK(to[0U].data[14U] == roamer);
+            CHECK(headerNetIdOf(to[0U].data) == 0xDEE00U);
+            CHECK(headerSysIdOf(to[0U].data) == 0x911U);
+            CHECK(headerIdAt(to[0U].data, 5U) == U2U_ROAMER);
+            CHECK(blockOf(to[0U].data)->getSrcId() == U2U_ROAMER);
+        }
+
+        // an older host never sees the roamer as an own unit of the same number; no other system gets the block
+        CHECK(writesTo(writes, U2U_PLAIN).empty());
+        CHECK(writesTo(writes, U2U_LINK_911).empty());
+        CHECK(writesTo(writes, U2U_LINK_912).empty());
+    }
+
+    SECTION("A_Roamers_Alarm_Cancellation_Stays_Off_Other_Systems_Links") {
+        p25::lc::tsbk::ISP_CAN_SRV_REQ cancel;
+        cancel.setAIV(true);
+        cancel.setService(p25::defines::TSBKO::ISP_EMERG_ALRM_REQ);
+        cancel.setResponse(0U);
+        cancel.setDstId(0x800000U | EMERG_GROUP);
+        cancel.setSrcId(U2U_ROAMER);
+        const std::vector<FNETestHooks::PeerWrite> writes = run(tsduMessage(cancel, 0xDEE00U, 0x911U, roamer), U2U_SITE_A, 0x2202U);
+        CHECK(writesTo(writes, U2U_SITE_B).size() == 1U);
+        CHECK(writesTo(writes, EMERG_CONSOLE).size() == 1U);
+        CHECK(writesTo(writes, U2U_PLAIN).empty());
+        CHECK(writesTo(writes, U2U_LINK_911).empty());
+        CHECK(writesTo(writes, U2U_LINK_912).empty());
+    }
+
+    SECTION("An_Own_Units_Alarm_On_A_Group_Homed_Elsewhere_Stays_Off_Other_Systems_Links") {
+        // site A reports own unit 2001 ($0007D1) affiliated to group $DEE00.$911.$0FA1, which it serves on talkgroup 600
+        const std::vector<uint8_t> report = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x01U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U,
+            0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x07U, 0xD1U };
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, U2U_SITE_A, report);
+
+        p25::lc::tsbk::ISP_EMERG_ALRM_REQ alarm;
+        alarm.setSrcId(U2U_OWN);
+        alarm.setDstId(600U);
+        const std::vector<FNETestHooks::PeerWrite> writes = run(tsduMessage(alarm, 0xDEE00U, 0x13BU, network::NET_CTRL_ISP), U2U_SITE_A,
+            0x2203U);
+        CHECK(writesTo(writes, U2U_SITE_B).size() == 1U);
+        CHECK(writesTo(writes, EMERG_CONSOLE).size() == 1U);
+        CHECK(writesTo(writes, U2U_PLAIN).size() == 1U);
+        CHECK(writesTo(writes, U2U_LINK_911).empty());
+        CHECK(writesTo(writes, U2U_LINK_912).empty());
+
+        p25::lc::tsbk::ISP_CAN_SRV_REQ cancel;
+        cancel.setAIV(true);
+        cancel.setService(p25::defines::TSBKO::ISP_EMERG_ALRM_REQ);
+        cancel.setDstId(0x800000U | 600U);
+        cancel.setSrcId(U2U_OWN);
+        const std::vector<FNETestHooks::PeerWrite> cancels = run(tsduMessage(cancel, 0xDEE00U, 0x13BU, network::NET_CTRL_ISP), U2U_SITE_A,
+            0x2204U);
+        CHECK(writesTo(cancels, U2U_SITE_B).size() == 1U);
+        CHECK(writesTo(cancels, U2U_LINK_911).empty());
+        CHECK(writesTo(cancels, U2U_LINK_912).empty());
+    }
+}
+
+TEST_CASE("FNE relays an own unit's emergency alarm on an own talkgroup byte for byte with roaming unconfigured",
+    "[fne][roaming][traffic][emergency][compat]")
+{
+    RoamingFNEHarness harness;
+    FNETestHooks::addPeer(harness.traffic, U2U_SITE_A, network::NET_STAT_RUNNING, true);
+    FNETestHooks::addPeer(harness.traffic, U2U_SITE_B, network::NET_STAT_RUNNING, true);
+    FNETestHooks::addPeer(harness.traffic, EMERG_CONSOLE, network::NET_STAT_RUNNING, true).peerClass(network::PEER_CONN_CLASS_CONSOLE);
+
+    p25::lc::tsbk::ISP_EMERG_ALRM_REQ alarm;
+    alarm.setSpecialInfo2(0x01U);
+    alarm.setSrcId(2001U);
+    alarm.setDstId(EMERG_GROUP);
+    const std::vector<uint8_t> message = tsduMessage(alarm, 0xBB800U, 0x001U, network::NET_CTRL_ISP);
+
+    // the header a host has always written for an inbound emergency alarm
+    const std::vector<uint8_t> header = { 0x50U, 0x32U, 0x35U, 0x44U,               // "P25D"
+        0x27U,                                                                      // LCO, ISP_EMERG_ALRM_REQ
+        0x00U, 0x07U, 0xD1U,                                                        // source 2001
+        0x00U, 0x01U, 0x00U,                                                        // talkgroup $0100
+        0x00U, 0x01U,                                                               // System ID $001
+        0x00U,
+        0x10U,                                                                      // NET_CTRL_ISP only
+        0x00U,                                                                      // MFID standard
+        0x0BU, 0xB8U, 0x00U,                                                        // WACN ID $BB800
+        0x00U, 0x00U, 0x00U,
+        0x07U,                                                                      // DUID TSDU
+        0x2DU };                                                                    // 45 bytes
+    REQUIRE(std::vector<uint8_t>(message.begin(), message.begin() + 24U) == header);
+
+    std::vector<FNETestHooks::PeerWrite> writes;
+    FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+    FNETestHooks::processP25Frame(harness.traffic, message, U2U_SITE_A, 0x2301U);
+    FNETestHooks::clearPeerWriteCapture(harness.traffic);
+    const std::vector<FNETestHooks::PeerWrite> p25 = p25Writes(writes);
+
+    for (uint32_t peerId : { U2U_SITE_B, EMERG_CONSOLE }) {
+        const std::vector<FNETestHooks::PeerWrite> to = writesTo(p25, peerId);
+        REQUIRE(to.size() == 1U);
+        CHECK(std::vector<uint8_t>(to[0U].data.begin(), to[0U].data.begin() + 24U) == header);
+        CHECK(to[0U].data == message);
+    }
+    CHECK(writesTo(p25, U2U_SITE_A).empty());
+}
+
+TEST_CASE("FNE as group home shows an emergency alarm from another system to the sites holding the group and its consoles",
+    "[fne][roaming][traffic][sd][emergency]")
+{
+    RoamingFNEHarness harness;
+    setUpEmergency(harness);
+    harness.talkgroups.addEntry(EMERG_GROUP, 0U, true);
+    FNETestHooks::addGroupAffiliation(harness.traffic, U2U_SITE_B, U2U_OWN, EMERG_GROUP);
+    FNETestHooks::addGroupAffiliation(harness.traffic, U2U_PLAIN, U2U_OWN_2, EMERG_GROUP);
+
+    SuppDataMessage req;
+    req.subFunc = network::NET_SUBFUNC::ROAM_SD_REQ;
+    req.hopCount = ROAM_DEFAULT_HOP_COUNT;
+    req.txnId = 0x00007701U;
+    req.tagSeq = 1U;
+    req.tagRfss = RfssIdentity{ 0xDEE00U, 0x911U, 0x01U };
+    req.source = SUID{ 0xDEE00U, 0x911U, U2U_ROAMER };
+    req.groupDest = true;
+    req.destGroup = SGID{ 0xDEE00U, 0x13BU, EMERG_GROUP };
+    req.function = SuppDataFunction::EMERG_ALARM;
+    req.targetRole = SuppDataRole::CALLED_HOME;
+    req.paramLen = 2U;
+    req.params[0U] = 0x01U;
+    req.params[1U] = 0x00U;
+
+    auto deliver = [&](const SuppDataMessage& msg) {
+        uint8_t bytes[MSG_ROAM_SD_MAX_LEN];
+        const uint32_t length = RoamingSuppData::encode(msg, bytes, sizeof(bytes));
+        REQUIRE(length > 0U);
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, (network::NET_SUBFUNC::ENUM)msg.subFunc, U2U_LINK_911,
+            std::vector<uint8_t>(bytes, bytes + length));
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        return writes;
+    };
+
+    SECTION("Alarm_From_A_Roamer") {
+        const std::vector<FNETestHooks::PeerWrite> writes = deliver(req);
+        const std::vector<FNETestHooks::PeerWrite> p25 = p25Writes(writes);
+        for (uint32_t peerId : { U2U_SITE_B, EMERG_CONSOLE }) {
+            const std::vector<FNETestHooks::PeerWrite> to = writesTo(p25, peerId);
+            REQUIRE(to.size() == 1U);
+            CHECK(to[0U].data[14U] == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_ISP));
+            CHECK(headerNetIdOf(to[0U].data) == 0xDEE00U);
+            CHECK(headerSysIdOf(to[0U].data) == 0x911U);
+            std::unique_ptr<p25::lc::TSBK> tsbk = blockOf(to[0U].data);
+            REQUIRE(tsbk->getLCO() == p25::defines::TSBKO::ISP_EMERG_ALRM_REQ);
+            CHECK(tsbk->getSrcId() == U2U_ROAMER);
+            CHECK(tsbk->getDstId() == EMERG_GROUP);
+            CHECK(static_cast<p25::lc::tsbk::ISP_EMERG_ALRM_REQ*>(tsbk.get())->getSpecialInfo1() == 0x01U);
+        }
+
+        // the site holding the group also gets the supplementary data delivery; an older host gets neither
+        bool delivered = false;
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            delivered |= write.peerId == U2U_SITE_B && write.function == network::NET_FUNC::ROAMING &&
+                write.subFunction == network::NET_SUBFUNC::ROAM_SD_REQ;
+        }
+        CHECK(delivered);
+        CHECK(writesTo(p25, U2U_PLAIN).empty());
+        CHECK(writesTo(p25, U2U_SITE_A).empty());
+        CHECK(writesTo(p25, U2U_LINK_911).empty());
+        CHECK(writesTo(p25, U2U_LINK_912).empty());
+    }
+
+    SECTION("Cancellation_From_A_Roamer") {
+        req.function = SuppDataFunction::EMERG_ALARM_CANCEL;
+        req.paramLen = 0U;
+        const std::vector<FNETestHooks::PeerWrite> p25 = p25Writes(deliver(req));
+        for (uint32_t peerId : { U2U_SITE_B, EMERG_CONSOLE }) {
+            const std::vector<FNETestHooks::PeerWrite> to = writesTo(p25, peerId);
+            REQUIRE(to.size() == 1U);
+            std::unique_ptr<p25::lc::TSBK> tsbk = blockOf(to[0U].data);
+            REQUIRE(tsbk->getLCO() == p25::defines::TSBKO::ISP_CAN_SRV_REQ);
+            CHECK(tsbk->getService() == p25::defines::TSBKO::ISP_EMERG_ALRM_REQ);
+            CHECK(tsbk->getAIV());
+            CHECK(tsbk->getDstId() == (0x800000U | EMERG_GROUP));
+            CHECK(tsbk->getSrcId() == U2U_ROAMER);
+        }
+        CHECK(writesTo(p25, U2U_PLAIN).empty());
+    }
+
+    SECTION("Alarm_From_An_Own_Unit_Away_Reaches_Older_Hosts_As_A_Local_Alarm") {
+        req.source = SUID{ 0xDEE00U, 0x13BU, U2U_OWN_2 };
+        const std::vector<FNETestHooks::PeerWrite> p25 = p25Writes(deliver(req));
+        for (uint32_t peerId : { U2U_SITE_B, U2U_PLAIN, EMERG_CONSOLE }) {
+            const std::vector<FNETestHooks::PeerWrite> to = writesTo(p25, peerId);
+            REQUIRE(to.size() == 1U);
+            CHECK(to[0U].data[14U] == network::NET_CTRL_ISP);
+            CHECK(blockOf(to[0U].data)->getSrcId() == U2U_OWN_2);
+        }
+    }
+
+    SECTION("Alarm_Raised_At_An_Own_Site_Is_Not_Shown_Again") {
+        req.tagRfss = RfssIdentity{ 0xDEE00U, 0x13BU, 0x01U };
+        CHECK(p25Writes(deliver(req)).empty());
+    }
+}
+
+TEST_CASE("FNE as an interested serving names a group homed elsewhere by its home in a shown emergency alarm",
+    "[fne][roaming][traffic][sd][emergency]")
+{
+    RoamingFNEHarness harness;
+    setUpEmergency(harness);
+
+    SuppDataMessage msg;
+    msg.groupDest = true;
+    msg.destGroup = SGID{ 0xDEE00U, 0x911U, 0x0FA1U };
+    msg.function = SuppDataFunction::EMERG_ALARM;
+
+    auto show = [&]() {
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::showGroupEmergency(harness.traffic, msg, { U2U_SITE_A });
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        return p25Writes(writes);
+    };
+
+    SECTION("Source_Of_The_Groups_System") {
+        msg.source = SUID{ 0xDEE00U, 0x911U, U2U_ROAMER };
+        const std::vector<FNETestHooks::PeerWrite> p25 = show();
+        for (uint32_t peerId : { U2U_SITE_A, EMERG_CONSOLE }) {
+            const std::vector<FNETestHooks::PeerWrite> to = writesTo(p25, peerId);
+            REQUIRE(to.size() == 1U);
+            CHECK(to[0U].data[14U] == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID | network::NET_CTRL_ISP));
+            CHECK(headerSysIdOf(to[0U].data) == 0x911U);
+            CHECK(headerIdAt(to[0U].data, 5U) == U2U_ROAMER);
+            CHECK(headerIdAt(to[0U].data, 8U) == 0x0FA1U);
+        }
+        CHECK(writesTo(p25, U2U_PLAIN).empty());
+        CHECK(writesTo(p25, U2U_SITE_B).empty());
+    }
+
+    SECTION("Source_Of_A_Third_System_Has_No_Unit_ID_In_The_Header") {
+        msg.source = SUID{ 0xDEE00U, 0x912U, 0x000005U };
+        const std::vector<FNETestHooks::PeerWrite> to = writesTo(show(), EMERG_CONSOLE);
+        REQUIRE(to.size() == 1U);
+        CHECK(to[0U].data[14U] == (network::NET_CTRL_DST_SUID | network::NET_CTRL_ISP));
+        CHECK(headerIdAt(to[0U].data, 5U) == 0U);
     }
 }
 
