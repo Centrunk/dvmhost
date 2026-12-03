@@ -611,6 +611,8 @@ public:
         m_unitRegProtocols(),
         m_unitDeregProtocols(),
         m_bulkAnnounceCount(0U),
+        m_lastTSDULC(),
+        m_lastTSDUBlockSrcId(0U),
         m_voiceWriteCount(0U),
         m_lastVoiceLC(),
         m_lastVoiceControlByte(0U),
@@ -866,9 +868,20 @@ public:
         REQUIRE(data != nullptr);
         m_lastTSDUControlByte = controlByte;
         m_lastTSDULCO = control.getLCO();
+        m_lastTSDULC = control;
         ++m_tsduWriteCount;
+
+        // the source address carried inside the trunking block itself
+        std::unique_ptr<p25::lc::TSBK> tsbk = p25::lc::tsbk::TSBKFactory::createTSBK(data);
+        m_lastTSDUBlockSrcId = (tsbk != nullptr) ? tsbk->getSrcId() : 0xFFFFFFFFU;
         return true;
     }
+
+    /** @brief Gets the link control from the last P25 TSDU write. */
+    const p25::lc::LC& lastTSDULC() const { return m_lastTSDULC; }
+
+    /** @brief Gets the source address decoded from the trunking block of the last P25 TSDU write. */
+    uint32_t lastTSDUBlockSrcId() const { return m_lastTSDUBlockSrcId; }
 
     /** @brief Gets the direction flags from the last P25 TSDU write. */
     uint8_t lastTSDUControlByte() const { return m_lastTSDUControlByte; }
@@ -1174,6 +1187,8 @@ private:
     std::vector<network::NET_SUBFUNC::ENUM> m_unitRegProtocols;
     std::vector<network::NET_SUBFUNC::ENUM> m_unitDeregProtocols;
     uint32_t m_bulkAnnounceCount;
+    p25::lc::LC m_lastTSDULC;
+    uint32_t m_lastTSDUBlockSrcId;
     uint32_t m_voiceWriteCount;
     p25::lc::LC m_lastVoiceLC;
     uint8_t m_lastVoiceControlByte;
@@ -3640,11 +3655,20 @@ TEST_CASE("P25 roaming unit services before identity translation", "[p25][host][
         CHECK(harness.network()->tsduWriteCount() == tsduBefore);
     }
 
-    SECTION("Emergency_Alarm_Acknowledged_Not_Forwarded") {
+    SECTION("Emergency_Alarm_Acknowledged_And_Forwarded_Under_The_Home_Identity") {
         buildEmergencyAlarmRequest(9000000U, 2001U, 0x00U, 0x00U, raw);
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
         CHECK(drainForTSBK(*harness.m_control, p25::defines::TSBKO::IOSP_ACK_RSP, rsp, pduSeen));
-        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+        // the network sees the home Unit ID in the message header and in the block; the WUID never leaves the site
+        REQUIRE(harness.network()->tsduWriteCount() == tsduBefore + 1U);
+        CHECK(harness.network()->lastTSDULCO() == p25::defines::TSBKO::ISP_EMERG_ALRM_REQ);
+        CHECK(harness.network()->lastTSDUControlByte() == (network::NET_CTRL_ISP | network::NET_CTRL_SRC_SUID));
+        CHECK(harness.network()->lastTSDULC().getSrcId() == 1001U);
+        CHECK(harness.network()->lastTSDULC().getNetId() == 0xBB800U);
+        CHECK(harness.network()->lastTSDULC().getSysId() == 0x002U);
+        CHECK(harness.network()->lastTSDULC().getDstId() == 2001U);
+        CHECK(harness.network()->lastTSDUBlockSrcId() == 1001U);
     }
 
     SECTION("Unassigned_Pool_WUID_Commanded_To_Register") {
