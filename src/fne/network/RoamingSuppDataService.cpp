@@ -1367,10 +1367,8 @@ void RoamingSuppDataService::interestClock(ActionList& actions, uint64_t nowMs)
     // the trigger: a registered group Serving Registration with members at this FNE's sites makes those sites Tracking
     //  RFSSs of the group (BACA-B-1 1.4), which register Group SD interest to receive group supplementary data
     std::map<uint64_t, SGID> triggers;
-    for (const RoamingService::GroupServingRecord& rec : m_roaming->groupServingRecords()) {
-        if (rec.state == GroupRegState::REGISTERED && !rec.members.empty()) {
-            triggers[rec.sgid.pack()] = rec.sgid;
-        }
+    for (const SGID& sgid : m_roaming->registeredGroupsWithMembers()) {
+        triggers[sgid.pack()] = sgid;
     }
 
     // interest that ended is deregistered (BACA 5.5.4); a refused or unknown entry is forgotten so a new trigger retries

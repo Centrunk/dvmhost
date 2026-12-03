@@ -809,6 +809,20 @@ TEST_CASE("RoamingService completes a dropped link's transactions as FAILED", "[
         CHECK(service.pendingCount() == 0U);
     }
 
+    SECTION("Pending_Transactions_Expire_On_Time_With_The_FNE_Tick") {
+        // the FNE clocks the service every 100 ms with the wall clock, out of phase with the request; the timeout is
+        //  measured from the request, so it is seen on the first tick at or after it and never earlier
+        uint64_t now = 50U;
+        for (; now < ROAM_FNE_PENDING_TIMEOUT_MS; now += 100U) {
+            service.clock(now);
+            REQUIRE(service.pendingCount() == 1U);
+        }
+
+        service.clock(now);
+        CHECK(now - ROAM_FNE_PENDING_TIMEOUT_MS < 100U);
+        CHECK(service.pendingCount() == 0U);
+    }
+
     SECTION("Host_Link_Drop_Clears_Served_Records") {
         deliver(service, FNE_A, simple(NET_SUBFUNC::ROAM_SERVING_REG_RSP, ROAMER, 0x4001U, RoamResult::SUCCESS), 0U);
         REQUIRE(service.servingRecords().size() == 1U);

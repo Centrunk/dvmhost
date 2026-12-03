@@ -465,6 +465,12 @@ namespace network
          */
         std::vector<GroupServingRecord> groupServingRecords() const;
         /**
+         * @brief Gets the groups homed in another system whose Serving Registration is registered and which have an
+         *  affiliated unit at one of this FNE's peers.
+         * @returns std::vector<roaming::SGID> Registered groups with members (empty when none).
+         */
+        std::vector<roaming::SGID> registeredGroupsWithMembers() const;
+        /**
          * @brief Gets a copy of the group home table.
          * @returns std::vector<GroupHomeRecord> Group home records.
          */
