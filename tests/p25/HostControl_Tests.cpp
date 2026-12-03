@@ -17,6 +17,7 @@
 #include "common/network/NetRPC.h"
 #include "common/network/Network.h"
 #include "common/network/P25Roaming.h"
+#include "common/network/P25RoamingCall.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/edac/CRC.h"
 #include "common/edac/Trellis.h"
@@ -1217,6 +1218,15 @@ public:
 
     /** @brief Marks the master link as no longer roaming capable. */
     void deactivateRoamingForTest() { m_p25RoamingActive = false; }
+
+    /** @brief Marks unit call control as confirmed by the master. */
+    void activateUnitCallForTest() { m_masterP25UnitCall = true; }
+
+    /**
+     * @brief Gets whether this peer offers unit call control with its roaming offer.
+     * @returns bool True if unit call control is offered; otherwise, false.
+     */
+    bool offersUnitCall() const { return m_p25RoamingUnitCall; }
 
     /**
      * @brief Delivers a ROAMING message as if received from the master.
@@ -3724,21 +3734,15 @@ TEST_CASE("P25 roaming unit services before identity translation", "[p25][host][
         CHECK(harness.network()->tsduWriteCount() == tsduBefore);
     }
 
-    SECTION("Voice_Request_Checks_Availability_Under_The_Home_Identity") {
+    SECTION("Voice_Request_Denied_Without_Unit_Call_Control") {
+        // a call with a roamer is set up only by unit call control with the FNE; without it the request is denied
+        //  here and nothing reaches the network
         buildUUVchRequest(9000000U, 1002U, raw);
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        // OSP UU_ANS_REQ: octets 4-6 Target Address, octets 7-9 Source Address
-        REQUIRE(drainForTSBK(*harness.m_control, p25::defines::TSBKO::IOSP_UU_ANS, rsp, pduSeen));
-        CHECK(getUint24(rsp, 4U) == 1002U);
+        REQUIRE(drainForTSBK(*harness.m_control, p25::defines::TSBKO::OSP_DENY_RSP, rsp, pduSeen));
+        CHECK(rsp[3U] == p25::defines::ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
         CHECK(getUint24(rsp, 7U) == 9000000U);
-
-        // the network copy names the roamer by its home identity
-        REQUIRE(harness.network()->tsduWriteCount() == tsduBefore + 1U);
-        CHECK(harness.network()->lastTSDUControlByte() == network::NET_CTRL_SRC_SUID);
-        CHECK(harness.network()->lastTSDULC().getSrcId() == 1001U);
-        CHECK(harness.network()->lastTSDULC().getNetId() == 0xBB800U);
-        CHECK(harness.network()->lastTSDULC().getSysId() == 0x002U);
-        CHECK(harness.network()->lastTSDUBlockSrcId() == 1001U);
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
     }
 
     SECTION("Radio_Monitor_Request_Denied_Unsupported") {
@@ -4058,25 +4062,17 @@ TEST_CASE("P25 services addressed to a roaming WUID never reach the network", "[
     const uint32_t tsduBefore = harness.network()->tsduWriteCount();
     uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
 
-    SECTION("Unit_To_Unit_Request_Names_The_Roamer_By_Its_Home_Identity") {
+    SECTION("Unit_To_Unit_Request_Denied_Without_Unit_Call_Control") {
         buildUUVchRequest(1001U, wuid, raw);
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
         const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
 
-        // the availability check is aired to the roamer's WUID
-        CHECK(findTSBK(tsbks, p25::defines::TSBKO::OSP_DENY_RSP) == nullptr);
-        const std::vector<uint8_t>* ans = findTSBK(tsbks, p25::defines::TSBKO::IOSP_UU_ANS);
-        REQUIRE(ans != nullptr);
-        CHECK(getUint24(ans->data(), 4U) == wuid);
-        CHECK(getUint24(ans->data(), 7U) == 1001U);
-
-        // the WUID never reaches the network
-        REQUIRE(harness.network()->tsduWriteCount() == tsduBefore + 1U);
-        CHECK(harness.network()->lastTSDUControlByte() == network::NET_CTRL_DST_SUID);
-        CHECK(harness.network()->lastTSDULC().getDstId() == 1002U);
-        CHECK(harness.network()->lastTSDULC().getNetId() == 0xBB800U);
-        CHECK(harness.network()->lastTSDULC().getSysId() == 0x002U);
-        CHECK(harness.network()->lastTSDUBlockSrcId() == 1001U);
+        // no availability check is aired and the WUID never reaches the network
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_UU_ANS) == nullptr);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, p25::defines::TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == p25::defines::ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
     }
 
     SECTION("Call_Alert_Denied") {
@@ -5739,345 +5735,793 @@ static p25::lc::LC networkUnitLC(uint32_t srcId, uint32_t dstId, uint32_t netId,
 }
 
 /**
- * @brief Finds the last captured TSDU write of the given LCO.
- * @param writes Captured TSDU writes.
- * @param lco LCO to match.
- * @returns const P25TestNetwork::TSDUWrite* Matching write, or nullptr.
+ * @brief Prepares a control channel host for unit call control: roaming and unit call control negotiated with the
+ *  FNE, one voice channel, availability checks on, and own unit 1001 registered.
+ * @param harness Harness.
  */
-static const P25TestNetwork::TSDUWrite* findTSDUWrite(const std::vector<P25TestNetwork::TSDUWrite>& writes, uint8_t lco)
+static void prepareUnitCall(P25HostHarness& harness)
 {
-    for (auto it = writes.rbegin(); it != writes.rend(); ++it) {
-        if (it->lco == lco) {
-            return &(*it);
-        }
-    }
-
-    return nullptr;
-}
-
-/**
- * @brief Tests that no captured TSDU write names the given address anywhere.
- * @param writes Captured TSDU writes.
- * @param address Address that must not leave the site.
- * @returns bool True if no write names the address; otherwise, false.
- */
-static bool noTSDUWriteNames(const std::vector<P25TestNetwork::TSDUWrite>& writes, uint32_t address)
-{
-    for (const P25TestNetwork::TSDUWrite& write : writes) {
-        if (write.srcId == address || write.dstId == address || write.blockSrcId == address || write.blockDstId == address) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-TEST_CASE("P25 unit-to-unit calls name roaming and foreign units by their home identity", "[p25][host][roaming][u2u]")
-{
-    using namespace p25::defines;
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
-    const uint16_t localPort = reserveLoopbackPort();
-    REQUIRE(localPort != 0U);
-    P25HostHarness harness(true, true, localPort, 1U, false, false, true);
-    harness.network()->activateForTest();
-    prepareRoaming(harness, true, {});
+    prepareMobility(harness);
+    harness.network()->activateUnitCallForTest();
     harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
     REQUIRE(harness.m_chLookup.initializeRFCh(1U));
     HostTestHooks::p25ConfigureU2U(*harness.m_control, true);
-
-    // site $BB800.$001; an own unit and a roamer of $BB800.$002 holding WUID 9000000
     REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
-    const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1002U);
-    REQUIRE(wuid == 9000000U);
     drainTSBKs(*harness.m_control);
-    harness.network()->clearTSDUWrites();
+}
 
-    uint8_t raw[P25_TSBK_LENGTH_BYTES];
-    uint8_t rsp[P25_TSBK_LENGTH_BYTES];
-    bool pduSeen = false;
-    const auto& writes = harness.network()->tsduWrites();
+/**
+ * @brief Registers a roaming SU of System ID sysId through a successful home answer and returns its WUID.
+ * @param harness Harness prepared by prepareUnitCall().
+ * @param sysId SUID System ID (WACN ID $BB800).
+ * @param unitId SUID Unit ID.
+ * @param profile Unit service profile the home returns, or nullptr for the legacy answer.
+ * @returns uint32_t Assigned WUID.
+ */
+static uint32_t registerRoamerOf(P25HostHarness& harness, uint32_t sysId, uint32_t unitId,
+    const network::roaming::UnitProfile* profile = nullptr)
+{
+    uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
+    buildUnitRegRequest(0xBB800U, sysId, unitId, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    drainTSBKs(*harness.m_control);
 
-    SECTION("Roamer_Calls_A_Local_Unit") {
-        buildUUVchRequest(wuid, 1001U, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+    const network::roaming::RoamingMessage reg = lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_SERVING_REG);
+    network::roaming::RoamingMessage rsp;
+    rsp.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+    rsp.txnId = reg.txnId;
+    rsp.suid = reg.suid;
+    rsp.result = network::roaming::RoamResult::SUCCESS;
+    rsp.expires = network::roaming::ROAM_DEFAULT_EXPIRES;
+    rsp.access = network::roaming::RoamAccess::FULL;
+    if (profile != nullptr) {
+        rsp.hasUnitProfile = true;
+        rsp.unitProfile = *profile;
+    }
+    injectRoaming(harness, rsp);
 
-        // OSP UU_ANS_REQ: octets 4-6 Target Address, octets 7-9 Source Address
-        REQUIRE(drainForTSBK(*harness.m_control, TSBKO::IOSP_UU_ANS, rsp, pduSeen));
-        CHECK(getUint24(rsp, 4U) == 1001U);
-        CHECK(getUint24(rsp, 7U) == wuid);
-        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 1U);
+    std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+    const std::vector<uint8_t>* ack = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
+    REQUIRE(ack != nullptr);
+    REQUIRE((((*ack)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::ACCEPT);
+    return getUint24(ack->data(), 7U);
+}
 
-        const P25TestNetwork::TSDUWrite* request = findTSDUWrite(writes, TSBKO::IOSP_UU_ANS);
-        REQUIRE(request != nullptr);
-        CHECK(request->controlByte == network::NET_CTRL_SRC_SUID);
-        CHECK(request->srcId == 1002U);
-        CHECK(request->netId == 0xBB800U);
-        CHECK(request->sysId == 0x002U);
-        CHECK(request->dstId == 1001U);
-        CHECK(request->blockSrcId == 1002U);
-        CHECK(request->blockDstId == 1001U);
+/**
+ * @brief Decodes every captured call control write of a sub-function.
+ * @param harness Harness.
+ * @param subFunc ROAMING sub-function.
+ * @returns std::vector<network::roaming::CallMessage> Decoded messages, in write order.
+ */
+static std::vector<network::roaming::CallMessage> callWrites(P25HostHarness& harness, uint8_t subFunc)
+{
+    std::vector<network::roaming::CallMessage> msgs;
+    for (const auto& write : harness.network()->roamingWrites()) {
+        if (write.subFunc != subFunc) {
+            continue;
+        }
 
-        // the local unit answers; it talks first and the grant names the roamer by its WUID on air
-        harness.network()->clearTSDUWrites();
-        buildUUAnswerResponse(1001U, wuid, ResponseCode::ANS_PROCEED, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-
-        // UU_V_CH_GRANT: octets 2-3 channel, octets 4-6 Target Address, octets 7-9 Source Address
-        REQUIRE(drainForTSBK(*harness.m_control, TSBKO::IOSP_UU_VCH, rsp, pduSeen));
-        CHECK(getUint24(rsp, 4U) == wuid);
-        CHECK(getUint24(rsp, 7U) == 1001U);
-        CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, 1001U, wuid));
-        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 0U);
-
-        const P25TestNetwork::TSDUWrite* grant = findTSDUWrite(writes, TSBKO::IOSP_UU_VCH);
-        REQUIRE(grant != nullptr);
-        CHECK(grant->controlByte == network::NET_CTRL_DST_SUID);
-        CHECK(grant->srcId == 1001U);
-        CHECK(grant->dstId == 1002U);
-        CHECK(grant->netId == 0xBB800U);
-        CHECK(grant->sysId == 0x002U);
-        CHECK(grant->blockDstId == 1002U);
-
-        // the answer response goes to the network as answering unit and caller
-        const P25TestNetwork::TSDUWrite* answer = findTSDUWrite(writes, TSBKO::IOSP_UU_ANS);
-        REQUIRE(answer != nullptr);
-        CHECK(answer->controlByte == (network::NET_CTRL_ISP | network::NET_CTRL_DST_SUID));
-        CHECK(answer->blockSrcId == 1001U);
-        CHECK(answer->blockDstId == 1002U);
-        CHECK(noTSDUWriteNames(writes, wuid));
+        network::roaming::CallMessage msg;
+        REQUIRE(network::roaming::RoamingCall::decode(subFunc, write.data.data(), (uint32_t)write.data.size(), msg) ==
+            network::roaming::RoamDecode::OK);
+        msgs.push_back(msg);
     }
 
-    SECTION("Local_Unit_Calls_A_Roamer_By_Its_WUID") {
+    return msgs;
+}
+
+/**
+ * @brief Decodes the last captured call control write of a sub-function (REQUIREs one exists).
+ * @param harness Harness.
+ * @param subFunc ROAMING sub-function.
+ * @returns network::roaming::CallMessage Decoded message.
+ */
+static network::roaming::CallMessage lastCallWrite(P25HostHarness& harness, uint8_t subFunc)
+{
+    const std::vector<network::roaming::CallMessage> msgs = callWrites(harness, subFunc);
+    REQUIRE_FALSE(msgs.empty());
+    return msgs.back();
+}
+
+/**
+ * @brief Delivers a call control message to the host as if received from its FNE.
+ * @param harness Harness.
+ * @param msg Message.
+ */
+static void injectCall(P25HostHarness& harness, const network::roaming::CallMessage& msg)
+{
+    uint8_t buffer[network::roaming::MSG_ROAM_CALL_MAX_LEN];
+    const uint32_t length = network::roaming::RoamingCall::encode(msg, buffer, sizeof(buffer));
+    REQUIRE(length > 0U);
+    harness.network()->injectRoamingForTest(msg.subFunc, std::vector<uint8_t>(buffer, buffer + length));
+}
+
+/**
+ * @brief Builds a message on the same call segment as another.
+ * @param msg Message naming the call.
+ * @param subFunc ROAMING sub-function of the new message.
+ * @returns network::roaming::CallMessage Message with the segment, call ID, origin and parties copied.
+ */
+static network::roaming::CallMessage onSegment(const network::roaming::CallMessage& msg, uint8_t subFunc)
+{
+    network::roaming::CallMessage out;
+    out.subFunc = subFunc;
+    out.segmentId = msg.segmentId;
+    out.callId = msg.callId;
+    out.origin = msg.origin;
+    out.calling = msg.calling;
+    out.called = msg.called;
+    return out;
+}
+
+/**
+ * @brief Builds the CALL_SETUP an FNE sends a host for its called serving role.
+ * @param calling Calling SU.
+ * @param called Called SU.
+ * @param direct Flag indicating a direct call (no availability check).
+ * @param callId Call ID.
+ * @returns network::roaming::CallMessage Setup message.
+ */
+static network::roaming::CallMessage calledServingSetup(const network::roaming::SUID& calling, const network::roaming::SUID& called,
+    bool direct, uint32_t callId = 0x00000055U)
+{
+    network::roaming::CallMessage msg;
+    msg.subFunc = network::NET_SUBFUNC::ROAM_CALL_SETUP;
+    msg.segmentId = 0x00001234U + callId;
+    msg.callId = callId;
+    msg.origin = network::roaming::RfssIdentity{ 0xBB800U, 0x003U, 0x02U };
+    msg.calling = calling;
+    msg.called = called;
+    msg.targetRole = network::roaming::CallRole::CALLED_SERVING;
+    msg.flags = direct ? network::roaming::ROAM_CALL_FLAG_DIRECT : 0U;
+    msg.initialTx = network::roaming::CallInitialTx::CALLING;
+    return msg;
+}
+
+TEST_CASE("P25 control channel host runs the calling serving end of unit call control", "[p25][host][roaming][u2u][unitcall]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareUnitCall(harness);
+    CHECK(harness.network()->offersUnitCall());
+
+    // site $BB800.$001 with own unit 1001; roamers of two different home systems
+    const uint32_t roamerA = registerRoamerOf(harness, 0x002U, 1002U);
+    const uint32_t roamerB = registerRoamerOf(harness, 0x003U, 1005U);
+    REQUIRE(roamerA == 9000000U);
+    REQUIRE(roamerB == 9000001U);
+    const SUID own = { 0xBB800U, 0x001U, 1001U };
+    const SUID suidA = { 0xBB800U, 0x002U, 1002U };
+    const SUID suidB = { 0xBB800U, 0x003U, 1005U };
+    const RfssIdentity site = { 0xBB800U, 0x001U, 0x01U };
+
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+
+    // a request is acknowledged on air and set up with the FNE; no availability check, grant request or network
+    //  copy leaves this site
+    const auto requestAndCheck = [&](uint32_t srcId, uint32_t dstId, const SUID& calling, const SUID& called, bool extended) {
+        if (extended) {
+            REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control,
+                buildExtendedUnitRequest(TSBKO::IOSP_UU_VCH, srcId, called.netId, called.sysId, called.unitId)));
+        }
+        else {
+            buildUUVchRequest(srcId, dstId, raw);
+            HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        }
+
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+        REQUIRE(ack != nullptr);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_UU_ANS) == nullptr);
+        CHECK(findTSBK(tsbks, TSBKO::OSP_DENY_RSP) == nullptr);
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+        const CallMessage setup = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP);
+        CHECK(setup.targetRole == CallRole::CALLING_SERVING);
+        CHECK(setup.origin == site);
+        CHECK(setup.calling == calling);
+        CHECK(setup.called == called);
+        CHECK(setup.callId != 0U);
+        CHECK(setup.segmentId != 0U);
+        CHECK((setup.flags & ROAM_CALL_FLAG_DIRECT) == 0U);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+        return setup;
+    };
+
+    SECTION("Roamer_Calls_An_Own_Unit") {
+        requestAndCheck(roamerA, 1001U, suidA, own, false);
+    }
+
+    SECTION("Own_Unit_Calls_A_Roamer_By_Its_WUID") {
+        requestAndCheck(1001U, roamerA, own, suidA, false);
+    }
+
+    SECTION("Own_Unit_Calls_A_Foreign_Unit_Elsewhere") {
+        requestAndCheck(1001U, 0U, own, SUID{ 0xBB800U, 0x004U, 2000U }, true);
+    }
+
+    SECTION("Roamers_Of_Two_Different_Home_Systems") {
+        requestAndCheck(roamerA, roamerB, suidA, suidB, false);
+    }
+
+    SECTION("Emergency_And_Protected_Requests_Carry_Their_Flags") {
+        buildUUVchRequest(roamerA, 1001U, raw);
+        raw[2U] = 0xC3U;                                                            // emergency, protected, priority 3
+        edac::CRC::addCCITT162(raw, P25_TSBK_LENGTH_BYTES);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        const CallMessage setup = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP);
+        CHECK((setup.flags & ROAM_CALL_FLAG_EMERGENCY) != 0U);
+        CHECK((setup.flags & ROAM_CALL_FLAG_PROTECTED) != 0U);
+        CHECK((setup.flags & ROAM_CALL_FLAG_FULL_DUPLEX) == 0U);
+        CHECK(setup.priority == 3U);
+    }
+
+    SECTION("Ringing_And_No_RF_Progress_Are_Queued_On_Air") {
+        const CallMessage setup = requestAndCheck(roamerA, 1001U, suidA, own, false);
+
+        // QUE_RSP: octet 3 reason, octets 7-9 target address
+        CallMessage progress = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_PROGRESS);
+        progress.progress = CallProgress::RINGING;
+        injectCall(harness, progress);
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* que = findTSBK(tsbks, TSBKO::OSP_QUE_RSP);
+        REQUIRE(que != nullptr);
+        CHECK((*que)[3U] == ReasonCode::QUE_TGT_UNIT_QUEUED);
+        CHECK(getUint24(que->data(), 7U) == roamerA);
+
+        progress.progress = CallProgress::NO_RF_AT_CALLED_SERV;
+        injectCall(harness, progress);
+        tsbks = drainTSBKs(*harness.m_control);
+        que = findTSBK(tsbks, TSBKO::OSP_QUE_RSP);
+        REQUIRE(que != nullptr);
+        CHECK((*que)[3U] == ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+    }
+
+    SECTION("Each_Failure_Is_Denied_With_Its_Mapped_Reason") {
+        struct Mapping {
+            uint8_t result;
+            uint8_t reason;
+        };
+        const Mapping table[] = {
+            { CallResult::VCE_NO_RTP, ReasonCode::DENY_NO_NET_RSRC_AVAIL },
+            { CallResult::VCE_NO_RF, ReasonCode::DENY_NO_RF_RSRC_AVAIL },
+            { CallResult::VCE_VOCODER_MODES_UNACCEPTED, ReasonCode::DENY_SYS_UNSUPPORTED_SVC },
+            { CallResult::VCE_CALLING_SU_INHIBITED, ReasonCode::DENY_REQ_UNIT_NOT_AUTH },
+            { CallResult::VCE_CALLING_SU_NOT_REG, ReasonCode::DENY_REQ_UNIT_NOT_REG_HOME },
+            { CallResult::VCE_CALLED_SU_NOT_REG, ReasonCode::DENY_TGT_UNIT_NOT_REG_HOME },
+            { CallResult::VCE_CALLING_SU_NOT_AUTHOR, ReasonCode::DENY_REQ_UNIT_NOT_AUTH },
+            { CallResult::VCE_CALLED_SU_NOT_AUTHOR, ReasonCode::DENY_TGT_UNIT_NOT_AUTH },
+            { CallResult::GEN_PROC_UNSUPPORTED, ReasonCode::DENY_SYS_UNSUPPORTED_SVC },
+            { CallResult::VCE_CALLED_SU_INHIBITED, ReasonCode::DENY_TGT_UNIT_NOT_AUTH },
+            { CallResult::VCE_CALLING_SU_UNKNOWN, ReasonCode::DENY_REQ_UNIT_NOT_VALID },
+            { CallResult::VCE_CALLED_SU_UNKNOWN, ReasonCode::DENY_TGT_UNIT_NOT_VALID },
+            { CallResult::VCE_CALLED_HOME_UNKNOWN, ReasonCode::DENY_TGT_HOME_UNKNOWN },
+            { CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV, ReasonCode::DENY_TGT_UNIT_UNAVAILABLE },
+            { CallResult::VCE_COLLIDING_CALL, ReasonCode::DENY_SVC_IN_USE },
+            { CallResult::VCE_CALLED_SU_BUSY, ReasonCode::DENY_TGT_UNIT_UNAVAILABLE },
+            { CallResult::VCE_CALLED_SU_REFUSE_CALL, ReasonCode::DENY_TGT_UNIT_REFUSED },
+            { CallResult::VCE_CANNOT_PROTECT_AUDIO, ReasonCode::DENY_PROTECT_OPTION_NOT_VALID },
+            { CallResult::VCE_CANNOT_UNPROTECT_AUDIO, ReasonCode::DENY_PROTECT_OPTION_NOT_VALID }
+        };
+
+        for (const Mapping& mapping : table) {
+            INFO("result $" << std::hex << (uint32_t)mapping.result);
+            const CallMessage setup = requestAndCheck(roamerA, 1001U, suidA, own, false);
+            CallMessage result = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+            result.result = mapping.result;
+            injectCall(harness, result);
+
+            // DENY_RSP: octet 3 reason, no additional information, octets 7-9 target address
+            const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+            const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+            REQUIRE(deny != nullptr);
+            CHECK((*deny)[3U] == mapping.reason);
+            CHECK(((*deny)[2U] & 0x80U) == 0U);
+            CHECK(getUint24(deny->data(), 4U) == 0U);
+            CHECK(getUint24(deny->data(), 7U) == roamerA);
+            CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+
+            // a calling SU that is not held is asked to register again
+            const bool reRegister = mapping.result == CallResult::VCE_CALLING_SU_NOT_REG || mapping.result == CallResult::VCE_CALLING_SU_UNKNOWN;
+            CHECK((findTSBK(tsbks, TSBKO::OSP_U_REG_CMD) != nullptr) == reRegister);
+        }
+
+        // a failed setup ends at the FNE; nothing is released
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+    }
+
+    SECTION("Success_Grants_Only_Once_RF_Is_Held_And_Then_Confirms") {
+        const CallMessage setup = requestAndCheck(roamerA, 1001U, suidA, own, false);
+
+        // the only voice channel is busy with a group call
+        REQUIRE(HostTestHooks::p25SeedGrant(*harness.m_control, 1003U, 2001U, false));
+
+        CallMessage result = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        result.result = CallResult::SUCCESS;
+        result.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        result.initialTx = CallInitialTx::CALLING;
+        injectCall(harness, result);
+
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* que = findTSBK(tsbks, TSBKO::OSP_QUE_RSP);
+        REQUIRE(que != nullptr);
+        CHECK((*que)[3U] == ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_UU_VCH) == nullptr);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_CONFIRM).empty());
+
+        // the channel frees: the grant is aired with the calling unit as source (first to talk) and confirmed
+        REQUIRE(HostTestHooks::p25ReleaseGrant(*harness.m_control, 2001U));
+        HostTestHooks::p25ClockU2U(*harness.m_control, 10U);
+        tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* grant = findTSBK(tsbks, TSBKO::IOSP_UU_VCH);
+        REQUIRE(grant != nullptr);
+        CHECK(getUint24(grant->data(), 4U) == 1001U);
+        CHECK(getUint24(grant->data(), 7U) == roamerA);
+        CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, roamerA, 1001U));
+
+        const CallMessage confirm = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        CHECK(confirm.segmentId == setup.segmentId);
+        CHECK(confirm.callId == setup.callId);
+        CHECK((confirm.flags & ROAM_CALL_FLAG_RF_AVAILABLE) != 0U);
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+        // a request from either party during the call reuses the channel without another setup
+        buildUUVchRequest(1001U, roamerA, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        tsbks = drainTSBKs(*harness.m_control);
+        grant = findTSBK(tsbks, TSBKO::IOSP_UU_VCH);
+        REQUIRE(grant != nullptr);
+        CHECK(getUint24(grant->data(), 7U) == 1001U);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() == 1U);
+
+        // the call ends with its voice channel (the release callback runs before the grant is removed)
+        HostTestHooks::p25UnitCallGrantReleased(*harness.m_control, 1001U);
+        REQUIRE(HostTestHooks::p25ReleaseU2UGrant(*harness.m_control, 1001U));
+        const CallMessage release = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        CHECK(release.direction == CallReleaseDir::TOWARD_CALLED);
+        CHECK(release.reason == CallReleaseReason::NORMAL);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Success_With_The_Called_Unit_Talking_First_Reverses_The_Grant") {
+        const CallMessage setup = requestAndCheck(roamerA, 1001U, suidA, own, false);
+        CallMessage result = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        result.result = CallResult::SUCCESS;
+        result.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        result.initialTx = CallInitialTx::CALLED;
+        injectCall(harness, result);
+
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* grant = findTSBK(tsbks, TSBKO::IOSP_UU_VCH);
+        REQUIRE(grant != nullptr);
+        CHECK(getUint24(grant->data(), 4U) == roamerA);
+        CHECK(getUint24(grant->data(), 7U) == 1001U);
+    }
+
+    SECTION("Local_Voice_Channel_Wait_Times_Out_With_A_Release") {
+        const CallMessage setup = requestAndCheck(roamerA, 1001U, suidA, own, false);
+        REQUIRE(HostTestHooks::p25SeedGrant(*harness.m_control, 1003U, 2001U, false));
+        CallMessage result = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        result.result = CallResult::SUCCESS;
+        result.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        result.initialTx = CallInitialTx::CALLING;
+        injectCall(harness, result);
+        drainTSBKs(*harness.m_control);
+
+        for (uint32_t i = 0U; i < 11U; i++) {
+            HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+        }
+
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == ReasonCode::DENY_NO_RF_RSRC_AVAIL);
+        const CallMessage release = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        CHECK(release.direction == CallReleaseDir::TOWARD_CALLED);
+        CHECK(release.reason == CallReleaseReason::CANCEL);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Radio_Cancel_Releases_The_Setup") {
+        const CallMessage setup = requestAndCheck(roamerA, 1001U, suidA, own, false);
+        buildCancelServiceRequest(roamerA, TSBKO::IOSP_UU_VCH, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+
+        const CallMessage release = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        CHECK(release.segmentId == setup.segmentId);
+        CHECK(release.direction == CallReleaseDir::TOWARD_CALLED);
+        CHECK(release.reason == CallReleaseReason::CANCEL);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Setup_Timeout_Denies_And_Releases") {
+        requestAndCheck(roamerA, 1001U, suidA, own, false);
+        for (uint32_t i = 0U; i < 33U; i++) {
+            HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+        }
+
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == ReasonCode::DENY_CALL_TIMEOUT);
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::CANCEL);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Network_Release_During_Setup_Denies_The_Caller") {
+        const CallMessage setup = requestAndCheck(roamerA, 1001U, suidA, own, false);
+        CallMessage release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        release.direction = CallReleaseDir::TOWARD_CALLING;
+        release.reason = CallReleaseReason::NO_RESPONSE;
+        injectCall(harness, release);
+
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == ReasonCode::DENY_CALL_TIMEOUT);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("A_Message_For_Another_Call_Is_Ignored") {
+        const CallMessage setup = requestAndCheck(roamerA, 1001U, suidA, own, false);
+        CallMessage result = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        result.callId = setup.callId + 1U;
+        result.result = CallResult::VCE_CALLED_SU_BUSY;
+        injectCall(harness, result);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::OSP_DENY_RSP) == nullptr);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+    }
+
+    SECTION("Prefer_Direct_From_The_Roamer_Profile") {
+        UnitProfile profile;
+        profile.unitCall = RoamUnitCall::BOTH;
+        profile.prefSetup = RoamPrefSetup::DIRECT;
+        profile.priority = 7U;
+        const uint32_t roamerC = registerRoamerOf(harness, 0x002U, 1007U, &profile);
+        buildUUVchRequest(roamerC, 1001U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        const CallMessage setup = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP);
+        CHECK((setup.flags & ROAM_CALL_FLAG_DIRECT) != 0U);
+        CHECK(setup.priority == 7U);
+    }
+
+    SECTION("Own_Units_Keep_The_Local_Path") {
+        REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1003U) == 1003U);
+        drainTSBKs(*harness.m_control);
+        buildUUVchRequest(1001U, 1003U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+
+        uint8_t rsp[P25_TSBK_LENGTH_BYTES];
+        bool pduSeen = false;
+        REQUIRE(drainForTSBK(*harness.m_control, TSBKO::IOSP_UU_ANS, rsp, pduSeen));
+        CHECK(getUint24(rsp, 4U) == 1003U);
+        CHECK(getUint24(rsp, 7U) == 1001U);
+        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 1U);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 unit call control fails closed at the calling serving host", "[p25][host][roaming][u2u][unitcall]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+
+    SECTION("Unit_Call_Control_Not_Negotiated") {
+        prepareMobility(harness);
+        harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+        REQUIRE(harness.m_chLookup.initializeRFCh(1U));
+        REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+        const uint32_t wuid = registerRoamerOf(harness, 0x002U, 1002U);
+        const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
         buildUUVchRequest(1001U, wuid, raw);
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        REQUIRE(drainForTSBK(*harness.m_control, TSBKO::IOSP_UU_ANS, rsp, pduSeen));
-        CHECK(getUint24(rsp, 4U) == wuid);
-        CHECK(getUint24(rsp, 7U) == 1001U);
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+    }
 
-        // the roamer answers and talks first
-        buildUUAnswerResponse(wuid, 1001U, ResponseCode::ANS_PROCEED, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        REQUIRE(drainForTSBK(*harness.m_control, TSBKO::IOSP_UU_VCH, rsp, pduSeen));
-        CHECK(getUint24(rsp, 4U) == 1001U);
-        CHECK(getUint24(rsp, 7U) == wuid);
-        CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, wuid, 1001U));
-
-        const P25TestNetwork::TSDUWrite* grant = findTSDUWrite(writes, TSBKO::IOSP_UU_VCH);
-        REQUIRE(grant != nullptr);
-        CHECK(grant->controlByte == network::NET_CTRL_SRC_SUID);
-        CHECK(grant->srcId == 1002U);
-        CHECK(grant->dstId == 1001U);
-        CHECK(grant->netId == 0xBB800U);
-        CHECK(grant->sysId == 0x002U);
-        CHECK(noTSDUWriteNames(writes, wuid));
-
-        // a continuation request from the roamer reuses the assignment without a new availability check
+    SECTION("Unverified_Roamer_Denied_Locally") {
+        // a roamer admitted without its home (no link at registration time) has no unit-to-unit service
+        harness.network()->activateForTest();
+        prepareRoaming(harness, true, {}, 9000010U, true);
+        harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+        REQUIRE(harness.m_chLookup.initializeRFCh(1U));
+        REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+        const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1002U);
+        REQUIRE(wuid == 9000000U);
         drainTSBKs(*harness.m_control);
+
+        harness.network()->activateRoamingForTest(0xBB800U, 0x001U);
+        harness.network()->activateUnitCallForTest();
         buildUUVchRequest(wuid, 1001U, raw);
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
         const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        CHECK(findTSBK(tsbks, TSBKO::IOSP_UU_ANS) == nullptr);
-        CHECK(findTSBK(tsbks, TSBKO::IOSP_UU_VCH) != nullptr);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == ReasonCode::DENY_REQ_UNIT_NOT_REG_HOME);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
     }
 
-    SECTION("Local_Unit_Calls_A_Roamer_By_Its_Extended_Identity") {
-        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedUnitRequest(TSBKO::IOSP_UU_VCH, 1001U, 0xBB800U, 0x002U, 1002U)));
-        REQUIRE(drainForTSBK(*harness.m_control, TSBKO::IOSP_UU_ANS, rsp, pduSeen));
-        CHECK(getUint24(rsp, 4U) == wuid);
-        CHECK(getUint24(rsp, 7U) == 1001U);
-
-        const P25TestNetwork::TSDUWrite* request = findTSDUWrite(writes, TSBKO::IOSP_UU_ANS);
-        REQUIRE(request != nullptr);
-        CHECK(request->controlByte == network::NET_CTRL_DST_SUID);
-        CHECK(request->dstId == 1002U);
-        CHECK(noTSDUWriteNames(writes, wuid));
-    }
-
-    SECTION("Local_Unit_Calls_A_Foreign_Unit_Elsewhere") {
-        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedUnitRequest(TSBKO::IOSP_UU_VCH, 1001U, 0xBB800U, 0x003U, 2000U)));
-
-        // the called unit is not here: nothing is aired, the request goes to the network under its identity
-        CHECK_FALSE(drainForTSBK(*harness.m_control, TSBKO::IOSP_UU_ANS, rsp, pduSeen));
-        const P25TestNetwork::TSDUWrite* request = findTSDUWrite(writes, TSBKO::IOSP_UU_ANS);
-        REQUIRE(request != nullptr);
-        CHECK(request->controlByte == network::NET_CTRL_DST_SUID);
-        CHECK(request->srcId == 1001U);
-        CHECK(request->dstId == 2000U);
-        CHECK(request->netId == 0xBB800U);
-        CHECK(request->sysId == 0x003U);
-        REQUIRE(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 1U);
-
-        // a local unit numbered like the foreign unit does not answer for it
-        buildUUAnswerResponse(2000U, 1001U, ResponseCode::ANS_PROCEED, raw);
+    SECTION("Rejected_Setup_Is_Denied_As_Unsupported") {
+        prepareUnitCall(harness);
+        const uint32_t wuid = registerRoamerOf(harness, 0x002U, 1002U);
+        buildUUVchRequest(wuid, 1001U, raw);
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 1U);
         drainTSBKs(*harness.m_control);
+        const CallMessage setup = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP);
 
-        // the foreign unit's answer arrives from the network under its home identity
-        harness.network()->clearTSDUWrites();
-        buildUUAnswerResponse(2000U, 1001U, ResponseCode::ANS_PROCEED, raw);
-        harness.network()->queueTSDU(networkUnitLC(2000U, 1001U, 0xBB800U, 0x003U), raw, network::NET_CTRL_ISP | network::NET_CTRL_SRC_SUID);
-        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
-        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 0U);
+        RoamingMessage gen;
+        gen.subFunc = network::NET_SUBFUNC::ROAM_GEN_RSP;
+        gen.txnId = setup.segmentId;
+        gen.rejectedSubFunc = network::NET_SUBFUNC::ROAM_CALL_SETUP;
+        gen.result = RoamResult::GEN_PROC_UNSUPPORTED;
+        injectRoaming(harness, gen);
 
-        // the extended grant names the foreign unit by its identity and source address 0
-        p25::data::DataHeader header;
-        uint8_t userData[P25_MAX_PDU_BLOCKS * P25_PDU_CONFIRMED_LENGTH_BYTES + 2U];
-        ::memset(userData, 0x00U, sizeof(userData));
-        REQUIRE(drainForPDU(*harness.m_control, header, userData));
-        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_VCH);
-        CHECK(header.getLLId() == 0U);
-        CHECK(userData[0U] == 0xBBU);                                               // source WACN ID $BB800
-        CHECK(userData[1U] == 0x80U);
-        CHECK(userData[2U] == 0x00U);                                               // source System ID $003
-        CHECK(userData[3U] == 0x03U);
-        CHECK(getUint24(userData, 4U) == 2000U);                                    // source ID
-        CHECK(getUint24(userData, 7U) == 1001U);                                    // target address
-        CHECK(getUint24(userData, 17U) == 1001U);                                   // target ID
-        CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
-
-        const P25TestNetwork::TSDUWrite* grant = findTSDUWrite(writes, TSBKO::IOSP_UU_VCH);
-        REQUIRE(grant != nullptr);
-        CHECK(grant->controlByte == network::NET_CTRL_SRC_SUID);
-        CHECK(grant->srcId == 2000U);
-        CHECK(grant->dstId == 1001U);
-        CHECK(grant->sysId == 0x003U);
-
-        // a second foreign caller cannot join the call the local unit is in
-        drainTSBKs(*harness.m_control);
-        HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedUnitRequest(TSBKO::IOSP_UU_VCH, 1001U, 0xBB800U, 0x003U, 2001U));
-        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 1U);
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
     }
 
-    SECTION("Foreign_Caller_Elsewhere_Calls_A_Local_Unit") {
-        buildUUAnswerRequest(3000U, 1001U, raw);
-        harness.network()->queueTSDU(networkUnitLC(3000U, 1001U, 0xBB800U, 0x003U), raw, network::NET_CTRL_SRC_SUID);
-        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+    SECTION("Network_Grant_Or_Answer_Naming_A_Roaming_Unit_Is_Not_Aired") {
+        prepareUnitCall(harness);
+        uint8_t rsp[P25_TSBK_LENGTH_BYTES];
+        bool pduSeen = false;
 
-        // the caller has no address here: the extended answer request names it by its identity
-        p25::data::DataHeader header;
-        uint8_t userData[P25_MAX_PDU_BLOCKS * P25_PDU_CONFIRMED_LENGTH_BYTES + 2U];
-        ::memset(userData, 0x00U, sizeof(userData));
-        REQUIRE(drainForPDU(*harness.m_control, header, userData));
-        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_ANS);
-        CHECK(header.getLLId() == 1001U);                                           // called unit
-        CHECK(header.getAMBTField9() == 0x00U);
-        CHECK(userData[1U] == 0xBBU);                                               // calling WACN ID $BB800
-        CHECK(userData[2U] == 0x80U);
-        CHECK(userData[3U] == 0x00U);                                               // calling System ID $003
-        CHECK(userData[4U] == 0x03U);
-        CHECK(getUint24(userData, 5U) == 3000U);
-        REQUIRE(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 1U);
-
-        // the abbreviated answer names the caller as 0; it completes the transaction with a grant
-        harness.network()->clearTSDUWrites();
-        buildUUAnswerResponse(1001U, 0U, ResponseCode::ANS_PROCEED, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 0U);
-        CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, 1001U, 0U));
-
-        const P25TestNetwork::TSDUWrite* answer = findTSDUWrite(writes, TSBKO::IOSP_UU_ANS);
-        REQUIRE(answer != nullptr);
-        CHECK(answer->controlByte == (network::NET_CTRL_ISP | network::NET_CTRL_DST_SUID));
-        CHECK(answer->blockSrcId == 1001U);
-        CHECK(answer->blockDstId == 3000U);
-        CHECK(answer->sysId == 0x003U);
-
-        const P25TestNetwork::TSDUWrite* grant = findTSDUWrite(writes, TSBKO::IOSP_UU_VCH);
-        REQUIRE(grant != nullptr);
-        CHECK(grant->controlByte == network::NET_CTRL_DST_SUID);
-        CHECK(grant->srcId == 1001U);
-        CHECK(grant->dstId == 3000U);
-    }
-
-    SECTION("Two_Foreign_Callers_Are_Not_Confused") {
-        buildUUAnswerRequest(3000U, 1001U, raw);
-        harness.network()->queueTSDU(networkUnitLC(3000U, 1001U, 0xBB800U, 0x003U), raw, network::NET_CTRL_SRC_SUID);
-        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
-        REQUIRE(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 1U);
-
-        // an extended answer naming a different foreign caller does not complete it
-        drainTSBKs(*harness.m_control);
-        HostTestHooks::p25ProcessAMBT(*harness.m_control,
-            buildExtendedUnitRequest(TSBKO::IOSP_UU_ANS, 1001U, 0xBB800U, 0x004U, 3000U, ResponseCode::ANS_PROCEED));
-        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 1U);
-        CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 1001U, 0U));
-
-        // nor does the abbreviated answer to a local unit numbered like the caller
-        buildUUAnswerResponse(1001U, 3000U, ResponseCode::ANS_PROCEED, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 1U);
-
-        // the extended answer naming the caller does
-        HostTestHooks::p25ProcessAMBT(*harness.m_control,
-            buildExtendedUnitRequest(TSBKO::IOSP_UU_ANS, 1001U, 0xBB800U, 0x003U, 3000U, ResponseCode::ANS_PROCEED));
-        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 0U);
-        CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, 1001U, 0U));
-    }
-
-    SECTION("Network_Grant_For_Units_Not_Here_Is_Not_Aired") {
-        // a grant between a foreign unit and a destination named by a home identity that is not registered here
+        // a grant between a foreign unit and an own unit
         ::memset(raw, 0x00U, sizeof(raw));
         raw[0U] = 0x80U | TSBKO::IOSP_UU_VCH;
         raw[1U] = MFG_STANDARD;
-        SET_UINT24(4000U, raw, 4U);
-        SET_UINT24(1003U, raw, 7U);
+        SET_UINT24(1001U, raw, 4U);
+        SET_UINT24(4000U, raw, 7U);
         edac::CRC::addCCITT162(raw, P25_TSBK_LENGTH_BYTES);
-        harness.network()->queueTSDU(networkUnitLC(1003U, 4000U, 0xBB800U, 0x003U), raw, network::NET_CTRL_DST_SUID);
+        harness.network()->queueTSDU(networkUnitLC(4000U, 1001U, 0xBB800U, 0x003U), raw, network::NET_CTRL_SRC_SUID);
         HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
-
         CHECK_FALSE(drainForTSBK(*harness.m_control, TSBKO::IOSP_UU_VCH, rsp, pduSeen));
         CHECK_FALSE(pduSeen);
-        CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 1003U, 0U));
-    }
 
-    SECTION("Units_Of_Two_Foreign_Systems_Are_Denied") {
-        // a roamer of $BB800.$002 cannot call a unit of $BB800.$003
-        HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, 0xBB800U, 0x003U, 2000U));
-        REQUIRE(drainForTSBK(*harness.m_control, TSBKO::OSP_DENY_RSP, rsp, pduSeen));
-        CHECK(rsp[3U] == ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
-        CHECK(writes.empty());
-        CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 0U);
-    }
-
-    SECTION("Roamer_Calls_A_Roamer") {
-        const uint32_t second = registerUnit(harness, 0xBB800U, 0x002U, 1005U);
-        REQUIRE(second == 9000001U);
-        drainTSBKs(*harness.m_control);
-        harness.network()->clearTSDUWrites();
-
-        buildUUVchRequest(wuid, second, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        REQUIRE(drainForTSBK(*harness.m_control, TSBKO::IOSP_UU_ANS, rsp, pduSeen));
-        CHECK(getUint24(rsp, 4U) == second);
-        CHECK(getUint24(rsp, 7U) == wuid);
-
-        // both units of one home system: both flagged under that system
-        const P25TestNetwork::TSDUWrite* request = findTSDUWrite(writes, TSBKO::IOSP_UU_ANS);
-        REQUIRE(request != nullptr);
-        CHECK(request->controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
-        CHECK(request->srcId == 1002U);
-        CHECK(request->dstId == 1005U);
-        CHECK(request->sysId == 0x002U);
-        CHECK(noTSDUWriteNames(writes, wuid));
-        CHECK(noTSDUWriteNames(writes, second));
-    }
-
-    SECTION("Cancel_From_A_Roamer_Ends_Its_Pending_Call") {
-        buildUUVchRequest(wuid, 1001U, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        REQUIRE(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 1U);
-        drainTSBKs(*harness.m_control);
-
-        buildCancelServiceRequest(wuid, TSBKO::IOSP_UU_VCH, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        // an answer request from a foreign unit
+        buildUUAnswerRequest(3000U, 1001U, raw);
+        harness.network()->queueTSDU(networkUnitLC(3000U, 1001U, 0xBB800U, 0x003U), raw, network::NET_CTRL_SRC_SUID);
+        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+        CHECK_FALSE(drainForTSBK(*harness.m_control, TSBKO::IOSP_UU_ANS, rsp, pduSeen));
+        CHECK_FALSE(pduSeen);
         CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 0U);
     }
 
     p25::lc::TSBK::setSiteData(previous);
 }
 
-TEST_CASE("P25 unit-to-unit voice names roaming and foreign units by their home identity", "[p25][host][roaming][u2u][voice]")
+TEST_CASE("P25 control channel host runs the called serving end of unit call control", "[p25][host][roaming][u2u][unitcall]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareUnitCall(harness);
+    const uint32_t roamerA = registerRoamerOf(harness, 0x002U, 1002U);
+    REQUIRE(roamerA == 9000000U);
+
+    const SUID own = { 0xBB800U, 0x001U, 1001U };
+    const SUID far = { 0xBB800U, 0x003U, 3000U };
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    p25::data::DataHeader header;
+    uint8_t userData[P25_MAX_PDU_BLOCKS * P25_PDU_CONFIRMED_LENGTH_BYTES + 2U];
+    ::memset(userData, 0x00U, sizeof(userData));
+
+    // drains the last PDU; a PDU written within the native-modem guard of the last one would wait for the guard
+    const auto drainPDU = [&]() {
+        const bool found = drainForPDU(*harness.m_control, header, userData);
+        HostTestHooks::p25SetRFPDUPacing(*harness.m_control, 0U);
+        return found;
+    };
+
+    // a unit of another system with no address here calls own unit 1001 with an availability check
+    const auto setupWithCheck = [&]() {
+        const CallMessage setup = calledServingSetup(far, own, false);
+        injectCall(harness, setup);
+
+        // the caller has no address here: the extended answer request names it by its identity
+        REQUIRE(drainPDU());
+        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_ANS);
+        CHECK(header.getLLId() == 1001U);
+        CHECK(userData[1U] == 0xBBU);                                               // calling WACN ID $BB800
+        CHECK(userData[2U] == 0x80U);
+        CHECK(userData[3U] == 0x00U);                                               // calling System ID $003
+        CHECK(userData[4U] == 0x03U);
+        CHECK(getUint24(userData, 5U) == 3000U);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).empty());
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+        return setup;
+    };
+
+    const auto answer = [&](uint8_t response) {
+        buildUUAnswerResponse(1001U, 0U, response, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+    };
+
+    SECTION("Called_Unit_Not_Registered_Here") {
+        const CallMessage setup = calledServingSetup(far, SUID{ 0xBB800U, 0x001U, 1009U }, false);
+        injectCall(harness, setup);
+        const CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.segmentId == setup.segmentId);
+        CHECK(result.callId == setup.callId);
+        CHECK(result.origin == setup.origin);
+        CHECK(result.result == CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Setup_For_Another_Role_Is_Unsupported") {
+        CallMessage setup = calledServingSetup(far, own, false);
+        setup.targetRole = CallRole::CALLED_HOME;
+        injectCall(harness, setup);
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::GEN_PROC_UNSUPPORTED);
+    }
+
+    SECTION("Proceed_Answers_Success_And_The_Confirm_Grants") {
+        const CallMessage setup = setupWithCheck();
+        answer(ResponseCode::ANS_PROCEED);
+
+        // success only with a channel held; nothing is granted on air before the confirm
+        const CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.result == CallResult::SUCCESS);
+        CHECK((result.flags & ROAM_CALL_FLAG_RF_AVAILABLE) != 0U);
+        CHECK(result.initialTx == CallInitialTx::CALLING);
+        CHECK_FALSE(drainPDU());
+
+        CallMessage confirm = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        confirm.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        injectCall(harness, confirm);
+
+        // the extended grant names the caller by its identity with source address 0; it talks first
+        REQUIRE(drainPDU());
+        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_VCH);
+        CHECK(header.getLLId() == 0U);
+        CHECK(userData[0U] == 0xBBU);                                               // source WACN ID $BB800
+        CHECK(userData[1U] == 0x80U);
+        CHECK(userData[2U] == 0x00U);                                               // source System ID $003
+        CHECK(userData[3U] == 0x03U);
+        CHECK(getUint24(userData, 4U) == 3000U);                                    // source ID
+        CHECK(getUint24(userData, 7U) == 1001U);                                    // target address
+        CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+        // a network release ends the call on air without a release back
+        CallMessage release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        release.direction = CallReleaseDir::TOWARD_CALLED;
+        injectCall(harness, release);
+        CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+    }
+
+    SECTION("Deny_Answers_Refused") {
+        setupWithCheck();
+        answer(ResponseCode::ANS_DENY);
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::VCE_CALLED_SU_REFUSE_CALL);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Wait_Rings_Then_Proceed") {
+        setupWithCheck();
+        answer(ResponseCode::ANS_WAIT);
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_PROGRESS).progress == CallProgress::RINGING);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).empty());
+
+        answer(ResponseCode::ANS_PROCEED);
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::SUCCESS);
+    }
+
+    SECTION("No_Answer_Is_Busy") {
+        setupWithCheck();
+        for (uint32_t i = 0U; i < 16U; i++) {
+            HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+        }
+
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::VCE_CALLED_SU_BUSY);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Called_Unit_In_Another_Call_Is_Busy") {
+        injectCall(harness, calledServingSetup(far, own, true));
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::SUCCESS);
+
+        const CallMessage second = calledServingSetup(SUID{ 0xBB800U, 0x003U, 3001U }, own, true, 0x00000056U);
+        injectCall(harness, second);
+        const CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.callId == second.callId);
+        CHECK(result.result == CallResult::VCE_CALLED_SU_BUSY);
+    }
+
+    SECTION("Direct_Call_Skips_The_Availability_Check") {
+        injectCall(harness, calledServingSetup(far, own, true));
+        CHECK_FALSE(drainPDU());
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::SUCCESS);
+    }
+
+    SECTION("No_RF_Then_RF") {
+        REQUIRE(HostTestHooks::p25SeedGrant(*harness.m_control, 1003U, 2001U, false));
+        injectCall(harness, calledServingSetup(far, own, true));
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_PROGRESS).progress == CallProgress::NO_RF_AT_CALLED_SERV);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).empty());
+
+        REQUIRE(HostTestHooks::p25ReleaseGrant(*harness.m_control, 2001U));
+        HostTestHooks::p25ClockU2U(*harness.m_control, 10U);
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::SUCCESS);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_PROGRESS).size() == 1U);
+    }
+
+    SECTION("No_RF_Within_The_Local_Timer") {
+        REQUIRE(HostTestHooks::p25SeedGrant(*harness.m_control, 1003U, 2001U, false));
+        injectCall(harness, calledServingSetup(far, own, true));
+        for (uint32_t i = 0U; i < 11U; i++) {
+            HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+        }
+
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::VCE_NO_RF);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Release_Before_The_Grant_Frees_The_Channel") {
+        const CallMessage setup = calledServingSetup(far, own, true);
+        injectCall(harness, setup);
+        REQUIRE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
+
+        CallMessage release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        release.direction = CallReleaseDir::TOWARD_CALLED;
+        release.reason = CallReleaseReason::CANCEL;
+        injectCall(harness, release);
+        CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
+        CHECK_FALSE(drainPDU());
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Roamer_Called_By_A_Unit_Of_Another_System") {
+        // the roamer's own grant names it by its WUID, the caller by its identity with address 0
+        const CallMessage setup = calledServingSetup(far, SUID{ 0xBB800U, 0x002U, 1002U }, true);
+        injectCall(harness, setup);
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::SUCCESS);
+
+        CallMessage confirm = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        confirm.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        injectCall(harness, confirm);
+        REQUIRE(drainPDU());
+        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_VCH);
+        CHECK(getUint24(userData, 7U) == roamerA);                                  // target address
+        CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, roamerA));
+
+        // the voice channel releasing ends the call toward the calling side
+        HostTestHooks::p25UnitCallGrantReleased(*harness.m_control, roamerA);
+        REQUIRE(HostTestHooks::p25ReleaseU2UGrant(*harness.m_control, roamerA));
+        const CallMessage release = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        CHECK(release.direction == CallReleaseDir::TOWARD_CALLING);
+        CHECK(release.reason == CallReleaseReason::NORMAL);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 unit call control voice names each party by its home identity on the voice channel", "[p25][host][roaming][u2u][voice]")
 {
     using network::roaming::SUID;
     const p25::SiteData previous = p25::lc::TSBK::getSiteData();
@@ -6089,58 +6533,86 @@ TEST_CASE("P25 unit-to-unit voice names roaming and foreign units by their home 
     voice.network()->activateForTest();
     HostTestHooks::p25SetSiteData(*voice.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
 
-    SECTION("Roamer_Here_And_Local_Unit") {
-        // roamer $BB800.$002.1002 holds WUID 9000000 at the site; it calls own unit 1001
+    // writes an RF voice LC from srcId to dstId and returns its network control byte
+    const auto rfVoice = [&](uint32_t srcId, uint32_t dstId) {
+        p25::lc::LC lc;
+        lc.setLCO(p25::defines::LCO::PRIVATE);
+        lc.setGroup(false);
+        lc.setSrcId(srcId);
+        lc.setDstId(dstId);
+        const uint32_t before = voice.network()->voiceWriteCount();
+        HostTestHooks::p25WriteVoiceNetwork(*voice.m_control, lc);
+        REQUIRE(voice.network()->voiceWriteCount() == before + 1U);
+        return voice.network()->lastVoiceControlByte();
+    };
+
+    SECTION("Roamer_Here_And_A_Unit_Of_A_Third_System") {
+        // roamer $BB800.$002.1002 holds WUID 9000000 here and talks first; the far unit $BB800.$004.2000 has no
+        //  address, so the grant is held under the roamer's address and the permit lists the far unit first
         json::object req = json::object();
-        uint32_t dstId = 1001U;
-        uint32_t srcId = 9000000U;
-        uint32_t wuid = 9000000U;
-        uint32_t netId = 0xBB800U;
-        uint32_t sysId = 0x002U;
-        uint32_t unitId = 1002U;
-        uint32_t poolStart = 9000000U;
-        uint32_t poolEnd = 9000010U;
+        uint32_t dstId = 9000000U;
+        uint32_t srcId = 0U;
         bool unitToUnit = true;
+        uint32_t wuid = 9000000U;
+        uint32_t netA = 0xBB800U, sysA = 0x002U, unitA = 1002U;
+        uint32_t netF = 0xBB800U, sysF = 0x004U, unitF = 2000U;
+        uint32_t poolStart = 9000000U, poolEnd = 9000010U;
         req["dstId"].set<uint32_t>(dstId);
         req["srcId"].set<uint32_t>(srcId);
         req["unitToUnit"].set<bool>(unitToUnit);
         req["roamPoolStart"].set<uint32_t>(poolStart);
         req["roamPoolEnd"].set<uint32_t>(poolEnd);
-        req["roamWuid"].set<uint32_t>(wuid);
-        req["roamNetId"].set<uint32_t>(netId);
-        req["roamSysId"].set<uint32_t>(sysId);
-        req["roamUnitId"].set<uint32_t>(unitId);
+        req["roamNetId"].set<uint32_t>(netF);
+        req["roamSysId"].set<uint32_t>(sysF);
+        req["roamUnitId"].set<uint32_t>(unitF);
+        req["roamDstWuid"].set<uint32_t>(wuid);
+        req["roamDstNetId"].set<uint32_t>(netA);
+        req["roamDstSysId"].set<uint32_t>(sysA);
+        req["roamDstUnitId"].set<uint32_t>(unitA);
         REQUIRE(HostTestHooks::p25PermitTG(*voice.m_control, req));
 
-        CHECK(voice.m_control->isPermitted(9000000U, 1001U, false));
-        CHECK(voice.m_control->isPermitted(1001U, 9000000U, false));
-
-        // RF voice from the roamer goes out under its home identity
-        p25::lc::LC lc;
-        lc.setLCO(p25::defines::LCO::PRIVATE);
-        lc.setGroup(false);
-        lc.setSrcId(9000000U);
-        lc.setDstId(1001U);
-        uint32_t before = voice.network()->voiceWriteCount();
-        HostTestHooks::p25WriteVoiceNetwork(*voice.m_control, lc);
-        REQUIRE(voice.network()->voiceWriteCount() == before + 1U);
+        // RF voice from the roamer: only the talker is flagged, the listener of the third system goes by its Unit ID
+        CHECK(rfVoice(9000000U, 0U) == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_U2U));
         CHECK(voice.network()->lastVoiceLC().getSrcId() == 1002U);
-        CHECK(voice.network()->lastVoiceLC().getDstId() == 1001U);
+        CHECK(voice.network()->lastVoiceLC().getDstId() == 2000U);
         CHECK(voice.network()->lastVoiceLC().getSysId() == 0x002U);
-        CHECK(voice.network()->lastVoiceControlByte() == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_U2U));
 
-        // and the reply names the roamer as the flagged destination
-        lc.setSrcId(1001U);
-        lc.setDstId(9000000U);
-        HostTestHooks::p25WriteVoiceNetwork(*voice.m_control, lc);
-        REQUIRE(voice.network()->voiceWriteCount() == before + 2U);
-        CHECK(voice.network()->lastVoiceLC().getSrcId() == 1001U);
-        CHECK(voice.network()->lastVoiceLC().getDstId() == 1002U);
-        CHECK(voice.network()->lastVoiceLC().getSysId() == 0x002U);
-        CHECK(voice.network()->lastVoiceControlByte() == (network::NET_CTRL_DST_SUID | network::NET_CTRL_U2U));
+        // network voice from the far unit names the roamer by its bare Unit ID; it is admitted only beside a flagged
+        //  source, and the far unit is aired with source address 0 (and its explicit identity)
+        CHECK(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 1002U, false, 0xBB800U, 0x004U, true));
+        CHECK_FALSE(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 1002U, false, 0U, 0U, false));
+        CHECK(voice.m_control->networkSourceToAir(SUID{ 0xBB800U, 0x004U, 2000U }) == 0U);
+        CHECK(voice.m_control->isPermitted(0U, 9000000U, false));
     }
 
-    SECTION("Foreign_Unit_Elsewhere_And_Local_Unit") {
+    SECTION("Roamers_Of_One_Home_System_Are_Both_Flagged") {
+        json::object req = json::object();
+        uint32_t dstId = 9000001U;
+        uint32_t srcId = 9000000U;
+        bool unitToUnit = true;
+        uint32_t net = 0xBB800U, sys = 0x002U, unitA = 1002U, unitB = 1005U;
+        uint32_t poolStart = 9000000U, poolEnd = 9000010U;
+        req["dstId"].set<uint32_t>(dstId);
+        req["srcId"].set<uint32_t>(srcId);
+        req["unitToUnit"].set<bool>(unitToUnit);
+        req["roamPoolStart"].set<uint32_t>(poolStart);
+        req["roamPoolEnd"].set<uint32_t>(poolEnd);
+        req["roamWuid"].set<uint32_t>(srcId);
+        req["roamNetId"].set<uint32_t>(net);
+        req["roamSysId"].set<uint32_t>(sys);
+        req["roamUnitId"].set<uint32_t>(unitA);
+        req["roamDstWuid"].set<uint32_t>(dstId);
+        req["roamDstNetId"].set<uint32_t>(net);
+        req["roamDstSysId"].set<uint32_t>(sys);
+        req["roamDstUnitId"].set<uint32_t>(unitB);
+        REQUIRE(HostTestHooks::p25PermitTG(*voice.m_control, req));
+
+        CHECK(rfVoice(9000000U, 9000001U) == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID | network::NET_CTRL_U2U));
+        CHECK(voice.network()->lastVoiceLC().getSrcId() == 1002U);
+        CHECK(voice.network()->lastVoiceLC().getDstId() == 1005U);
+    }
+
+    SECTION("Foreign_Unit_Elsewhere_And_Own_Unit") {
         // own unit 1001 holds the grant; the far unit $BB800.$003.2000 has no address here
         json::object req = json::object();
         uint32_t dstId = 1001U;
@@ -6157,27 +6629,17 @@ TEST_CASE("P25 unit-to-unit voice names roaming and foreign units by their home 
         req["roamUnitId"].set<uint32_t>(unitId);
         REQUIRE(HostTestHooks::p25PermitTG(*voice.m_control, req));
 
-        // RF voice from the local unit names the far unit by its identity
-        p25::lc::LC lc;
-        lc.setLCO(p25::defines::LCO::PRIVATE);
-        lc.setGroup(false);
-        lc.setSrcId(1001U);
-        lc.setDstId(0U);
-        uint32_t before = voice.network()->voiceWriteCount();
-        HostTestHooks::p25WriteVoiceNetwork(*voice.m_control, lc);
-        REQUIRE(voice.network()->voiceWriteCount() == before + 1U);
+        // RF voice from the own unit flags the far unit as the destination
+        CHECK(rfVoice(1001U, 0U) == (network::NET_CTRL_DST_SUID | network::NET_CTRL_U2U));
         CHECK(voice.network()->lastVoiceLC().getSrcId() == 1001U);
         CHECK(voice.network()->lastVoiceLC().getDstId() == 2000U);
         CHECK(voice.network()->lastVoiceLC().getSysId() == 0x003U);
-        CHECK(voice.network()->lastVoiceControlByte() == (network::NET_CTRL_DST_SUID | network::NET_CTRL_U2U));
 
-        // network voice from the far unit is admitted under its identity and aired with source address 0
+        // network voice to the own unit is admitted; the far unit is a destination only with its home system
         CHECK(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 1001U, false, 0U, 0U));
         CHECK_FALSE(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 2000U, false, 0U, 0U));
         CHECK(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 2000U, true, 0xBB800U, 0x003U));
         CHECK_FALSE(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 2000U, true, 0xBB800U, 0x004U));
-        SUID far = { 0xBB800U, 0x003U, 2000U };
-        CHECK(voice.m_control->networkSourceToAir(far) == 0U);
     }
 
     p25::lc::TSBK::setSiteData(previous);
