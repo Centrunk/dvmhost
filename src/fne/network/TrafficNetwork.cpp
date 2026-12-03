@@ -116,6 +116,8 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_roamingHost(nullptr),
     m_roaming(nullptr),
     m_roamingCall(nullptr),
+    m_roamingGroupHost(nullptr),
+    m_roamingGroupCall(nullptr),
     m_roamingRevalidateTimer(1000U, 5U),
     m_upstreamRoamingState(),
     m_subscriberOperations(5, 10),
@@ -235,6 +237,8 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_roamingHost = new RoamingHostAdapter(this);
     m_roaming = new RoamingService(m_roamingHost);
     m_roamingCall = new RoamingCallService(m_roaming, m_roamingHost);
+    m_roamingGroupHost = new RoamingGroupCallAdapter(this);
+    m_roamingGroupCall = new RoamingGroupCallService(m_roaming, m_roamingHost, m_roamingGroupHost);
     m_roamingRevalidateTimer.start();
 
     SpanningTree::s_maxUpdatesBeforeReparent = (uint8_t)host->m_maxMissedPings;
@@ -268,6 +272,8 @@ TrafficNetwork::~TrafficNetwork()
     delete m_tagNXDN;
     delete m_tagAnalog;
 
+    delete m_roamingGroupCall;
+    delete m_roamingGroupHost;
     delete m_roamingCall;
     delete m_roaming;
     delete m_roamingHost;
@@ -1238,6 +1244,7 @@ void TrafficNetwork::clock(uint32_t ms)
     if (m_roamingConfig.enabled()) {
         m_roaming->clock(now);
         m_roamingCall->clock(now);
+        m_roamingGroupCall->clock(now);
         updateUpstreamRoamingLinks();
         m_roamingRevalidateTimer.clock(ms);
         if (m_roamingRevalidateTimer.isRunning() && m_roamingRevalidateTimer.hasExpired()) {
@@ -2246,6 +2253,7 @@ void TrafficNetwork::erasePeer(uint32_t peerId)
     roamingLink.upstream = false;
     m_roaming->linkDown(roamingLink);
     m_roamingCall->linkDown(roamingLink);
+    m_roamingGroupCall->linkDown(roamingLink);
 
     // cleanup peer affiliations
     erasePeerAffiliations(peerId);
@@ -2296,6 +2304,7 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
         else {
             m_roaming->linkDown(link);
             m_roamingCall->linkDown(link);
+            m_roamingGroupCall->linkDown(link);
         }
     }
 }
@@ -2313,6 +2322,8 @@ void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, co
     const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     if (roaming::RoamingCall::isCallMessage(subFunc, data, length))
         m_roamingCall->process(link, subFunc, data, length, now);
+    else if (roaming::RoamingGroupCall::isGroupCallMessage(subFunc, data, length))
+        m_roamingGroupCall->process(link, subFunc, data, length, now);
     else
         m_roaming->process(link, subFunc, data, length, now);
 }

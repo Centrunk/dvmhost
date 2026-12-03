@@ -132,10 +132,29 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
             return handled;
     }
 
+    // group voice under roaming group call control: a group homed in another system travels only on its call
+    //  segments, and a group homed here with a serving RFSS elsewhere is arbitrated here as its group home before the
+    //  talkgroup path below delivers it to this system's own sites (never across another system's link)
+    bool groupCallLocal = false;
+    if (m_network->m_roamingConfig.enabled() && (controlByte & NET_CTRL_U2U) != NET_CTRL_U2U &&
+        (duid == DUID::LDU1 || duid == DUID::LDU2 || duid == DUID::TDU || duid == DUID::TDULC)) {
+        bool handled = false;
+        if (routeRoamingGroupVoice(buffer, len, peerId, ssrc, pktSeq, streamId, fromUpstream, duid, handled, groupCallLocal))
+            return handled;
+
+        if (groupCallLocal) {
+            srcId = GET_UINT24(buffer, 5U);
+            dstId = GET_UINT24(buffer, 8U);
+            controlByte = buffer[14U];
+            sysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+            netId = GET_UINT24(buffer, 16U);
+        }
+    }
+
     // name both parties as this system sees them: across a link to another system an unflagged party is a unit of
     //  that system, and from any peer a party flagged with this system's identity is one of our own units
     bool unitDst = false;
-    if (m_network->m_roamingConfig.enabled()) {
+    if (m_network->m_roamingConfig.enabled() && !groupCallLocal) {
         unitDst = isUnitAddressed(buffer, len, duid);
 
         uint32_t fromNetId = m_network->m_roamingConfig.netId();
@@ -163,7 +182,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
     //  roaming (or the voice channel of one) or an FNE link to another system, and never for this system's own units
     const bool roamingSrc = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
     const bool roamingDst = (controlByte & NET_CTRL_DST_SUID) == NET_CTRL_DST_SUID;
-    if (roamingSrc && !isRoamingSourcePermitted(peerId, netId, sysId, srcId, fromUpstream)) {
+    if (roamingSrc && !groupCallLocal && !isRoamingSourcePermitted(peerId, netId, sysId, srcId, fromUpstream)) {
         if (duid == DUID::LDU1 || duid == DUID::TSDU) {
             LogWarning(LOG_P25, "PEER %u roaming source $%05X.$%03X.$%06X not accepted from this peer, dropped, dstId = %u",
                 peerId, netId, sysId, srcId, dstId);
@@ -908,6 +927,12 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                         continue;
                     }
 
+                    // a group under roaming group call control reaches another system only on its call segments
+                    uint32_t segNetId = 0U, segSysId = 0U;
+                    if (groupCallLocal && isForeignSystemLink(peer.first, false, segNetId, segSysId)) {
+                        continue;
+                    }
+
                     // telephone interconnect traffic only flows between gateway peers and the peer the unit is registered to
                     if (telInt && !isTelIntPeerPermitted(ssrc, peer.first, conn, dstId)) {
                         continue;
@@ -1024,6 +1049,12 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 
                     // skip peer if it isn't enabled
                     if (!peer.second->isEnabled()) {
+                        continue;
+                    }
+
+                    // a group under roaming group call control reaches another system only on its call segments
+                    uint32_t segNetId = 0U, segSysId = 0U;
+                    if (groupCallLocal && isForeignSystemLink(dstPeerId, true, segNetId, segSysId)) {
                         continue;
                     }
 

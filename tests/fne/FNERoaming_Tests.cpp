@@ -19,6 +19,7 @@
 #include "common/lookups/TalkgroupRulesLookup.h"
 #include "common/network/P25Roaming.h"
 #include "common/network/P25RoamingCall.h"
+#include "common/network/P25RoamingGroupCall.h"
 #include "common/p25/P25Utils.h"
 #include "common/p25/Sync.h"
 #include "common/p25/lc/tsbk/IOSP_STS_UPDT.h"
@@ -1670,11 +1671,19 @@ TEST_CASE("FNE drops unit-to-unit voice and blocks with a roaming party that bel
         CHECK(run(privateLdu1(U2U_OWN, U2U_ROAMER, 0xDEE00U, 0x911U, network::NET_CTRL_DST_SUID), U2U_PLAIN, 0x2006U).empty());
     }
 
-    SECTION("Destination_Flag_On_Group_Voice_Is_Dropped") {
+    SECTION("Destination_Flag_On_Group_Voice_Names_A_Foreign_Group_Never_Routed_Without_Its_Registration") {
+        // the flag names group $911.<dstId>; this FNE holds no registration for it, so the voice is not routed and the
+        //  sending site alone hears a grant denial
         std::vector<uint8_t> message = privateLdu1(U2U_OWN, U2U_ROAMER, 0xDEE00U, 0x911U, network::NET_CTRL_DST_SUID);
         message[4U] = 0x00U;
         message[14U] &= static_cast<uint8_t>(~network::NET_CTRL_U2U);
-        CHECK(run(message, U2U_SITE_B, 0x2007U).empty());
+        for (const FNETestHooks::PeerWrite& write : run(message, U2U_SITE_B, 0x2007U)) {
+            CHECK(write.peerId == U2U_SITE_B);
+            REQUIRE(write.data.size() >= 24U);
+            CHECK(write.data[22U] == 0x03U);
+            CHECK((write.data[14U] & (network::NET_CTRL_GRANT_DEMAND | network::NET_CTRL_GRANT_DENIAL)) ==
+                (network::NET_CTRL_GRANT_DEMAND | network::NET_CTRL_GRANT_DENIAL));
+        }
     }
 
     SECTION("Foreign_Unit_Id_Equal_To_An_Own_Unit_Never_Reaches_The_Own_Unit") {
@@ -1964,5 +1973,124 @@ TEST_CASE("FNE names both parties across links to other systems", "[fne][roaming
         FNETestHooks::processP25Frame(harness.traffic, privateLdu1(0x000777U, U2U_ROAMER, 0xDEE00U, 0x912U, SRC), U2U_LINK_911, 0x3001U);
         FNETestHooks::clearPeerWriteCapture(harness.traffic);
         CHECK(p25Writes(writes).empty());
+    }
+}
+
+TEST_CASE("FNE as group home carries a group with a foreign serving only on its call segments", "[fne][roaming][traffic][grpcall]")
+{
+    constexpr uint32_t SITE_PEER = 1001U;
+    constexpr uint32_t PLAIN_PEER = 1002U;
+    constexpr uint32_t NEIGHBOR_PEER = 3001U;
+    constexpr uint32_t TALKGROUP = 0x0FA1U;
+    constexpr uint32_t HOME_UNIT = 2001U;
+
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));
+    FNETestHooks::addPeer(harness.traffic, SITE_PEER, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    FNETestHooks::addPeer(harness.traffic, PLAIN_PEER, network::NET_STAT_RUNNING, true);
+    FNETestHooks::addPeer(harness.traffic, NEIGHBOR_PEER, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    FNETestHooks::roamingLinkUp(harness.traffic, SITE_PEER, false, false, 0xDEE00U, 0x911U);
+    FNETestHooks::roamingLinkUp(harness.traffic, NEIGHBOR_PEER, false, true, 0xDEE00U, 0x13BU, true);
+    harness.talkgroups.addEntry(TALKGROUP, 0U, true);
+    harness.radios.addEntry(HOME_UNIT, true, "home unit");
+
+    RoamingGroupSystem allowed;
+    allowed.netId = 0xDEE00U;
+    allowed.sysId = 0x13BU;
+    allowed.talkgroups = { TALKGROUP };
+    harness.traffic.roaming()->setGroupSystems({ allowed });
+
+    const RoamingLink neighbor = { NEIGHBOR_PEER, false };
+    const SGID sgid = { 0xDEE00U, 0x911U, TALKGROUP };
+    const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+
+    auto ldu1 = [&](uint32_t srcId) {
+        std::vector<uint8_t> message(204U, 0x00U);
+        ::memcpy(message.data(), "P25D", 4U);
+        SET_UINT24(srcId, message.data(), 5U);
+        SET_UINT24(TALKGROUP, message.data(), 8U);
+        message[22U] = 0x05U;                                                       // DUID, LDU1
+        message[23U] = 0xB4U;
+        return message;
+    };
+
+    auto run = [&](const std::vector<uint8_t>& message, uint32_t peerId, uint32_t streamId) {
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::processP25Frame(harness.traffic, message, peerId, streamId);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        return writes;
+    };
+
+    auto voiceTo = [](const std::vector<FNETestHooks::PeerWrite>& writes, uint32_t peerId) -> const FNETestHooks::PeerWrite* {
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == peerId && write.function == network::NET_FUNC::PROTOCOL && write.data.size() >= 24U && write.data[22U] == 0x05U)
+                return &write;
+        }
+        return nullptr;
+    };
+
+    SECTION("Without_A_Foreign_Registration_Nothing_Changes") {
+        const std::vector<FNETestHooks::PeerWrite> writes = run(ldu1(HOME_UNIT), SITE_PEER, 0x4001U);
+        CHECK(voiceTo(writes, PLAIN_PEER) != nullptr);
+        CHECK(voiceTo(writes, NEIGHBOR_PEER) != nullptr);
+        CHECK(harness.traffic.roamingGroupCall()->homeCallCount() == 0U);
+    }
+
+    SECTION("With_A_Foreign_Registration") {
+        RoamingMessage reg;
+        reg.subFunc = NET_SUBFUNC::ROAM_GRP_SERVING_REG;
+        reg.txnId = 0x00000100U;
+        reg.sgid = sgid;
+        reg.serving = RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U };
+        uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
+        const uint32_t len = Roaming::encode(reg, buffer, sizeof(buffer));
+        REQUIRE(len > 0U);
+        harness.traffic.roaming()->process(neighbor, reg.subFunc, buffer, len, now);
+        REQUIRE(harness.traffic.roaming()->groupServingLinks(sgid).size() == 1U);
+
+        // the home's sites hear the talker; the other system gets only the invitation, never ordinary routing
+        std::vector<FNETestHooks::PeerWrite> writes = run(ldu1(HOME_UNIT), SITE_PEER, 0x4001U);
+        CHECK(voiceTo(writes, PLAIN_PEER) != nullptr);
+        CHECK(voiceTo(writes, NEIGHBOR_PEER) == nullptr);
+        const FNETestHooks::PeerWrite* invite = nullptr;
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == NEIGHBOR_PEER && write.function == network::NET_FUNC::ROAMING &&
+                write.subFunction == NET_SUBFUNC::ROAM_GRP_CALL_SETUP)
+                invite = &write;
+        }
+        REQUIRE(invite != nullptr);
+        GroupCallMessage setup;
+        REQUIRE(RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_SETUP, invite->data.data(), (uint32_t)invite->data.size(), setup) ==
+            RoamDecode::OK);
+        CHECK(setup.sgid == sgid);
+
+        // the serving accepts; the talk spurt now reaches it on the segment, the group named by its home identity
+        GroupCallMessage result = setup;
+        result.subFunc = NET_SUBFUNC::ROAM_GRP_CALL_RESULT;
+        result.result = GroupCallResult::SUCCESS;
+        result.flags = ROAM_GRP_CALL_FLAG_RF_AVAILABLE;
+        uint8_t bytes[MSG_ROAM_GRP_CALL_MAX_LEN];
+        const uint32_t length = RoamingGroupCall::encode(result, bytes, sizeof(bytes));
+        REQUIRE(length > 0U);
+        harness.traffic.roamingGroupCall()->process(neighbor, result.subFunc, bytes, length, now);
+        CHECK(harness.traffic.roamingGroupCall()->homeSegmentCount(sgid) == 1U);
+
+        writes = run(ldu1(HOME_UNIT), SITE_PEER, 0x4001U);
+        const FNETestHooks::PeerWrite* seg = voiceTo(writes, NEIGHBOR_PEER);
+        REQUIRE(seg != nullptr);
+        CHECK((seg->data[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID);
+        const uint32_t segSysId = GET_UINT16(seg->data.data(), 11U);
+        const uint32_t segDstId = GET_UINT24(seg->data.data(), 8U);
+        CHECK(segSysId == 0x911U);
+        CHECK(segDstId == TALKGROUP);
+        const FNETestHooks::PeerWrite* plain = voiceTo(writes, PLAIN_PEER);
+        REQUIRE(plain != nullptr);
+        CHECK((plain->data[14U] & (network::NET_CTRL_DST_SUID | network::NET_CTRL_SRC_SUID)) == 0x00U);
+
+        // voice from the other system on a stream no PTT message announced is not carried anywhere
+        writes = run(ldu1(0x00235BU), NEIGHBOR_PEER, 0x4002U);
+        CHECK(voiceTo(writes, PLAIN_PEER) == nullptr);
+        CHECK(voiceTo(writes, SITE_PEER) == nullptr);
     }
 }

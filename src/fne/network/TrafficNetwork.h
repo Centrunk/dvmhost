@@ -51,6 +51,7 @@
 #include "fne/network/SuidRegistrationTable.h"
 #include "fne/network/RoamingService.h"
 #include "fne/network/RoamingCallService.h"
+#include "fne/network/RoamingGroupCallService.h"
 #include "fne/network/HAParameters.h"
 #include "fne/PatchStatusRegistry.h"
 #include "fne/CryptoContainer.h"
@@ -411,6 +412,11 @@ namespace network
          */
         RoamingCallService* roamingCall() const { return m_roamingCall; }
         /**
+         * @brief Gets the P25 roaming group call control service.
+         * @returns RoamingGroupCallService* Group call control service (never nullptr).
+         */
+        RoamingGroupCallService* roamingGroupCall() const { return m_roamingGroupCall; }
+        /**
          * @brief Processes a ROAMING message received from an upstream master (PeerNetwork callback).
          * @param peerId Upstream link's own peer ID (the HostFNE peer network key).
          * @param subFunc ROAMING sub-function.
@@ -575,6 +581,41 @@ namespace network
         RoamingHostAdapter* m_roamingHost;
         RoamingService* m_roaming;
         RoamingCallService* m_roamingCall;
+
+        /**
+         * @brief Answers a host's group floor request for the RoamingGroupCallService through the P25 call handler.
+         * @ingroup fne_network
+         */
+        class RoamingGroupCallAdapter : public RoamingGroupCallHost {
+        public:
+            /**
+             * @brief Initializes a new instance of the RoamingGroupCallAdapter class.
+             * @param network Owning traffic network.
+             */
+            explicit RoamingGroupCallAdapter(TrafficNetwork* network) : m_network(network) { /* stub */ }
+
+            /**
+             * @brief Tells a host that its talker may not transmit (or must stop) on a group, by a grant denial.
+             * @param peerId Host peer ID.
+             * @param sgid Group.
+             * @param talker Talker.
+             * @param grantRequest Flag indicating the floor request came from a grant request rather than voice.
+             */
+            void groupFloorDenied(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, bool grantRequest) override;
+            /**
+             * @brief Tells a host that the grant request of its talker on a group was granted, by a group voice grant.
+             * @param peerId Host peer ID.
+             * @param sgid Group.
+             * @param talker Talker.
+             * @param serviceOptions Service options of the talk spurt.
+             */
+            void groupFloorGranted(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions) override;
+
+        private:
+            TrafficNetwork* m_network;
+        };
+        RoamingGroupCallAdapter* m_roamingGroupHost;
+        RoamingGroupCallService* m_roamingGroupCall;
         Timer m_roamingRevalidateTimer;
         std::unordered_map<uint32_t, bool> m_upstreamRoamingState;
         std::mutex m_upstreamRoamingMutex;

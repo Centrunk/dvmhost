@@ -505,6 +505,14 @@ namespace network
          * @returns std::vector<HostGroupReport> Host group affiliation reports.
          */
         std::vector<HostGroupReport> hostGroupReports() const;
+        /**
+         * @brief Treats a group homed elsewhere as unregistered after its group home refused a call for it (VCE_SG_NOT_REG
+         *  or VCE_SG_UNKNOWN; BACA 6.6.1.2.1) and sends a new Serving Registration unless one is already open.
+         * @param sgid Group homed in another system.
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if this FNE holds interest in the group; otherwise, false.
+         */
+        bool groupReregister(const roaming::SGID& sgid, uint64_t nowMs);
 
     private:
         /**

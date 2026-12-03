@@ -1,0 +1,1120 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Digital Voice Modem - Test Suite
+ * GPLv2 Open Source. Use is subject to license terms.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ *  Copyright (C) 2026 David Andrzejewski
+ *
+ */
+#include <catch2/catch_test_macros.hpp>
+
+#include "fne/network/RoamingGroupCallService.h"
+#include "fne/network/RoamingService.h"
+#include "common/network/P25Roaming.h"
+#include "common/network/P25RoamingGroupCall.h"
+#include "common/network/RTPFNEHeader.h"
+
+#include <deque>
+#include <map>
+#include <memory>
+#include <set>
+#include <vector>
+
+using namespace network;
+using namespace network::roaming;
+
+namespace {
+    const uint32_t WACN = 0xDEE00U;
+    const uint32_t SYS_HOME = 0x911U;
+    const uint32_t SYS_S1 = 0x13BU;
+    const uint32_t SYS_S2 = 0x222U;
+    const uint32_t SYS_S3 = 0x333U;
+    const uint32_t SYS_TRANSIT = 0x555U;
+
+    const SGID SG = { WACN, SYS_HOME, 0x0FA1U };
+    const SGID SG_UNHOMED = { WACN, SYS_HOME, 0x0FA9U };
+
+    /** @brief Host peer at each serving FNE where the talker sits. */
+    const uint32_t TALKER_PEER = 101U;
+    /** @brief Second host peer at each serving FNE holding the group. */
+    const uint32_t LISTENER_PEER = 102U;
+    /** @brief Host peer of the group home's own site. */
+    const uint32_t HOME_SITE = 501U;
+
+    class Net;
+
+    /**
+     * @brief One message a node sent.
+     */
+    struct Sent {
+        RoamingLink link;                       //!< Egress link.
+        uint8_t subFunc = 0U;                   //!< ROAMING sub-function.
+        std::vector<uint8_t> data;              //!< Encoded message.
+    };
+
+    /**
+     * @brief One floor answer a node gave a host.
+     */
+    struct FloorAnswer {
+        uint32_t peerId = 0U;                   //!< Host peer.
+        SUID talker;                            //!< Talker.
+        bool grantRequest = false;              //!< Flag indicating the request came from a grant request.
+    };
+
+    // ---------------------------------------------------------------------------
+    //  Class Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief One FNE: mobility and group call control over a simulated network.
+     */
+    class Node : public RoamingServiceHost, public RoamingGroupCallHost {
+    public:
+        /**
+         * @brief Initializes a new instance of the Node class.
+         * @param net Owning network.
+         * @param sysId System ID.
+         */
+        Node(Net* net, uint32_t sysId) : m_net(net), sysId(sysId), mobility(this), calls(&mobility, this, this)
+        {
+            mobility.setIdentity(WACN, sysId, ROAM_DEFAULT_EXPIRES);
+        }
+
+        /**
+         * @brief Sends a message over the simulated network.
+         * @param link Egress link.
+         * @param subFunc ROAMING sub-function.
+         * @param data Encoded message.
+         * @param length Message length.
+         * @returns bool True if a wire carries it.
+         */
+        bool sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override;
+        /**
+         * @brief No unit mobility is exercised.
+         * @param unitId Unit ID.
+         * @returns bool Always false.
+         */
+        bool isHomeUnitAuthorized(uint32_t unitId) override { (void)unitId; return false; }
+        /**
+         * @brief No local unit registrations.
+         * @param unitId Unit ID.
+         * @returns uint32_t Always 0.
+         */
+        uint32_t findLocalUnitPeer(uint32_t unitId) override { (void)unitId; return 0U; }
+        /**
+         * @brief Ignored.
+         * @param peerId Peer ID.
+         * @param unitId Unit ID.
+         */
+        void removeLocalUnitRegistration(uint32_t peerId, uint32_t unitId) override { (void)peerId; (void)unitId; }
+        /**
+         * @brief Ignored.
+         * @param suid SUID.
+         * @param link Link.
+         */
+        void setUnitRoute(const SUID& suid, const RoamingLink& link) override { (void)suid; (void)link; }
+        /**
+         * @brief Ignored.
+         * @param suid SUID.
+         * @param link Link.
+         */
+        void eraseUnitRoute(const SUID& suid, const RoamingLink& link) override { (void)suid; (void)link; }
+        /**
+         * @brief Answers from the group table.
+         * @param groupId Group ID.
+         * @param[out] profile Profile.
+         * @returns bool True if homed here.
+         */
+        bool findHomeGroup(uint32_t groupId, GroupServiceProfile& profile) override
+        {
+            auto it = groups.find(groupId);
+            if (it == groups.end()) {
+                return false;
+            }
+            profile = it->second;
+            return true;
+        }
+        /**
+         * @brief Records a denial.
+         * @param peerId Host peer.
+         * @param sgid Group.
+         * @param talker Talker.
+         * @param grantRequest Grant request flag.
+         */
+        void groupFloorDenied(uint32_t peerId, const SGID& sgid, const SUID& talker, bool grantRequest) override
+        {
+            (void)sgid;
+            denials.push_back(FloorAnswer{ peerId, talker, grantRequest });
+        }
+        /**
+         * @brief Records a grant.
+         * @param peerId Host peer.
+         * @param sgid Group.
+         * @param talker Talker.
+         * @param serviceOptions Service options.
+         */
+        void groupFloorGranted(uint32_t peerId, const SGID& sgid, const SUID& talker, uint8_t serviceOptions) override
+        {
+            (void)sgid;
+            (void)serviceOptions;
+            grants.push_back(FloorAnswer{ peerId, talker, true });
+        }
+
+        /**
+         * @brief Gets an own unit of this node's system.
+         * @param unitId Unit ID.
+         * @returns SUID SUID.
+         */
+        SUID unit(uint32_t unitId) const { return SUID{ WACN, sysId, unitId }; }
+
+        Net* m_net;
+        uint32_t sysId;
+        RoamingService mobility;
+        RoamingGroupCallService calls;
+        std::map<uint32_t, GroupServiceProfile> groups;
+        std::vector<Sent> sent;
+        std::vector<FloorAnswer> denials;
+        std::vector<FloorAnswer> grants;
+    };
+
+    // ---------------------------------------------------------------------------
+    //  Class Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Simulated FNE links between nodes; delivers queued messages in order.
+     */
+    class Net {
+    public:
+        /**
+         * @brief Adds a node.
+         * @param sysId System ID.
+         * @returns Node& Node.
+         */
+        Node& add(uint32_t sysId)
+        {
+            nodes.push_back(std::unique_ptr<Node>(new Node(this, sysId)));
+            return *nodes.back();
+        }
+
+        /**
+         * @brief Connects a peer FNE to a master FNE with call control negotiated on both ends.
+         * @param master Master FNE (sees a downstream peer link).
+         * @param peerId Peer ID of the link.
+         * @param peer Peer FNE (sees an upstream link).
+         */
+        void connect(Node& master, uint32_t peerId, Node& peer)
+        {
+            const RoamingLink down = { peerId, false };
+            const RoamingLink up = { peerId, true };
+            wires[std::make_pair(&master, down.key())] = std::make_pair(&peer, up);
+            wires[std::make_pair(&peer, up.key())] = std::make_pair(&master, down);
+            master.mobility.linkUp(down, true, true, WACN, peer.sysId, true);
+            peer.mobility.linkUp(up, true, true, WACN, master.sysId, true);
+        }
+
+        /**
+         * @brief Queues a message on a wire unless the wire's sending end is cut.
+         * @param from Sending node.
+         * @param link Egress link.
+         * @param subFunc Sub-function.
+         * @param data Message.
+         * @param length Length.
+         * @returns bool True if queued.
+         */
+        bool send(Node* from, const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
+        {
+            auto it = wires.find(std::make_pair(from, link.key()));
+            if (it == wires.end() || cut.count(std::make_pair(from, link.key())) != 0U) {
+                return false;
+            }
+
+            Queued q;
+            q.to = it->second.first;
+            q.ingress = it->second.second;
+            q.subFunc = subFunc;
+            q.data.assign(data, data + length);
+            queue.push_back(q);
+            return true;
+        }
+
+        /**
+         * @brief Delivers queued messages until none remain.
+         */
+        void pump()
+        {
+            for (int guard = 0; guard < 10000 && !queue.empty(); ++guard) {
+                Queued q = queue.front();
+                queue.pop_front();
+                if (RoamingGroupCall::isGroupCallMessage(q.subFunc, q.data.data(), (uint32_t)q.data.size()))
+                    q.to->calls.process(q.ingress, q.subFunc, q.data.data(), (uint32_t)q.data.size(), now);
+                else
+                    q.to->mobility.process(q.ingress, q.subFunc, q.data.data(), (uint32_t)q.data.size(), now);
+            }
+        }
+
+        /**
+         * @brief Advances time, runs every node's timers and delivers what they sent.
+         * @param ms Milliseconds to advance.
+         */
+        void clock(uint64_t ms)
+        {
+            now += ms;
+            for (auto& node : nodes) {
+                node->mobility.clock(now);
+                node->calls.clock(now);
+            }
+            pump();
+        }
+
+        /**
+         * @brief Cuts or restores the sending end of a link.
+         * @param from Sending node.
+         * @param link Egress link.
+         * @param down Flag indicating the end is cut.
+         */
+        void setCut(Node& from, const RoamingLink& link, bool down)
+        {
+            if (down)
+                cut.insert(std::make_pair(&from, link.key()));
+            else
+                cut.erase(std::make_pair(&from, link.key()));
+        }
+
+        /**
+         * @brief One message in flight.
+         */
+        struct Queued {
+            Node* to = nullptr;                 //!< Receiving node.
+            RoamingLink ingress;                //!< Ingress link at the receiver.
+            uint8_t subFunc = 0U;               //!< Sub-function.
+            std::vector<uint8_t> data;          //!< Message.
+        };
+
+        uint64_t now = 1000U;
+        std::vector<std::unique_ptr<Node>> nodes;
+        std::map<std::pair<Node*, uint64_t>, std::pair<Node*, RoamingLink>> wires;
+        std::set<std::pair<Node*, uint64_t>> cut;
+        std::deque<Queued> queue;
+    };
+
+    bool Node::sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
+    {
+        Sent s;
+        s.link = link;
+        s.subFunc = subFunc;
+        s.data.assign(data, data + length);
+        sent.push_back(s);
+        return m_net->send(this, link, subFunc, data, length);
+    }
+
+    // ---------------------------------------------------------------------------
+    //  Global Functions
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Counts a node's group call sends of a sub-function, optionally on one link.
+     * @param node Node.
+     * @param subFunc Sub-function.
+     * @param link Link to match, or an invalid link for any.
+     * @returns size_t Count.
+     */
+    size_t count(const Node& node, uint8_t subFunc, const RoamingLink& link = RoamingLink())
+    {
+        size_t n = 0U;
+        for (const Sent& s : node.sent) {
+            if (s.subFunc == subFunc && (!link.valid() || s.link == link)) {
+                ++n;
+            }
+        }
+        return n;
+    }
+
+    /**
+     * @brief Decodes a node's last group call send of a sub-function on a link (REQUIREs it exists).
+     * @param node Node.
+     * @param subFunc Sub-function.
+     * @param link Link.
+     * @returns GroupCallMessage Message.
+     */
+    GroupCallMessage last(const Node& node, uint8_t subFunc, const RoamingLink& link)
+    {
+        for (auto it = node.sent.rbegin(); it != node.sent.rend(); ++it) {
+            if (it->subFunc == subFunc && it->link == link) {
+                GroupCallMessage msg;
+                REQUIRE(RoamingGroupCall::decode(subFunc, it->data.data(), (uint32_t)it->data.size(), msg) == RoamDecode::OK);
+                return msg;
+            }
+        }
+        FAIL("no matching send");
+        return GroupCallMessage();
+    }
+
+    /**
+     * @brief Delivers one group call message to a node as if it arrived on a link.
+     * @param net Network (for time and pumping replies).
+     * @param node Receiving node.
+     * @param ingress Ingress link.
+     * @param msg Message.
+     */
+    void inject(Net& net, Node& node, const RoamingLink& ingress, const GroupCallMessage& msg)
+    {
+        uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
+        const uint32_t len = RoamingGroupCall::encode(msg, buffer, sizeof(buffer));
+        REQUIRE(len > 0U);
+        node.calls.process(ingress, msg.subFunc, buffer, len, net.now);
+        net.pump();
+    }
+
+    /**
+     * @brief Result of one voice frame.
+     */
+    struct VoiceOut {
+        GroupVoiceRoute::E route = GroupVoiceRoute::NOT_CONTROLLED;    //!< Route.
+        GroupVoiceDecision decision;                                    //!< Decision.
+
+        /**
+         * @brief Gets whether a hop goes to a link.
+         * @param link Link.
+         * @returns bool True if present.
+         */
+        bool hasHop(const RoamingLink& link) const
+        {
+            for (const GroupVoiceHop& hop : decision.hops) {
+                if (hop.link == link) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+
+    /**
+     * @brief Hands one voice frame to a node's group call control, then delivers what it sent.
+     * @param net Network.
+     * @param node Node.
+     * @param ingress Ingress link.
+     * @param fne Flag indicating the ingress link is another system's FNE.
+     * @param streamId Stream ID.
+     * @param talker Talker as the header names it.
+     * @param svc Service options.
+     * @param terminator Flag indicating a terminator.
+     * @param sgid Group.
+     * @returns VoiceOut Route and decision.
+     */
+    VoiceOut voice(Net& net, Node& node, const RoamingLink& ingress, bool fne, uint32_t streamId, const SUID& talker, uint8_t svc = 0U,
+        bool terminator = false, const SGID& sgid = SG)
+    {
+        GroupVoiceFrame frame;
+        frame.ingress = ingress;
+        frame.ingressFne = fne;
+        frame.streamId = streamId;
+        frame.sgid = sgid;
+        frame.talker = talker;
+        frame.serviceOptions = svc;
+        frame.terminator = terminator;
+
+        VoiceOut out;
+        out.route = node.calls.routeVoice(frame, net.now, out.decision);
+        net.pump();
+        return out;
+    }
+
+    /**
+     * @brief Builds a group service profile.
+     * @param security g-sec.
+     * @param interruptMode g-intmode.
+     * @returns GroupServiceProfile Profile.
+     */
+    GroupServiceProfile profileOf(uint8_t security = ROAM_GSP_SEC_BOTH, uint8_t interruptMode = 0U)
+    {
+        GroupServiceProfile profile;
+        profile.present = ROAM_GSP_SEC | ROAM_GSP_INTMODE;
+        profile.security = security;
+        profile.interruptMode = interruptMode;
+        return profile;
+    }
+
+    /**
+     * @brief A group home with three serving FNEs directly connected as its downstream peers.
+     */
+    struct Star {
+        Net net;
+        Node& home;
+        Node& s1;
+        Node& s2;
+        Node& s3;
+        const RoamingLink homeToS1 = { 2001U, false };
+        const RoamingLink homeToS2 = { 2002U, false };
+        const RoamingLink homeToS3 = { 2003U, false };
+        const RoamingLink s1Up = { 2001U, true };
+        const RoamingLink s2Up = { 2002U, true };
+        const RoamingLink s3Up = { 2003U, true };
+
+        /**
+         * @brief Initializes a new instance of the Star structure.
+         * @param profile Group service profile of SG at the group home.
+         */
+        explicit Star(const GroupServiceProfile& profile = profileOf()) :
+            net(), home(net.add(SYS_HOME)), s1(net.add(SYS_S1)), s2(net.add(SYS_S2)), s3(net.add(SYS_S3))
+        {
+            home.groups[SG.groupId] = profile;
+            std::vector<RoamingGroupSystem> systems;
+            for (uint32_t sys : { SYS_S1, SYS_S2, SYS_S3, SYS_TRANSIT }) {
+                RoamingGroupSystem allowed;
+                allowed.netId = WACN;
+                allowed.sysId = sys;
+                allowed.talkgroups = { SG.groupId, SG_UNHOMED.groupId };
+                systems.push_back(allowed);
+            }
+            home.mobility.setGroupSystems(systems);
+
+            net.connect(home, 2001U, s1);
+            net.connect(home, 2002U, s2);
+            net.connect(home, 2003U, s3);
+        }
+
+        /**
+         * @brief Registers SG at a serving FNE through a talker and a listener affiliation.
+         * @param node Serving node.
+         */
+        void join(Node& node)
+        {
+            REQUIRE(node.mobility.groupAffiliation(SG, TALKER_PEER, 0x0007D1U, net.now));
+            REQUIRE(node.mobility.groupAffiliation(SG, LISTENER_PEER, 0x0007D2U, net.now));
+            net.pump();
+            RoamingService::GroupServingRecord rec;
+            REQUIRE(node.mobility.groupRegistration(SG, rec));
+            REQUIRE(rec.state == GroupRegState::REGISTERED);
+        }
+
+        /**
+         * @brief Starts a call from serving S1's talker and returns the stream ID of its talk spurt.
+         * @returns uint32_t Stream ID.
+         */
+        uint32_t s1Talks()
+        {
+            const uint32_t stream = 0x5100U;
+            CHECK(voice(net, s1, RoamingLink{ TALKER_PEER, false }, false, stream, s1.unit(0x7D1U)).route == GroupVoiceRoute::DROP);
+            return stream;
+        }
+    };
+} // namespace
+
+TEST_CASE("Group call set up by a serving FNE invites the other servings and fans the granted talk spurt out", "[fne][roaming][grpcall]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+    star.join(star.s3);
+
+    // voice before the grant is not forwarded; it sets up the segment and asks for the floor
+    const uint32_t stream = star.s1Talks();
+    REQUIRE(count(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up) == 1U);
+    const GroupCallMessage setup = last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up);
+    CHECK(setup.serving == (RfssIdentity{ WACN, SYS_S1, 0x00U }));
+    CHECK(setup.origin == (RfssIdentity{ WACN, SYS_S1, 0x00U }));
+    CHECK((setup.flags & ROAM_GRP_CALL_FLAG_RF_AVAILABLE) != 0U);
+    CHECK((setup.flags & ROAM_GRP_CALL_FLAG_CONFIRMED) == 0U);
+
+    CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.homeToS1).result == GroupCallResult::SUCCESS);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS3) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS1) == 0U);
+    CHECK(star.home.calls.homeSegmentCount(SG) == 3U);
+
+    // the PTT request names the talker by full SUID; the group home grants it and announces it to the others
+    const GroupCallMessage request = last(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, star.s1Up);
+    CHECK(request.talker == star.s1.unit(0x7D1U));
+    CHECK(request.streamId == stream);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS1) == 0U);
+    for (const RoamingLink& link : { star.homeToS2, star.homeToS3 }) {
+        const GroupCallMessage start = last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, link);
+        CHECK(start.talker == star.s1.unit(0x7D1U));
+        CHECK(start.streamId == stream);
+    }
+
+    // granted voice: to the group home, and to S1's other host holding the group, never back to the talker's host
+    VoiceOut out = voice(star.net, star.s1, RoamingLink{ TALKER_PEER, false }, false, stream, star.s1.unit(0x7D1U));
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.hasHop(star.s1Up));
+    CHECK(out.hasHop(RoamingLink{ LISTENER_PEER, false }));
+    CHECK_FALSE(out.hasHop(RoamingLink{ TALKER_PEER, false }));
+    CHECK_FALSE(out.decision.deliverLocal);
+
+    // at the group home: its own sites and every other segment, never back to the talker's segment
+    out = voice(star.net, star.home, star.homeToS1, true, stream, SUID());
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.decision.deliverLocal);
+    CHECK(out.decision.talker == star.s1.unit(0x7D1U));
+    CHECK(out.hasHop(star.homeToS2));
+    CHECK(out.hasHop(star.homeToS3));
+    CHECK_FALSE(out.hasHop(star.homeToS1));
+
+    // at a listening serving: every host holding the group, named by the announced talker
+    out = voice(star.net, star.s2, star.s2Up, true, stream, SUID());
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.hasHop(RoamingLink{ TALKER_PEER, false }));
+    CHECK(out.hasHop(RoamingLink{ LISTENER_PEER, false }));
+    CHECK(out.decision.talker == star.s1.unit(0x7D1U));
+
+    // a stream no PTT message announced is dropped
+    CHECK(voice(star.net, star.s2, star.s2Up, true, 0x9999U, SUID()).route == GroupVoiceRoute::DROP);
+    CHECK(voice(star.net, star.home, star.homeToS2, true, stream, SUID()).route == GroupVoiceRoute::DROP);
+
+    // the terminator ends the talk spurt everywhere; the call stays up
+    out = voice(star.net, star.s1, RoamingLink{ TALKER_PEER, false }, false, stream, star.s1.unit(0x7D1U), 0U, true);
+    CHECK(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_END, star.s1Up) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS2) == 1U);
+    CHECK(voice(star.net, star.s2, star.s2Up, true, stream, SUID()).route == GroupVoiceRoute::DROP);
+    CHECK(star.home.calls.homeCallCount() == 1U);
+    CHECK(star.s1.denials.empty());
+}
+
+TEST_CASE("Group home refuses a setup from a serving it has not registered and the serving registers again", "[fne][roaming][grpcall]")
+{
+    Star star;
+    star.join(star.s1);
+
+    // the group home loses the registration without the serving hearing of it
+    star.net.setCut(star.home, star.homeToS1, true);
+    REQUIRE(star.home.mobility.groupHomeDeregistration(SG, RfssIdentity{ WACN, SYS_S1, 0x00U }, star.net.now));
+    star.net.setCut(star.home, star.homeToS1, false);
+    REQUIRE(star.home.mobility.groupServingLinks(SG).empty());
+
+    const size_t regsBefore = count(star.s1, NET_SUBFUNC::ROAM_GRP_SERVING_REG, star.s1Up);
+    star.s1Talks();
+    CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.homeToS1).result == GroupCallResult::VCE_SG_NOT_REG);
+    REQUIRE(star.s1.denials.size() == 1U);
+    CHECK(star.s1.denials[0U].peerId == TALKER_PEER);
+    CHECK(star.s1.calls.servingSegmentCount() == 0U);
+    CHECK(star.home.calls.homeCallCount() == 0U);
+
+    // the serving counts itself unregistered and registers first
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_SERVING_REG, star.s1Up) == regsBefore + 1U);
+    CHECK(star.home.mobility.groupServingLinks(SG).size() == 1U);
+
+    // a fresh talk spurt now sets up
+    CHECK(voice(star.net, star.s1, RoamingLink{ TALKER_PEER, false }, false, 0x5200U, star.s1.unit(0x7D1U)).route == GroupVoiceRoute::DROP);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+}
+
+TEST_CASE("Group call for a group nobody homes is refused at every step", "[fne][roaming][grpcall]")
+{
+    Star star;
+
+    SECTION("Serving_Without_Registration_Denies_Without_Asking") {
+        REQUIRE(star.s1.mobility.groupAffiliation(SG_UNHOMED, TALKER_PEER, 0x0007D1U, star.net.now));
+        star.net.pump();
+        CHECK(voice(star.net, star.s1, RoamingLink{ TALKER_PEER, false }, false, 0x5300U, star.s1.unit(0x7D1U), 0U, false, SG_UNHOMED).route ==
+            GroupVoiceRoute::DROP);
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP) == 0U);
+        CHECK(star.s1.denials.size() == 1U);
+    }
+
+    SECTION("Group_Home_Answers_Unknown_Group") {
+        GroupCallMessage setup;
+        setup.subFunc = NET_SUBFUNC::ROAM_GRP_CALL_SETUP;
+        setup.segmentId = 0x77U;
+        setup.callId = 0x88U;
+        setup.sgid = SG_UNHOMED;
+        setup.serving = RfssIdentity{ WACN, SYS_S1, 0x00U };
+        setup.origin = setup.serving;
+        inject(star.net, star.home, star.homeToS1, setup);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.homeToS1).result == GroupCallResult::VCE_SG_UNKNOWN);
+    }
+
+    SECTION("Serving_That_Lost_The_Group_Leaves_The_Serving_List") {
+        star.join(star.s1);
+        star.join(star.s2);
+
+        // S2 drops the group while its deregistration is lost: the group home still lists it
+        star.net.setCut(star.s2, star.s2Up, true);
+        REQUIRE(star.s2.mobility.groupDeaffiliation(SG, TALKER_PEER, 0x0007D1U, star.net.now));
+        REQUIRE(star.s2.mobility.groupDeaffiliation(SG, LISTENER_PEER, 0x0007D2U, star.net.now));
+        star.net.setCut(star.s2, star.s2Up, false);
+        RoamingService::GroupServingRecord rec;
+        REQUIRE_FALSE(star.s2.mobility.groupRegistration(SG, rec));
+        REQUIRE(star.home.mobility.groupServingLinks(SG).size() == 2U);
+
+        star.s1Talks();
+        CHECK(last(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s2Up).result == GroupCallResult::VCE_SG_UNKNOWN);
+        CHECK(star.home.mobility.groupServingLinks(SG).size() == 1U);
+        CHECK(star.home.calls.homeSegmentCount(SG) == 1U);
+    }
+}
+
+TEST_CASE("Group home arbitrates the floor between servings", "[fne][roaming][grpcall][floor]")
+{
+    auto setUp = [](Star& star) {
+        star.join(star.s1);
+        star.join(star.s2);
+        star.join(star.s3);
+        star.s1Talks();
+        REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    };
+
+    SECTION("Second_Talker_Is_Denied_When_Interrupts_Are_Off") {
+        Star star(profileOf(ROAM_GSP_SEC_BOTH, 0U));
+        setUp(star);
+        voice(star.net, star.s2, RoamingLink{ TALKER_PEER, false }, false, 0x6200U, star.s2.unit(0x7D1U), 0x07U);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS2).reason == GroupPttDeny::BUSY);
+        REQUIRE(star.s2.denials.size() == 1U);
+        CHECK(star.s2.denials[0U].peerId == TALKER_PEER);
+
+        // the denied stream does not ask again
+        voice(star.net, star.s2, RoamingLink{ TALKER_PEER, false }, false, 0x6200U, star.s2.unit(0x7D1U), 0x07U);
+        CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST) == 1U);
+    }
+
+    SECTION("Higher_Priority_Interrupts_By_Priority_Mode") {
+        Star star(profileOf(ROAM_GSP_SEC_BOTH, 1U));
+        setUp(star);
+
+        // equal priority does not interrupt
+        voice(star.net, star.s3, RoamingLink{ TALKER_PEER, false }, false, 0x6300U, star.s3.unit(0x7D1U), 0x00U);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS3).reason == GroupPttDeny::BUSY);
+
+        voice(star.net, star.s2, RoamingLink{ TALKER_PEER, false }, false, 0x6200U, star.s2.unit(0x7D1U), 0x05U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS2) == 1U);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS1).reason == GroupPttDeny::PREEMPTED);
+        REQUIRE(star.s1.denials.size() == 1U);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS1).streamId == 0x6200U);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS3).streamId == 0x5100U);
+
+        // the preempted talker's voice no longer travels
+        CHECK(voice(star.net, star.s1, RoamingLink{ TALKER_PEER, false }, false, 0x5100U, star.s1.unit(0x7D1U)).route == GroupVoiceRoute::DROP);
+    }
+
+    SECTION("Always_Mode_Interrupts_At_Any_Priority") {
+        Star star(profileOf(ROAM_GSP_SEC_BOTH, 2U));
+        setUp(star);
+        voice(star.net, star.s2, RoamingLink{ TALKER_PEER, false }, false, 0x6200U, star.s2.unit(0x7D1U), 0x00U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS2) == 1U);
+    }
+
+    SECTION("Emergency_Interrupts_Regardless_Of_Priority_And_Mode") {
+        Star star(profileOf(ROAM_GSP_SEC_BOTH, 0U));
+        setUp(star);
+        voice(star.net, star.s2, RoamingLink{ TALKER_PEER, false }, false, 0x6200U, star.s2.unit(0x7D1U), ROAM_GRP_SVC_EMERGENCY);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS2) == 1U);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS1).reason == GroupPttDeny::PREEMPTED);
+
+        // a normal request cannot interrupt the emergency, even in the always mode's place
+        voice(star.net, star.s3, RoamingLink{ TALKER_PEER, false }, false, 0x6300U, star.s3.unit(0x7D1U), 0x07U);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS3).reason == GroupPttDeny::BUSY);
+    }
+
+    SECTION("Protected_State_The_Group_Does_Not_Take_Is_Denied") {
+        Star star;
+        setUp(star);
+
+        // the group home applies its own g-sec to a request on an established segment
+        star.home.groups[SG.groupId] = profileOf(ROAM_GSP_SEC_CLEAR, 2U);
+        GroupCallMessage request = last(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, star.s1Up);
+        request.streamId = 0x6100U;
+        request.serviceOptions = ROAM_GRP_SVC_PROTECTED;
+        inject(star.net, star.home, star.homeToS1, request);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS1).reason == GroupPttDeny::PROTECTION);
+    }
+
+    SECTION("Serving_Applies_g_sec_Before_Asking") {
+        Star star(profileOf(ROAM_GSP_SEC_CLEAR, 0U));
+        star.join(star.s1);
+        voice(star.net, star.s1, RoamingLink{ TALKER_PEER, false }, false, 0x6100U, star.s1.unit(0x7D1U), ROAM_GRP_SVC_PROTECTED);
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP) == 0U);
+        CHECK(star.s1.denials.size() == 1U);
+    }
+}
+
+TEST_CASE("Group home invites a serving that registers during the call and announces the talk spurt in progress", "[fne][roaming][grpcall]")
+{
+    Star star;
+    star.join(star.s1);
+    const uint32_t stream = star.s1Talks();
+    REQUIRE(star.home.calls.homeSegmentCount(SG) == 1U);
+
+    star.join(star.s2);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2) == 0U);
+    star.net.clock(100U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2) == 1U);
+    CHECK(star.home.calls.homeSegmentCount(SG) == 2U);
+    CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS2).streamId == stream);
+
+    voice(star.net, star.s1, RoamingLink{ TALKER_PEER, false }, false, stream, star.s1.unit(0x7D1U));
+    CHECK(voice(star.net, star.home, star.homeToS1, true, stream, SUID()).hasHop(star.homeToS2));
+}
+
+TEST_CASE("Group call hang time releases every segment, while one serving leaving keeps the call", "[fne][roaming][grpcall]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+    star.join(star.s3);
+    const uint32_t stream = star.s1Talks();
+    voice(star.net, star.s1, RoamingLink{ TALKER_PEER, false }, false, stream, star.s1.unit(0x7D1U), 0U, true);
+    REQUIRE(star.home.calls.homeSegmentCount(SG) == 3U);
+
+    SECTION("Serving_Leaving_Ends_Only_Its_Segment") {
+        REQUIRE(star.s3.mobility.groupDeaffiliation(SG, TALKER_PEER, 0x0007D1U, star.net.now));
+        REQUIRE(star.s3.mobility.groupDeaffiliation(SG, LISTENER_PEER, 0x0007D2U, star.net.now));
+        star.net.pump();
+        star.net.clock(100U);
+        CHECK(star.s3.calls.servingSegmentCount() == 0U);
+        CHECK(star.home.calls.homeCallCount() == 1U);
+        CHECK(star.home.calls.homeSegmentCount(SG) == 2U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS1) == 0U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS2) == 0U);
+    }
+
+    SECTION("Hang_Time_Expiry") {
+        star.net.clock(ROAM_GRP_CALL_HANG_TIME_MS - 200U);
+        CHECK(star.home.calls.homeCallCount() == 1U);
+        star.net.clock(300U);
+        CHECK(star.home.calls.homeCallCount() == 0U);
+        for (const RoamingLink& link : { star.homeToS1, star.homeToS2, star.homeToS3 }) {
+            const GroupCallMessage rel = last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, link);
+            CHECK(rel.scope == GroupReleaseScope::CALL);
+            CHECK(rel.reason == GroupReleaseReason::HANG_TIME);
+        }
+        CHECK(star.s1.calls.servingSegmentCount() == 0U);
+        CHECK(star.s2.calls.servingSegmentCount() == 0U);
+        CHECK(star.s3.calls.servingSegmentCount() == 0U);
+    }
+
+    SECTION("Voice_Restarts_Hang_Time") {
+        star.net.clock(ROAM_GRP_CALL_HANG_TIME_MS - 1000U);
+        voice(star.net, star.s2, RoamingLink{ TALKER_PEER, false }, false, 0x6200U, star.s2.unit(0x7D1U));
+        voice(star.net, star.home, star.homeToS2, true, 0x6200U, SUID());
+        star.net.clock(2000U);
+        CHECK(star.home.calls.homeCallCount() == 1U);
+    }
+}
+
+TEST_CASE("Group home's own sites take part in the call as talker and as listener", "[fne][roaming][grpcall]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+
+    // a home site talker starts the call: the registered servings are invited and its voice reaches them once joined
+    VoiceOut out = voice(star.net, star.home, RoamingLink{ HOME_SITE, false }, false, 0x7100U, star.home.unit(0x0BB8U));
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.decision.deliverLocal);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS1) == 1U);
+    CHECK(star.home.calls.homeSegmentCount(SG) == 2U);
+    CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS1).talker == star.home.unit(0x0BB8U));
+
+    out = voice(star.net, star.home, RoamingLink{ HOME_SITE, false }, false, 0x7100U, star.home.unit(0x0BB8U));
+    CHECK(out.hasHop(star.homeToS1));
+    CHECK(out.hasHop(star.homeToS2));
+    out = voice(star.net, star.s1, star.s1Up, true, 0x7100U, SUID());
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.decision.talker == star.home.unit(0x0BB8U));
+
+    // a serving's request while the home site talks is denied; another home site talker is denied by the host path
+    voice(star.net, star.s2, RoamingLink{ TALKER_PEER, false }, false, 0x7200U, star.s2.unit(0x7D1U));
+    CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS2).reason == GroupPttDeny::BUSY);
+    CHECK(voice(star.net, star.home, RoamingLink{ HOME_SITE + 1U, false }, false, 0x7300U, star.home.unit(0x0BB9U)).route ==
+        GroupVoiceRoute::DROP);
+    REQUIRE(star.home.denials.size() == 1U);
+    CHECK(star.home.denials[0U].peerId == HOME_SITE + 1U);
+
+    // the home site ends; a serving talker is then heard at the home's sites
+    voice(star.net, star.home, RoamingLink{ HOME_SITE, false }, false, 0x7100U, star.home.unit(0x0BB8U), 0U, true);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS1) == 1U);
+    voice(star.net, star.s2, RoamingLink{ TALKER_PEER, false }, false, 0x7400U, star.s2.unit(0x7D1U));
+    out = voice(star.net, star.home, star.homeToS2, true, 0x7400U, SUID());
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.decision.deliverLocal);
+    CHECK(out.decision.talker == star.s2.unit(0x7D1U));
+}
+
+TEST_CASE("Group of this system with no foreign registration is left to ordinary talkgroup routing", "[fne][roaming][grpcall]")
+{
+    Star star;
+    CHECK_FALSE(star.home.calls.controls(SG));
+    CHECK(voice(star.net, star.home, RoamingLink{ HOME_SITE, false }, false, 0x7100U, star.home.unit(0x0BB8U)).route ==
+        GroupVoiceRoute::NOT_CONTROLLED);
+    CHECK(star.home.calls.homeCallCount() == 0U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP) == 0U);
+
+    // a group homed elsewhere is always controlled
+    CHECK(star.s1.calls.controls(SG));
+}
+
+TEST_CASE("Serving FNE abandons the floor request when the group home is unreachable or silent", "[fne][roaming][grpcall]")
+{
+    Star star;
+    star.join(star.s1);
+
+    SECTION("Setup_Unanswered") {
+        star.net.setCut(star.home, star.homeToS1, true);
+        star.s1Talks();
+        CHECK(star.s1.denials.empty());
+        star.net.clock(ROAM_GRP_CALL_SETUP_TIMEOUT_MS + 10U);
+        CHECK(star.s1.denials.size() == 1U);
+        CHECK(star.s1.calls.servingSegmentCount() == 0U);
+    }
+
+    SECTION("No_Link_Toward_The_Group_Home") {
+        star.s1.mobility.linkDown(star.s1Up);
+        star.s1.calls.linkDown(star.s1Up);
+        REQUIRE(star.s1.calls.grantRequest(TALKER_PEER, SG, star.s1.unit(0x7D1U), 0U, star.net.now) == false);
+        CHECK(star.s1.denials.size() == 1U);
+        CHECK(star.s1.denials[0U].grantRequest);
+    }
+
+    SECTION("PTT_Request_Repeats_Then_Times_Out") {
+        // the segment comes up, then the group home goes silent
+        REQUIRE(star.s1.calls.grantRequest(TALKER_PEER, SG, star.s1.unit(0x7D1U), 0U, star.net.now));
+        star.net.pump();
+        REQUIRE(star.s1.grants.size() == 1U);
+        star.net.clock(2000U);                                                      // granted spurt without voice is kept
+        CHECK(star.s1.denials.empty());
+
+        star.net.setCut(star.home, star.homeToS1, true);
+        star.net.clock(ROAM_GRP_PTT_LOSS_TIMEOUT_MS + 5000U);                        // the first spurt ends unused
+        REQUIRE(star.s1.calls.grantRequest(TALKER_PEER, SG, star.s1.unit(0x7D1U), 0U, star.net.now));
+        star.net.pump();
+        const size_t before = count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST);
+        star.net.clock(ROAM_GRP_PTT_REQUEST_INTERVAL_MS);
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST) == before + 1U);
+        star.net.clock(ROAM_GRP_PTT_REQUEST_INTERVAL_MS);
+        CHECK(star.s1.denials.size() == 1U);
+    }
+}
+
+TEST_CASE("Serving FNE waits after PTT_WAIT and asks again", "[fne][roaming][grpcall][floor]")
+{
+    Star star;
+    star.join(star.s1);
+    REQUIRE(star.s1.calls.grantRequest(TALKER_PEER, SG, star.s1.unit(0x7D1U), 0U, star.net.now));
+    star.net.pump();
+    REQUIRE(star.s1.grants.size() == 1U);
+    star.net.clock(ROAM_GRP_PTT_LOSS_TIMEOUT_MS + 5000U);
+
+    // the group home holds the next request back
+    star.net.setCut(star.home, star.homeToS1, true);
+    REQUIRE(star.s1.calls.grantRequest(TALKER_PEER, SG, star.s1.unit(0x7D2U), 0U, star.net.now));
+    star.net.pump();
+    GroupCallMessage wait = last(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, star.s1Up);
+    wait.subFunc = NET_SUBFUNC::ROAM_GRP_PTT_WAIT;
+    wait.serving = RfssIdentity{ WACN, SYS_S1, 0x00U };
+    inject(star.net, star.s1, star.s1Up, wait);
+
+    const size_t before = count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST);
+    star.net.clock(ROAM_GRP_PTT_WAIT_TIMEOUT_MS - 100U);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST) == before);
+    CHECK(star.s1.denials.empty());
+    star.net.clock(200U);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST) == before + 1U);
+}
+
+TEST_CASE("Transit FNE relays group call control and the granted voice", "[fne][roaming][grpcall][transit]")
+{
+    Net net;
+    Node& home = net.add(SYS_HOME);
+    Node& transit = net.add(SYS_TRANSIT);
+    Node& s1 = net.add(SYS_S1);
+    Node& s2 = net.add(SYS_S2);
+    home.groups[SG.groupId] = profileOf();
+    std::vector<RoamingGroupSystem> systems;
+    for (uint32_t sys : { SYS_S1, SYS_S2 }) {
+        RoamingGroupSystem allowed;
+        allowed.netId = WACN;
+        allowed.sysId = sys;
+        allowed.talkgroups = { SG.groupId };
+        systems.push_back(allowed);
+    }
+    home.mobility.setGroupSystems(systems);
+
+    // S1 reaches the group home only through the transit FNE; S2 is directly attached
+    net.connect(home, 2005U, transit);
+    net.connect(transit, 2101U, s1);
+    net.connect(home, 2002U, s2);
+    const RoamingLink homeToTransit = { 2005U, false };
+    const RoamingLink transitUp = { 2005U, true };
+    const RoamingLink transitToS1 = { 2101U, false };
+    const RoamingLink s1Up = { 2101U, true };
+    const RoamingLink homeToS2 = { 2002U, false };
+    const RoamingLink s2Up = { 2002U, true };
+
+    for (Node* node : { &s1, &s2 }) {
+        REQUIRE(node->mobility.groupAffiliation(SG, TALKER_PEER, 0x0007D1U, net.now));
+        net.pump();
+    }
+    REQUIRE(home.mobility.groupServingLinks(SG).size() == 2U);
+
+    // S1's call crosses the transit FNE both ways
+    voice(net, s1, RoamingLink{ TALKER_PEER, false }, false, 0x8100U, s1.unit(0x7D1U));
+    CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, transitUp) == 1U);
+    CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, transitToS1) == 1U);
+    CHECK(transit.calls.transitSegmentCount() == 1U);
+    CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_START, homeToS2) == 1U);
+
+    VoiceOut out = voice(net, transit, transitToS1, true, 0x8100U, SUID());
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.hasHop(transitUp));
+    CHECK(voice(net, home, homeToTransit, true, 0x8100U, SUID()).hasHop(homeToS2));
+
+    // a stream the transit FNE never saw granted is dropped
+    CHECK(voice(net, transit, transitToS1, true, 0x8199U, SUID()).route == GroupVoiceRoute::DROP);
+
+    // S2 talks next: the transit FNE relays the announcement and the voice toward S1
+    voice(net, s1, RoamingLink{ TALKER_PEER, false }, false, 0x8100U, s1.unit(0x7D1U), 0U, true);
+    voice(net, s2, RoamingLink{ TALKER_PEER, false }, false, 0x8200U, s2.unit(0x7D1U));
+    CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_PTT_START, transitToS1) == 1U);
+    out = voice(net, transit, transitUp, true, 0x8200U, SUID());
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.hasHop(transitToS1));
+    out = voice(net, s1, s1Up, true, 0x8200U, SUID());
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.decision.talker == s2.unit(0x7D1U));
+    (void)s2Up;
+}
+
+TEST_CASE("Group call works with the group home on either end of the FNE link", "[fne][roaming][grpcall]")
+{
+    auto run = [](bool homeIsMaster) {
+        Net net;
+        Node& home = net.add(SYS_HOME);
+        Node& serving = net.add(SYS_S1);
+        home.groups[SG.groupId] = profileOf();
+        RoamingGroupSystem allowed;
+        allowed.netId = WACN;
+        allowed.sysId = SYS_S1;
+        allowed.talkgroups = { SG.groupId };
+        home.mobility.setGroupSystems({ allowed });
+
+        RoamingLink atHome, atServing;
+        if (homeIsMaster) {
+            net.connect(home, 2001U, serving);
+            atHome = RoamingLink{ 2001U, false };
+            atServing = RoamingLink{ 2001U, true };
+        }
+        else {
+            net.connect(serving, 3001U, home);
+            atHome = RoamingLink{ 3001U, true };
+            atServing = RoamingLink{ 3001U, false };
+        }
+
+        REQUIRE(serving.mobility.groupAffiliation(SG, TALKER_PEER, 0x0007D1U, net.now));
+        REQUIRE(serving.mobility.groupAffiliation(SG, LISTENER_PEER, 0x0007D2U, net.now));
+        net.pump();
+
+        voice(net, serving, RoamingLink{ TALKER_PEER, false }, false, 0x9100U, serving.unit(0x7D1U));
+        CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, atHome) == 1U);
+        VoiceOut out = voice(net, serving, RoamingLink{ TALKER_PEER, false }, false, 0x9100U, serving.unit(0x7D1U));
+        CHECK(out.hasHop(atServing));
+        out = voice(net, home, atHome, true, 0x9100U, SUID());
+        CHECK(out.route == GroupVoiceRoute::FORWARD);
+        CHECK(out.decision.deliverLocal);
+
+        // the home site's talk spurt reaches the serving's hosts
+        voice(net, serving, RoamingLink{ TALKER_PEER, false }, false, 0x9100U, serving.unit(0x7D1U), 0U, true);
+        voice(net, home, RoamingLink{ HOME_SITE, false }, false, 0x9200U, home.unit(0x0BB8U));
+        out = voice(net, serving, atServing, true, 0x9200U, SUID());
+        CHECK(out.hasHop(RoamingLink{ TALKER_PEER, false }));
+        CHECK(out.hasHop(RoamingLink{ LISTENER_PEER, false }));
+    };
+
+    SECTION("Group_Home_Is_The_Master") {
+        run(true);
+    }
+
+    SECTION("Group_Home_Is_An_Inbound_Peer") {
+        run(false);
+    }
+}
+
+TEST_CASE("Colliding group call setups resolve in favour of the group home at equal priority", "[fne][roaming][grpcall]")
+{
+    Star star;
+    star.join(star.s1);
+
+    GroupCallMessage servingSetup;
+    servingSetup.subFunc = NET_SUBFUNC::ROAM_GRP_CALL_SETUP;
+    servingSetup.segmentId = 0x00AB0001U;
+    servingSetup.callId = 0x00AB0002U;
+    servingSetup.sgid = SG;
+    servingSetup.serving = RfssIdentity{ WACN, SYS_S1, 0x00U };
+    servingSetup.origin = servingSetup.serving;
+
+    SECTION("At_The_Group_Home") {
+        // the home site's call invites S1, and that invitation is lost on the way
+        star.net.setCut(star.home, star.homeToS1, true);
+        voice(star.net, star.home, RoamingLink{ HOME_SITE, false }, false, 0x7100U, star.home.unit(0x0BB8U));
+        star.net.setCut(star.home, star.homeToS1, false);
+        REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS1) == 1U);
+
+        // S1's own setup at equal priority loses
+        inject(star.net, star.home, star.homeToS1, servingSetup);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.homeToS1).result == GroupCallResult::VCE_COLLIDING_CALL);
+        CHECK(star.home.calls.homeSegmentCount(SG) == 0U);
+
+        // an emergency setup wins and becomes the segment
+        servingSetup.serviceOptions = ROAM_GRP_SVC_EMERGENCY;
+        inject(star.net, star.home, star.homeToS1, servingSetup);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.homeToS1).result == GroupCallResult::SUCCESS);
+        CHECK(star.home.calls.homeSegmentCount(SG) == 1U);
+    }
+
+    SECTION("At_The_Serving_FNE") {
+        // S1's setup is lost on the way; the group home's invitation arrives instead
+        star.net.setCut(star.s1, star.s1Up, true);
+        star.s1Talks();
+        const GroupCallMessage mine = last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up);
+
+        GroupCallMessage invite = servingSetup;
+        invite.segmentId = 0x00CD0001U;
+        invite.callId = 0x00CD0002U;
+        invite.origin = RfssIdentity{ WACN, SYS_HOME, 0x00U };
+        inject(star.net, star.s1, star.s1Up, invite);
+        const GroupCallMessage answer = last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s1Up);
+        CHECK(answer.result == GroupCallResult::SUCCESS);
+        CHECK(answer.segmentId == invite.segmentId);
+
+        // the waiting floor request moves to the invited segment
+        const GroupCallMessage request = last(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, star.s1Up);
+        CHECK(request.segmentId == invite.segmentId);
+        CHECK(request.segmentId != mine.segmentId);
+        CHECK(star.s1.denials.empty());
+    }
+
+    SECTION("Serving_Emergency_Setup_Beats_The_Invitation") {
+        star.net.setCut(star.s1, star.s1Up, true);
+        voice(star.net, star.s1, RoamingLink{ TALKER_PEER, false }, false, 0x5100U, star.s1.unit(0x7D1U), ROAM_GRP_SVC_EMERGENCY);
+
+        GroupCallMessage invite = servingSetup;
+        invite.segmentId = 0x00CD0001U;
+        invite.origin = RfssIdentity{ WACN, SYS_HOME, 0x00U };
+        inject(star.net, star.s1, star.s1Up, invite);
+        CHECK(last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s1Up).result == GroupCallResult::VCE_COLLIDING_CALL);
+    }
+}
+
+TEST_CASE("Group call control refuses links without call control between FNEs and unsupported requests", "[fne][roaming][grpcall]")
+{
+    Star star;
+    const RoamingLink hostLink = { 4001U, false };
+    star.home.mobility.linkUp(hostLink, true, false, WACN, SYS_HOME, true);
+
+    GroupCallMessage setup;
+    setup.subFunc = NET_SUBFUNC::ROAM_GRP_CALL_SETUP;
+    setup.segmentId = 0x77U;
+    setup.callId = 0x88U;
+    setup.sgid = SG;
+    setup.serving = RfssIdentity{ WACN, SYS_S1, 0x00U };
+    setup.origin = setup.serving;
+    inject(star.net, star.home, hostLink, setup);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RESULT) == 0U);
+
+    // an unassigned request in the range is answered as unsupported
+    uint8_t unknown[MSG_ROAM_GRP_CALL_RELEASE_LEN] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x09U };
+    star.home.calls.process(star.homeToS1, 0x5AU, unknown, sizeof(unknown), star.net.now);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GEN_RSP, star.homeToS1) == 1U);
+}
