@@ -679,6 +679,54 @@ public:
      */
     static void p25UnitCallGrantReleased(p25::Control& control, uint32_t dstId);
     /**
+     * @brief Finds a group grant request on a group homed in another system that P25 group call control waits on.
+     * @param control P25 control instance.
+     * @param srcId Requesting unit (on-air address).
+     * @param wgid Local talkgroup.
+     * @param[out] netSrcId Requester as the GRANT_REQ names it.
+     * @param[out] roamFlags GRANT_REQ byte 19 party flags.
+     * @param[out] sgid Group named by the GRANT_REQ.
+     * @returns bool True if such a request is pending; otherwise, false.
+     */
+    static bool p25GroupCallRequest(const p25::Control& control, uint32_t srcId, uint32_t wgid, uint32_t& netSrcId, uint8_t& roamFlags,
+        network::roaming::SGID& sgid);
+    /**
+     * @brief Gets the number of group grant requests P25 group call control waits on.
+     * @param control P25 control instance.
+     * @returns size_t Number of pending requests.
+     */
+    static size_t p25GroupCallRequestCount(const p25::Control& control);
+    /**
+     * @brief Finds the group homed in another system P25 group call control granted a talkgroup for.
+     * @param control P25 control instance.
+     * @param wgid Local talkgroup.
+     * @param[out] sgid Group homed in another system.
+     * @returns bool True if the talkgroup is granted for such a group; otherwise, false.
+     */
+    static bool p25GroupCallGrant(const p25::Control& control, uint32_t wgid, network::roaming::SGID& sgid);
+    /**
+     * @brief Tells P25 group call control a grant is being released, as the grant release callback installed by
+     *  setOptions() (which the harness does not call) does.
+     * @param control P25 control instance.
+     * @param wgid Talkgroup of the grant.
+     * @returns bool True if the grant was made for a group homed in another system; otherwise, false.
+     */
+    static bool p25GroupCallGrantReleased(p25::Control& control, uint32_t wgid);
+    /**
+     * @brief Gets the group homed in another system the current P25 voice channel permit names.
+     * @param control P25 control instance.
+     * @returns network::roaming::SGID Group; Group ID 0 when the permit names none.
+     */
+    static network::roaming::SGID p25PermittedGroup(const p25::Control& control);
+    /**
+     * @brief Finds the local talkgroup a group homed in another system is served on at this P25 site.
+     * @param control P25 control instance.
+     * @param sgid Group named by its home identity.
+     * @param[out] wgid Local talkgroup.
+     * @returns bool True if the group is served here; otherwise, false.
+     */
+    static bool p25RoamingGroupHeld(const p25::Control& control, const network::roaming::SGID& sgid, uint32_t& wgid);
+    /**
      * @brief Delivers a voice-channel permit RPC request to a P25 controller through its wire form.
      * @param control P25 controller.
      * @param req Permit request body.
