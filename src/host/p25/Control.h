@@ -42,6 +42,7 @@
 #include "common/Timer.h"
 #include "common/lookups/RadioAliasLookup.h"
 #include "common/yaml/Yaml.h"
+#include "p25/UnitParty.h"
 #include "p25/packet/Data.h"
 #include "p25/packet/Voice.h"
 #include "p25/packet/ControlSignaling.h"
@@ -420,11 +421,15 @@ namespace p25
         bool m_permittedTelInt;
         uint32_t m_permittedRoamWuid;
         network::roaming::SUID m_permittedRoamSuid;
+        UnitParty m_permittedSrcParty;
+        UnitParty m_permittedDstParty;
         uint32_t m_roamPoolHintStart;
         uint32_t m_roamPoolHintEnd;
 
         bool m_netSourceRoaming;
         network::roaming::SUID m_netSourceSuid;
+        bool m_netDstRoaming;
+        network::roaming::SUID m_netDstSuid;
 
         bool m_tailOnIdle;
         bool m_ccRunning;
@@ -710,6 +715,58 @@ namespace p25
          * @returns bool True if the SU can be addressed here; false (logged) if the message must be dropped.
          */
         bool resolveNetworkTarget(const network::roaming::SUID& suid, uint32_t& rfTarget) const;
+        /**
+         * @brief Describes the SU at an on-air address of this site as a party of a unit-addressed service.
+         * @param address On-air address (own Unit ID or WUID).
+         * @param[out] party Party description.
+         * @returns bool True if the address names an own unit or a roaming SU known here; false for 0 or a pool
+         *  address with no roaming SU behind it.
+         */
+        bool airUnitParty(uint32_t address, UnitParty& party) const;
+        /**
+         * @brief Describes the SU with a home identity as a party of a unit-addressed service.
+         * @param suid Home identity; this system (or WACN ID and System ID 0) names an own unit.
+         * @param[out] party Party description; the address is the SU's WUID when it is registered here and 0 when
+         *  a foreign SU has no address here.
+         * @returns bool True if the identity can name a party; false for an own Unit ID of 0 or inside the WUID
+         *  pool, or an out-of-range foreign identity.
+         */
+        bool homeUnitParty(const network::roaming::SUID& suid, UnitParty& party) const;
+        /**
+         * @brief Names two parties of a unit-addressed service for a network message.
+         * @param src Source party.
+         * @param dst Destination party.
+         * @param[out] naming Network identities, message header flags and grant request party flags.
+         * @returns bool True if the pair can be named; false when the parties belong to two different foreign
+         *  systems, which one message cannot express.
+         */
+        static bool unitNaming(const UnitParty& src, const UnitParty& dst, UnitNaming& naming);
+        /**
+         * @brief Records both parties of the unit-to-unit call permitted on a non-authoritative host.
+         * @param src Source party of the permit.
+         * @param dst Destination party of the permit.
+         */
+        void permittedUnitParties(const UnitParty& src, const UnitParty& dst);
+        /**
+         * @brief Tests a network destination against the current voice-channel permit.
+         * @param dstId Destination ID from the message header.
+         * @param dstSuid Flag indicating the destination is named by its home Unit ID (NET_CTRL_DST_SUID).
+         * @param netId WACN ID from the message header.
+         * @param sysId System ID from the message header.
+         * @returns bool True when the destination is the permitted talkgroup, or either party of the permitted
+         *  unit-to-unit call as the network names it.
+         */
+        bool isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, uint32_t netId, uint32_t sysId) const;
+        /**
+         * @brief Names the parties of unit-to-unit voice from RF for the network.
+         *  On a voice channel with a unit-to-unit permit the far party is the permitted party that is not
+         *  transmitting, whatever the radio's link control destination holds.
+         * @param srcId On-air source address.
+         * @param dstId On-air destination address.
+         * @param[out] naming Network identities and message header flags.
+         * @returns bool True if the voice can be named for the network; otherwise, false.
+         */
+        bool rfUnitVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& naming) const;
 
         /**
          * @brief Helper to process a unit de-registration from the affiliation table.

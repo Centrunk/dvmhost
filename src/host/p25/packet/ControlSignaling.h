@@ -24,6 +24,7 @@
 #include "common/p25/lc/TDULC.h"
 #include "common/Timer.h"
 #include "p25/Control.h"
+#include "p25/UnitParty.h"
 #include "p25/lookups/P25WuidLookup.h"
 #include "p25/lookups/P25RoamingClient.h"
 
@@ -31,6 +32,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 #include <algorithm>
 
 class HostTestHooks;
@@ -206,8 +208,10 @@ namespace p25
              * @ingroup host_p25
              */
             struct U2UAvailabilityTransaction {
-                uint32_t callerId;               //!< Original calling-unit RID.
-                uint32_t calledId;               //!< Original called-unit RID.
+                uint32_t callerId;               //!< Original calling unit's address at this site (0 when it has none here).
+                uint32_t calledId;               //!< Original called unit's address at this site (0 when it has none here).
+                UnitParty caller;       //!< Original calling unit, with its home identity.
+                UnitParty called;       //!< Original called unit, with its home identity.
                 uint8_t serviceOptions;          //!< Service Options from the original UU VCH request.
                 U2UAvailabilityState state;      //!< Current answer-processing state.
                 bool originatingSite;            //!< True when this site received the original UU VCH request.
@@ -216,16 +220,19 @@ namespace p25
 
                 /**
                  * @brief Initializes a pending availability-check transaction.
-                 * @param caller Original calling-unit RID.
-                 * @param called Original called-unit RID.
+                 * @param callerParty Original calling unit.
+                 * @param calledParty Original called unit.
                  * @param options Service Options from the request.
                  * @param originating Flag indicating this site owns the originating transaction.
                  * @param required Flag indicating an answer response is required to complete call setup.
                  * @param timeoutSeconds Response lifetime in seconds.
                  */
-                U2UAvailabilityTransaction(uint32_t caller, uint32_t called, uint8_t options, bool originating, bool required, uint32_t timeoutSeconds) :
-                    callerId(caller),
-                    calledId(called),
+                U2UAvailabilityTransaction(const UnitParty& callerParty, const UnitParty& calledParty, uint8_t options,
+                    bool originating, bool required, uint32_t timeoutSeconds) :
+                    callerId(callerParty.address),
+                    calledId(calledParty.address),
+                    caller(callerParty),
+                    called(calledParty),
                     serviceOptions(options),
                     state(U2UAvailabilityState::AWAITING),
                     originatingSite(originating),
@@ -289,7 +296,8 @@ namespace p25
             bool m_unitToUnitAvailCheck;
             bool m_telephoneInterconnect;
             std::unordered_set<uint32_t> m_telIntGrants;
-            std::unordered_map<uint64_t, U2UAvailabilityTransaction> m_u2uAvailabilityTransactions;
+            std::vector<U2UAvailabilityTransaction> m_u2uAvailabilityTransactions;
+            std::unordered_map<uint32_t, network::roaming::SUID> m_u2uForeignParties;
             std::unordered_map<uint32_t, GroupAffQueryTransaction> m_groupAffQueryTransactions;
             std::unordered_map<uint64_t, MFIdTransaction> m_mfIdTransactions;
 
@@ -444,10 +452,16 @@ namespace p25
              * @param chNo Channel Number.
              * @param telInt Flag indicating this grant is for a telephone interconnect call to the unit in dstId.
              * @param u2uConfirmedUnitId Participant whose presence was confirmed by a correlated U2U answer, or zero.
+             * @param srcParty Source of a unit-to-unit grant with its home identity, or nullptr for an own unit named
+             *  by srcId.
+             * @param dstParty Destination of a unit-to-unit grant with its home identity, or nullptr for an own unit
+             *  named by dstId. A party with address 0 (a foreign SU with no address here) is named on air by the
+             *  extended grant.
              * @returns True, if granted, otherwise false.
              */
-            bool writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_t serviceOptions, bool grp, bool net = false, 
-                bool skip = false, uint32_t chNo = 0U, bool telInt = false, uint32_t u2uConfirmedUnitId = 0U);
+            bool writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_t serviceOptions, bool grp, bool net = false,
+                bool skip = false, uint32_t chNo = 0U, bool telInt = false, uint32_t u2uConfirmedUnitId = 0U,
+                const UnitParty* srcParty = nullptr, const UnitParty* dstParty = nullptr);
             /**
              * @brief Helper to write a grant update packet.
              */
@@ -463,10 +477,16 @@ namespace p25
             bool writeRF_TSDU_SNDCP_Grant(uint32_t srcId, bool skip = false, uint32_t chNo = 0U, uint8_t dataServiceOptions = 0U);
             /**
              * @brief Helper to write a unit to unit answer request packet.
-             * @param srcId Source Radio ID.
-             * @param dstId Destination ID.
+             *  The request is aired when the called unit has an address here, in the extended form when the calling
+             *  unit has none; the network copy names both units as the network knows them.
+             * @param caller Calling unit.
+             * @param called Called unit.
+             * @param serviceOptions Service Options of the request, carried when either unit is not an own unit
+             *  named by its address.
+             * @param noNet Flag indicating the request came from the network and is only aired.
              */
-            void writeRF_TSDU_UU_Ans_Req(uint32_t srcId, uint32_t dstId);
+            void writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions,
+                bool noNet);
             /**
              * @brief Helper to write a acknowledge packet.
              * @param dstId Target Radio ID (WUID, or the SUID Unit ID when a SUID is given).
@@ -582,9 +602,11 @@ namespace p25
              * @param reason Queue Reason.
              * @param service Service being queued.
              * @param grp Flag indicating the destination ID is a talkgroup.
-             * @param aiv 
+             * @param aiv Flag indicating the additional information field is valid.
+             * @param noNet Flag indicating the queue response must not be mirrored to the network.
              */
-            void writeRF_TSDU_Queue(uint32_t srcId, uint32_t dstId, uint8_t reason, uint8_t service, bool grp = false, bool aiv = false);
+            void writeRF_TSDU_Queue(uint32_t srcId, uint32_t dstId, uint8_t reason, uint8_t service, bool grp = false, bool aiv = false,
+                bool noNet = false);
             /**
              * @brief Helper to write a location registration response packet.
              * @param srcId Source Radio ID.
@@ -641,22 +663,80 @@ namespace p25
             void denialInhibit(uint32_t srcId);
 
             /**
-             * @brief Produces the ordered key for a pending U2U request.
-             * @param callerId Original calling-unit RID.
-             * @param calledId Original called-unit RID.
-             * @returns uint64_t Ordered 48-bit request key.
-             */
-            static uint64_t u2uTransactionKey(uint32_t callerId, uint32_t calledId);
-
-            /**
              * @brief Starts or replaces a pending U2U availability transaction.
-             * @param callerId Original calling-unit RID.
-             * @param calledId Original called-unit RID.
+             * @param caller Original calling unit.
+             * @param called Original called unit.
              * @param serviceOptions Requested Service Options.
              * @param originatingSite Flag indicating this site received the original request.
+             * @param answerRequired Flag indicating an answer response is required to complete call setup.
+             * @param mfId Manufacturer ID of the original request.
              */
-            void startU2UAvailabilityTransaction(uint32_t callerId, uint32_t calledId, uint8_t serviceOptions,
+            void startU2UAvailabilityTransaction(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions,
                 bool originatingSite, bool answerRequired, uint8_t mfId);
+            /**
+             * @brief Finds the pending U2U availability transaction between two units, by their home identities.
+             * @param caller Calling unit.
+             * @param called Called unit.
+             * @returns std::vector<U2UAvailabilityTransaction>::iterator Matching transaction, or the end iterator.
+             */
+            std::vector<U2UAvailabilityTransaction>::iterator findU2UTransaction(const UnitParty& caller,
+                const UnitParty& called);
+            /**
+             * @brief Tests whether two units are the parties of an active unit-to-unit grant at this site.
+             *  A foreign unit with no address here takes part as address 0, so the grant must also have been made
+             *  with that unit's home identity.
+             * @param first One unit.
+             * @param second The other unit.
+             * @returns bool True if the grant is active for exactly these two units; otherwise, false.
+             */
+            bool isU2UCallActive(const UnitParty& first, const UnitParty& second) const;
+            /**
+             * @brief Requests a unit-to-unit voice channel for two units: grants locally when this site owns grant
+             *  decisions, otherwise asks the network, naming each unit as the network knows it.
+             * @param src Source unit (first to talk).
+             * @param dst Destination unit.
+             * @param serviceOptions Service Options for the grant.
+             * @param confirmedUnitId Participant whose presence was confirmed by a correlated answer, or zero.
+             * @returns bool True if the grant was made or requested; otherwise, false.
+             */
+            bool requestU2UGrant(const UnitParty& src, const UnitParty& dst, uint8_t serviceOptions,
+                uint32_t confirmedUnitId);
+            /**
+             * @brief Writes the network copy of a unit-addressed trunking block, naming both units as the network
+             *  knows them: the block carries the network Unit IDs and the message header the home system and flags.
+             * @param tsbk Trunking block to send; its on-air addresses are restored afterwards.
+             * @param naming Network identities and message header flags.
+             * @param inbound Flag indicating an inbound (ISP) block.
+             */
+            void writeNet_TSDU_Unit(lc::TSBK* tsbk, const UnitNaming& naming, bool inbound);
+            /**
+             * @brief Writes the network copy of a unit-to-unit answer response received on RF.
+             * @param tsbk Received answer response (abbreviated or extended).
+             * @param data Received TSDU frame data (abbreviated form only), or nullptr.
+             * @param answerer Answering unit.
+             * @param caller Calling unit.
+             * @param plain Flag indicating both units are own units named by their addresses, so the received
+             *  abbreviated block is forwarded as is.
+             */
+            void writeNet_UU_Ans_Rsp(lc::TSBK* tsbk, const uint8_t* data, const UnitParty& answerer,
+                const UnitParty& caller, bool plain);
+            /**
+             * @brief Tests whether both units are own units named by their addresses, whose signaling crosses the
+             *  network unchanged.
+             * @param first One unit.
+             * @param second The other unit.
+             * @returns bool True if neither unit is a roaming SU or a foreign SU; otherwise, false.
+             */
+            static bool isPlainUnitPair(const UnitParty& first, const UnitParty& second);
+            /**
+             * @brief Describes the two units of a unit-addressed trunking block from the network, using the message
+             *  header flags of the frame being processed.
+             * @param tsbk Received trunking block.
+             * @param[out] src Source unit; a unit named by its home identity takes the address it has here (0 when none).
+             * @param[out] dst Destination unit, likewise.
+             * @returns bool True if both units can be named; otherwise, false.
+             */
+            bool networkUnitParties(lc::TSBK* tsbk, UnitParty& src, UnitParty& dst) const;
 
             /**
              * @brief Produces the ordered key for retained transaction MFID state.

@@ -127,10 +127,14 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_permittedTelInt(false),
     m_permittedRoamWuid(0U),
     m_permittedRoamSuid(),
+    m_permittedSrcParty(),
+    m_permittedDstParty(),
     m_roamPoolHintStart(0U),
     m_roamPoolHintEnd(0U),
     m_netSourceRoaming(false),
     m_netSourceSuid(),
+    m_netDstRoaming(false),
+    m_netDstSuid(),
     m_tailOnIdle(false),
     m_ccRunning(false),
     m_ccPrevRunning(false),
@@ -229,8 +233,13 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
                 return network::Network::RX_PACKET_PREPROCESS_RESULT::DROP;
             }
 
+            // a unit destination may be named by its home identity rather than by an address of this system
+            const bool dstSuid = (data[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID;
+            const uint32_t hdrNetId = GET_UINT24(data, 16U);
+            const uint32_t hdrSysId = GET_UINT16(data, 11U);
+
             // enforce the permitted destination for non-authoritative hosts
-            if (!m_authoritative && m_permittedDstId != 0U && dstId != m_permittedDstId) {
+            if (!m_authoritative && m_permittedDstId != 0U && !isPermittedNetworkTarget(dstId, dstSuid, hdrNetId, hdrSysId)) {
                 if (m_debug)
                     LogDebug(LOG_NET, "[NON-AUTHORITATIVE] P25 packet denial, destination rejection, dstId = %u, permittedDstId = %u",
                         dstId, m_permittedDstId);
@@ -256,7 +265,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
                     return network::Network::RX_PACKET_PREPROCESS_RESULT::DROP;
                 }
             }
-            else if (!acl::AccessControl::validateSrcId(dstId)) {
+            else if (!dstSuid && !acl::AccessControl::validateSrcId(dstId)) {
                 if (m_debug)
                     LogDebug(LOG_NET, "P25 packet denial, RID rejection, dstId = %u", dstId);
                 return network::Network::RX_PACKET_PREPROCESS_RESULT::DROP;
@@ -1579,6 +1588,21 @@ void Control::permittedTG(uint32_t dstId, bool dataPermit, bool telInt, uint32_t
     m_permittedU2U = (dstId != 0U) && unitToUnit;
     m_permittedTelInt = (dstId != 0U) && telInt;
 
+    // both parties of a unit-to-unit permit are own units named by their addresses until the permit says otherwise
+    m_permittedSrcParty = UnitParty();
+    m_permittedDstParty = UnitParty();
+    if (m_permittedU2U) {
+        m_permittedSrcParty.address = m_permittedSrcId;
+        m_permittedSrcParty.suid.netId = m_siteData.netId();
+        m_permittedSrcParty.suid.sysId = m_siteData.sysId();
+        m_permittedSrcParty.suid.unitId = m_permittedSrcId;
+
+        m_permittedDstParty.address = dstId;
+        m_permittedDstParty.suid.netId = m_siteData.netId();
+        m_permittedDstParty.suid.sysId = m_siteData.sysId();
+        m_permittedDstParty.suid.unitId = dstId;
+    }
+
     // is this a data permit?
     if (dataPermit && m_sndcpSupport) {
         m_data->sndcpInitialize(dstId);
@@ -1633,6 +1657,16 @@ bool Control::roamingSource(uint32_t wuid, network::roaming::SUID& suid) const
         return true;
     }
 
+    // either party of a permitted unit-to-unit call may be a roaming SU registered at this site
+    if (m_permittedU2U && wuid != 0U) {
+        for (const UnitParty* party : { &m_permittedSrcParty, &m_permittedDstParty }) {
+            if (party->wuid && party->address == wuid) {
+                suid = party->suid;
+                return true;
+            }
+        }
+    }
+
     return false;
 }
 
@@ -1661,6 +1695,14 @@ uint32_t Control::networkSourceToAir(const network::roaming::SUID& suid) const
         return m_permittedRoamWuid;
     }
 
+    if (m_permittedU2U) {
+        for (const UnitParty* party : { &m_permittedSrcParty, &m_permittedDstParty }) {
+            if (party->wuid && party->suid == suid) {
+                return party->address;
+            }
+        }
+    }
+
     // a foreign Unit ID is never placed in an on-air address field
     return 0U;
 }
@@ -1674,7 +1716,17 @@ bool Control::isPermitted(uint32_t srcId, uint32_t dstId, bool group) const
     }
 
     if (m_permittedU2U) {
-        return !group && ((srcId == m_permittedSrcId && dstId == m_permittedDstId) || (srcId == m_permittedDstId && dstId == m_permittedSrcId));
+        if (group) {
+            return false;
+        }
+
+        // either party may talk; a party with no address here is named by 0 or by its home Unit ID
+        const auto names = [](const UnitParty& party, uint32_t id) {
+            return id == party.address || (party.address == 0U && id == party.suid.unitId);
+        };
+
+        return (names(m_permittedSrcParty, srcId) && names(m_permittedDstParty, dstId)) ||
+            (names(m_permittedDstParty, srcId) && names(m_permittedSrcParty, dstId));
     }
 
     return dstId == m_permittedDstId;
@@ -1963,6 +2015,39 @@ void Control::processNetwork()
         m_netSourceRoaming = true;
         m_netSourceSuid = suid;
         srcId = networkSourceToAir(suid);
+    }
+
+    // a unit destination named by its home identity is shown by the address it has here; 0 when it has none
+    m_netDstRoaming = false;
+    if ((buffer[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID) {
+        network::roaming::SUID suid;
+        suid.netId = netId;
+        suid.sysId = sysId;
+        suid.unitId = dstId;
+        if (!suid.valid()) {
+            LogWarning(LOG_NET, "P25, network traffic to out-of-range SUID $%05X.$%03X.$%06X, dropped", netId, sysId, dstId);
+            return;
+        }
+
+        m_netDstRoaming = true;
+        m_netDstSuid = suid;
+
+        UnitParty party;
+        dstId = homeUnitParty(suid, party) ? party.address : 0U;
+
+        // the header system names the destination's home; an unflagged source is a unit of this system
+        if (!m_netSourceRoaming) {
+            netId = lc::LC::getSiteData().netId();
+            sysId = lc::LC::getSiteData().sysId();
+        }
+
+        // trunking blocks are judged by the control signaling; other traffic for a unit not at this site is not aired
+        if (dstId == 0U && duid != DUID::TSDU) {
+            if (m_debug) {
+                LogDebug(LOG_NET, "P25, network traffic to $%05X.$%03X.$%06X, SU not at this site, dropped", suid.netId, suid.sysId, suid.unitId);
+            }
+            return;
+        }
     }
 
     // if the netId or sysId is missing; default to our netId and sysId
@@ -2674,6 +2759,37 @@ void Control::RPC_permittedTG(json::object& req, json::object& reply)
 
         permittedRoamingSource(wuid, suid, req["roamPoolStart"].get<uint32_t>(), req["roamPoolEnd"].get<uint32_t>());
     }
+
+    // a unit-to-unit permit describes each party that is not an own unit named by its address: a roaming SU here
+    //  by its WUID and home identity, a foreign SU elsewhere by its home identity alone
+    if (m_permittedU2U) {
+        const auto readParty = [&](const char* wuidKey, const char* netKey, const char* sysKey, const char* unitKey, UnitParty& party) {
+            // the roaming source fields above were already read as uint32_t, which retypes them; test them that way
+            if (!req[netKey].is<uint32_t>() || !req[sysKey].is<uint32_t>() || !req[unitKey].is<uint32_t>()) {
+                return;
+            }
+
+            network::roaming::SUID suid;
+            suid.netId = req[netKey].get<uint32_t>();
+            suid.sysId = req[sysKey].get<uint32_t>();
+            suid.unitId = req[unitKey].get<uint32_t>();
+            if (!suid.valid()) {
+                LogWarning(LOG_P25, "non-authoritative TG permit, out-of-range party SUID $%05X.$%03X.$%06X ignored", suid.netId, suid.sysId, suid.unitId);
+                return;
+            }
+
+            party.suid = suid;
+            party.foreign = suid.netId != m_siteData.netId() || suid.sysId != m_siteData.sysId();
+            party.address = req[wuidKey].is<uint32_t>() ? req[wuidKey].get<uint32_t>() : 0U;
+            party.wuid = party.address != 0U;
+        };
+
+        UnitParty src = m_permittedSrcParty;
+        UnitParty dst = m_permittedDstParty;
+        readParty("roamWuid", "roamNetId", "roamSysId", "roamUnitId", src);
+        readParty("roamDstWuid", "roamDstNetId", "roamDstSysId", "roamDstUnitId", dst);
+        permittedUnitParties(src, dst);
+    }
 }
 
 /* (RPC Handler) Active TGID list from the authoritative CC host. */
@@ -3297,6 +3413,166 @@ bool Control::resolveNetworkTarget(const network::roaming::SUID& suid, uint32_t&
 
     rfTarget = wuid;
     return true;
+}
+
+/* Describes the SU at an on-air address of this site as a party of a unit-addressed service. */
+
+bool Control::airUnitParty(uint32_t address, UnitParty& party) const
+{
+    if (address == 0U) {
+        return false;
+    }
+
+    party = UnitParty();
+    network::roaming::SUID suid;
+    if (roamingSource(address, suid)) {
+        party.address = address;
+        party.wuid = true;
+        party.foreign = suid.netId != m_siteData.netId() || suid.sysId != m_siteData.sysId();
+        party.suid = suid;
+        return true;
+    }
+
+    // a pool address with no roaming SU behind it names nobody
+    if (isRoamingWuid(address)) {
+        return false;
+    }
+
+    party.address = address;
+    party.suid.netId = m_siteData.netId();
+    party.suid.sysId = m_siteData.sysId();
+    party.suid.unitId = address;
+    return true;
+}
+
+/* Describes the SU with a home identity as a party of a unit-addressed service. */
+
+bool Control::homeUnitParty(const network::roaming::SUID& suid, UnitParty& party) const
+{
+    party = UnitParty();
+
+    const bool ownSystem = (suid.netId == m_siteData.netId() && suid.sysId == m_siteData.sysId()) ||
+        (suid.netId == 0U && suid.sysId == 0U);
+    if (ownSystem) {
+        // a WUID never names an SU of this system
+        if (suid.unitId == 0U || isRoamingWuid(suid.unitId)) {
+            return false;
+        }
+
+        party.address = suid.unitId;
+        party.suid.netId = m_siteData.netId();
+        party.suid.sysId = m_siteData.sysId();
+        party.suid.unitId = suid.unitId;
+        return true;
+    }
+
+    if (!suid.valid()) {
+        return false;
+    }
+
+    party.foreign = true;
+    party.suid = suid;
+    party.address = networkSourceToAir(suid);
+    party.wuid = party.address != 0U;
+    return true;
+}
+
+/* Names two parties of a unit-addressed service for a network message. */
+
+bool Control::unitNaming(const UnitParty& src, const UnitParty& dst, UnitNaming& naming)
+{
+    naming = UnitNaming();
+    naming.srcId = src.suid.unitId;
+    naming.dstId = dst.suid.unitId;
+
+    // one message names a single home system for its flagged parties
+    if (src.foreign && dst.foreign && (src.suid.netId != dst.suid.netId || src.suid.sysId != dst.suid.sysId)) {
+        return false;
+    }
+
+    if (src.foreign) {
+        naming.netId = src.suid.netId;
+        naming.sysId = src.suid.sysId;
+        naming.controlFlags |= network::NET_CTRL_SRC_SUID;
+    }
+
+    if (dst.foreign) {
+        naming.netId = dst.suid.netId;
+        naming.sysId = dst.suid.sysId;
+        naming.controlFlags |= network::NET_CTRL_DST_SUID;
+        naming.roamFlags = network::roaming::ROAM_GRANT_REQ_DST;
+        if (!src.foreign) {
+            naming.roamFlags |= network::roaming::ROAM_GRANT_REQ_SRC_OWN;
+        }
+    }
+
+    return true;
+}
+
+/* Records both parties of the unit-to-unit call permitted on a non-authoritative host. */
+
+void Control::permittedUnitParties(const UnitParty& src, const UnitParty& dst)
+{
+    if (!m_permittedU2U) {
+        return;
+    }
+
+    m_permittedSrcParty = src;
+    m_permittedDstParty = dst;
+
+    if (m_verbose && (src.foreign || src.wuid || dst.foreign || dst.wuid)) {
+        LogInfoEx(LOG_P25, "non-authoritative TG permit, unit-to-unit parties, src = $%05X.$%03X.%u (address %u), dst = $%05X.$%03X.%u (address %u)",
+            src.suid.netId, src.suid.sysId, src.suid.unitId, src.address, dst.suid.netId, dst.suid.sysId, dst.suid.unitId, dst.address);
+    }
+}
+
+/* Tests a network destination against the current voice-channel permit. */
+
+bool Control::isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, uint32_t netId, uint32_t sysId) const
+{
+    if (!m_permittedU2U) {
+        return dstId == m_permittedDstId;
+    }
+
+    // either party of the call may be the destination, as the network names it
+    for (const UnitParty* party : { &m_permittedSrcParty, &m_permittedDstParty }) {
+        if (dstSuid) {
+            if (party->foreign && party->suid.netId == netId && party->suid.sysId == sysId && party->suid.unitId == dstId) {
+                return true;
+            }
+        }
+        else if (!party->foreign && dstId != 0U && party->suid.unitId == dstId) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Names the parties of unit-to-unit voice from RF for the network. */
+
+bool Control::rfUnitVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& naming) const
+{
+    UnitParty src;
+    UnitParty dst;
+    if (!m_authoritative && m_permittedU2U) {
+        if (srcId != 0U && srcId == m_permittedSrcParty.address) {
+            src = m_permittedSrcParty;
+            dst = m_permittedDstParty;
+        }
+        else if (srcId != 0U && srcId == m_permittedDstParty.address) {
+            src = m_permittedDstParty;
+            dst = m_permittedSrcParty;
+        }
+        else {
+            return false;
+        }
+    }
+    else if (!airUnitParty(srcId, src) || !airUnitParty(dstId, dst)) {
+        return false;
+    }
+
+    return unitNaming(src, dst, naming);
 }
 
 /* Helper to process a unit de-registration from the affiliation table. */
