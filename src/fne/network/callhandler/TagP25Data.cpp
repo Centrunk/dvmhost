@@ -844,10 +844,13 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
             return false;
         }
 
-        // supplementary data with a roaming party crosses systems only as roaming supplementary data, never as a trunking
-        //  block; delivery to this FNE's own sites is unchanged
+        // supplementary data with a roaming party, or an own unit's emergency alarm on a group homed elsewhere (named by
+        //  the site's talkgroup), crosses systems only as roaming supplementary data, never as a trunking block; delivery
+        //  to this FNE's own sites is unchanged
         const bool sdLocalOnly = duid == DUID::TSDU && tsbk != nullptr && isSuppDataTSBK(tsbk.get()) &&
-            (roamingSrc || roamingDst || (isUnitAddressedTSBK(tsbk.get()) && isOwnUnitAway(dstId)));
+            (roamingSrc || roamingDst || (isUnitAddressedTSBK(tsbk.get()) && isOwnUnitAway(dstId)) ||
+             (!fromUpstream && (tsbk->getLCO() == TSBKO::ISP_EMERG_ALRM_REQ || tsbk->getLCO() == TSBKO::ISP_CAN_SRV_REQ) &&
+              isOwnUnitOnForeignGroup(peerId, srcId)));
         bool sdWarned = false;
         if (sdLocalOnly && roamingDst) {
             const uint32_t dstNetId = GET_UINT24(buffer, 16U);
@@ -1650,6 +1653,71 @@ void TagP25Data::write_TSDU_U_Reg_Cmd(uint32_t peerId, uint32_t dstId)
     write_TSDU(peerId, osp.get());
 }
 
+/* Helper to show an emergency alarm or its cancellation from another system to this FNE's own peers. */
+
+void TagP25Data::writeGroupEmergency(const roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers)
+{
+    const uint32_t ownNetId = m_network->m_roamingConfig.netId();
+    const uint32_t ownSysId = m_network->m_roamingConfig.sysId();
+    const bool ownGroup = msg.destGroup.netId == ownNetId && msg.destGroup.sysId == ownSysId;
+    const bool ownSource = msg.source.netId == ownNetId && msg.source.sysId == ownSysId;
+
+    // named as group voice is toward a site: a group of this system is a plain talkgroup with a source of another
+    //  system flagged; a group of another system is flagged with its home, its source flagged when a unit of that same
+    //  system, plain when an own unit, and otherwise Unit ID 0 (the header has one system field)
+    uint32_t srcId = msg.source.unitId;
+    uint32_t netId = msg.source.netId;
+    uint32_t sysId = msg.source.sysId;
+    uint8_t flags = ownSource ? 0U : NET_CTRL_SRC_SUID;
+    if (!ownGroup) {
+        netId = msg.destGroup.netId;
+        sysId = msg.destGroup.sysId;
+        flags = NET_CTRL_DST_SUID;
+        if (msg.source.netId == msg.destGroup.netId && msg.source.sysId == msg.destGroup.sysId) {
+            flags |= NET_CTRL_SRC_SUID;
+        }
+        else if (!ownSource) {
+            srcId = 0U;
+        }
+    }
+
+    std::unique_ptr<lc::TSBK> tsbk;
+    if (msg.function == roaming::SuppDataFunction::EMERG_ALARM) {
+        std::unique_ptr<lc::tsbk::ISP_EMERG_ALRM_REQ> isp = std::make_unique<lc::tsbk::ISP_EMERG_ALRM_REQ>();
+        if (msg.paramLen == 2U) {
+            isp->setSpecialInfo1(msg.params[0U]);
+            isp->setSpecialInfo2(msg.params[1U]);
+        }
+        isp->setDstId(msg.destGroup.groupId);
+        tsbk = std::move(isp);
+    }
+    else {
+        std::unique_ptr<lc::tsbk::ISP_CAN_SRV_REQ> isp = std::make_unique<lc::tsbk::ISP_CAN_SRV_REQ>();
+        isp->setAIV(true);
+        isp->setService(TSBKO::ISP_EMERG_ALRM_REQ);
+        isp->setResponse(0U);
+        isp->setDstId(0x800000U | msg.destGroup.groupId);
+        tsbk = std::move(isp);
+    }
+    tsbk->setSrcId(srcId);
+
+    // the host peers holding the group, then every console and SysView peer, each once
+    std::vector<uint32_t> peers = hostPeers;
+    for (const auto& peer : m_network->peersSnapshot()) {
+        if (peer.second != nullptr && (peer.second->peerClass() == PEER_CONN_CLASS_CONSOLE ||
+            peer.second->peerClass() == PEER_CONN_CLASS_SYSVIEW) && std::find(peers.begin(), peers.end(), peer.first) == peers.end()) {
+            peers.push_back(peer.first);
+        }
+    }
+
+    LogWarning(LOG_P25, "P25 ROAMING SD, %s from $%05X.$%03X.$%06X for group $%05X.$%03X.$%04X shown to %u peer(s)",
+        roaming::RoamingSuppData::functionName(msg.function), msg.source.netId, msg.source.sysId, msg.source.unitId,
+        msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId, (uint32_t)peers.size());
+    for (uint32_t peerId : peers) {
+        write_TSDU(peerId, tsbk.get(), netId, sysId, flags, false, true);
+    }
+}
+
 /* Sets the debug flag. */
 
 void TagP25Data::setDebug(bool debug)
@@ -2378,9 +2446,32 @@ bool TagP25Data::isSuppDataTSBK(const lc::TSBK* tsbk)
     case TSBKO::IOSP_EXT_FNCT:
     case TSBKO::ISP_EMERG_ALRM_REQ:
         return true;
+    case TSBKO::ISP_CAN_SRV_REQ:
+        return tsbk->getService() == TSBKO::ISP_EMERG_ALRM_REQ;
     default:
         return false;
     }
+}
+
+/* Helper to determine if a host reported a unit of this system there as affiliated to a group homed in another system. */
+
+bool TagP25Data::isOwnUnitOnForeignGroup(uint32_t peerId, uint32_t unitId) const
+{
+    if (!m_network->m_roamingConfig.enabled()) {
+        return false;
+    }
+
+    roaming::SUID suid;
+    suid.netId = m_network->m_roamingConfig.netId();
+    suid.sysId = m_network->m_roamingConfig.sysId();
+    suid.unitId = unitId;
+    for (const RoamingService::HostGroupReport& report : m_network->m_roaming->hostGroupReports()) {
+        if (report.peerId == peerId && report.suid == suid) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /* Helper to determine if a destination Unit ID names a unit of this system registered in another system. */
@@ -3313,7 +3404,8 @@ void TagP25Data::write_TSDU_Queue(uint32_t peerId, uint32_t srcId, uint32_t dstI
 
 /* Helper to write a network TSDU. */
 
-void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uint32_t sysId, uint8_t partyFlags, bool upstream)
+void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uint32_t sysId, uint8_t partyFlags, bool upstream,
+    bool inbound)
 {
     uint8_t data[P25_TSDU_FRAME_LENGTH_BYTES];
     ::memset(data, 0x00U, P25_TSDU_FRAME_LENGTH_BYTES);
@@ -3350,6 +3442,10 @@ void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uin
     if (controlByte != 0U) {
         lc.setNetId(netId);
         lc.setSysId(sysId);
+    }
+
+    if (inbound) {
+        controlByte |= NET_CTRL_ISP;
     }
 
     uint32_t messageLength = 0U;

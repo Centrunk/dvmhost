@@ -236,6 +236,14 @@ namespace network
              */
             void writeGroupFloorGranted(uint32_t peerId, const network::roaming::SGID& sgid, const network::roaming::SUID& talker,
                 uint8_t serviceOptions);
+            /**
+             * @brief Helper to show an emergency alarm or its cancellation from another system to this FNE's own peers as
+             *  the inbound emergency alarm trunking block of a local alarm: to the host peers holding the group and to
+             *  every console and SysView peer, once each. The parties are named as group voice names them toward a site.
+             * @param msg Group-addressed EMERG_ALARM or EMERG_ALARM_CANCEL request.
+             * @param hostPeers Host peers holding the group here.
+             */
+            void writeGroupEmergency(const network::roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers);
 
             /**
              * @brief Gets instance of the P25PacketData class.
@@ -467,7 +475,8 @@ namespace network
             static bool isUnitAddressedTSBK(const p25::lc::TSBK* tsbk);
             /**
              * @brief Helper to determine if a trunking block carries a supplementary data service (call alert, message,
-             *  status, radio unit monitor, extended function, emergency alarm, or their acknowledgements).
+             *  status, radio unit monitor, extended function, emergency alarm and its cancellation, or their
+             *  acknowledgements).
              * @param[in] tsbk Instance of p25::lc::TSBK (may be nullptr).
              * @returns bool True, if the block is a standard supplementary data block, otherwise false.
              */
@@ -478,6 +487,14 @@ namespace network
              * @returns bool True, if this system holds a home location record for the unit, otherwise false.
              */
             bool isOwnUnitAway(uint32_t dstId) const;
+            /**
+             * @brief Helper to determine if a host reported a unit of this system there as affiliated to a group homed in
+             *  another system (its trunking blocks then name the talkgroup the host serves that group on).
+             * @param peerId Host peer ID.
+             * @param unitId Unit ID of this system.
+             * @returns bool True, if the host holds a group affiliation report for the unit, otherwise false.
+             */
+            bool isOwnUnitOnForeignGroup(uint32_t peerId, uint32_t unitId) const;
             /**
              * @brief Helper to find the next hop toward a unit named by its home identity: its SUID route, otherwise
              *  the link toward its home system.
@@ -678,9 +695,10 @@ namespace network
              * @param partyFlags NET_CTRL_SRC_SUID and NET_CTRL_DST_SUID flags naming the parties that are units of
              *  the home system.
              * @param upstream Flag indicating peerId is an upstream master link (ignored when peerId is zero).
+             * @param inbound Flag indicating the block is an inbound request (NET_CTRL_ISP), which a host never airs.
              */
             void write_TSDU(uint32_t peerId, p25::lc::TSBK* tsbk, uint32_t netId = 0U, uint32_t sysId = 0U,
-                uint8_t partyFlags = 0U, bool upstream = false);
+                uint8_t partyFlags = 0U, bool upstream = false, bool inbound = false);
         };
     } // namespace callhandler
 } // namespace network
