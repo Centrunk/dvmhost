@@ -96,6 +96,8 @@
 #include "common/p25/lc/tsbk/mbt/MBT_IOSP_GRP_AFF.h"
 #include "common/p25/lc/tsbk/mbt/MBT_IOSP_MSG_UPDT.h"
 #include "common/p25/lc/tsbk/mbt/MBT_IOSP_STS_UPDT.h"
+#include "common/p25/lc/tsbk/mbt/MBT_IOSP_UU_ANS.h"
+#include "common/p25/lc/tsbk/mbt/MBT_IOSP_UU_VCH.h"
 #include "common/p25/lc/tsbk/mbt/MBT_ISP_AUTH_RESP_M.h"
 #include "common/p25/lc/tsbk/mbt/MBT_ISP_AUTH_SU_DMD.h"
 #include "common/p25/lc/tsbk/mbt/MBT_ISP_CAN_SRV_REQ.h"
