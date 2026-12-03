@@ -2449,6 +2449,20 @@ roaming::UnitProfile TrafficNetwork::RoamingHostAdapter::homeUnitProfile(uint32_
     return m_network->m_roamingConfig.unitProfile();
 }
 
+/* Checks whether the RID ACL lists a home unit but disables it. */
+
+bool TrafficNetwork::RoamingHostAdapter::isHomeUnitInhibited(uint32_t unitId)
+{
+    if (m_network->m_ridLookup == nullptr) {
+        return false;
+    }
+
+    // a present but disabled entry is the only per-unit inhibited state the FNE keeps; a missing entry is an unknown
+    //  unit instead
+    lookups::RadioId rid = m_network->m_ridLookup->find(unitId);
+    return !rid.radioDefault() && !rid.radioEnabled();
+}
+
 /* Helper to determine if the peer is local to this master. */
 
 bool TrafficNetwork::isPeerLocal(uint32_t peerId)
