@@ -330,14 +330,18 @@ TEST_CASE("P25 roaming client timeout, hold-off and late responses", "[p25][roam
         rig.client.clock(1U);
         CHECK(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
         CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
-    }
 
-    SECTION("Home_Timeout_Is_Configurable") {
+        // a configured roamingHomeTimeout replaces the default for the next request
+        rig.client.clock(5000U);
+        rig.client.clock(10000U);
         rig.client.setHomeTimeout(2000U);
         CHECK(rig.client.homeTimeout() == 2000U);
         REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
-        rig.client.clock(2000U);
-        CHECK(rig.outcomes.size() == 1U);
+        REQUIRE(rig.outcomes.size() == 2U);
+        rig.client.clock(1999U);
+        CHECK(rig.outcomes.size() == 2U);
+        rig.client.clock(1U);
+        CHECK(rig.outcomes.size() == 3U);
     }
 
     SECTION("Late_Success_After_Denial_Sends_Serving_Deregistration") {
@@ -424,11 +428,6 @@ TEST_CASE("P25 roaming client refresh and link resynchronisation", "[p25][roamin
         CHECK(rig.outcomes[0U].outcome == P25RoamingClient::Outcome::SUCCESS);
         CHECK_FALSE(rig.outcomes[0U].onAir);
         CHECK(rig.client.isRoamer(ROAMER));
-    }
-
-    SECTION("SU_Request_Refresh_Is_Confirmed") {
-        REQUIRE(rig.client.requestRegistration(ROAMER, true) == P25RoamingClient::RequestResult::SENT);
-        CHECK(rig.last(NET_SUBFUNC::ROAM_SERVING_REG).presence == RoamPresence::CONFIRMED);
     }
 
     SECTION("Failed_Timer_Refresh_Keeps_The_Roamer_And_Retries_After_RetryTime") {

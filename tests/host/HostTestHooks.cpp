@@ -691,13 +691,6 @@ void HostTestHooks::p25SetRoamingAllowUnverified(p25::Control& control, bool all
     control.m_roamingAllowUnverified = allow;
 }
 
-/* Sets roamingHomeTimeout. */
-
-void HostTestHooks::p25SetRoamingHomeTimeout(p25::Control& control, uint32_t ms)
-{
-    control.m_roamingClient->setHomeTimeout(ms);
-}
-
 /* Gets the P25 roaming client. */
 
 p25::lookups::P25RoamingClient* HostTestHooks::p25RoamingClient(p25::Control& control)
@@ -731,14 +724,6 @@ bool HostTestHooks::p25ResolveNetworkTarget(p25::Control& control, const network
 void HostTestHooks::p25SetAckTSBKRequests(p25::Control& control, bool ack)
 {
     control.m_ackTSBKRequests = ack;
-}
-
-/* Applies a Serving Registration outcome on air as the roaming client's outcome callback does. */
-
-bool HostTestHooks::p25ProcessRoamingOutcome(p25::Control& control, const network::roaming::SUID& suid,
-    p25::lookups::P25RoamingClient::Outcome outcome, const p25::lookups::P25RoamingClient::Profile& profile, bool onAir)
-{
-    return control.m_control->processRoamingOutcome(suid, outcome, profile, onAir);
 }
 
 /* Writes an RF voice LDU1 to the network using the given link control. */
@@ -909,13 +894,6 @@ size_t HostTestHooks::p25UnitCallCount(const p25::Control& control)
 size_t HostTestHooks::p25SuppDataRequestCount(const p25::Control& control)
 {
     return control.m_control->m_suppData->requestCount();
-}
-
-/* Gets the number of P25 supplementary data deliveries held. */
-
-size_t HostTestHooks::p25SuppDataDeliveryCount(const p25::Control& control)
-{
-    return control.m_control->m_suppData->deliveryCount();
 }
 
 /* Tells P25 unit call control a unit-to-unit grant is being released. */

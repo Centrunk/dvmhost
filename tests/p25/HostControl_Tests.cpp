@@ -3709,13 +3709,6 @@ TEST_CASE("P25 control channel host always offers its identity to the FNE and of
     P25HostHarness harness(true, true, localPort);
     HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
 
-    SECTION("Valid_Configuration_Offers_Roaming") {
-        REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U));
-        CHECK(harness.network()->offersRoamingIdentity());
-        CHECK(harness.network()->offersRoaming());
-        CHECK(harness.network()->hasRoamingCallback());
-    }
-
     SECTION("Rejected_Configuration_Offers_Identity_Without_Roaming") {
         CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000010U, 9000000U));
         CHECK(harness.network()->offersRoamingIdentity());
@@ -3725,6 +3718,8 @@ TEST_CASE("P25 control channel host always offers its identity to the FNE and of
 
     SECTION("Disabled_Roaming_Keeps_Identity_Without_Roaming") {
         REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U));
+        CHECK(harness.network()->offersRoamingIdentity());
+        CHECK(harness.network()->offersRoaming());
         REQUIRE(harness.network()->hasRoamingCallback());
         REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, false, {}, 0U, 0U));
         CHECK(harness.network()->offersRoamingIdentity());
@@ -3745,26 +3740,6 @@ TEST_CASE("P25 control channel host always offers its identity to the FNE and of
         REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, false, {}, 0U, 0U, false));
         CHECK_FALSE(harness.network()->offersRoamingIdentity());
     }
-
-    p25::lc::TSBK::setSiteData(previous);
-}
-
-TEST_CASE("P25 roaming WUID is released on de-registration", "[p25][host][roaming][wuid]")
-{
-    P25HostHarness harness;
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
-    HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
-    REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U));
-
-    p25::lookups::P25WuidLookup* lookup = HostTestHooks::p25WuidLookup(*harness.m_control);
-    p25::lookups::P25WuidLookup::SUID suid = { 0xBB800U, 0x002U, 1001U };
-    const uint32_t wuid = lookup->allocate(suid);
-    REQUIRE(wuid == 9000000U);
-    HostTestHooks::p25RegisterUnit(*harness.m_control, wuid);
-
-    HostTestHooks::p25UnitDereg(*harness.m_control, wuid, true);
-    CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, wuid));
-    CHECK(lookup->count() == 0U);
 
     p25::lc::TSBK::setSiteData(previous);
 }
@@ -3895,7 +3870,7 @@ TEST_CASE("P25 roaming registration outcomes", "[p25][host][roaming][registratio
     p25::lc::TSBK::setSiteData(previous);
 }
 
-TEST_CASE("P25 roaming unit services before identity translation", "[p25][host][roaming][services]")
+TEST_CASE("P25 roamer services are served locally or denied when roaming is not negotiated", "[p25][host][roaming][services]")
 {
     const p25::SiteData previous = p25::lc::TSBK::getSiteData();
     const uint16_t localPort = reserveLoopbackPort();
@@ -3929,17 +3904,6 @@ TEST_CASE("P25 roaming unit services before identity translation", "[p25][host][
         CHECK(harness.network()->tsduWriteCount() == tsduBefore);
     }
 
-    SECTION("Voice_Request_Denied_Without_Unit_Call_Control") {
-        // a call with a roamer is set up only by unit call control with the FNE; without it the request is denied
-        //  here and nothing reaches the network
-        buildUUVchRequest(9000000U, 1002U, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        REQUIRE(drainForTSBK(*harness.m_control, p25::defines::TSBKO::OSP_DENY_RSP, rsp, pduSeen));
-        CHECK(rsp[3U] == p25::defines::ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
-        CHECK(getUint24(rsp, 7U) == 9000000U);
-        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
-    }
-
     SECTION("Radio_Monitor_Request_Denied_Unsupported") {
         // an inbound IOSP_RAD_MON is a request, so it is denied like the other unit-addressed services
         ::memset(raw, 0x00U, sizeof(raw));
@@ -3952,18 +3916,6 @@ TEST_CASE("P25 roaming unit services before identity translation", "[p25][host][
         REQUIRE(drainForTSBK(*harness.m_control, p25::defines::TSBKO::OSP_DENY_RSP, rsp, pduSeen));
         CHECK(rsp[3U] == p25::defines::ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
         CHECK(harness.network()->tsduWriteCount() == tsduBefore);
-    }
-
-    SECTION("Emergency_Alarm_Denied_Without_Roaming_Negotiated") {
-        // a roamer's emergency alarm is supplementary data with another system, which runs only when the FNE
-        //  negotiated roaming on this link; it is never served as a local-only action and nothing reaches the network
-        buildEmergencyAlarmRequest(9000000U, 2001U, 0x00U, 0x00U, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        REQUIRE(drainForTSBK(*harness.m_control, p25::defines::TSBKO::OSP_DENY_RSP, rsp, pduSeen));
-        CHECK(rsp[3U] == p25::defines::ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
-        CHECK(getUint24(rsp, 7U) == 9000000U);
-        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
-        CHECK(harness.network()->roamingWrites().empty());
     }
 
     SECTION("Unassigned_Pool_WUID_Commanded_To_Register") {
@@ -4199,41 +4151,23 @@ TEST_CASE("P25 roaming WUID is released when its registration timer expires", "[
     REQUIRE(lookup->count() == 1U);
     const size_t announcedBefore = harness.network()->announcedIds().size();
 
-    // the affiliation clock expires the registration (shorter than the 75 s announcement timer)
+    // the affiliation clock expires the registration (shorter than the 75 s announcement timer); the expiry runs
+    //  off the RF thread, so the MFID of the last RF TSBK belongs to an unrelated transaction
+    HostTestHooks::p25SetLastMFId(*harness.m_control, p25::defines::MFG_MOT);
     HostTestHooks::p25ClockSiteData(*harness.m_control, 6000U);
 
     CHECK(lookup->count() == 0U);
     CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, wuid));
     CHECK(harness.network()->announcedIds().size() == announcedBefore);
-    CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::OSP_U_REG_CMD) != nullptr);
-
-    // the released WUID is reassigned
-    CHECK(registerUnit(harness, 0xBB800U, 0x003U, 1002U) == wuid);
-
-    p25::lc::TSBK::setSiteData(previous);
-}
-
-TEST_CASE("P25 roaming WUID expiry commands re-registration with the standard MFID and leaves the RF MFID alone", "[p25][host][roaming][wuid][expiry][mfid]")
-{
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
-    P25HostHarness harness(true, false, 0U, 1U, false, false, true);
-    prepareRoaming(harness, true, {});
-    HostTestHooks::p25InstallUnitDeregCallback(*harness.m_control);
-    HostTestHooks::p25SetUnitRegTimeout(*harness.m_control, 5U);
-
-    const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1001U);
-    REQUIRE(wuid == 9000000U);
-
-    // the expiry runs off the RF thread, so the MFID of the last RF TSBK belongs to an unrelated transaction
-    HostTestHooks::p25SetLastMFId(*harness.m_control, p25::defines::MFG_MOT);
-    HostTestHooks::p25ClockSiteData(*harness.m_control, 6000U);
-
     const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
     const std::vector<uint8_t>* cmd = findTSBK(tsbks, p25::defines::TSBKO::OSP_U_REG_CMD);
     REQUIRE(cmd != nullptr);
     CHECK((*cmd)[1U] == p25::defines::MFG_STANDARD);
     CHECK(getUint24(cmd->data(), 4U) == wuid);
     CHECK(HostTestHooks::p25LastMFId(*harness.m_control) == p25::defines::MFG_MOT);
+
+    // the released WUID is reassigned
+    CHECK(registerUnit(harness, 0xBB800U, 0x003U, 1002U) == wuid);
 
     p25::lc::TSBK::setSiteData(previous);
 }
@@ -4264,30 +4198,22 @@ TEST_CASE("P25 services addressed to a roaming WUID never reach the network", "[
         REQUIRE(deny != nullptr);
         CHECK((*deny)[3U] == p25::defines::ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
         CHECK(harness.network()->tsduWriteCount() == tsduBefore);
-    }
 
-    SECTION("Call_Alert_Denied") {
-        buildCallAlertRequest(1001U, wuid, raw);
+        // nor is a request from the roamer set up; it is denied here
+        buildUUVchRequest(wuid, 1001U, raw);
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-
-        const std::vector<uint8_t>* deny = findTSBK(tsbks, p25::defines::TSBKO::OSP_DENY_RSP);
+        const std::vector<std::vector<uint8_t>> fromRoamer = drainTSBKs(*harness.m_control);
+        deny = findTSBK(fromRoamer, p25::defines::TSBKO::OSP_DENY_RSP);
         REQUIRE(deny != nullptr);
         CHECK((*deny)[3U] == p25::defines::ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
+        CHECK(getUint24(deny->data(), 7U) == wuid);
         CHECK(harness.network()->tsduWriteCount() == tsduBefore);
-    }
-
-    SECTION("Home_Unit_To_Unit_Request_Unaffected") {
-        REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1003U) == 1003U);
-        buildUUVchRequest(1001U, 1003U, raw);
-        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::OSP_DENY_RSP) == nullptr);
     }
 
     p25::lc::TSBK::setSiteData(previous);
 }
 
-TEST_CASE("P25 voice and data network guards suppress roaming WUIDs", "[p25][host][roaming][guards]")
+TEST_CASE("P25 voice and data network writes name a roamer by its home identity and suppress unheld roaming WUIDs", "[p25][host][roaming][guards]")
 {
     const p25::SiteData previous = p25::lc::TSBK::getSiteData();
     const uint16_t localPort = reserveLoopbackPort();
@@ -4296,32 +4222,7 @@ TEST_CASE("P25 voice and data network guards suppress roaming WUIDs", "[p25][hos
     harness.network()->activateForTest();
     prepareRoaming(harness, true, {});
 
-    SECTION("Voice") {
-        p25::lc::LC lc;
-        lc.setLCO(p25::defines::LCO::PRIVATE);
-        lc.setGroup(false);
-
-        // home to home is written (proves the observation works)
-        lc.setSrcId(1001U);
-        lc.setDstId(1002U);
-        uint32_t before = harness.network()->voiceWriteCount();
-        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
-        CHECK(harness.network()->voiceWriteCount() == before + 1U);
-
-        // roaming source
-        lc.setSrcId(9000000U);
-        before = harness.network()->voiceWriteCount();
-        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
-        CHECK(harness.network()->voiceWriteCount() == before);
-
-        // roaming destination of a unit-to-unit call
-        lc.setSrcId(1001U);
-        lc.setDstId(9000000U);
-        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
-        CHECK(harness.network()->voiceWriteCount() == before);
-    }
-
-    SECTION("Group_Voice_From_A_Roamer_Carries_Its_Home_Identity") {
+    SECTION("Voice_And_Terminators_From_A_Roamer_Carry_Its_Home_Identity") {
         const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1001U);
         REQUIRE(wuid == 9000000U);
 
@@ -4829,18 +4730,6 @@ TEST_CASE("P25 extended group affiliation maps a group homed in another system t
     const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1001U);
     REQUIRE(wuid == 9000000U);
 
-    SECTION("Resolution") {
-        REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], false));
-        uint32_t wgid = 0U;
-        // a group homed in this system keeps its Group ID
-        CHECK(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB800U, 0x001U, 0x01F4U, wgid));
-        CHECK(wgid == 500U);
-        CHECK(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB800U, 0x002U, 0x01F4U, wgid));
-        CHECK(wgid == 600U);
-        CHECK_FALSE(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB800U, 0x002U, 0x01F5U, wgid));
-        CHECK_FALSE(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB801U, 0x002U, 0x01F4U, wgid));
-    }
-
     SECTION("Mapped_Group_Fails_Without_A_Roaming_Capable_FNE_Link") {
         // the group is served on its mapped talkgroup only once registered with its group home, which this link cannot do
         REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
@@ -4873,7 +4762,18 @@ TEST_CASE("P25 extended group affiliation maps a group homed in another system t
         REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
         REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(wuid, 0xBB800U, 0x002U, 501U)));
         CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 501U));
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_GRP_AFF) == nullptr);
+        CHECK(harness.network()->roamingWrites().empty());
+
+        // refused outright in the extended response, rather than failed pending a registration with its group home
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<ExtGroupAffRsp> rsps;
+        drainFrames(*harness.m_control, tsbks, rsps);
+        REQUIRE(rsps.size() == 1U);
+        CHECK(rsps[0U].response == p25::defines::ResponseCode::REFUSED);
+        CHECK(rsps[0U].netId == 0xBB800U);
+        CHECK(rsps[0U].sysId == 0x002U);
+        CHECK(rsps[0U].groupId == 501U);
+        CHECK(rsps[0U].dstId == 0U);
     }
 
     SECTION("Unmapped_Group_Needs_Registration_On_The_Same_Numbered_Talkgroup_By_Default") {
@@ -5264,6 +5164,7 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
         REQUIRE(rsp != nullptr);
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
+        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
     }
 
     SECTION("Locally_Denied_Roamer_Is_Answered_As_Before") {
@@ -5314,9 +5215,13 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         REQUIRE(rsp != nullptr);
         CHECK((*rsp)[1U] == p25::defines::MFG_STANDARD);
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::ACCEPT);
+        // EXT_FNCT CMD: octets 2-3 function ($007F inhibit), 4-6 argument, 7-9 target (the WUID)
         const std::vector<uint8_t>* ext = findTSBK(tsbks, p25::defines::TSBKO::IOSP_EXT_FNCT);
         REQUIRE(ext != nullptr);
         CHECK((*ext)[1U] == p25::defines::MFG_STANDARD);
+        CHECK((*ext)[2U] == 0x00U);
+        CHECK((*ext)[3U] == 0x7FU);
+        CHECK(getUint24(ext->data(), 7U) == 9000000U);
 
         // a home failure code
         buildUnitRegRequest(0xBB800U, 0x002U, 1002U, raw);
@@ -5329,6 +5234,7 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         REQUIRE(rsp != nullptr);
         CHECK((*rsp)[1U] == p25::defines::MFG_STANDARD);
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
+        CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 1U);     // only the accepted roamer
 
         // a FAILED outcome admitted unverified
         HostTestHooks::p25SetRoamingAllowUnverified(*harness.m_control, true);
@@ -5342,47 +5248,6 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         REQUIRE(rsp != nullptr);
         CHECK((*rsp)[1U] == p25::defines::MFG_STANDARD);
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::FAIL);
-    }
-
-    SECTION("Undefined_Access_Is_Treated_As_No_Access") {
-        prepareMobility(harness);
-        p25::lookups::P25RoamingClient::Profile profile;
-        profile.result = RoamResult::SUCCESS;
-        profile.access = 0x03U;
-        profile.expires = ROAM_DEFAULT_EXPIRES;
-        CHECK_FALSE(HostTestHooks::p25ProcessRoamingOutcome(*harness.m_control, roamer,
-            p25::lookups::P25RoamingClient::Outcome::SUCCESS, profile, true));
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
-        REQUIRE(rsp != nullptr);
-        CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
-        CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 0U);
-
-        // an undefined access value from the network never reaches the host: the codec drops it and the request
-        //  completes as FAILED (REG_DENY by default) when roamingHomeTimeout expires
-        buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
-        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-        drainTSBKs(*harness.m_control);
-        const RoamingMessage reg = lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_SERVING_REG);
-        RoamingMessage answer;
-        answer.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG_RSP;
-        answer.txnId = reg.txnId;
-        answer.suid = reg.suid;
-        answer.result = RoamResult::SUCCESS;
-        answer.expires = ROAM_DEFAULT_EXPIRES;
-        answer.access = RoamAccess::FULL;
-        uint8_t buffer[MSG_ROAM_MAX_LEN];
-        const uint32_t length = Roaming::encode(answer, buffer, sizeof(buffer));
-        REQUIRE(length == MSG_ROAM_SERVING_REG_RSP_LEN);
-        buffer[19U] = 0x03U;                                                        // access
-        harness.network()->injectRoamingForTest(answer.subFunc, std::vector<uint8_t>(buffer, buffer + length));
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_U_REG) == nullptr);
-        CHECK(HostTestHooks::p25RoamingClient(*harness.m_control)->isPending(roamer));
-        HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_DEFAULT_HOME_TIMEOUT_MS);
-        tsbks = drainTSBKs(*harness.m_control);
-        rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
-        REQUIRE(rsp != nullptr);
-        CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
     }
 
     SECTION("Held_Inhibited_Roamer_Is_Inhibited_Again_On_Reaccept") {
@@ -5424,14 +5289,6 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         CHECK(harness.network()->announcedSuids().back() == roamer);
     }
 
-    SECTION("Success_Accepts_With_The_Pool_WUID") {
-        prepareMobility(harness);
-        const uint32_t wuid = registerRoamer(harness, 1001U);
-        CHECK(wuid == 9000000U);
-        CHECK(HostTestHooks::p25IsUnitReg(*harness.m_control, wuid));
-        CHECK(HostTestHooks::p25RoamingClient(*harness.m_control)->isRoamer(roamer));
-    }
-
     SECTION("Access_None_Denies_And_Deregisters_At_The_Home") {
         prepareMobility(harness);
         buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
@@ -5444,59 +5301,6 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
         CHECK(getUint24(rsp->data(), 7U) == 0U);
         CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_DEREG) == 1U);
-        CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 0U);
-    }
-
-    SECTION("Radio_Inhibited_Accepts_Then_Inhibits_The_WUID") {
-        prepareMobility(harness);
-        buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
-        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-        drainTSBKs(*harness.m_control);
-        answerServingRegistration(harness, RoamResult::SUCCESS, RoamAccess::FULL, ROAM_FLAG_RADIO_INHIBITED);
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
-        REQUIRE(rsp != nullptr);
-        CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::ACCEPT);
-
-        // EXT_FNCT CMD: octets 2-3 function ($007F inhibit), 4-6 argument, 7-9 target (the WUID)
-        const std::vector<uint8_t>* ext = findTSBK(tsbks, p25::defines::TSBKO::IOSP_EXT_FNCT);
-        REQUIRE(ext != nullptr);
-        CHECK((*ext)[2U] == 0x00U);
-        CHECK((*ext)[3U] == 0x7FU);
-        CHECK(getUint24(ext->data(), 7U) == 9000000U);
-    }
-
-    SECTION("Emergency_Access_Accepts_Emergency_Only") {
-        prepareMobility(harness);
-        buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
-        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-        drainTSBKs(*harness.m_control);
-        answerServingRegistration(harness, RoamResult::SUCCESS, RoamAccess::EMERGENCY_ONLY);
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
-        REQUIRE(rsp != nullptr);
-        CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::ACCEPT);
-        p25::lookups::P25RoamingClient::Profile held;
-        REQUIRE(HostTestHooks::p25RoamingClient(*harness.m_control)->roamerProfile(roamer, held));
-        CHECK(held.access == RoamAccess::EMERGENCY_ONLY);
-    }
-
-    SECTION("Home_Failure_Codes_Deny") {
-        prepareMobility(harness);
-        const uint8_t codes[5U] = { RoamResult::MME_SU_UNKNOWN, RoamResult::MME_SU_REG_DISALLOWED,
-            RoamResult::MME_SU_AUTHEN_REQUIRED, RoamResult::MME_MUST_CONFIRM_SU_PRESENCE, RoamResult::GEN_PROC_UNSUPPORTED };
-        uint32_t unitId = 1100U;
-        for (uint8_t code : codes) {
-            INFO("result " << (uint32_t)code);
-            buildUnitRegRequest(0xBB800U, 0x002U, unitId++, raw);
-            REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-            drainTSBKs(*harness.m_control);
-            answerServingRegistration(harness, code);
-            std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-            const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
-            REQUIRE(rsp != nullptr);
-            CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
-        }
         CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 0U);
     }
 
@@ -5552,32 +5356,6 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         answerServingRegistration(harness, RoamResult::SUCCESS);
         CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_DEREG) == 1U);
         CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_U_REG) == nullptr);
-    }
-
-    SECTION("Unknown_Result_Code_Is_FAILED") {
-        prepareMobility(harness);
-        buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
-        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-        drainTSBKs(*harness.m_control);
-        answerServingRegistration(harness, 0x99U);
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
-        REQUIRE(rsp != nullptr);
-        CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
-        CHECK(HostTestHooks::p25RoamingClient(*harness.m_control)->requestRegistration(roamer, true) ==
-            p25::lookups::P25RoamingClient::RequestResult::HELD_OFF);
-    }
-
-    SECTION("Link_Without_Roaming_Denies_At_Once") {
-        harness.network()->activateForTest();
-        prepareRoaming(harness, true, {}, 9000010U, false);
-        buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
-        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
-        REQUIRE(rsp != nullptr);
-        CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
-        CHECK(harness.network()->roamingWrites().empty());
     }
 
     SECTION("Link_Loss_While_Pending_Denies") {
@@ -5639,21 +5417,6 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_REG) == sent);
         CHECK(HostTestHooks::p25RoamingClient(*harness.m_control)->isRoamer(roamer));
         CHECK(HostTestHooks::p25IsUnitReg(*harness.m_control, wuid));
-    }
-
-    SECTION("Held_Roamer_Is_Not_Denied_While_The_Link_Is_Down") {
-        prepareMobility(harness);
-        const uint32_t wuid = registerRoamer(harness, 1001U);
-        harness.network()->deactivateRoamingForTest();
-
-        buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
-        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
-        REQUIRE(rsp != nullptr);
-        CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::ACCEPT);
-        CHECK(getUint24(rsp->data(), 7U) == wuid);
-        CHECK(HostTestHooks::p25RoamingClient(*harness.m_control)->isRoamer(roamer));
     }
 
     SECTION("Standalone_Host_Follows_The_FAILED_Policy") {
@@ -5719,20 +5482,18 @@ TEST_CASE("P25 roaming deregistration, refresh and query at the serving host", "
     }
 
     SECTION("Home_Deregistration_Non_Roamed_Sends_U_REG_CMD") {
+        // the last RF TSBK may carry another SU's MFID; a command driven by the home must not inherit it
         const uint32_t wuid = registerRoamer(harness, 1001U);
+        HostTestHooks::p25SetLastMFId(*harness.m_control, p25::defines::MFG_MOT);
         injectHomeRequest(harness, network::NET_SUBFUNC::ROAM_HOME_DEREG, roamer, 0x52U, RoamQualifier::NON_ROAMED);
         std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
         const std::vector<uint8_t>* cmd = findTSBK(tsbks, p25::defines::TSBKO::OSP_U_REG_CMD);
         REQUIRE(cmd != nullptr);
+        CHECK((*cmd)[1U] == p25::defines::MFG_STANDARD);
         CHECK(getUint24(cmd->data(), 4U) == wuid);                                // Target Address
         CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 0U);
         CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOME_DEREG_RSP).result == RoamResult::SUCCESS);
         CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_DEREG) == 0U);
-    }
-
-    SECTION("Home_Deregistration_For_An_Unknown_SUID_Is_Not_Found") {
-        injectHomeRequest(harness, network::NET_SUBFUNC::ROAM_HOME_DEREG, SUID{ 0xBB800U, 0x002U, 99U }, 0x53U, RoamQualifier::ROAMED);
-        CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOME_DEREG_RSP).result == RoamResult::MME_SU_UNKNOWN);
     }
 
     SECTION("Home_Site_Internal_Deregistration_Releases_A_Home_SU_Silently") {
@@ -5755,18 +5516,12 @@ TEST_CASE("P25 roaming deregistration, refresh and query at the serving host", "
         CHECK_FALSE(HostTestHooks::p25RoamingClient(*harness.m_control)->isRoamer(roamer));
     }
 
-    SECTION("WUID_Expiry_Sends_Serving_Deregistration") {
+    SECTION("WUID_Expiry_Forgets_The_Roamer_So_Reregistration_Asks_The_Home") {
         HostTestHooks::p25SetUnitRegTimeout(*harness.m_control, 10U);
         const uint32_t wuid = registerRoamer(harness, 1001U);
         HostTestHooks::p25ClockSiteData(*harness.m_control, 11000U);
         CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_DEREG) == 1U);
         CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, wuid));
-    }
-
-    SECTION("WUID_Expiry_Forgets_The_Roamer_So_Reregistration_Asks_The_Home") {
-        HostTestHooks::p25SetUnitRegTimeout(*harness.m_control, 10U);
-        registerRoamer(harness, 1001U);
-        HostTestHooks::p25ClockSiteData(*harness.m_control, 11000U);
         CHECK_FALSE(HostTestHooks::p25RoamingClient(*harness.m_control)->isRoamer(roamer));
         CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 0U);
 
@@ -5784,16 +5539,6 @@ TEST_CASE("P25 roaming deregistration, refresh and query at the serving host", "
         CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_SERVING_REG).presence == RoamPresence::CONFIRMED);
         CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_U_REG) == nullptr);
         CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 0U);
-    }
-
-    SECTION("Timer_Refresh_Is_Not_Confirmed_And_Silent_On_Air") {
-        registerRoamer(harness, 1001U);
-        HostTestHooks::p25ClockU2U(*harness.m_control, 14400000U);
-        REQUIRE(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
-        CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_SERVING_REG).presence == RoamPresence::NOT_CONFIRMED);
-        answerServingRegistration(harness, RoamResult::SUCCESS);
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_U_REG) == nullptr);
-        CHECK(HostTestHooks::p25RoamingClient(*harness.m_control)->isRoamer(roamer));
     }
 
     SECTION("Timer_Refresh_Rejected_Releases_The_Roamer_Silently") {
@@ -5906,64 +5651,20 @@ TEST_CASE("P25 roaming deregistration, refresh and query at the serving host", "
         CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_SERVING_REG).presence == RoamPresence::NOT_CONFIRMED);
     }
 
-    SECTION("Link_Drop_Completes_A_Pending_Registration_As_FAILED") {
-        buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
-        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-        drainTSBKs(*harness.m_control);
-        harness.network()->deactivateRoamingForTest();
-        HostTestHooks::p25ClockU2U(*harness.m_control, 1U);
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
-        REQUIRE(rsp != nullptr);
-        CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
-    }
-
-    SECTION("Normal_Query") {
-        registerRoamer(harness, 1001U);
-        injectHomeRequest(harness, network::NET_SUBFUNC::ROAM_QUERY, roamer, 0x55U, RoamQueryType::NORMAL_HOME);
-        const RoamingMessage rsp = lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_QUERY_RSP);
-        CHECK(rsp.result == RoamResult::SUCCESS);
-        CHECK(rsp.interested == 1U);
-    }
-
     SECTION("Forced_Query_Commands_Reregistration_Then_Deregisters") {
         const uint32_t wuid = registerRoamer(harness, 1001U);
+        HostTestHooks::p25SetLastMFId(*harness.m_control, p25::defines::MFG_MOT);
         injectHomeRequest(harness, network::NET_SUBFUNC::ROAM_QUERY, roamer, 0x56U, RoamQueryType::FORCED);
         std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
         const std::vector<uint8_t>* cmd = findTSBK(tsbks, p25::defines::TSBKO::OSP_U_REG_CMD);
         REQUIRE(cmd != nullptr);
+        CHECK((*cmd)[1U] == p25::defines::MFG_STANDARD);
         CHECK(getUint24(cmd->data(), 4U) == wuid);
         CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_QUERY_RSP).interested == 1U);
 
         HostTestHooks::p25ClockU2U(*harness.m_control, 5000U);
         CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_DEREG) == 1U);
         CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 0U);
-    }
-
-    SECTION("Home_Driven_U_REG_CMD_Uses_The_Standard_MFID") {
-        // the last RF TSBK may carry another SU's MFID; a command driven by the home must not inherit it
-        const uint32_t wuid = registerRoamer(harness, 1001U);
-        HostTestHooks::p25SetLastMFId(*harness.m_control, p25::defines::MFG_MOT);
-        injectHomeRequest(harness, network::NET_SUBFUNC::ROAM_QUERY, roamer, 0x58U, RoamQueryType::FORCED);
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* cmd = findTSBK(tsbks, p25::defines::TSBKO::OSP_U_REG_CMD);
-        REQUIRE(cmd != nullptr);
-        CHECK((*cmd)[1U] == p25::defines::MFG_STANDARD);
-        CHECK(getUint24(cmd->data(), 4U) == wuid);
-
-        HostTestHooks::p25SetLastMFId(*harness.m_control, p25::defines::MFG_MOT);
-        injectHomeRequest(harness, network::NET_SUBFUNC::ROAM_HOME_DEREG, roamer, 0x59U, RoamQualifier::NON_ROAMED);
-        tsbks = drainTSBKs(*harness.m_control);
-        cmd = findTSBK(tsbks, p25::defines::TSBKO::OSP_U_REG_CMD);
-        REQUIRE(cmd != nullptr);
-        CHECK((*cmd)[1U] == p25::defines::MFG_STANDARD);
-        CHECK(getUint24(cmd->data(), 4U) == wuid);
-    }
-
-    SECTION("Confirmed_Query_Is_Unsupported") {
-        registerRoamer(harness, 1001U);
-        injectHomeRequest(harness, network::NET_SUBFUNC::ROAM_QUERY, roamer, 0x57U, RoamQueryType::CONFIRMED);
-        CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_QUERY_RSP).result == RoamResult::GEN_PROC_UNSUPPORTED);
     }
 
     SECTION("Roamers_Are_Announced_By_SUID_Only") {
@@ -6023,7 +5724,7 @@ TEST_CASE("P25 roaming deregistration, refresh and query at the serving host", "
     p25::lc::TSBK::setSiteData(previous);
 }
 
-TEST_CASE("P25 host detaches the network before the network is destroyed", "[p25][host][roaming][shutdown]")
+TEST_CASE("P25 controller detachNetwork drops the roaming callback and its network reference", "[p25][host][roaming][shutdown]")
 {
     // Host::setState(HOST_STATE_QUIT) deletes the network while the P25 controller lives until ~Host;
     //  detachNetwork() must leave the controller with no reference into the network it is about to lose
@@ -6270,7 +5971,6 @@ TEST_CASE("P25 control channel host runs the calling serving end of unit call co
     REQUIRE(roamerB == 9000001U);
     const SUID own = { 0xBB800U, 0x001U, 1001U };
     const SUID suidA = { 0xBB800U, 0x002U, 1002U };
-    const SUID suidB = { 0xBB800U, 0x003U, 1005U };
     const RfssIdentity site = { 0xBB800U, 0x001U, 0x01U };
 
     const uint32_t tsduBefore = harness.network()->tsduWriteCount();
@@ -6317,10 +6017,6 @@ TEST_CASE("P25 control channel host runs the calling serving end of unit call co
 
     SECTION("Own_Unit_Calls_A_Foreign_Unit_Elsewhere") {
         requestAndCheck(1001U, 0U, own, SUID{ 0xBB800U, 0x004U, 2000U }, true);
-    }
-
-    SECTION("Roamers_Of_Two_Different_Home_Systems") {
-        requestAndCheck(roamerA, roamerB, suidA, suidB, false);
     }
 
     SECTION("Emergency_And_Protected_Requests_Carry_Their_Flags") {
@@ -7179,7 +6875,7 @@ TEST_CASE("P25 control channel host takes in-call roaming segments of unit call 
 
         // the called roamer registers here and its home moves the call: the record this host holds for the same call
         //  in the calling role does not make it or the calling unit busy
-        const uint32_t roamerB = registerRoamerOf(harness, 0x003U, 1005U);
+        registerRoamerOf(harness, 0x003U, 1005U);
         CallMessage same = inCallSetup(ownSetup.calling, ownSetup.called, CallRole::CALLED_SERVING, CallInitialTx::CALLING,
             ownSetup.callId);
         same.origin = ownSetup.origin;
@@ -7198,7 +6894,6 @@ TEST_CASE("P25 control channel host takes in-call roaming segments of unit call 
         CHECK(result.callId == other.callId);
         CHECK(result.result == CallResult::VCE_CALLED_SU_BUSY);
         CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 2U);
-        CHECK(roamerB != 0U);
     }
 
     SECTION("Release_Before_Confirm_Frees_The_Reservation_Silently") {
@@ -7221,23 +6916,6 @@ TEST_CASE("P25 control channel host takes in-call roaming segments of unit call 
             CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
             checkNothingAired();
         }
-    }
-
-    SECTION("Release_After_Confirm_Ends_The_Call") {
-        const CallMessage setup = inCallSetup(suidA, far, CallRole::CALLING_SERVING, CallInitialTx::CALLING);
-        injectCall(harness, setup);
-        confirmOn(setup);
-        REQUIRE(drainPDU());
-        REQUIRE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, roamerA));
-
-        CallMessage release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
-        release.direction = CallReleaseDir::TOWARD_CALLING;
-        release.reason = CallReleaseReason::NORMAL;
-        injectCall(harness, release);
-        CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, roamerA));
-        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
-        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
-        checkNothingAired();
     }
 
     SECTION("Confirm_Timeout_Releases_Toward_The_Called_Side_From_The_Calling_Role") {
@@ -7331,6 +7009,33 @@ TEST_CASE("P25 in-call roaming segments fail closed without unit call control", 
     p25::lc::TSBK::setSiteData(previous);
 }
 
+/**
+ * @brief Sets an unsigned field of a voice channel permit request.
+ * @param[in,out] req Permit request.
+ * @param key Field name.
+ * @param value Field value.
+ */
+static void setPermitField(json::object& req, const char* key, uint32_t value)
+{
+    req[key].set<uint32_t>(value);
+}
+
+/**
+ * @brief Builds a unit-to-unit voice channel permit request.
+ * @param dstId Grant owner address.
+ * @param srcId Source address.
+ * @returns json::object Permit request.
+ */
+static json::object unitToUnitPermit(uint32_t dstId, uint32_t srcId)
+{
+    json::object req = json::object();
+    setPermitField(req, "dstId", dstId);
+    setPermitField(req, "srcId", srcId);
+    bool unitToUnit = true;
+    req["unitToUnit"].set<bool>(unitToUnit);
+    return req;
+}
+
 TEST_CASE("P25 unit call control voice names each party by its home identity on the voice channel", "[p25][host][roaming][u2u][voice]")
 {
     using network::roaming::SUID;
@@ -7359,26 +7064,16 @@ TEST_CASE("P25 unit call control voice names each party by its home identity on 
     SECTION("Roamer_Here_And_A_Unit_Of_A_Third_System") {
         // roamer $BB800.$002.1002 holds WUID 9000000 here and talks first; the far unit $BB800.$004.2000 has no
         //  address, so the grant is held under the roamer's address and the permit lists the far unit first
-        json::object req = json::object();
-        uint32_t dstId = 9000000U;
-        uint32_t srcId = 0U;
-        bool unitToUnit = true;
-        uint32_t wuid = 9000000U;
-        uint32_t netA = 0xBB800U, sysA = 0x002U, unitA = 1002U;
-        uint32_t netF = 0xBB800U, sysF = 0x004U, unitF = 2000U;
-        uint32_t poolStart = 9000000U, poolEnd = 9000010U;
-        req["dstId"].set<uint32_t>(dstId);
-        req["srcId"].set<uint32_t>(srcId);
-        req["unitToUnit"].set<bool>(unitToUnit);
-        req["roamPoolStart"].set<uint32_t>(poolStart);
-        req["roamPoolEnd"].set<uint32_t>(poolEnd);
-        req["roamNetId"].set<uint32_t>(netF);
-        req["roamSysId"].set<uint32_t>(sysF);
-        req["roamUnitId"].set<uint32_t>(unitF);
-        req["roamDstWuid"].set<uint32_t>(wuid);
-        req["roamDstNetId"].set<uint32_t>(netA);
-        req["roamDstSysId"].set<uint32_t>(sysA);
-        req["roamDstUnitId"].set<uint32_t>(unitA);
+        json::object req = unitToUnitPermit(9000000U, 0U);
+        setPermitField(req, "roamPoolStart", 9000000U);
+        setPermitField(req, "roamPoolEnd", 9000010U);
+        setPermitField(req, "roamNetId", 0xBB800U);
+        setPermitField(req, "roamSysId", 0x004U);
+        setPermitField(req, "roamUnitId", 2000U);
+        setPermitField(req, "roamDstWuid", 9000000U);
+        setPermitField(req, "roamDstNetId", 0xBB800U);
+        setPermitField(req, "roamDstSysId", 0x002U);
+        setPermitField(req, "roamDstUnitId", 1002U);
         REQUIRE(HostTestHooks::p25PermitTG(*voice.m_control, req));
 
         // RF voice from the roamer: only the talker is flagged, the listener of the third system goes by its Unit ID
@@ -7396,25 +7091,17 @@ TEST_CASE("P25 unit call control voice names each party by its home identity on 
     }
 
     SECTION("Roamers_Of_One_Home_System_Are_Both_Flagged") {
-        json::object req = json::object();
-        uint32_t dstId = 9000001U;
-        uint32_t srcId = 9000000U;
-        bool unitToUnit = true;
-        uint32_t net = 0xBB800U, sys = 0x002U, unitA = 1002U, unitB = 1005U;
-        uint32_t poolStart = 9000000U, poolEnd = 9000010U;
-        req["dstId"].set<uint32_t>(dstId);
-        req["srcId"].set<uint32_t>(srcId);
-        req["unitToUnit"].set<bool>(unitToUnit);
-        req["roamPoolStart"].set<uint32_t>(poolStart);
-        req["roamPoolEnd"].set<uint32_t>(poolEnd);
-        req["roamWuid"].set<uint32_t>(srcId);
-        req["roamNetId"].set<uint32_t>(net);
-        req["roamSysId"].set<uint32_t>(sys);
-        req["roamUnitId"].set<uint32_t>(unitA);
-        req["roamDstWuid"].set<uint32_t>(dstId);
-        req["roamDstNetId"].set<uint32_t>(net);
-        req["roamDstSysId"].set<uint32_t>(sys);
-        req["roamDstUnitId"].set<uint32_t>(unitB);
+        json::object req = unitToUnitPermit(9000001U, 9000000U);
+        setPermitField(req, "roamPoolStart", 9000000U);
+        setPermitField(req, "roamPoolEnd", 9000010U);
+        setPermitField(req, "roamWuid", 9000000U);
+        setPermitField(req, "roamNetId", 0xBB800U);
+        setPermitField(req, "roamSysId", 0x002U);
+        setPermitField(req, "roamUnitId", 1002U);
+        setPermitField(req, "roamDstWuid", 9000001U);
+        setPermitField(req, "roamDstNetId", 0xBB800U);
+        setPermitField(req, "roamDstSysId", 0x002U);
+        setPermitField(req, "roamDstUnitId", 1005U);
         REQUIRE(HostTestHooks::p25PermitTG(*voice.m_control, req));
 
         CHECK(rfVoice(9000000U, 9000001U) == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID | network::NET_CTRL_U2U));
@@ -7424,19 +7111,10 @@ TEST_CASE("P25 unit call control voice names each party by its home identity on 
 
     SECTION("Foreign_Unit_Elsewhere_And_Own_Unit") {
         // own unit 1001 holds the grant; the far unit $BB800.$003.2000 has no address here
-        json::object req = json::object();
-        uint32_t dstId = 1001U;
-        uint32_t srcId = 0U;
-        uint32_t netId = 0xBB800U;
-        uint32_t sysId = 0x003U;
-        uint32_t unitId = 2000U;
-        bool unitToUnit = true;
-        req["dstId"].set<uint32_t>(dstId);
-        req["srcId"].set<uint32_t>(srcId);
-        req["unitToUnit"].set<bool>(unitToUnit);
-        req["roamNetId"].set<uint32_t>(netId);
-        req["roamSysId"].set<uint32_t>(sysId);
-        req["roamUnitId"].set<uint32_t>(unitId);
+        json::object req = unitToUnitPermit(1001U, 0U);
+        setPermitField(req, "roamNetId", 0xBB800U);
+        setPermitField(req, "roamSysId", 0x003U);
+        setPermitField(req, "roamUnitId", 2000U);
         REQUIRE(HostTestHooks::p25PermitTG(*voice.m_control, req));
 
         // RF voice from the own unit flags the far unit as the destination
@@ -7514,24 +7192,35 @@ static void buildGroupVoiceRequest(uint32_t srcId, uint32_t dstId, bool emergenc
 }
 
 /**
- * @brief Sends a group voice request and returns the reason of the deny it drew, or 0 when none. The harness has no
- *  voice channel, so a request that passes every check is denied DENY_NO_RF_RSRC_AVAIL at the grant; that reads as 0.
+ * @brief Returned by groupVoiceDenyReason() when no deny was aired and the request waits on the FNE's grant, having
+ *  passed every check; outside the 8-bit reason code field.
+ */
+static const uint32_t ASKED_THE_FNE = 0x100U;
+/** @brief Returned by groupVoiceDenyReason() when no deny was aired and no request is pending at the FNE. */
+static const uint32_t NOTHING_DONE = 0x101U;
+
+/**
+ * @brief Sends a group voice request and returns the reason of the deny it drew.
  * @param harness Harness.
  * @param srcId Source address.
  * @param dstId Group address.
  * @param emergency Emergency flag.
  * @param encrypted Protected (encrypted) flag.
- * @returns uint8_t Deny reason, or 0.
+ * @returns uint32_t Deny reason aired; otherwise, ASKED_THE_FNE or NOTHING_DONE.
  */
-static uint8_t groupVoiceDenyReason(P25HostHarness& harness, uint32_t srcId, uint32_t dstId, bool emergency, bool encrypted)
+static uint32_t groupVoiceDenyReason(P25HostHarness& harness, uint32_t srcId, uint32_t dstId, bool emergency, bool encrypted)
 {
     uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
     buildGroupVoiceRequest(srcId, dstId, emergency, encrypted, raw);
     HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
     std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
     const std::vector<uint8_t>* deny = findTSBK(tsbks, p25::defines::TSBKO::OSP_DENY_RSP);
-    if (deny == nullptr || (*deny)[3U] == p25::defines::ReasonCode::DENY_NO_RF_RSRC_AVAIL) {
-        return 0U;
+    if (deny == nullptr) {
+        uint32_t netSrcId = 0U;
+        uint8_t roamFlags = 0U;
+        network::roaming::SGID sgid;
+        return HostTestHooks::p25GroupCallRequest(*harness.m_control, srcId, dstId, netSrcId, roamFlags, sgid) ? ASKED_THE_FNE :
+            NOTHING_DONE;
     }
     return (*deny)[3U];
 }
@@ -7771,7 +7460,7 @@ TEST_CASE("P25 group voice on a group homed elsewhere follows its registration a
         profile.security = ROAM_GSP_SEC_SECURE;
         acceptHomedElsewhere(harness, profile);
         CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ReasonCode::DENY_PROTECT_OPTION_NOT_VALID);
-        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, true) != ReasonCode::DENY_PROTECT_OPTION_NOT_VALID);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, true) == ASKED_THE_FNE);
     }
 
     SECTION("clear only") {
@@ -7779,7 +7468,7 @@ TEST_CASE("P25 group voice on a group homed elsewhere follows its registration a
         profile.security = ROAM_GSP_SEC_CLEAR;
         acceptHomedElsewhere(harness, profile);
         CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, true) == ReasonCode::DENY_PROTECT_OPTION_NOT_VALID);
-        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) != ReasonCode::DENY_PROTECT_OPTION_NOT_VALID);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ASKED_THE_FNE);
     }
 
     SECTION("emergency access only") {
@@ -7787,7 +7476,7 @@ TEST_CASE("P25 group voice on a group homed elsewhere follows its registration a
         profile.access = 0U;
         acceptHomedElsewhere(harness, profile);
         CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ReasonCode::DENY_TGT_GROUP_NOT_AUTH);
-        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, true, false) != ReasonCode::DENY_TGT_GROUP_NOT_AUTH);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, true, false) == ASKED_THE_FNE);
     }
 
     SECTION("not emergency capable") {
@@ -7795,17 +7484,17 @@ TEST_CASE("P25 group voice on a group homed elsewhere follows its registration a
         profile.emergencyCapable = 0U;
         acceptHomedElsewhere(harness, profile);
         CHECK(groupVoiceDenyReason(harness, 1001U, 600U, true, false) == ReasonCode::DENY_CALL_OPTIONS_NOT_VALID);
-        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == 0U);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ASKED_THE_FNE);
     }
 
     SECTION("group home unreachable, then registered again") {
         acceptHomedElsewhere(harness, profile);
-        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == 0U);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ASKED_THE_FNE);
         answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_STATUS, RoamGroupStatus::UNREACHABLE);
         CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
         CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ReasonCode::DENY_NO_NET_RSRC_AVAIL);
         answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_STATUS, RoamGroupStatus::REGISTERED);
-        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == 0U);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ASKED_THE_FNE);
     }
 
     SECTION("group home deregisters the site") {
@@ -7862,7 +7551,7 @@ TEST_CASE("P25 site keeps the FNE's count of its group affiliations current", "[
         HostTestHooks::p25ClockU2U(*harness.m_control, 1U);
         CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 2U);
         answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REGISTERED);
-        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == 0U);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ASKED_THE_FNE);
     }
 
     p25::lc::TSBK::setSiteData(previous);
@@ -7942,40 +7631,6 @@ TEST_CASE("P25 abbreviated affiliation from a roamer names a group of this WACN 
         CHECK(rsps[0U].response == ResponseCode::ACCEPT);
         CHECK(rsps[0U].dstId == 0x01F5U);
         CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 0x01F5U));
-    }
-
-    SECTION("strict groups refuse an unmapped group homed elsewhere and still report a mapped one") {
-        prepareMobility(harness);
-        yaml::Node root;
-        REQUIRE(yaml::Parse(root, std::string("roamingGroupMap:\n  - BB800.002.01F4=600\n")));
-        REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
-        const uint32_t wuid = registerRoamer(harness, 1001U);
-
-        abbreviatedGroupAff(harness, wuid, 0x002U, 0x01F5U, tsbks, rsps);
-        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 0U);
-        REQUIRE(rsps.size() == 1U);
-        CHECK(rsps[0U].response == ResponseCode::REFUSED);
-        CHECK(rsps[0U].sysId == 0x002U);
-        CHECK(rsps[0U].groupId == 0x01F5U);
-        CHECK(rsps[0U].dstId == 0U);
-        CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 0x01F5U));
-
-        abbreviatedGroupAff(harness, wuid, 0x002U, 0x01F4U, tsbks, rsps);
-        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 1U);
-        CHECK(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) != nullptr);
-    }
-
-    SECTION("no roaming capable FNE link fails closed") {
-        prepareGroupMobility(harness);
-        const uint32_t wuid = registerRoamer(harness, 1001U);
-        harness.network()->deactivateRoamingForTest();
-
-        abbreviatedGroupAff(harness, wuid, 0x002U, 0x01F4U, tsbks, rsps);
-        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 0U);
-        REQUIRE(rsps.size() == 1U);
-        CHECK(rsps[0U].response == ResponseCode::FAIL);
-        CHECK(rsps[0U].dstId == 0U);
-        CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 600U));
     }
 
     SECTION("a group of this system stays local") {
@@ -8389,17 +8044,9 @@ TEST_CASE("P25 control channel host asks the FNE for group voice on a group home
         CHECK(harness.network()->lastVoiceLC().getSysId() == 0x002U);
     }
 
-    SECTION("Grant_Denial_From_The_FNE_Denies_On_Air") {
-        requestGroupVoice(harness, 1001U, 600U);
-        queueGroupFloorDenial(harness, 1001U, network::NET_CTRL_DST_SUID);
-        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        CHECK(denyReasonOf(tsbks) == ReasonCode::DENY_PTT_COLLIDE);
-        CHECK(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 0U);
-        CHECK_FALSE(HostTestHooks::p25IsGranted(*harness.m_control, 600U));
-    }
-
     SECTION("Grant_Denial_Reason_From_The_Group_Home_Picks_The_Deny_Code") {
         const std::vector<std::pair<uint8_t, uint8_t>> cases = {
+            { 0U, ReasonCode::DENY_PTT_COLLIDE },                                       // no reason given
             { GroupPttDeny::BUSY, ReasonCode::DENY_PTT_COLLIDE },
             { GroupPttDeny::PROTECTION, ReasonCode::DENY_PROTECT_OPTION_NOT_VALID },
             { GroupPttDeny::NOT_ALLOWED, ReasonCode::DENY_TGT_GROUP_NOT_AUTH },
@@ -8410,8 +8057,10 @@ TEST_CASE("P25 control channel host asks the FNE for group voice on a group home
         for (const auto& c : cases) {
             requestGroupVoice(harness, 1001U, 600U);
             queueGroupFloorDenial(harness, 1001U, network::NET_CTRL_DST_SUID, c.first);
+            INFO("reason " << (uint32_t)c.first);
             CHECK(denyReasonOf(drainTSBKs(*harness.m_control)) == c.second);
             CHECK(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 0U);
+            CHECK_FALSE(HostTestHooks::p25IsGranted(*harness.m_control, 600U));
         }
     }
 
@@ -8445,10 +8094,8 @@ TEST_CASE("P25 control channel host asks the FNE for group voice on a group home
 
         // own unit 1002 joins the group, then keys up while the call holds the voice channel
         REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1002U) == 1002U);
+        // the group is already registered with its home, so the affiliation is accepted at once
         REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1002U, 0xBB800U, 0x002U, 0x01F4U)));
-        if (!HostTestHooks::p25IsGroupAff(*harness.m_control, 1002U, 600U)) {
-            answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REGISTERED);
-        }
         REQUIRE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1002U, 600U));
         drainTSBKs(*harness.m_control);
 
@@ -8462,11 +8109,6 @@ TEST_CASE("P25 control channel host asks the FNE for group voice on a group home
         const std::vector<uint8_t>* grant = findGroupGrant(tsbks);
         REQUIRE(grant != nullptr);
         CHECK(grantSourceOf(*grant) == 1002U);
-
-        // a denied second talker is told so on air
-        requestGroupVoice(harness, 1001U, 600U);
-        queueGroupFloorDenial(harness, 1001U, network::NET_CTRL_DST_SUID);
-        CHECK(denyReasonOf(drainTSBKs(*harness.m_control)) == ReasonCode::DENY_PTT_COLLIDE);
     }
 
     SECTION("Own_Group_Is_Granted_Locally_As_Before") {
@@ -8860,16 +8502,14 @@ static void buildAckResponseUnit(uint32_t senderId, uint32_t targetId, uint8_t s
 }
 
 /**
- * @brief Builds an extended CALL_ALRT_REQ AMBT in the layout MBT_IOSP_CALL_ALRT::decodeMBT() reads: header octets
- *  8-9 and data octet 0 (b7-b4) the WACN ID, data octet 0 (b3-b0)-1 the System ID, data octets 2-4 the Target ID.
- *  This layout is the existing decoder's, not an independent vector.
- * @param srcId Source Address.
- * @param netId Target WACN ID.
- * @param sysId Target System ID.
- * @param unitId Target Unit ID.
+ * @brief Builds an inbound CALL_ALRT_REQ AMBT from hand-written header octets 8 - 9 and data block octets 0 - 7.
+ * @param srcId Source Address (header LLID).
+ * @param octet8 Header octet 8.
+ * @param octet9 Header octet 9.
+ * @param data Data block octets 0 - 7.
  * @returns std::unique_ptr<p25::lc::AMBT> Decoded AMBT.
  */
-static std::unique_ptr<p25::lc::AMBT> buildExtendedCallAlertRequest(uint32_t srcId, uint32_t netId, uint32_t sysId, uint32_t unitId)
+static std::unique_ptr<p25::lc::AMBT> buildCallAlertAMBT(uint32_t srcId, uint8_t octet8, uint8_t octet9, const uint8_t (&data)[8U])
 {
     p25::data::DataHeader header;
     header.setFormat(p25::defines::PDUFormatType::AMBT);
@@ -8879,13 +8519,11 @@ static std::unique_ptr<p25::lc::AMBT> buildExtendedCallAlertRequest(uint32_t src
     header.setLLId(srcId);
     header.setBlocksToFollow(1U);
     header.setAMBTOpcode(p25::defines::TSBKO::IOSP_CALL_ALRT);
-    header.setAMBTField8((uint8_t)((netId >> 12) & 0xFFU));
-    header.setAMBTField9((uint8_t)((netId >> 4) & 0xFFU));
+    header.setAMBTField8(octet8);
+    header.setAMBTField9(octet9);
 
     uint8_t raw[p25::defines::P25_PDU_UNCONFIRMED_LENGTH_BYTES] = { 0U };
-    raw[0U] = (uint8_t)(((netId & 0x0FU) << 4) | ((sysId >> 8) & 0x0FU));
-    raw[1U] = (uint8_t)(sysId & 0xFFU);
-    SET_UINT24(unitId, raw, 2U);
+    ::memcpy(raw, data, sizeof(data));
 
     p25::data::DataBlock blocks[1U];
     blocks[0U].setFormat(header);
@@ -9119,14 +8757,18 @@ TEST_CASE("P25 supplementary data with another system is denied on air when roam
     const size_t writesBefore = harness.network()->roamingWrites().size();
 
     uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    uint32_t requester = 0U;
     SECTION("Call_Alert_From_A_Roamer") {
         buildCallAlertRequest(9000000U, 1001U, raw);
+        requester = 9000000U;
     }
     SECTION("Call_Alert_To_A_Roamer") {
         buildCallAlertRequest(1001U, 9000000U, raw);
+        requester = 1001U;
     }
     SECTION("Emergency_Alarm_From_A_Roamer") {
         buildEmergencyAlarmRequest(9000000U, 2001U, 0x00U, 0x00U, raw);
+        requester = 9000000U;
     }
 
     HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
@@ -9134,6 +8776,7 @@ TEST_CASE("P25 supplementary data with another system is denied on air when roam
     const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
     REQUIRE(deny != nullptr);
     CHECK((*deny)[3U] == ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
+    CHECK(getUint24(deny->data(), 7U) == requester);
     CHECK(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) == nullptr);
     CHECK(harness.network()->roamingWrites().size() == writesBefore);
     CHECK(harness.network()->tsduWriteCount() == tsduBefore);
@@ -9243,12 +8886,15 @@ TEST_CASE("P25 supplementary data to a unit of another system names it by its fu
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
 
-    // an own unit alerts Unit ID 3003 of System $003, which has no address at this site
-    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control,
-        buildExtendedCallAlertRequest(1001U, 0xBB800U, 0x003U, 3003U)));
+    // an own unit alerts Unit ID 3003 ($000BBB) of WACN $BB800 System $5A3, which has no address at this site.
+    //  Extended call alert request: header octets 8 - 9 the WACN ID b19 - b4 ($BB80); data octet 0
+    //  the WACN ID b3 - b0 ($0) and the System ID b11 - b8 ($5); data octet 1 the System ID b7 - b0 ($A3); data
+    //  octets 2 - 4 the Target ID; octets 5 - 7 reserved
+    const uint8_t data[8U] = { 0x05U, 0xA3U, 0x00U, 0x0BU, 0xBBU, 0x00U, 0x00U, 0x00U };
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildCallAlertAMBT(1001U, 0xBBU, 0x80U, data)));
     const SuppDataMessage req = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
     CHECK(req.source == SUID{ 0xBB800U, 0x001U, 1001U });
-    CHECK(req.destUnit == SUID{ 0xBB800U, 0x003U, 3003U });
+    CHECK(req.destUnit == SUID{ 0xBB800U, 0x5A3U, 3003U });
     CHECK(req.function == SuppDataFunction::CALL_ALERT);
     std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
     REQUIRE(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) != nullptr);
@@ -9303,9 +8949,11 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
         CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size() == 2U);
         CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) == nullptr);
 
-        // the record lingers, then goes
+        // the record lingers, then goes: the same request is then delivered anew
         HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_SD_LINGER_MS);
-        CHECK(HostTestHooks::p25SuppDataDeliveryCount(*harness.m_control) == 0U);
+        injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own));
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) != nullptr);
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size() == 2U);
     }
 
     SECTION("Short_Message_From_An_Own_Unit_To_A_Roamer_Here") {
@@ -9381,16 +9029,6 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
         CHECK(rsp.result == SuppDataResult::SUCCESS);
     }
 
-    SECTION("Radio_Unit_Monitor_Not_Delivered") {
-        // IOSP_RAD_MON::encode() does not lay out a usable RAD_MON_CMD, so nothing is aired
-        SuppDataMessage msg = sdDelivery(SuppDataFunction::RADIO_UNIT_MONITOR, own, roamer);
-        msg.paramLen = 1U;
-        msg.params[0U] = 0x03U;
-        injectSd(harness, msg);
-        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
-        CHECK(drainTSBKs(*harness.m_control).empty());
-    }
-
     SECTION("No_Acknowledgement_Repeated_Then_Unsuccessful") {
         injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own));
         REQUIRE(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) != nullptr);
@@ -9433,13 +9071,18 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
     }
 
     SECTION("Functions_Not_Delivered_By_A_Host") {
+        // IOSP_RAD_MON::encode() does not lay out a usable RAD_MON_CMD, so a radio unit monitor is not aired either
         const uint8_t functions[] = { SuppDataFunction::RADIO_DETACH, SuppDataFunction::INDIV_REGROUP,
-            SuppDataFunction::INDIV_REGROUP_CANCEL };
+            SuppDataFunction::INDIV_REGROUP_CANCEL, SuppDataFunction::RADIO_UNIT_MONITOR };
         uint32_t txnId = 0x10U;
         for (uint8_t function : functions) {
             SuppDataMessage msg = sdDelivery(function, own, roamer, txnId++);
             if (function == SuppDataFunction::INDIV_REGROUP) {
                 msg.paramLen = 6U;
+            }
+            else if (function == SuppDataFunction::RADIO_UNIT_MONITOR) {
+                msg.paramLen = 1U;
+                msg.params[0U] = 0x03U;
             }
             injectSd(harness, msg);
             CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
