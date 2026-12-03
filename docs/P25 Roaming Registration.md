@@ -766,9 +766,116 @@ stream.
 | Any group on an FNE link, or a group homed elsewhere | `NET_CTRL_DST_SUID` (`0x08`): talkgroup is the Group ID, header System ID and WACN ID are the group's home | Flagged with the talker's home identity when it is a unit of the group's system; an own unit unflagged; toward a site, a third-system talker is sent as source 0 |
 
 Hosts still send and receive group voice for a group of this system as the local talkgroup, with a
-roaming talker flagged `NET_CTRL_SRC_SUID`; that path is unchanged. The host side for a group homed
-in another system (a host sending with `NET_CTRL_DST_SUID`, and a grant request for such a group)
-is not yet hooked up.
+roaming talker flagged `NET_CTRL_SRC_SUID`; that path is unchanged. A group homed in another system
+is never sent by a host as the local talkgroup that serves it (see "Host behavior" below).
+
+### Group grant request
+
+A control channel host asks for a group homed in another system with the ordinary 24-byte
+`GRANT_REQ`, without new bytes:
+
+| Bytes | Content |
+| --- | --- |
+| 4 - 6, 7 - 8 | WACN ID and System ID of the group's home |
+| 11 - 13 | Requester: its home Unit ID when it is a roaming SU of the group's system, else its Unit ID |
+| 15 - 17 | Group ID (16 bits) |
+| 19 | `0x40` (`ROAM_GRANT_REQ_DST`) without the unit-to-unit bit: the destination is a group of the system in bytes 4 - 8; `0x20` (`ROAM_GRANT_REQ_SRC_OWN`) when the requester is a unit of the serving system |
+| 20 - 21 | Mode (P25) and service options |
+
+Example: own unit `$001234` of `$DEE00.$13B` asks for group `$0FA1` of `$DEE00.$911`:
+`00 00 00 00 0D EE 00 09 11 00 00 00 12 34 00 00 0F A1 00 60 02 04 00 00`.
+
+The FNE accepts the destination flag on a group request only beside a home system in bytes 4 - 8,
+for P25, from a site that negotiated P25 roaming. Bytes 4 - 8 naming its own system make an
+ordinary talkgroup grant. Any other system hands the request to group call control as the floor
+request of the site's control channel host; the answer is a group voice grant (`IOSP_GRP_VCH` TSDU,
+header `NET_CTRL_DST_SUID` with the group's home, talkgroup the Group ID) or a grant denial. The
+request names a home system, so it is sent only on a link that negotiated P25 roaming (see
+"Compatibility with older peers"); a current FNE that does not support it drops it as malformed,
+and the host's answer timer denies it. Grant requests from older hosts (bytes 4 - 8 zero, byte 19
+without party flags) are unchanged.
+
+### Host behavior
+
+The host uses the group's home identity whenever a local talkgroup serves a group homed in another
+system. It learns that from an accepted affiliation of a unit here (control channel host), a grant
+it made for such a group, the voice channel permit, or, on a host without control, the
+`roamingGroupMap` entry of the talkgroup.
+
+Control channel host, a group voice request on such a talkgroup (after the existing affiliation,
+registration and group service profile checks):
+
+1. The request is never granted locally, not even by an authoritative host. The host sends the
+   group grant request above and waits for the FNE. A repeated request from the same unit waits on
+   the first; there is no queued response while waiting.
+2. The FNE's group voice grant puts the talker on a voice channel of the local talkgroup (the
+   channel already serving the call when it is granted). The grant is not sent to the network, and
+   its release sends no `GRANT_REL`, so the same-numbered talkgroup of this system is never granted
+   or released by it. A call termination for such a talkgroup is aired but not sent to the network.
+3. The voice channel permit names the group with `roamGrpNetId`, `roamGrpSysId` and `roamGrpId`. A
+   voice channel refuses a permit whose group fields are incomplete, out of range or name its own
+   system. A voice channel that does not know these keys sends the voice as the local talkgroup;
+   all hosts of a site must be updated together.
+4. A second talker during the call asks the FNE the same way. A talker keying up directly on the
+   voice channel during hang time starts the FNE's floor request with its voice; the FNE forwards
+   that voice only after the group home grants the floor.
+
+Denials:
+
+| Condition | Reason | Note |
+| --- | --- | --- |
+| Group not registered with its home (or unreachable), group service profile checks | `$53`, `$31`, `$F0`, `$F1` | Unchanged |
+| No FNE link with P25 roaming, or the network is not running | `DENY_NO_NET_RSRC_AVAIL` (`$53`) | Closest available |
+| A roaming SU of a third system asks | `DENY_SYS_UNSUPPORTED_SVC` (`$FF`) | Closest available; it cannot be named |
+| A pool WUID with no roaming SU asks | `DENY_REQ_UNIT_NOT_VALID` (`$10`) | |
+| More than 64 requests waiting | `DENY_NO_NET_RSRC_AVAIL` (`$53`) | Closest available |
+| No answer from the FNE in 12 s | `DENY_CALL_TIMEOUT` (`$50`) | Longer than the FNE's own setup and wait bounds |
+| Grant denial from the FNE | `DENY_PTT_COLLIDE` (`$67`) | Closest available; the existing network-denied code. The denial carries no reason |
+| FNE grant but no voice channel | `DENY_NO_RF_RSRC_AVAIL` (`$54`) | The floor held at the group home ends unused |
+
+Network voice and grants naming such a group (`NET_CTRL_DST_SUID`, group LCO):
+
+- The group is mapped to the local talkgroup only when units here hold it (an accepted affiliation
+  at the control channel, or the permit at a voice channel). A group this site does not serve is
+  ignored.
+- The FNE sends no grant for a talk spurt from another site. A dedicated control channel grants a
+  voice channel on the first LDU1, as for network traffic, and remembers the grant for the group.
+- What is aired: a roaming SU registered here by its WUID, an own unit by its Unit ID, and any
+  other talker (a roaming SU of the group's system not registered here, or a third-system talker
+  the FNE sends as 0) as source 0. With `allowExplicitSourceId` a flagged talker's home identity is
+  carried in the Explicit Source ID link control.
+
+Voice from RF on such a talkgroup is sent with `NET_CTRL_DST_SUID`, talkgroup the Group ID and the
+group's home system in the header. The talker is flagged `NET_CTRL_SRC_SUID` with its home Unit ID
+only when it is a roaming SU of the group's system, and is unflagged when it is an own unit. Voice
+from a roaming SU of a third system, or a pool WUID with no roaming SU, is not sent: neither the
+header nor the grant request can name it.
+
+A grant denial from the FNE ends the talker's pending request and, when this host carries the
+talker on RF, stops its network audio as an in-call traffic reject does. A control channel host
+also airs the deny.
+
+Conventional and DVRS hosts (no control) do not learn group registrations. On such a host a
+talkgroup with a `roamingGroupMap` entry is sent, and its grant demand TDU named, by the mapped
+group with `NET_CTRL_DST_SUID`; never as the local talkgroup. The FNE drops the grant demand (a
+terminator with no floor request) and starts the floor request from the voice; it admits the voice
+only when a serving registration for the group exists at that FNE and denies it otherwise. The
+host honours the grant denial by stopping the talker's network audio; nothing is aired. Such a host
+receives the group's voice only if it is itself a registered member host, which it never is. A
+talkgroup without a map entry is this system's own group, unchanged.
+
+Limitations:
+
+- A grant denial reaches only the control channel host (the FNE knows a site by it). A talker on a
+  separate voice channel is not stopped on RF by it; the FNE drops its voice.
+- The denial carries no reason, so the on-air reason is always `$67`.
+- A failed voice channel grant after the FNE's grant is not reported to the FNE; the floor ends by
+  the FNE's own timers.
+- No queued response is aired while the request waits.
+- Behind an older FNE nothing of this reaches the network: a control channel host has no
+  negotiated P25 roaming and denies the request `$53`, and voice from a voice channel or
+  conventional host on such a talkgroup is dropped at the link with the compatibility warning. It
+  is never sent as the local talkgroup instead.
 
 ### Not implemented
 
