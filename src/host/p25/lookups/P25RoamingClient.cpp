@@ -660,6 +660,8 @@ void P25RoamingClient::handleRegResponse(const RoamingMessage& msg, bool general
             profile.access = msg.access;
             profile.inhibited = (msg.flags & ROAM_FLAG_RADIO_INHIBITED) != 0U;
             profile.expires = msg.expires;
+            profile.hasUnitProfile = msg.hasUnitProfile;
+            profile.unitProfile = msg.unitProfile;
             break;
         case RoamResult::MME_SU_REG_DISALLOWED:
         case RoamResult::MME_MUST_CONFIRM_SU_PRESENCE:
