@@ -27,13 +27,14 @@ RoamingConfig::RoamingConfig() :
     m_netId(0U),
     m_sysId(0U),
     m_expires(ROAM_DEFAULT_EXPIRES),
-    m_groupSystems()
+    m_groupSystems(),
+    m_unitProfile()
 {
     /* stub */
 }
 
-/* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId, system.p25RoamingExpires and
-   system.p25RoamingGroupSystems. */
+/* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId, system.p25RoamingExpires,
+   system.p25RoamingUnitCall, system.p25RoamingUnitSecure and system.p25RoamingGroupSystems. */
 
 RoamingConfigLoad::E RoamingConfig::load(yaml::Node& systemConf)
 {
@@ -43,6 +44,17 @@ RoamingConfigLoad::E RoamingConfig::load(yaml::Node& systemConf)
     m_sysId = 0U;
     m_groupSystems.clear();
     m_expires = systemConf["p25RoamingExpires"].as<uint32_t>(ROAM_DEFAULT_EXPIRES);
+
+    // BACA gives no permissive default for u-ucall (3.8.2.5: absent means no unit-to-unit permission), so the home
+    //  states nothing unless configured; u-sec absent means not secure capable (3.8.2.3)
+    m_unitProfile = UnitProfile();
+    const uint32_t unitCall = systemConf["p25RoamingUnitCall"].as<uint32_t>(RoamUnitCall::NONE);
+    if (unitCall > RoamUnitCall::BOTH) {
+        return RoamingConfigLoad::UNIT_CALL_INVALID;
+    }
+
+    m_unitProfile.unitCall = (uint8_t)unitCall;
+    m_unitProfile.secure = systemConf["p25RoamingUnitSecure"].as<bool>(false);
 
     const bool enforce = systemConf["systemIdentityEnforcement"].as<bool>(false);
     const std::string netText = systemConf["p25NetId"].as<std::string>("");
@@ -124,6 +136,15 @@ bool RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
     return true;
 }
 
+/* Sets the unit-to-unit service profile directly. */
+
+void RoamingConfig::setUnitProfile(const UnitProfile& profile)
+{
+    if (profile.valid()) {
+        m_unitProfile = profile;
+    }
+}
+
 /* Evaluates the p25Roaming object of an RPTC configuration. */
 
 RoamingLogin::E RoamingConfig::evaluateLogin(const json::object& peerConfig, bool neighbor, RoamingPeerConfig& peer) const
@@ -167,7 +188,7 @@ RoamingLogin::E RoamingConfig::evaluateLogin(const json::object& peerConfig, boo
 
 uint32_t RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen) const
 {
-    return Roaming::encodeConfigAck(payload, payloadLen, m_enabled, m_netId, m_sysId);
+    return Roaming::encodeConfigAck(payload, payloadLen, m_enabled, m_netId, m_sysId, m_enabled);
 }
 
 /* Parses a hexadecimal identity string. */

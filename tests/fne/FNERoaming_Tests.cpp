@@ -18,6 +18,7 @@
 #include "common/lookups/RadioIdLookup.h"
 #include "common/lookups/TalkgroupRulesLookup.h"
 #include "common/network/P25Roaming.h"
+#include "common/network/P25RoamingCall.h"
 #include "common/p25/P25Utils.h"
 #include "common/p25/Sync.h"
 #include "common/p25/lc/tsbk/IOSP_STS_UPDT.h"
@@ -332,7 +333,7 @@ TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[fne][roami
 
     uint8_t payload[CONFIG_ACK_ROAMING_LEN];
     REQUIRE(config.buildConfigAck(payload, sizeof(payload)) == 6U);
-    CHECK(std::vector<uint8_t>(payload, payload + 6U) == std::vector<uint8_t>({ 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU }));
+    CHECK(std::vector<uint8_t>(payload, payload + 6U) == std::vector<uint8_t>({ 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU }));
     REQUIRE(disabled.buildConfigAck(payload, sizeof(payload)) == 1U);
     CHECK(payload[0U] == 0x80U);
 }
@@ -1328,7 +1329,7 @@ TEST_CASE("FNE RPTC handler answers with the exact roaming ACK and identity-mism
     }
     REQUIRE(ack != nullptr);
     CHECK(ack->data == std::vector<uint8_t>({ 0x00U, 0x00U, 0x03U, 0xE9U, 0x00U, 0x00U,
-        0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x00U, 0x00U, 0x00U }));
+        0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x00U, 0x00U, 0x00U }));
 
     // NAK: 6 zero bytes, peer ID (4), reason NET_CONN_NAK_INVALID_CONFIG_DATA (2)
     writes.clear();
@@ -1499,7 +1500,7 @@ namespace {
     }
 } // namespace
 
-TEST_CASE("FNE decodes grant request party flags apart from the slot and routes the grant by home identity", "[fne][roaming][grant][u2u]")
+TEST_CASE("FNE decodes grant request party flags apart from the slot and leaves unit-to-unit calls with a roaming party to call control", "[fne][roaming][grant][u2u]")
 {
     RoamingFNEHarness harness;
     setUpUnitToUnit(harness);
@@ -1520,56 +1521,17 @@ TEST_CASE("FNE decodes grant request party flags apart from the slot and routes 
     const uint8_t DST = ROAM_GRANT_REQ_DST;
     const uint8_t SRC_OWN = ROAM_GRANT_REQ_SRC_OWN;
 
-    SECTION("Roaming_Source_To_Own_Unit") {
-        // no party flags: bytes 4-8 name the source
-        const std::vector<FNETestHooks::PeerWrite> writes = run(partyGrantRequest(U2U_ROAMER, U2U_OWN, 0xDEE00U, 0x911U, U2U), U2U_SITE_A);
-        REQUIRE(writes.size() == 2U);
-        CHECK(writes[0U].peerId == U2U_SITE_A);
-        CHECK(writes[1U].peerId == U2U_SITE_B);
-        for (const FNETestHooks::PeerWrite& write : writes) {
-            CHECK(partyFlagsOf(write.data) == network::NET_CTRL_SRC_SUID);
-            CHECK(headerNetIdOf(write.data) == 0xDEE00U);
-            CHECK(headerSysIdOf(write.data) == 0x911U);
-        }
+    SECTION("Unit_To_Unit_Grant_Requests_With_A_Roaming_Party_Are_Denied") {
+        // no party flags: bytes 4-8 name the source, a roamer
+        CHECK(run(partyGrantRequest(U2U_ROAMER, U2U_OWN, 0xDEE00U, 0x911U, U2U), U2U_SITE_A).empty());
         CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, U2U_OWN));
-    }
 
-    SECTION("Own_Source_To_Roaming_Destination_With_Slot_Bits_Present") {
         // the low bits (the DMR slot) never disturb the party flags
-        const std::vector<FNETestHooks::PeerWrite> writes = run(partyGrantRequest(U2U_OWN_2, U2U_ROAMER_2, 0xDEE00U, 0x911U,
-            U2U | DST | SRC_OWN | 0x02U), U2U_SITE_A);
-        REQUIRE(writes.size() == 2U);
-        CHECK(writes[0U].peerId == U2U_SITE_A);
-        CHECK(writes[1U].peerId == U2U_SITE_B);
-        for (const FNETestHooks::PeerWrite& write : writes) {
-            CHECK(partyFlagsOf(write.data) == network::NET_CTRL_DST_SUID);
-            CHECK(headerNetIdOf(write.data) == 0xDEE00U);
-            CHECK(headerSysIdOf(write.data) == 0x911U);
-        }
-        CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, U2U_ROAMER_2));
-    }
-
-    SECTION("Roaming_Source_To_Roaming_Destination_Of_The_Same_System") {
-        const std::vector<FNETestHooks::PeerWrite> writes = run(partyGrantRequest(U2U_ROAMER, U2U_ROAMER_2, 0xDEE00U, 0x911U,
-            U2U | DST), U2U_SITE_A);
-        REQUIRE(writes.size() == 2U);
-        CHECK(writes[1U].peerId == U2U_SITE_B);
-        CHECK(partyFlagsOf(writes[1U].data) == U2U_CTRL_MASK);
-    }
-
-    SECTION("Roaming_Destination_Without_A_Route_Is_Dropped_Not_Flooded") {
+        CHECK(run(partyGrantRequest(U2U_OWN_2, U2U_ROAMER_2, 0xDEE00U, 0x911U, U2U | DST | SRC_OWN | 0x02U), U2U_SITE_A).empty());
+        CHECK(run(partyGrantRequest(U2U_ROAMER, U2U_ROAMER_2, 0xDEE00U, 0x911U, U2U | DST), U2U_SITE_A).empty());
         CHECK(run(partyGrantRequest(U2U_OWN_2, 0x000111U, 0xDEE00U, 0x915U, U2U | DST | SRC_OWN), U2U_SITE_A).empty());
-    }
-
-    SECTION("Roaming_Destination_Is_Granted_Toward_Its_Home_System_Link") {
-        const std::vector<FNETestHooks::PeerWrite> writes = run(partyGrantRequest(U2U_OWN_2, 0x000111U, 0xDEE00U, 0x911U,
-            U2U | DST | SRC_OWN), U2U_SITE_A);
-        REQUIRE(writes.size() == 2U);
-        CHECK(writes[0U].peerId == U2U_SITE_A);
-        CHECK(writes[1U].peerId == U2U_LINK_911);
-        // toward the destination's own system the own source stays unflagged, as a unit of this system
-        CHECK(partyFlagsOf(writes[1U].data) == network::NET_CTRL_DST_SUID);
-        CHECK(headerSysIdOf(writes[1U].data) == 0x911U);
+        CHECK(run(partyGrantRequest(U2U_OWN_2, 0x000111U, 0xDEE00U, 0x911U, U2U | DST | SRC_OWN), U2U_SITE_A).empty());
+        CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, U2U_OWN_2));
     }
 
     SECTION("Party_Flags_From_A_Host_Without_P25_Roaming_Are_Dropped") {
@@ -1595,7 +1557,7 @@ TEST_CASE("FNE decodes grant request party flags apart from the slot and routes 
     }
 }
 
-TEST_CASE("FNE routes unit-to-unit voice and blocks for parties named by home identity", "[fne][roaming][traffic][u2u]")
+TEST_CASE("FNE drops unit-to-unit voice and blocks with a roaming party that belong to no roaming call", "[fne][roaming][traffic][u2u]")
 {
     RoamingFNEHarness harness;
     setUpUnitToUnit(harness);
@@ -1618,49 +1580,17 @@ TEST_CASE("FNE routes unit-to-unit voice and blocks for parties named by home id
         return nullptr;
     };
 
-    SECTION("Roaming_Unit_Calls_Own_Unit") {
-        const std::vector<FNETestHooks::PeerWrite> writes = run(privateLdu1(U2U_ROAMER, U2U_OWN, 0xDEE00U, 0x911U,
-            network::NET_CTRL_SRC_SUID), U2U_SITE_A, 0x2001U);
-        const FNETestHooks::PeerWrite* site = find(writes, U2U_SITE_B);
-        REQUIRE(site != nullptr);
-        CHECK(partyFlagsOf(site->data) == network::NET_CTRL_SRC_SUID);
-        CHECK(headerNetIdOf(site->data) == 0xDEE00U);
-        CHECK(headerSysIdOf(site->data) == 0x911U);
-        CHECK((site->data[14U] & network::NET_CTRL_U2U) == network::NET_CTRL_U2U);
-        CHECK(find(writes, U2U_PLAIN) == nullptr);
+    SECTION("Voice_With_A_Roaming_Party_And_No_Call_Is_Dropped_Not_Routed") {
+        CHECK(run(privateLdu1(U2U_ROAMER, U2U_OWN, 0xDEE00U, 0x911U, network::NET_CTRL_SRC_SUID), U2U_SITE_A, 0x2001U).empty());
         CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, U2U_OWN));
-    }
-
-    SECTION("Own_Unit_Calls_Roaming_Unit") {
-        const std::vector<FNETestHooks::PeerWrite> writes = run(privateLdu1(U2U_OWN, U2U_ROAMER, 0xDEE00U, 0x911U,
-            network::NET_CTRL_DST_SUID), U2U_SITE_B, 0x2002U);
-        REQUIRE(writes.size() == 1U);
-        CHECK(writes[0U].peerId == U2U_SITE_A);
-        CHECK(partyFlagsOf(writes[0U].data) == network::NET_CTRL_DST_SUID);
-        CHECK(headerNetIdOf(writes[0U].data) == 0xDEE00U);
-        CHECK(headerSysIdOf(writes[0U].data) == 0x911U);
-    }
-
-    SECTION("Roaming_Unit_Calls_Roaming_Unit_Of_The_Same_System") {
+        CHECK(run(privateLdu1(U2U_OWN, U2U_ROAMER, 0xDEE00U, 0x911U, network::NET_CTRL_DST_SUID), U2U_SITE_B, 0x2002U).empty());
         FNETestHooks::registerSuidUnit(harness.traffic, U2U_SITE_B, SUID{ 0xDEE00U, 0x911U, U2U_ROAMER_2 });
-        const std::vector<FNETestHooks::PeerWrite> writes = run(privateLdu1(U2U_ROAMER, U2U_ROAMER_2, 0xDEE00U, 0x911U,
-            U2U_CTRL_MASK), U2U_SITE_A, 0x2003U);
-        REQUIRE(writes.size() == 1U);
-        CHECK(writes[0U].peerId == U2U_SITE_B);
-        CHECK(partyFlagsOf(writes[0U].data) == U2U_CTRL_MASK);
-    }
-
-    SECTION("Foreign_Destination_Without_A_Route_Is_Dropped_Not_Flooded") {
+        CHECK(run(privateLdu1(U2U_ROAMER, U2U_ROAMER_2, 0xDEE00U, 0x911U, U2U_CTRL_MASK), U2U_SITE_A, 0x2003U).empty());
         CHECK(run(privateLdu1(U2U_OWN, 0x000111U, 0xDEE00U, 0x915U, network::NET_CTRL_DST_SUID), U2U_SITE_B, 0x2004U).empty());
-    }
+        CHECK(run(privateLdu1(U2U_OWN, 0x000111U, 0xDEE00U, 0x911U, network::NET_CTRL_DST_SUID), U2U_SITE_B, 0x2005U).empty());
 
-    SECTION("Foreign_Destination_Is_Routed_Toward_Its_Home_System_Link") {
-        const std::vector<FNETestHooks::PeerWrite> writes = run(privateLdu1(U2U_OWN, 0x000111U, 0xDEE00U, 0x911U,
-            network::NET_CTRL_DST_SUID), U2U_SITE_B, 0x2005U);
-        REQUIRE(writes.size() == 1U);
-        CHECK(writes[0U].peerId == U2U_LINK_911);
-        CHECK(partyFlagsOf(writes[0U].data) == network::NET_CTRL_DST_SUID);
-        CHECK(headerSysIdOf(writes[0U].data) == 0x911U);
+        // unflagged private voice arriving from another system is never ours to flood either
+        CHECK(run(privateLdu1(0x000111U, U2U_OWN, 0U, 0U, 0x00U), U2U_LINK_911, 0x200DU).empty());
     }
 
     SECTION("Flagged_Destination_From_A_Host_Without_P25_Roaming_Is_Dropped") {
@@ -1679,10 +1609,7 @@ TEST_CASE("FNE routes unit-to-unit voice and blocks for parties named by home id
         FNETestHooks::registerSuidUnit(harness.traffic, U2U_SITE_A, SUID{ 0xDEE00U, 0x911U, U2U_OWN });
         harness.radios.addEntry(U2U_OWN, false, "own unit");
 
-        const std::vector<FNETestHooks::PeerWrite> writes = run(privateLdu1(U2U_OWN_2, U2U_OWN, 0xDEE00U, 0x911U,
-            network::NET_CTRL_DST_SUID), U2U_SITE_B, 0x2008U);
-        REQUIRE(writes.size() == 1U);
-        CHECK(writes[0U].peerId == U2U_SITE_A);
+        CHECK(run(privateLdu1(U2U_OWN_2, U2U_OWN, 0xDEE00U, 0x911U, network::NET_CTRL_DST_SUID), U2U_SITE_B, 0x2008U).empty());
         CHECK(FNETestHooks::findUnitRoute(harness.traffic, U2U_OWN) == U2U_SITE_B);
         CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, U2U_OWN));
 
@@ -1696,20 +1623,12 @@ TEST_CASE("FNE routes unit-to-unit voice and blocks for parties named by home id
         CHECK(find(own, U2U_SITE_A) == nullptr);
     }
 
-    SECTION("Answer_Response_For_A_Roaming_Unit_Keeps_Its_Flags") {
+    SECTION("Answer_Response_For_A_Roaming_Unit_Is_Left_To_Call_Control") {
         p25::lc::tsbk::IOSP_UU_ANS answer;
         answer.setResponse(p25::defines::ResponseCode::ANS_PROCEED);
         answer.setSrcId(U2U_OWN);
         answer.setDstId(U2U_ROAMER);
-        const std::vector<uint8_t> message = tsduMessage(answer, 0xDEE00U, 0x911U, network::NET_CTRL_DST_SUID);
-
-        const std::vector<FNETestHooks::PeerWrite> writes = run(message, U2U_SITE_B, 0x200BU);
-        REQUIRE(writes.size() == 1U);
-        CHECK(writes[0U].peerId == U2U_SITE_A);
-        CHECK(partyFlagsOf(writes[0U].data) == network::NET_CTRL_DST_SUID);
-        CHECK(headerSysIdOf(writes[0U].data) == 0x911U);
-        REQUIRE(writes[0U].data.size() >= message.size());
-        CHECK(std::equal(message.begin() + 24, message.end(), writes[0U].data.begin() + 24));
+        CHECK(run(tsduMessage(answer, 0xDEE00U, 0x911U, network::NET_CTRL_DST_SUID), U2U_SITE_B, 0x200BU).empty());
     }
 
     SECTION("Status_Update_From_A_Roaming_Unit_Is_Not_Recorded_As_An_Own_Unit") {
@@ -1726,6 +1645,145 @@ TEST_CASE("FNE routes unit-to-unit voice and blocks for parties named by home id
         network::SubscriberOperationStore::Status recorded;
         CHECK_FALSE(harness.traffic.subscriberOperations().getP25Status(U2U_ROAMER, recorded));
     }
+}
+
+TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call", "[fne][roaming][traffic][u2u][call]")
+{
+    RoamingFNEHarness harness;
+    setUpUnitToUnit(harness);
+
+    RoamingConfig config = configFor(0xDEE00U, 0x13BU);
+    UnitProfile profile;
+    profile.unitCall = RoamUnitCall::BOTH;
+    config.setUnitProfile(profile);
+    harness.traffic.setP25RoamingConfig(config);
+    FNETestHooks::roamingLinkUp(harness.traffic, U2U_SITE_B, false, false, 0xDEE00U, 0x13BU, true);
+    FNETestHooks::roamingLinkUp(harness.traffic, U2U_LINK_911, false, true, 0xDEE00U, 0x911U, true);
+    FNETestHooks::registerP25Unit(harness.traffic, U2U_SITE_B, U2U_OWN);
+
+    const RoamingLink siteB = { U2U_SITE_B, false };
+    const RoamingLink link911 = { U2U_LINK_911, false };
+    const SUID own = { 0xDEE00U, 0x13BU, U2U_OWN };
+    const SUID away = { 0xDEE00U, 0x13BU, U2U_OWN_2 };
+
+    // own unit 2 roamed to DEE00.911: its Serving Registration arrives over the link and this home records it
+    RoamingMessage reg;
+    reg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG;
+    reg.txnId = 0x00000100U;
+    reg.suid = away;
+    reg.serving = RfssIdentity{ 0xDEE00U, 0x911U, 0x01U };
+    uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
+    uint32_t len = Roaming::encode(reg, buffer, sizeof(buffer));
+    REQUIRE(len > 0U);
+    harness.traffic.roaming()->process(link911, reg.subFunc, buffer, len, 0U);
+    RoamingService::HomeRecord rec;
+    REQUIRE(harness.traffic.roaming()->homeRecord(away, rec));
+
+    auto control = [&](const RoamingLink& link, const CallMessage& msg) {
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        uint8_t bytes[MSG_ROAM_CALL_MAX_LEN];
+        const uint32_t length = RoamingCall::encode(msg, bytes, sizeof(bytes));
+        REQUIRE(length > 0U);
+        harness.traffic.roamingCall()->process(link, msg.subFunc, bytes, length, 0U);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+
+        std::vector<FNETestHooks::PeerWrite> out;
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.function == network::NET_FUNC::ROAMING)
+                out.push_back(write);
+        }
+        return out;
+    };
+
+    auto voice = [&](const std::vector<uint8_t>& message, uint32_t peerId, uint32_t streamId) {
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::processP25Frame(harness.traffic, message, peerId, streamId);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        return p25Writes(writes);
+    };
+
+    // site B asks for the call; this FNE is calling serving, calling home and called home, and sets up toward the
+    //  called serving over the link the home location record names
+    CallMessage setup;
+    setup.subFunc = NET_SUBFUNC::ROAM_CALL_SETUP;
+    setup.segmentId = 0x00000051U;
+    setup.callId = 0xCA110001U;
+    setup.origin = RfssIdentity{ 0xDEE00U, 0x13BU, 0x01U };
+    setup.calling = own;
+    setup.called = away;
+    setup.targetRole = CallRole::CALLING_SERVING;
+    std::vector<FNETestHooks::PeerWrite> out = control(siteB, setup);
+    REQUIRE(out.size() == 1U);
+    CHECK(out[0U].peerId == U2U_LINK_911);
+    REQUIRE(out[0U].subFunction == NET_SUBFUNC::ROAM_CALL_SETUP);
+    CallMessage toServing;
+    REQUIRE(RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_SETUP, out[0U].data.data(), (uint32_t)out[0U].data.size(), toServing) == RoamDecode::OK);
+    CHECK(toServing.targetRole == CallRole::CALLED_SERVING);
+    CHECK(toServing.initialTx == CallInitialTx::CALLING);
+
+    // voice before the call is established maps to no call
+    CHECK(voice(privateLdu1(U2U_OWN, U2U_OWN_2, 0U, 0U, 0x00U), U2U_SITE_B, 0x3000U).empty());
+
+    CallMessage result = toServing;
+    result.subFunc = NET_SUBFUNC::ROAM_CALL_RESULT;
+    result.result = CallResult::SUCCESS;
+    result.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+    result.initialTx = CallInitialTx::CALLING;
+    out = control(link911, result);
+    REQUIRE(out.size() == 1U);
+    CHECK(out[0U].peerId == U2U_SITE_B);
+    CHECK(out[0U].subFunction == NET_SUBFUNC::ROAM_CALL_RESULT);
+
+    CallMessage confirm = setup;
+    confirm.subFunc = NET_SUBFUNC::ROAM_CALL_CONFIRM;
+    confirm.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+    out = control(siteB, confirm);
+    REQUIRE(out.size() == 1U);
+    CHECK(out[0U].peerId == U2U_LINK_911);
+    CHECK(harness.traffic.roamingCall()->connectedCount() == 1U);
+
+    // the calling unit's voice goes to the called serving's link only, naming the own talker for system $911
+    std::vector<FNETestHooks::PeerWrite> frames = voice(privateLdu1(U2U_OWN, U2U_OWN_2, 0U, 0U, 0x00U), U2U_SITE_B, 0x3001U);
+    REQUIRE(frames.size() == 1U);
+    CHECK(frames[0U].peerId == U2U_LINK_911);
+    CHECK(partyFlagsOf(frames[0U].data) == network::NET_CTRL_SRC_SUID);
+    CHECK(headerSysIdOf(frames[0U].data) == 0x13BU);
+    CHECK((frames[0U].data[14U] & network::NET_CTRL_U2U) == network::NET_CTRL_U2U);
+
+    // the called unit's voice comes back to the calling site only, both parties named as own units
+    frames = voice(privateLdu1(U2U_OWN_2, U2U_OWN, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID), U2U_LINK_911, 0x3002U);
+    REQUIRE(frames.size() == 1U);
+    CHECK(frames[0U].peerId == U2U_SITE_B);
+    CHECK(partyFlagsOf(frames[0U].data) == 0x00U);
+    const uint8_t* header = frames[0U].data.data();
+    const uint32_t talkerId = GET_UINT24(header, 5U);
+    const uint32_t listenerId = GET_UINT24(header, 8U);
+    CHECK(talkerId == U2U_OWN_2);
+    CHECK(listenerId == U2U_OWN);
+
+    // frames of another pair, or of the right pair from the wrong side, map to no call
+    CHECK(voice(privateLdu1(U2U_ROAMER, U2U_OWN, 0U, 0U, 0x00U), U2U_LINK_911, 0x3003U).empty());
+    CHECK(voice(privateLdu1(U2U_OWN, U2U_OWN_2, 0U, 0U, 0x00U), U2U_LINK_911, 0x3004U).empty());
+
+    // the calling site releases; later voice maps to no call
+    CallMessage release = setup;
+    release.subFunc = NET_SUBFUNC::ROAM_CALL_RELEASE;
+    release.direction = CallReleaseDir::TOWARD_CALLED;
+    release.reason = CallReleaseReason::NORMAL;
+    out = control(siteB, release);
+    REQUIRE(out.size() == 1U);
+    CHECK(out[0U].peerId == U2U_LINK_911);
+    CHECK(out[0U].subFunction == NET_SUBFUNC::ROAM_CALL_RELEASE);
+    CHECK(harness.traffic.roamingCall()->callCount() == 0U);
+    CHECK(voice(privateLdu1(U2U_OWN, U2U_OWN_2, 0U, 0U, 0x00U), U2U_SITE_B, 0x3005U).empty());
+
+    // voice between own units at home keeps the existing private call path
+    harness.radios.addEntry(0x0007D3U, true, "own unit 3");
+    FNETestHooks::registerP25Unit(harness.traffic, U2U_SITE_A, 0x0007D3U);
+    frames = voice(privateLdu1(U2U_OWN, 0x0007D3U, 0U, 0U, 0x00U), U2U_SITE_B, 0x3006U);
+    CHECK_FALSE(frames.empty());
 }
 
 TEST_CASE("FNE names both parties across links to other systems", "[fne][roaming][traffic][link]")

@@ -77,9 +77,10 @@ public:
      * @param fne Flag indicating the far end is an FNE.
      * @param netId Far-end WACN ID.
      * @param sysId Far-end System ID.
+     * @param unitCall Flag indicating unit call control was negotiated as well.
      */
     static void roamingLinkUp(network::TrafficNetwork& network, uint32_t peerId, bool upstream, bool fne,
-        uint32_t netId, uint32_t sysId);
+        uint32_t netId, uint32_t sysId, bool unitCall = false);
     /**
      * @brief Starts the shared traffic worker pool for ordered-task tests.
      * @param network The TrafficNetwork instance.

@@ -477,6 +477,36 @@ namespace network
              */
             bool routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
                 uint32_t streamId, P25DEF::DUID::E duid, bool fromUpstream, bool unitToUnit, bool callStarted);
+            /**
+             * @brief Helper to hand unit-to-unit voice to roaming call control: voice of an established roaming call goes
+             *  to the call's other hop only, and voice with a party away from home that maps to no call is dropped.
+             * @param[in] buffer P25 network message, as received.
+             * @param len Length of the message in bytes.
+             * @param peerId Peer ID the message arrived from.
+             * @param ssrc RTP synchronization source ID.
+             * @param pktSeq RTP packet sequence.
+             * @param streamId Stream ID.
+             * @param fromUpstream Flag indicating the message arrived from an upstream master.
+             * @param[out] result Value processFrame returns when the frame was handled here.
+             * @returns bool True, if call control handled (forwarded or dropped) the frame, otherwise false (the
+             *  existing private call path applies).
+             */
+            bool routeRoamingCallVoice(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
+                uint32_t streamId, bool fromUpstream, bool& result);
+            /**
+             * @brief Helper to write a voice frame of an established roaming call to its next hop, naming the talker and
+             *  listener by home identity as seen from the far end of that hop.
+             * @param[in] buffer P25 network message.
+             * @param len Length of the message in bytes.
+             * @param peerId Peer ID the message arrived from.
+             * @param ssrc RTP synchronization source ID.
+             * @param pktSeq RTP packet sequence.
+             * @param streamId Stream ID.
+             * @param hop Next hop and parties of the call.
+             * @returns bool True, if the frame was written, otherwise false.
+             */
+            bool writeRoamingCallVoice(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
+                uint32_t streamId, const CallVoiceHop& hop);
 
             /**
              * @brief Helper to determine if the peer is permitted for traffic.

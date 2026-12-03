@@ -698,6 +698,9 @@ bool HostFNE::createMasterNetwork()
         LogError(LOG_HOST, "system.p25RoamingExpires must be greater than %u seconds", network::roaming::ROAM_MIN_EXPIRES);
         identityError = "P25 roaming configuration is invalid";
         break;
+    case network::RoamingConfigLoad::UNIT_CALL_INVALID:
+        identityError = "system.p25RoamingUnitCall must be 0 (none), 1 (receive), 2 (initiate) or 3 (both)";
+        break;
     case network::RoamingConfigLoad::IDENTITY_IGNORED:
         LogWarning(LOG_HOST, "system.p25NetId and system.p25SysId are ignored while system.systemIdentityEnforcement is off");
         break;
@@ -732,6 +735,8 @@ bool HostFNE::createMasterNetwork()
         for (const network::RoamingGroupSystem& system : roamingConfig.groupSystems()) {
             LogInfo("    P25 Roaming Group System: $%05X.$%03X, %u talkgroup(s)", system.netId, system.sysId, (uint32_t)system.talkgroups.size());
         }
+        LogInfo("    P25 Roaming Unit-to-Unit Permission (u-ucall): %u", roamingConfig.unitProfile().unitCall);
+        LogInfo("    P25 Roaming Unit Secure Capable (u-sec): %s", roamingConfig.unitProfile().secure ? "yes" : "no");
     }
 
     m_network->setP25RoamingConfig(roamingConfig);
@@ -980,6 +985,7 @@ bool HostFNE::createPeerNetworks()
             // offer this FNE's P25 identity to the upstream master
             if (m_network != nullptr && m_network->p25RoamingConfig().enabled()) {
                 network->setP25RoamingIdentity(m_network->p25RoamingConfig().netId(), m_network->p25RoamingConfig().sysId(), 0U);
+                network->setP25RoamingUnitCall(true);
             }
             network->setRadioAliasLookups(m_ridAliasLookup);
             network->setPeerLookups(m_peerListLookup);

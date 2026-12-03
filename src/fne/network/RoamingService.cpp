@@ -69,7 +69,7 @@ bool RoamingService::enabled() const
 
 /* Records a link that completed login. */
 
-void RoamingService::linkUp(const RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId)
+void RoamingService::linkUp(const RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall)
 {
     if (!link.valid()) {
         return;
@@ -101,6 +101,7 @@ void RoamingService::linkUp(const RoamingLink& link, bool capable, bool fne, uin
     state.fne = fne;
     state.netId = netId;
     state.sysId = sysId;
+    state.unitCall = capable && unitCall;
     m_links[link.key()] = state;
 
     // each FNE keeps a table (WACN, System ID) -> peer link
@@ -118,8 +119,8 @@ void RoamingService::linkUp(const RoamingLink& link, bool capable, bool fne, uin
 
     // links that did not negotiate roaming stay silent
     if (capable) {
-        LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u link up, capable = %u, fne = %u, netId = $%05X, sysId = $%03X", linkName(link),
-            link.peerId, capable ? 1U : 0U, fne ? 1U : 0U, netId, sysId);
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u link up, capable = %u, fne = %u, unitCall = %u, netId = $%05X, sysId = $%03X", linkName(link),
+            link.peerId, capable ? 1U : 0U, fne ? 1U : 0U, state.unitCall ? 1U : 0U, netId, sysId);
     }
 }
 
@@ -219,6 +220,62 @@ bool RoamingService::isLinkCapable(const RoamingLink& link) const
     return linkCapableLocked(link);
 }
 
+/* Gets whether a link negotiated P25 roaming with unit call control. */
+
+bool RoamingService::linkCallControl(const RoamingLink& link, bool& fne) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_links.find(link.key());
+    if (it == m_links.end() || !it->second.capable || !it->second.unitCall) {
+        return false;
+    }
+
+    fne = it->second.fne;
+    return true;
+}
+
+/* Gets this FNE's system identity. */
+
+bool RoamingService::identity(uint32_t& netId, uint32_t& sysId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_netId == 0U || m_sysId == 0U) {
+        return false;
+    }
+
+    netId = m_netId;
+    sysId = m_sysId;
+    return true;
+}
+
+/* Gets the home location record of a home SU served elsewhere. */
+
+bool RoamingService::homeRecord(const SUID& suid, HomeRecord& record) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_home.find(suid.pack());
+    if (it == m_home.end()) {
+        return false;
+    }
+
+    record = it->second;
+    return true;
+}
+
+/* Gets the served-roamer record of a roamer registered behind this FNE. */
+
+bool RoamingService::servingRecord(const SUID& suid, ServingRecord& record) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_serving.find(suid.pack());
+    if (it == m_serving.end()) {
+        return false;
+    }
+
+    record = it->second;
+    return true;
+}
+
 /* Processes one ROAMING message received on a link. */
 
 void RoamingService::process(const RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs)
@@ -279,6 +336,7 @@ void RoamingService::process(const RoamingLink& ingress, uint8_t subFunc, const 
     uint32_t localPeer = 0U;
     bool groupHomed = false;
     GroupServiceProfile groupProfile;
+    UnitProfile unitProfile;
     if (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG) {
         bool own = false;
         {
@@ -289,6 +347,7 @@ void RoamingService::process(const RoamingLink& ingress, uint8_t subFunc, const 
         if (own) {
             authorized = m_host->isHomeUnitAuthorized(msg.suid.unitId);
             localPeer = m_host->findLocalUnitPeer(msg.suid.unitId);
+            unitProfile = m_host->homeUnitProfile(msg.suid.unitId);
         }
     }
     else if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG) {
@@ -313,7 +372,7 @@ void RoamingService::process(const RoamingLink& ingress, uint8_t subFunc, const 
                 ingress.peerId, msg.subFunc, msg.txnId);
         }
         else if (Roaming::isRequest(msg.subFunc)) {
-            handleRequest(actions, ingress, msg, nowMs, authorized, localPeer, groupHomed, groupProfile);
+            handleRequest(actions, ingress, msg, nowMs, authorized, localPeer, groupHomed, groupProfile, unitProfile);
         }
         else {
             handleResponse(actions, ingress, msg, nowMs);
@@ -870,6 +929,14 @@ bool RoamingService::linkCapableLocked(const RoamingLink& link) const
     return it != m_links.end() && it->second.capable;
 }
 
+/* Checks whether a link negotiated unit call control. */
+
+bool RoamingService::linkUnitCallLocked(const RoamingLink& link) const
+{
+    auto it = m_links.find(link.key());
+    return it != m_links.end() && it->second.capable && it->second.unitCall;
+}
+
 /* Chooses a new upstream default among capable upstream links. */
 
 void RoamingService::selectUpstreamDefault()
@@ -939,7 +1006,7 @@ void RoamingService::queueReply(ActionList& actions, const RoamingLink& link, co
 
 /* Builds the home's success response to a Serving Registration. */
 
-RoamingMessage RoamingService::successResponse(const RoamingMessage& request) const
+RoamingMessage RoamingService::successResponse(const RoamingMessage& request, const RoamingLink& ingress, const UnitProfile& profile) const
 {
     RoamingMessage rsp;
     rsp.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
@@ -949,13 +1016,18 @@ RoamingMessage RoamingService::successResponse(const RoamingMessage& request) co
     rsp.expires = m_expires;
     rsp.access = RoamAccess::FULL;
     rsp.flags = 0x00U;
+
+    // a peer that did not negotiate unit call control decodes only the 21-byte form; its roamer then has no profile,
+    //  which the serving side reads as BACA's absent values (no unit-to-unit permission)
+    rsp.hasUnitProfile = linkUnitCallLocked(ingress);
+    rsp.unitProfile = profile;
     return rsp;
 }
 
 /* Dispatches a decoded request. */
 
 void RoamingService::handleRequest(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
-    bool authorized, uint32_t localPeer, bool groupHomed, const GroupServiceProfile& groupProfile)
+    bool authorized, uint32_t localPeer, bool groupHomed, const GroupServiceProfile& groupProfile, const UnitProfile& unitProfile)
 {
     // a group request from another FNE naming this system as its serving RFSS is a loop or a forgery
     if ((msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG || msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) &&
@@ -968,7 +1040,7 @@ void RoamingService::handleRequest(ActionList& actions, const RoamingLink& ingre
     switch (msg.subFunc) {
     case NET_SUBFUNC::ROAM_SERVING_REG:
         if (isOwnSystem(msg.suid.netId, msg.suid.sysId)) {
-            handleHomeServingReg(actions, ingress, msg, nowMs, authorized, localPeer);
+            handleHomeServingReg(actions, ingress, msg, nowMs, authorized, localPeer, unitProfile);
         }
         else {
             forwardTowardHome(actions, ingress, msg, nowMs);
@@ -1045,7 +1117,7 @@ void RoamingService::handleRequest(ActionList& actions, const RoamingLink& ingre
 /* Home handling of a Serving Registration. */
 
 void RoamingService::handleHomeServingReg(ActionList& actions, const RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
-    bool authorized, uint32_t localPeer)
+    bool authorized, uint32_t localPeer, const UnitProfile& profile)
 {
     const uint64_t key = msg.suid.pack();
     auto existing = m_home.find(key);
@@ -1054,7 +1126,7 @@ void RoamingService::handleHomeServingReg(ActionList& actions, const RoamingLink
     if (existing != m_home.end() && existing->second.lastTxnId == msg.txnId && existing->second.link == ingress) {
         LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u duplicate Serving Registration, suid = $%05X.$%03X.$%06X, txnId = %08X, answered SUCCESS",
             linkName(ingress), ingress.peerId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
-        queueSend(actions, ingress, successResponse(msg));
+        queueSend(actions, ingress, successResponse(msg, ingress, profile));
         return;
     }
 
@@ -1088,11 +1160,12 @@ void RoamingService::handleHomeServingReg(ActionList& actions, const RoamingLink
     rec.link = ingress;
     rec.expiresAtMs = nowMs + ((uint64_t)m_expires * 1000U);
     rec.lastTxnId = msg.txnId;
+    rec.profile = profile;
     m_home[key] = rec;
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING, Serving Registration accepted, suid = $%05X.$%03X.$%06X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X, expires = %us",
         msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.txnId, m_expires);
-    queueSend(actions, ingress, successResponse(msg));
+    queueSend(actions, ingress, successResponse(msg, ingress, profile));
 
     // A unit is registered at only one serving RFSS at a time (BACA 5.1, 5.5.1(2a)(iii)). The home deregisters the
     // previous serving RFSS only when it sits behind a different link. When both sit behind the same link, the
@@ -1339,6 +1412,9 @@ void RoamingService::handleResponse(ActionList& actions, const RoamingLink& from
             rec.suid = msg.suid;
             rec.link = pending.ingress;
             rec.requestSeq = pending.requestSeq;
+            rec.serving = pending.serving;
+            rec.hasProfile = msg.hasUnitProfile;
+            rec.profile = msg.hasUnitProfile ? msg.unitProfile : UnitProfile();
             m_serving[pending.suid] = rec;
         }
     }
@@ -1378,6 +1454,12 @@ void RoamingService::handleResponse(ActionList& actions, const RoamingLink& from
 
     RoamingMessage fwd = msg;
     fwd.hopCount = (uint8_t)(msg.hopCount - 1U);
+
+    // the profile is relayed only toward a link that negotiated unit call control (an older peer decodes 21 bytes)
+    if (fwd.hasUnitProfile && !linkUnitCallLocked(pending.ingress)) {
+        fwd.hasUnitProfile = false;
+    }
+
     LogInfoEx(LOG_MASTER, "P25 ROAMING, relay response subFunc = $%02X from %s %u to %s %u, txnId = %08X, result = $%02X", msg.subFunc,
         linkName(from), from.peerId, linkName(pending.ingress), pending.ingress.peerId, msg.txnId, msg.result);
     queueSend(actions, pending.ingress, fwd);
