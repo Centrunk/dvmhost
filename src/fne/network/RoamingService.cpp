@@ -34,6 +34,7 @@ RoamingService::RoamingService(RoamingServiceHost* host) :
     m_home(),
     m_serving(),
     m_pending(),
+    m_requestSeq(0U),
     m_random()
 {
     assert(host != nullptr);
@@ -777,6 +778,7 @@ void RoamingService::forward(ActionList& actions, const RoamingLink& ingress, co
     pending.subFunc = msg.subFunc;
     pending.suid = msg.suid.pack();
     pending.startedMs = nowMs;
+    pending.requestSeq = ++m_requestSeq;
     m_pending[key] = pending;
 
     RoamingMessage fwd = msg;
@@ -845,20 +847,30 @@ void RoamingService::handleResponse(ActionList& actions, const RoamingLink& from
         return;
     }
 
+    bool staleSuccess = false;
     if (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP && msg.result == RoamResult::SUCCESS) {
         // One serving RFSS at a time (BACA 5.1): the home deregisters a previous serving RFSS only across a different
         // link, so when the roamer's served record moves from one link of this FNE to another, this FNE deregisters
         // the previous serving side itself. A record already on the relay link means the previous RFSS is further
         // downstream, where the next FNE applies the same rule.
         auto served = m_serving.find(pending.suid);
-        if (served != m_serving.end() && served->second.link != pending.ingress) {
-            sendHomeDereg(actions, served->second.link, msg.suid, RoamQualifier::ROAMED, nowMs);
+        if (served != m_serving.end() && served->second.link != pending.ingress && served->second.requestSeq > pending.requestSeq) {
+            // Two Serving Registrations for the SU were in flight and the answers came back reversed: the record
+            // belongs to the later request, which is the one the home kept. The earlier requester still gets its
+            // answer, followed by a Roamed Home Deregistration, and the record stays where it is.
+            staleSuccess = true;
         }
+        else {
+            if (served != m_serving.end() && served->second.link != pending.ingress) {
+                sendHomeDereg(actions, served->second.link, msg.suid, RoamQualifier::ROAMED, nowMs);
+            }
 
-        ServingRecord rec;
-        rec.suid = msg.suid;
-        rec.link = pending.ingress;
-        m_serving[pending.suid] = rec;
+            ServingRecord rec;
+            rec.suid = msg.suid;
+            rec.link = pending.ingress;
+            rec.requestSeq = pending.requestSeq;
+            m_serving[pending.suid] = rec;
+        }
     }
     else if (msg.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG_RSP) {
         // only the record the Home Deregistration was forwarded on is released
@@ -873,6 +885,12 @@ void RoamingService::handleResponse(ActionList& actions, const RoamingLink& from
     LogInfoEx(LOG_MASTER, "P25 ROAMING, relay response subFunc = $%02X from %s %u to %s %u, txnId = %08X, result = $%02X", msg.subFunc,
         linkName(from), from.peerId, linkName(pending.ingress), pending.ingress.peerId, msg.txnId, msg.result);
     queueSend(actions, pending.ingress, fwd);
+
+    if (staleSuccess) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, Serving Registration success for an earlier request overtaken by a later one, suid = $%05X.$%03X.$%06X, txnId = %08X, deregistering %s %u",
+            msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId, linkName(pending.ingress), pending.ingress.peerId);
+        sendHomeDereg(actions, pending.ingress, msg.suid, RoamQualifier::ROAMED, nowMs);
+    }
 }
 
 /* Runs deferred actions. */

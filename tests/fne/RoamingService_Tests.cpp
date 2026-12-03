@@ -852,6 +852,59 @@ TEST_CASE("RoamingService serving FNE deregisters a previous serving RFSS behind
     CHECK(serving.servingRecords()[0U].link == HOST_B);
 }
 
+TEST_CASE("RoamingService serving FNE keeps the later of two in-flight Serving Registrations when the answers arrive reversed", "[fne][roaming][service][chain]")
+{
+    // serving FNE U ($13B) reaches the home ($911) upstream; hosts A and B both register the roamer before either
+    // answer returns
+    const RoamingLink U_TO_H = { 3001U, true };
+    const RoamingLink HOST_A = { 1001U, false };
+    const RoamingLink HOST_B = { 1002U, false };
+    const RfssIdentity RFSS_A = { 0xDEE00U, 0x13BU, 0x01U };
+    const RfssIdentity RFSS_B = { 0xDEE00U, 0x13BU, 0x02U };
+
+    FakeRoamingHost servingHost;
+    RoamingService serving(&servingHost);
+    serving.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+    serving.linkUp(U_TO_H, true, true, 0xDEE00U, 0x911U);
+    serving.linkUp(HOST_A, true, false, 0xDEE00U, 0x13BU);
+    serving.linkUp(HOST_B, true, false, 0xDEE00U, 0x13BU);
+
+    deliver(serving, HOST_A, servingReg(ROAMER, RFSS_A, 0x5001U), 0U);
+    deliver(serving, HOST_B, servingReg(ROAMER, RFSS_B, 0x5002U), 10U);
+    REQUIRE(servingHost.sent.size() == 2U);
+    REQUIRE(servingHost.sent[0U].link == U_TO_H);
+    REQUIRE(servingHost.sent[1U].link == U_TO_H);
+    const RoamingMessage fwdA = decodeSent(servingHost.sent[0U]);
+    const RoamingMessage fwdB = decodeSent(servingHost.sent[1U]);
+    servingHost.sent.clear();
+
+    auto success = [](const RoamingMessage& request) {
+        RoamingMessage rsp = simple(NET_SUBFUNC::ROAM_SERVING_REG_RSP, request.suid, request.txnId, RoamResult::SUCCESS);
+        rsp.expires = ROAM_DEFAULT_EXPIRES;
+        rsp.access = RoamAccess::FULL;
+        return rsp;
+    };
+
+    // the later request is answered first
+    deliver(serving, U_TO_H, success(fwdB), 20U);
+    REQUIRE(serving.servingRecords().size() == 1U);
+    CHECK(serving.servingRecords()[0U].link == HOST_B);
+    CHECK(countSent(servingHost, HOST_A, NET_SUBFUNC::ROAM_HOME_DEREG) == 0U);
+    servingHost.sent.clear();
+
+    // the earlier request's answer is relayed, then that host is deregistered; the record stays with the later host
+    deliver(serving, U_TO_H, success(fwdA), 30U);
+    REQUIRE(servingHost.sent.size() == 2U);
+    CHECK(servingHost.sent[0U].link == HOST_A);
+    CHECK(servingHost.sent[0U].subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+    CHECK(servingHost.sent[1U].link == HOST_A);
+    CHECK(servingHost.sent[1U].subFunc == NET_SUBFUNC::ROAM_HOME_DEREG);
+    CHECK(decodeSent(servingHost.sent[1U]).qualifier == RoamQualifier::ROAMED);
+    CHECK(countSent(servingHost, HOST_B, NET_SUBFUNC::ROAM_HOME_DEREG) == 0U);
+    REQUIRE(serving.servingRecords().size() == 1U);
+    CHECK(serving.servingRecords()[0U].link == HOST_B);
+}
+
 TEST_CASE("RoamingService home deregisters a previous serving RFSS behind another link in either delivery order", "[fne][roaming][service][chain]")
 {
     // home H ($911) reaches serving FNE U1 ($13B, host A) and serving FNE U2 ($222, host B) on separate links
