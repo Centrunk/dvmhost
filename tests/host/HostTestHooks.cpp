@@ -27,6 +27,7 @@
 #include "common/p25/P25Utils.h"
 #include "host/p25/packet/ControlSignaling.h"
 #include "host/p25/packet/Data.h"
+#include "host/p25/packet/UnitCallControl.h"
 #include "host/p25/packet/Voice.h"
 
 #include <cstring>
@@ -869,6 +870,20 @@ size_t HostTestHooks::p25PendingU2UCount(const p25::Control& control)
     return control.m_control->m_u2uAvailabilityTransactions.size();
 }
 
+/* Gets the number of P25 unit-to-unit calls held by unit call control. */
+
+size_t HostTestHooks::p25UnitCallCount(const p25::Control& control)
+{
+    return control.m_control->m_unitCall->callCount();
+}
+
+/* Tells P25 unit call control a unit-to-unit grant is being released. */
+
+void HostTestHooks::p25UnitCallGrantReleased(p25::Control& control, uint32_t dstId)
+{
+    control.m_control->m_unitCall->grantReleased(dstId);
+}
+
 /* Delivers a voice-channel permit RPC request to a P25 controller. */
 
 bool HostTestHooks::p25PermitTG(p25::Control& control, json::object& req)
@@ -887,9 +902,10 @@ bool HostTestHooks::p25PermitTG(p25::Control& control, json::object& req)
 
 /* Tests a network destination against the current P25 voice-channel permit. */
 
-bool HostTestHooks::p25IsPermittedNetworkTarget(const p25::Control& control, uint32_t dstId, bool dstSuid, uint32_t netId, uint32_t sysId)
+bool HostTestHooks::p25IsPermittedNetworkTarget(const p25::Control& control, uint32_t dstId, bool dstSuid, uint32_t netId, uint32_t sysId,
+    bool srcSuid)
 {
-    return control.isPermittedNetworkTarget(dstId, dstSuid, netId, sysId);
+    return control.isPermittedNetworkTarget(dstId, dstSuid, srcSuid, netId, sysId);
 }
 
 /* Advances P25 U2U availability transaction timers. */
