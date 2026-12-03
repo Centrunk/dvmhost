@@ -237,6 +237,22 @@ bool P25RoamingGroupClient::groupStatus(const SGID& sgid, uint8_t& status) const
     return true;
 }
 
+/* Finds the local talkgroup on which units of this site hold a group homed in another system. */
+
+bool P25RoamingGroupClient::heldGroup(const SGID& sgid, uint32_t& wgid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& entry : m_units) {
+        const Unit& unit = entry.second;
+        if (unit.accepted && unit.sgid == sgid) {
+            wgid = unit.wgid;
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /* Checks whether a local talkgroup already serves another group homed in another system. */
 
 bool P25RoamingGroupClient::servesOtherGroup(uint32_t wgid, const SGID& sgid) const
