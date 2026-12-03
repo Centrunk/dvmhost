@@ -4283,6 +4283,86 @@ TEST_CASE("P25 voice and data network guards suppress roaming WUIDs", "[p25][hos
 }
 
 /**
+ * @brief Extended format Group Affiliation Response decoded from a drained AMBT PDU.
+ */
+struct ExtGroupAffRsp {
+    uint32_t srcId = 0U;                        //!< Target unit address (the PDU LLID).
+    uint32_t netId = 0U;                        //!< Group home WACN ID.
+    uint32_t sysId = 0U;                        //!< Group home System ID.
+    uint32_t groupId = 0U;                      //!< Group ID within its home system.
+    uint32_t dstId = 0U;                        //!< Group address assigned at this site (0 when not accepted).
+    uint8_t response = 0xFFU;                   //!< Affiliation response (ResponseCode).
+};
+
+/**
+ * @brief Drains queued RF frames, keeping every TSDU's decoded TSBK and every extended Group Affiliation Response PDU.
+ * @param control P25 controller.
+ * @param[out] tsbks Raw TSBK bytes of the drained TSDUs, in queue order.
+ * @param[out] rsps Extended Group Affiliation Responses, in queue order.
+ */
+static void drainFrames(p25::Control& control, std::vector<std::vector<uint8_t>>& tsbks, std::vector<ExtGroupAffRsp>& rsps)
+{
+    using namespace p25::defines;
+
+    tsbks.clear();
+    rsps.clear();
+
+    uint8_t frame[P25_PDU_FRAME_LENGTH_BYTES + 2U];
+    uint32_t len = 0U;
+    while ((len = control.getFrame(frame)) > 0U) {
+        if (frame[0U] == modem::TAG_EOT) {
+            continue;
+        }
+
+        // decoded without the TSBK factory, which does not know every outbound opcode
+        if (len == P25_TSDU_FRAME_LENGTH_BYTES + 2U) {
+            uint8_t fec[P25_TSBK_FEC_LENGTH_BYTES] = { 0U };
+            p25::P25Utils::decode(frame + 2U, fec, 114U, 318U);
+            uint8_t raw[P25_TSBK_LENGTH_BYTES] = { 0U };
+            edac::Trellis trellis;
+            if (trellis.decode12(fec, raw)) {
+                tsbks.push_back(std::vector<uint8_t>(raw, raw + P25_TSBK_LENGTH_BYTES));
+            }
+            continue;
+        }
+
+        // status symbols out, then the header block and the first data block after the preamble
+        uint8_t pdu[P25_PDU_FRAME_LENGTH_BYTES];
+        ::memset(pdu, 0x00U, sizeof(pdu));
+        const uint32_t bits = p25::P25Utils::decode(frame + 2U, pdu, 0U, (len - 2U) * 8U);
+        if (bits < P25_PREAMBLE_LENGTH_BITS + (2U * P25_PDU_FEC_LENGTH_BITS)) {
+            continue;
+        }
+
+        uint8_t fec[P25_PDU_FEC_LENGTH_BYTES];
+        ::memset(fec, 0x00U, sizeof(fec));
+        Utils::getBitRange(pdu, fec, P25_PREAMBLE_LENGTH_BITS, P25_PDU_FEC_LENGTH_BITS);
+        p25::data::DataHeader header;
+        if (!header.decode(fec) || header.getFormat() != PDUFormatType::AMBT || header.getAMBTOpcode() != TSBKO::IOSP_GRP_AFF) {
+            continue;
+        }
+
+        ::memset(fec, 0x00U, sizeof(fec));
+        Utils::getBitRange(pdu, fec, P25_PREAMBLE_LENGTH_BITS + P25_PDU_FEC_LENGTH_BITS, P25_PDU_FEC_LENGTH_BITS);
+        uint8_t block[P25_PDU_UNCONFIRMED_LENGTH_BYTES];
+        edac::Trellis trellis;
+        REQUIRE(trellis.decode12(fec, block));
+
+        ExtGroupAffRsp rsp;
+        rsp.srcId = header.getLLId();
+        rsp.netId = ((uint32_t)header.getAMBTField8() << 12) | ((uint32_t)header.getAMBTField9() << 4) | (block[0U] >> 4);
+        rsp.sysId = ((uint32_t)(block[0U] & 0x0FU) << 8) | block[1U];
+        rsp.groupId = GET_UINT16(block, 2U);
+        rsp.dstId = GET_UINT16(block, 6U);
+        rsp.response = block[8U] & 0x03U;
+        rsps.push_back(rsp);
+    }
+
+    // a PDU written within the native-modem guard of the last one would wait for the guard
+    HostTestHooks::p25SetRFPDUPacing(control, 0U);
+}
+
+/**
  * @brief Builds a decoded extended Group Affiliation Request.
  * @param srcId Requesting unit address.
  * @param netId Group home WACN ID.
@@ -4394,14 +4474,25 @@ TEST_CASE("P25 extended group affiliation maps a group homed in another system t
         CHECK_FALSE(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB801U, 0x002U, 0x01F4U, wgid));
     }
 
-    SECTION("Mapped_Group_Affiliates_The_Local_Talkgroup") {
+    SECTION("Mapped_Group_Fails_Without_A_Roaming_Capable_FNE_Link") {
+        // the group is served on its mapped talkgroup only once registered with its group home, which this link cannot do
         REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
         REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(wuid, 0xBB800U, 0x002U, 500U)));
-        CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 600U));
+        CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 600U));
         CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 500U));
+        CHECK(harness.network()->roamingWrites().empty());
 
         // the extended response is not a single block TSBK
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_GRP_AFF) == nullptr);
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<ExtGroupAffRsp> rsps;
+        drainFrames(*harness.m_control, tsbks, rsps);
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_GRP_AFF) == nullptr);
+        REQUIRE(rsps.size() == 1U);
+        CHECK(rsps[0U].response == p25::defines::ResponseCode::FAIL);
+        CHECK(rsps[0U].netId == 0xBB800U);
+        CHECK(rsps[0U].sysId == 0x002U);
+        CHECK(rsps[0U].groupId == 500U);
+        CHECK(rsps[0U].dstId == 0U);
     }
 
     SECTION("Home_Group_In_An_Extended_Request_Keeps_Its_Group_ID") {
@@ -4418,11 +4509,17 @@ TEST_CASE("P25 extended group affiliation maps a group homed in another system t
         CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_GRP_AFF) == nullptr);
     }
 
-    SECTION("Unmapped_Group_Affiliates_The_Same_Numbered_Talkgroup_By_Default") {
+    SECTION("Unmapped_Group_Needs_Registration_On_The_Same_Numbered_Talkgroup_By_Default") {
         REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], false));
         REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(wuid, 0xBB800U, 0x002U, 501U)));
-        CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 501U));
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_GRP_AFF) != nullptr);
+        CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 501U));
+
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<ExtGroupAffRsp> rsps;
+        drainFrames(*harness.m_control, tsbks, rsps);
+        REQUIRE(rsps.size() == 1U);
+        CHECK(rsps[0U].response == p25::defines::ResponseCode::FAIL);
+        CHECK(rsps[0U].groupId == 501U);
     }
 
     p25::lc::TSBK::setSiteData(previous);
@@ -4681,7 +4778,7 @@ static network::roaming::RoamingMessage lastRoamingWrite(P25HostHarness& harness
  */
 static void injectRoaming(P25HostHarness& harness, const network::roaming::RoamingMessage& msg)
 {
-    uint8_t buffer[network::roaming::MSG_ROAM_MAX_LEN];
+    uint8_t buffer[network::roaming::MSG_ROAM_ANY_MAX_LEN];
     const uint32_t length = network::roaming::Roaming::encode(msg, buffer, sizeof(buffer));
     REQUIRE(length > 0U);
     harness.network()->injectRoamingForTest(msg.subFunc, std::vector<uint8_t>(buffer, buffer + length));
@@ -6081,6 +6178,419 @@ TEST_CASE("P25 unit-to-unit voice names roaming and foreign units by their home 
         CHECK_FALSE(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 2000U, true, 0xBB800U, 0x004U));
         SUID far = { 0xBB800U, 0x003U, 2000U };
         CHECK(voice.m_control->networkSourceToAir(far) == 0U);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+/** @brief Group $BB800.$002.$01F4, homed in another system of this WACN. */
+static const network::roaming::SGID GROUP_HOMED_ELSEWHERE = { 0xBB800U, 0x002U, 0x01F4U };
+
+/**
+ * @brief Prepares a networked trunking harness whose FNE link negotiated P25 roaming, with a roaming group map.
+ * @param harness Harness (built with a network and duplex).
+ * @param map roamingGroupMap YAML document.
+ */
+static void prepareGroupMobility(P25HostHarness& harness, const std::string& map = "roamingGroupMap:\n  - BB800.002.01F4=600\n")
+{
+    prepareMobility(harness);
+    yaml::Node root;
+    REQUIRE(yaml::Parse(root, map));
+    REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], false));
+}
+
+/**
+ * @brief Delivers a host group status from the FNE (an answer to the last report, or an unsolicited push).
+ * @param harness Harness.
+ * @param subFunc ROAM_HOST_GRP_AFFIL_RSP or ROAM_HOST_GRP_STATUS.
+ * @param status Group status.
+ * @param profile Group service profile.
+ * @param sgid Group.
+ */
+static void answerGroup(P25HostHarness& harness, uint8_t subFunc, uint8_t status,
+    const network::roaming::GroupServiceProfile& profile = network::roaming::GroupServiceProfile(),
+    const network::roaming::SGID& sgid = GROUP_HOMED_ELSEWHERE)
+{
+    network::roaming::RoamingMessage msg;
+    msg.subFunc = subFunc;
+    msg.sgid = sgid;
+    msg.groupStatus = status;
+    msg.profile = profile;
+    if (subFunc == network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP) {
+        msg.txnId = lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL).txnId;
+    }
+    injectRoaming(harness, msg);
+}
+
+/**
+ * @brief Builds an independently encoded GRP_V_REQ ISP TSBK (TIA-102.AABC-D 6.1.4).
+ * @param srcId Source address.
+ * @param dstId Group address.
+ * @param emergency Emergency flag.
+ * @param encrypted Protected (encrypted) flag.
+ * @param raw The buffer to store the constructed TSBK.
+ */
+static void buildGroupVoiceRequest(uint32_t srcId, uint32_t dstId, bool emergency, bool encrypted, uint8_t* raw)
+{
+    ::memset(raw, 0x00U, p25::defines::P25_TSBK_LENGTH_BYTES);
+    raw[0U] = 0x80U | p25::defines::TSBKO::IOSP_GRP_VCH;
+    raw[1U] = p25::defines::MFG_STANDARD;
+    raw[2U] = (emergency ? 0x80U : 0x00U) | (encrypted ? 0x40U : 0x00U) | 0x04U;  // Service Options (priority 4)
+    SET_UINT16(dstId, raw, 5U);                                                    // Group Address
+    SET_UINT24(srcId, raw, 7U);                                                    // Source Address
+    edac::CRC::addCCITT162(raw, p25::defines::P25_TSBK_LENGTH_BYTES);
+}
+
+/**
+ * @brief Sends a group voice request and returns the reason of the deny it drew, or 0 when none. The harness has no
+ *  voice channel, so a request that passes every check is denied DENY_NO_RF_RSRC_AVAIL at the grant; that reads as 0.
+ * @param harness Harness.
+ * @param srcId Source address.
+ * @param dstId Group address.
+ * @param emergency Emergency flag.
+ * @param encrypted Protected (encrypted) flag.
+ * @returns uint8_t Deny reason, or 0.
+ */
+static uint8_t groupVoiceDenyReason(P25HostHarness& harness, uint32_t srcId, uint32_t dstId, bool emergency, bool encrypted)
+{
+    uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
+    buildGroupVoiceRequest(srcId, dstId, emergency, encrypted, raw);
+    HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+    std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+    const std::vector<uint8_t>* deny = findTSBK(tsbks, p25::defines::TSBKO::OSP_DENY_RSP);
+    if (deny == nullptr || (*deny)[3U] == p25::defines::ReasonCode::DENY_NO_RF_RSRC_AVAIL) {
+        return 0U;
+    }
+    return (*deny)[3U];
+}
+
+/**
+ * @brief Affiliates home unit 1001 to GROUP_HOMED_ELSEWHERE on talkgroup 600 through a REGISTERED answer.
+ * @param harness Harness prepared by prepareGroupMobility().
+ * @param profile Group service profile the FNE answers with.
+ */
+static void acceptHomedElsewhere(P25HostHarness& harness, const network::roaming::GroupServiceProfile& profile)
+{
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1001U, 0xBB800U, 0x002U, 0x01F4U)));
+    answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, network::roaming::RoamGroupStatus::REGISTERED, profile);
+    REQUIRE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
+    drainTSBKs(*harness.m_control);
+}
+
+TEST_CASE("P25 affiliation to a group homed elsewhere waits for the FNE and is accepted once registered", "[p25][host][roaming][group][hostgroup]")
+{
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    p25::lookups::P25RoamingGroupClient* client = HostTestHooks::p25RoamingGroupClient(*harness.m_control);
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+
+    std::vector<std::vector<uint8_t>> tsbks;
+    std::vector<ExtGroupAffRsp> rsps;
+
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1001U, 0xBB800U, 0x002U, 0x01F4U)));
+    drainFrames(*harness.m_control, tsbks, rsps);
+    CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_ACK_RSP) != nullptr);
+    CHECK(rsps.empty());
+    CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
+    CHECK(client->isPending(1001U));
+
+    // HOST_GRP_AFFIL: SGID $BB800.$002.$01F4, unit by its registration identity $BB800.$001.$0003E9
+    REQUIRE(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 1U);
+    const std::vector<uint8_t> expected = { 0x0BU, 0xB8U, 0x00U, 0x00U, 0x02U, 0x01U, 0xF4U, 0x0BU, 0xB8U, 0x00U, 0x00U, 0x01U, 0x00U, 0x03U, 0xE9U };
+    const std::vector<uint8_t>& report = harness.network()->roamingWrites().back().data;
+    REQUIRE(report.size() == MSG_ROAM_HOST_GRP_REPORT_LEN);
+    CHECK(report[0U] == ROAM_VERSION);
+    CHECK(std::vector<uint8_t>(report.begin() + 6, report.end()) == expected);
+
+    // an SU retry while pending is quieted again and reported once
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1001U, 0xBB800U, 0x002U, 0x01F4U)));
+    drainFrames(*harness.m_control, tsbks, rsps);
+    CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_ACK_RSP) != nullptr);
+    CHECK(rsps.empty());
+    CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 1U);
+
+    // a registration in flight answers nothing on air
+    answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REGISTERING);
+    drainFrames(*harness.m_control, tsbks, rsps);
+    CHECK(rsps.empty());
+    CHECK(client->isPending(1001U));
+
+    // the pushed registration accepts the unit on the mapped talkgroup, naming the group by its home identity
+    GroupServiceProfile secure;
+    secure.present = ROAM_GSP_SEC;
+    secure.security = ROAM_GSP_SEC_SECURE;
+    answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_STATUS, RoamGroupStatus::REGISTERED, secure);
+    drainFrames(*harness.m_control, tsbks, rsps);
+    REQUIRE(rsps.size() == 1U);
+    CHECK(rsps[0U].srcId == 1001U);
+    CHECK(rsps[0U].response == p25::defines::ResponseCode::ACCEPT);
+    CHECK(rsps[0U].netId == 0xBB800U);
+    CHECK(rsps[0U].sysId == 0x002U);
+    CHECK(rsps[0U].groupId == 0x01F4U);
+    CHECK(rsps[0U].dstId == 600U);
+    CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
+    CHECK_FALSE(client->isPending(1001U));
+
+    // a group already registered is accepted at once, and the unit is still reported
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1002U) == 1002U);
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1002U, 0xBB800U, 0x002U, 0x01F4U)));
+    drainFrames(*harness.m_control, tsbks, rsps);
+    REQUIRE(rsps.size() == 1U);
+    CHECK(rsps[0U].response == p25::defines::ResponseCode::ACCEPT);
+    CHECK(rsps[0U].dstId == 600U);
+    CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, 1002U, 600U));
+    CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 2U);
+
+    // a group of this system is unchanged: abbreviated response, nothing reported
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1003U) == 1003U);
+    const size_t writes = harness.network()->roamingWrites().size();
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1003U, 0xBB800U, 0x001U, 500U)));
+    drainFrames(*harness.m_control, tsbks, rsps);
+    CHECK(rsps.empty());
+    CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_GRP_AFF) != nullptr);
+    CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, 1003U, 500U));
+    CHECK(harness.network()->roamingWrites().size() == writes);
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 affiliation to a group homed elsewhere is refused or fails closed unless registered", "[p25][host][roaming][group][hostgroup]")
+{
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+
+    // the unit holds an affiliation to a group of this system first
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1001U, 0xBB800U, 0x001U, 500U)));
+    REQUIRE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 500U));
+    drainTSBKs(*harness.m_control);
+
+    std::vector<std::vector<uint8_t>> tsbks;
+    std::vector<ExtGroupAffRsp> rsps;
+    uint8_t expected = p25::defines::ResponseCode::FAIL;
+
+    SECTION("not capable") {
+        harness.network()->deactivateRoamingForTest();
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1001U, 0xBB800U, 0x002U, 0x01F4U)));
+        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 0U);
+        drainFrames(*harness.m_control, tsbks, rsps);
+    }
+
+    SECTION("answered") {
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1001U, 0xBB800U, 0x002U, 0x01F4U)));
+        REQUIRE(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 1U);
+        drainTSBKs(*harness.m_control);
+        // the prior affiliation stays while the group home is asked
+        CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 500U));
+
+        SECTION("disallowed") {
+            answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::DISALLOWED);
+            expected = p25::defines::ResponseCode::REFUSED;
+        }
+        SECTION("unknown group") {
+            answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_STATUS, RoamGroupStatus::UNKNOWN);
+            expected = p25::defines::ResponseCode::REFUSED;
+        }
+        SECTION("unreachable group home") {
+            answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::UNREACHABLE);
+        }
+        SECTION("rejected by the FNE") {
+            answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REJECTED);
+        }
+        SECTION("FNE without host group mobility") {
+            RoamingMessage gen;
+            gen.subFunc = network::NET_SUBFUNC::ROAM_GEN_RSP;
+            gen.txnId = lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL).txnId;
+            gen.rejectedSubFunc = network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL;
+            gen.result = RoamResult::GEN_PROC_UNSUPPORTED;
+            injectRoaming(harness, gen);
+        }
+        SECTION("no answer") {
+            HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_DEFAULT_HOME_TIMEOUT_MS - 1U);
+            drainFrames(*harness.m_control, tsbks, rsps);
+            CHECK(rsps.empty());
+            HostTestHooks::p25ClockU2U(*harness.m_control, 1U);
+        }
+        bool linkUp = true;
+        SECTION("FNE link lost") {
+            // nothing can be sent; the FNE drops this host's reports with the link
+            harness.network()->deactivateRoamingForTest();
+            HostTestHooks::p25ClockU2U(*harness.m_control, 1U);
+            linkUp = false;
+        }
+
+        // the FNE stops counting the unit
+        if (linkUp) {
+            const RoamingMessage removal = lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL);
+            CHECK(removal.sgid == GROUP_HOMED_ELSEWHERE);
+            CHECK(removal.suid == SUID({ 0xBB800U, 0x001U, 1001U }));
+        }
+        drainFrames(*harness.m_control, tsbks, rsps);
+    }
+
+    REQUIRE(rsps.size() == 1U);
+    CHECK(rsps[0U].response == expected);
+    CHECK(rsps[0U].dstId == 0U);
+    CHECK(rsps[0U].groupId == 0x01F4U);
+    CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
+    // an affiliation that is not accepted removes the prior one
+    CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 500U));
+    CHECK_FALSE(HostTestHooks::p25RoamingGroupClient(*harness.m_control)->isPending(1001U));
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 site refuses a second group homed elsewhere on one local talkgroup", "[p25][host][roaming][group][hostgroup]")
+{
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness, "roamingGroupMap:\n  - BB800.002.01F4=600\n  - BB800.003.01F4=600\n");
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1002U) == 1002U);
+
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1001U, 0xBB800U, 0x002U, 0x01F4U)));
+    drainTSBKs(*harness.m_control);
+
+    std::vector<std::vector<uint8_t>> tsbks;
+    std::vector<ExtGroupAffRsp> rsps;
+
+    SECTION("while the first is pending") {
+    }
+    SECTION("once the first is accepted") {
+        answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REGISTERED);
+        drainFrames(*harness.m_control, tsbks, rsps);
+        REQUIRE(rsps.size() == 1U);
+        REQUIRE(rsps[0U].response == p25::defines::ResponseCode::ACCEPT);
+    }
+
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1002U, 0xBB800U, 0x003U, 0x01F4U)));
+    drainFrames(*harness.m_control, tsbks, rsps);
+    REQUIRE(rsps.size() == 1U);
+    CHECK(rsps[0U].response == p25::defines::ResponseCode::DENY);
+    CHECK(rsps[0U].sysId == 0x003U);
+    CHECK(rsps[0U].dstId == 0U);
+    CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1002U, 600U));
+    CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 1U);
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 group voice on a group homed elsewhere follows its registration and group service profile", "[p25][host][roaming][group][hostgroup]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    GroupServiceProfile profile;
+
+    SECTION("secure only") {
+        profile.present = ROAM_GSP_SEC;
+        profile.security = ROAM_GSP_SEC_SECURE;
+        acceptHomedElsewhere(harness, profile);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ReasonCode::DENY_PROTECT_OPTION_NOT_VALID);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, true) != ReasonCode::DENY_PROTECT_OPTION_NOT_VALID);
+    }
+
+    SECTION("clear only") {
+        profile.present = ROAM_GSP_SEC;
+        profile.security = ROAM_GSP_SEC_CLEAR;
+        acceptHomedElsewhere(harness, profile);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, true) == ReasonCode::DENY_PROTECT_OPTION_NOT_VALID);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) != ReasonCode::DENY_PROTECT_OPTION_NOT_VALID);
+    }
+
+    SECTION("emergency access only") {
+        profile.present = ROAM_GSP_ACCESS;
+        profile.access = 0U;
+        acceptHomedElsewhere(harness, profile);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ReasonCode::DENY_TGT_GROUP_NOT_AUTH);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, true, false) != ReasonCode::DENY_TGT_GROUP_NOT_AUTH);
+    }
+
+    SECTION("not emergency capable") {
+        profile.present = ROAM_GSP_ECAP;
+        profile.emergencyCapable = 0U;
+        acceptHomedElsewhere(harness, profile);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, true, false) == ReasonCode::DENY_CALL_OPTIONS_NOT_VALID);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == 0U);
+    }
+
+    SECTION("group home unreachable, then registered again") {
+        acceptHomedElsewhere(harness, profile);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == 0U);
+        answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_STATUS, RoamGroupStatus::UNREACHABLE);
+        CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ReasonCode::DENY_NO_NET_RSRC_AVAIL);
+        answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_STATUS, RoamGroupStatus::REGISTERED);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == 0U);
+    }
+
+    SECTION("group home deregisters the site") {
+        acceptHomedElsewhere(harness, profile);
+        answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_STATUS, RoamGroupStatus::HOME_DEREGISTERED);
+        CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<ExtGroupAffRsp> rsps;
+        drainFrames(*harness.m_control, tsbks, rsps);
+        const std::vector<uint8_t>* query = findTSBK(tsbks, TSBKO::OSP_GRP_AFF_Q);
+        REQUIRE(query != nullptr);
+        CHECK(getUint24(query->data(), 4U) == 1001U);
+        CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL).sgid == GROUP_HOMED_ELSEWHERE);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 site keeps the FNE's count of its group affiliations current", "[p25][host][roaming][group][hostgroup]")
+{
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    acceptHomedElsewhere(harness, GroupServiceProfile());
+    REQUIRE(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 1U);
+
+    SECTION("refresh") {
+        HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_HOST_GRP_REFRESH_MS - 1U);
+        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 1U);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1U);
+        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 2U);
+        CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL).sgid == GROUP_HOMED_ELSEWHERE);
+    }
+
+    SECTION("local affiliation ends") {
+        HostTestHooks::p25UnitDereg(*harness.m_control, 1001U, false);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+        REQUIRE(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL) == 1U);
+        const RoamingMessage removal = lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL);
+        CHECK(removal.sgid == GROUP_HOMED_ELSEWHERE);
+        CHECK(removal.suid == SUID({ 0xBB800U, 0x001U, 1001U }));
+        HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_HOST_GRP_REFRESH_MS);
+        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 1U);
+    }
+
+    SECTION("FNE link returns") {
+        harness.network()->deactivateRoamingForTest();
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1U);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == p25::defines::ReasonCode::DENY_NO_NET_RSRC_AVAIL);
+
+        harness.network()->activateRoamingForTest(0xBB800U, 0x001U);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1U);
+        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 2U);
+        answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REGISTERED);
+        CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == 0U);
     }
 
     p25::lc::TSBK::setSiteData(previous);

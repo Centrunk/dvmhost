@@ -49,6 +49,7 @@
 #include "p25/lookups/P25AffiliationLookup.h"
 #include "p25/lookups/P25WuidLookup.h"
 #include "p25/lookups/P25RoamingClient.h"
+#include "p25/lookups/P25RoamingGroupClient.h"
 #include "modem/Modem.h"
 
 #include <cstdio>
@@ -397,6 +398,7 @@ namespace p25
         lookups::P25AffiliationLookup* m_affiliations;
         lookups::P25WuidLookup* m_wuidLookup;
         lookups::P25RoamingClient* m_roamingClient;
+        lookups::P25RoamingGroupClient* m_roamingGroupClient;
         ::lookups::VoiceChData m_controlChData;
 
         ::lookups::IdenTable m_idenEntry;
@@ -690,6 +692,14 @@ namespace p25
          * @returns bool True if a home system can be reached; false for a standalone host or a non-roaming link.
          */
         bool roamingContext(network::roaming::RfssIdentity& serving) const;
+        /**
+         * @brief Finds the registration identity an on-air unit's group affiliation is reported to the FNE by: the
+         *  home identity of a roaming SU, or this system's identity and the unit's address for any other unit.
+         * @param srcId On-air unit address.
+         * @param[out] suid Registration identity.
+         * @returns bool True if found; false for a pool WUID no roamer holds or address 0.
+         */
+        bool roamingGroupIdentity(uint32_t srcId, network::roaming::SUID& suid) const;
         /**
          * @brief Applies a Home Deregistration.
          * @param suid SUID named by the home.

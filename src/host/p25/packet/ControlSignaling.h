@@ -524,10 +524,57 @@ namespace p25
              *  A group homed elsewhere is answered in the extended format, naming the group by its home identity.
              * @param grpSysId Home System ID of a group homed in another system.
              * @param groupId Group ID within the group's home system.
-             * @returns uint8_t Grant response code.
+             * @param groupRegistered Flag indicating the FNE holds a registration of a group homed elsewhere; without it
+             *  such a group is reported to the FNE and answered when the FNE gives its status.
+             * @returns uint8_t Grant response code, or GRP_AFF_RSP_PENDING when the answer waits for the FNE.
              */
             uint8_t writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstId, uint32_t grpNetId = 0U, uint32_t grpSysId = 0U,
-                uint32_t groupId = 0U);
+                uint32_t groupId = 0U, bool groupRegistered = false);
+            /**
+             * @brief Reports an affiliation to a group homed in another system that passed this site's checks, and answers it
+             *  at once when the group is already registered, refused, or cannot be reported.
+             * @param srcId Source Radio ID.
+             * @param dstId Working talkgroup at this site.
+             * @param grpNetId Home WACN ID of the group.
+             * @param grpSysId Home System ID of the group.
+             * @param groupId Group ID within the group's home system.
+             * @returns uint8_t Response code written, or GRP_AFF_RSP_PENDING when the answer waits for the FNE.
+             */
+            uint8_t writeRF_TSDU_Grp_Aff_Rsp_Foreign(uint32_t srcId, uint32_t dstId, uint32_t grpNetId, uint32_t grpSysId, uint32_t groupId);
+            /**
+             * @brief Answers a pending affiliation to a group homed in another system once the FNE gives the group's status.
+             * @param wuid Source Radio ID.
+             * @param wgid Working talkgroup at this site.
+             * @param sgid Group homed in another system.
+             * @param status Group status (network::roaming::RoamGroupStatus::E).
+             * @returns bool True if the affiliation was accepted on air; otherwise, false.
+             */
+            bool processRoamingGroupOutcome(uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status);
+            /**
+             * @brief Releases an accepted affiliation to a group homed in another system whose registration ended, and
+             *  queries the unit's group affiliation.
+             * @param wuid Source Radio ID.
+             * @param wgid Working talkgroup at this site.
+             * @param sgid Group homed in another system.
+             * @param status Group status (network::roaming::RoamGroupStatus::E).
+             */
+            void processRoamingGroupLost(uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status);
+            /**
+             * @brief Checks a group voice request against the registration and group service profile of a group homed in
+             *  another system, and denies it on air when the profile does not allow it.
+             * @param srcId Source Radio ID.
+             * @param dstId Working talkgroup.
+             * @param emergency Flag indicating an emergency request.
+             * @param encrypted Flag indicating an encrypted request.
+             * @returns bool True if the request may proceed; otherwise, false (a deny was written).
+             */
+            bool checkRoamingGroupService(uint32_t srcId, uint32_t dstId, bool emergency, bool encrypted);
+            /**
+             * @brief Removes a unit's group affiliation (with its network announcement and any report to the FNE), as an
+             *  affiliation that is not accepted requires.
+             * @param srcId Source Radio ID.
+             */
+            void releaseGroupAffiliation(uint32_t srcId);
             /**
              * @brief Helper to write an extended format group affiliation response for a group homed in another system.
              * @param srcId Source Radio ID.
