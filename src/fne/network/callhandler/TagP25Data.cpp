@@ -1611,8 +1611,18 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
             case TSBKO::ISP_EMERG_ALRM_REQ:
                 {
                     lc::tsbk::ISP_EMERG_ALRM_REQ* isp = static_cast<lc::tsbk::ISP_EMERG_ALRM_REQ*>(tsbk.get());
-                    m_network->subscriberOperations().oneShot(SubscriberOperationStore::Protocol::P25,
-                        SubscriberOperationStore::Kind::EMERG_ALRM, isp->getSrcId(), peerId);
+
+                    // subscriber operations are keyed by this system's Unit IDs; a roaming source is reported by SUID
+                    if ((buffer[14U] & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID) {
+                        const uint32_t srcSysId = GET_UINT16(buffer, 11U);
+                        const uint32_t srcNetId = GET_UINT24(buffer, 16U);
+                        LogWarning(LOG_P25, "PEER %u emergency alarm from roaming SU $%05X.$%03X.$%06X, dstId = %u", peerId, srcNetId, srcSysId,
+                            isp->getSrcId(), isp->getDstId());
+                    }
+                    else {
+                        m_network->subscriberOperations().oneShot(SubscriberOperationStore::Protocol::P25,
+                            SubscriberOperationStore::Kind::EMERG_ALRM, isp->getSrcId(), peerId);
+                    }
                 }
                 break;
             case TSBKO::IOSP_UU_VCH:
