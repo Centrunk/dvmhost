@@ -490,6 +490,12 @@ public:
      */
     static p25::lookups::P25RoamingClient* p25RoamingClient(p25::Control& control);
     /**
+     * @brief Gets the P25 roaming group client.
+     * @param control P25 controller.
+     * @returns p25::lookups::P25RoamingGroupClient* Roaming group client.
+     */
+    static p25::lookups::P25RoamingGroupClient* p25RoamingGroupClient(p25::Control& control);
+    /**
      * @brief Gets the network instance the P25 controller currently references.
      * @param control P25 controller.
      * @returns network::Network* Referenced network, or nullptr once detached.

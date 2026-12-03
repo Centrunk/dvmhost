@@ -109,6 +109,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_affiliations(nullptr),
     m_wuidLookup(nullptr),
     m_roamingClient(nullptr),
+    m_roamingGroupClient(nullptr),
     m_controlChData(),
     m_idenEntry(),
     m_activeTG(),
@@ -297,6 +298,23 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_roamingClient->setRegCmdCallback([this](const network::roaming::SUID& suid) { return processRoamingRegCmd(suid); });
     m_roamingClient->setForcedExpiryCallback([this](const network::roaming::SUID& suid) { processRoamingRelease(suid); });
 
+    // affiliations to groups homed in another system are registered by the FNE; the outcome answers the SU on air
+    m_roamingGroupClient = new lookups::P25RoamingGroupClient(network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS);
+    m_roamingGroupClient->setContextProvider([this](network::roaming::RfssIdentity& serving) { return roamingContext(serving); });
+    m_roamingGroupClient->setSender([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
+        return m_network != nullptr && m_network->writeRoaming((network::NET_SUBFUNC::ENUM)subFunc, data, length);
+    });
+    m_roamingGroupClient->setOutcomeCallback([this](uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status) {
+        return m_control->processRoamingGroupOutcome(wuid, wgid, sgid, status);
+    });
+    m_roamingGroupClient->setLostCallback([this](uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status) {
+        m_control->processRoamingGroupLost(wuid, wgid, sgid, status);
+    });
+    m_roamingGroupClient->setHoldsCallback([this](uint32_t wuid, uint32_t wgid, const network::roaming::SUID& suid) {
+        network::roaming::SUID current;
+        return m_affiliations->isGroupAff(wuid, wgid) && roamingGroupIdentity(wuid, current) && current == suid;
+    });
+
     std::random_device rd;
     std::mt19937 mt(rd());
     m_random = mt;
@@ -330,6 +348,10 @@ Control::~Control()
 
     if (m_roamingClient != nullptr) {
         delete m_roamingClient;
+    }
+
+    if (m_roamingGroupClient != nullptr) {
+        delete m_roamingGroupClient;
     }
 
     if (m_voice != nullptr) {
@@ -601,6 +623,7 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
         roamingHomeTimeout = network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS;
     }
     m_roamingClient->setHomeTimeout(roamingHomeTimeout);
+    m_roamingGroupClient->setTimeout(roamingHomeTimeout);
 
     lc::LC::setSiteData(m_siteData);
     lc::TDULC::setSiteData(m_siteData);
@@ -3159,6 +3182,16 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
     if (m_network != nullptr) {
         m_network->setP25RoamingIdentity(m_siteData.netId(), m_siteData.sysId(), m_siteData.rfssId());
         m_network->setP25RoamingCallback([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
+            // the host group exchange has its own client; a general response may answer either client's request
+            if (network::roaming::Roaming::isHostGroup(subFunc)) {
+                m_roamingGroupClient->processMessage(subFunc, data, length);
+                return;
+            }
+
+            if (subFunc == network::NET_SUBFUNC::ROAM_GEN_RSP) {
+                m_roamingGroupClient->processMessage(subFunc, data, length);
+            }
+
             m_roamingClient->processMessage(subFunc, data, length);
         });
     }
@@ -3302,6 +3335,29 @@ bool Control::parseRoamingSysIds(yaml::Node& node, std::vector<uint32_t>& sysIds
     }
 
     return true;
+}
+
+/* Finds the registration identity an affiliation of an on-air unit is reported to the FNE by. */
+
+bool Control::roamingGroupIdentity(uint32_t srcId, network::roaming::SUID& suid) const
+{
+    // a roaming SU is known to the FNE by its home identity, never by its WUID
+    if (m_wuidLookup->isPoolWuid(srcId)) {
+        lookups::P25WuidLookup::SUID wsuid;
+        if (!m_wuidLookup->findByWuid(srcId, wsuid)) {
+            return false;
+        }
+
+        suid.netId = wsuid.netId;
+        suid.sysId = wsuid.sysId;
+        suid.unitId = wsuid.unitId;
+        return true;
+    }
+
+    suid.netId = m_siteData.netId();
+    suid.sysId = m_siteData.sysId();
+    suid.unitId = srcId;
+    return srcId != 0U;
 }
 
 /* Fills the serving RFSS identity and reports whether the FNE link negotiated P25 roaming. */
