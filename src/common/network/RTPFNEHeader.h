@@ -183,6 +183,13 @@ namespace network
             ROAM_GRP_PTT_END = 0x56U,               //!< P25 Roaming Group PTT Transmit End (either direction)
             ROAM_GRP_PTT_WAIT = 0x57U,              //!< P25 Roaming Group PTT Transmit Wait (group home to serving)
             ROAM_GRP_CALL_RELEASE = 0x58U,          //!< P25 Roaming Group Call Release of a segment or the whole call (either direction)
+            ROAM_SD_REQ = 0x60U,                    //!< P25 Roaming Supplementary Data Request (toward the destination)
+            ROAM_SD_RSP = 0x61U,                    //!< P25 Roaming Supplementary Data Response (toward the source)
+            ROAM_SD_SRSP = 0x63U,                   //!< P25 Roaming Supplementary Data Secondary Response (destination home toward destination servings)
+            ROAM_SD_INTEREST_REG = 0x64U,           //!< P25 Roaming Group SD Interest Registration (serving to group home)
+            ROAM_SD_INTEREST_REG_RSP = 0x65U,       //!< P25 Roaming Group SD Interest Registration Response (group home to serving)
+            ROAM_SD_INTEREST_DEREG = 0x66U,         //!< P25 Roaming Group SD Interest Deregistration (serving to group home)
+            ROAM_SD_INTEREST_DEREG_RSP = 0x67U,     //!< P25 Roaming Group SD Interest Deregistration Response (group home to serving)
             ROAM_GEN_RSP = 0x7FU                   //!< P25 Roaming General Response (unsupported request)
         };
     };
