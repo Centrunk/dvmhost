@@ -2150,6 +2150,12 @@ void Voice::writeNet_LDU1()
         outboundLC.setNetId(netId);
         outboundLC.setSysId(sysId);
         outboundLC.setLCO(LCO::EXPLICIT_SOURCE_ID);
+
+        // a roaming source that is not registered here has no address at this site; its full home identity
+        // is carried here while the voice-user link control shows source address 0
+        if (m_p25->m_netSourceRoaming && outboundLC.getSrcId() == 0U) {
+            outboundLC.setSrcId(m_p25->m_netSourceSuid.unitId);
+        }
     }
 
     // advance the phase after a signaling slot or a voice-user LC in a traffic slot
