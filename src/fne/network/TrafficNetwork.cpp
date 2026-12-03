@@ -278,6 +278,7 @@ void TrafficNetwork::setP25RoamingConfig(const RoamingConfig& config)
 
     // a zero identity disables the mobility service
     m_roaming->setIdentity(config.netId(), config.sysId(), config.expires());
+    m_roaming->setGroupSystems(config.groupSystems());
 }
 
 /* Helper to set configuration options. */
@@ -2388,6 +2389,35 @@ void TrafficNetwork::RoamingHostAdapter::eraseUnitRoute(const roaming::SUID& sui
     }
 
     m_network->m_unitRouteRegistry.eraseSuid(suid, link.peerId);
+}
+
+/* Looks up a group of this system in the talkgroup rules. */
+
+bool TrafficNetwork::RoamingHostAdapter::findHomeGroup(uint32_t groupId, roaming::GroupServiceProfile& profile)
+{
+    if (m_network->m_tidLookup == nullptr || groupId == 0U || groupId > roaming::ROAM_MAX_GROUP_ID) {
+        return false;
+    }
+
+    lookups::TalkgroupRuleGroupVoice tg = m_network->m_tidLookup->find(groupId);
+    if (tg.isInvalid() || !tg.config().active()) {
+        return false;
+    }
+
+    // a strapped talkgroup is secure only and a clear talkgroup clear only; a selectable talkgroup leaves g-sec at
+    //  its default (both)
+    roaming::GroupServiceProfile out;
+    if (tg.config().strapping() == lookups::TG_STRAPPING_STRAPPED) {
+        out.present |= roaming::ROAM_GSP_SEC;
+        out.security = roaming::ROAM_GSP_SEC_SECURE;
+    }
+    else if (tg.config().strapping() == lookups::TG_STRAPPING_CLEAR) {
+        out.present |= roaming::ROAM_GSP_SEC;
+        out.security = roaming::ROAM_GSP_SEC_CLEAR;
+    }
+
+    profile = out;
+    return true;
 }
 
 /* Helper to determine if the peer is local to this master. */

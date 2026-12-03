@@ -701,6 +701,9 @@ bool HostFNE::createMasterNetwork()
     case network::RoamingConfigLoad::IDENTITY_IGNORED:
         LogWarning(LOG_HOST, "system.p25NetId and system.p25SysId are ignored while system.systemIdentityEnforcement is off");
         break;
+    case network::RoamingConfigLoad::INVALID_GROUP_SYSTEMS:
+        identityError = "system.p25RoamingGroupSystems entries require netId and sysId (hexadecimal) naming another system, outside BEE00 - BEEFF and listed once, and a non-empty talkgroups list (1 - 65535)";
+        break;
     default:
         break;
     }
@@ -726,6 +729,9 @@ bool HostFNE::createMasterNetwork()
     LogInfo("    P25 Roaming: %s", roamingConfig.enabled() ? "enabled" : "disabled");
     if (roamingConfig.enabled()) {
         LogInfo("    P25 Roaming Expires: %us", roamingConfig.expires());
+        for (const network::RoamingGroupSystem& system : roamingConfig.groupSystems()) {
+            LogInfo("    P25 Roaming Group System: $%05X.$%03X, %u talkgroup(s)", system.netId, system.sysId, (uint32_t)system.talkgroups.size());
+        }
     }
 
     m_network->setP25RoamingConfig(roamingConfig);
