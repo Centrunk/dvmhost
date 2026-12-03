@@ -219,18 +219,19 @@ call control between systems"):
 - PDU-borne SNDCP control data (for example context activation) and conventional data
   registration from a pool WUID are logged as denied. No local SNDCP state is created, nothing is
   forwarded, and no response is sent (both responses are FNE-owned).
-- Emergency alarms are acknowledged, logged (warning and activity log with SUID, WUID, and
-  site) and forwarded to the network under the SU's home identity, whatever its service profile:
-  the message header is flagged as for group voice and the trunking block carries the home Unit
-  ID. The FNE logs the alarm by SUID and does not record it as a subscriber operation of one of its
-  own units. A host never repeats such a block on air. The FNE delivers such a block to its own
-  sites only; it never repeats it to another system (see "Supplementary data between systems").
+- Emergency alarms (and their cancellation), call alerts, short messages, status updates and
+  radio monitor requests from a roaming SU are supplementary data between systems. A control
+  channel sends them to the FNE as `ROAM_SD_REQ` when roaming is negotiated, and denies them with
+  `DENY_SYS_UNSUPPORTED_SVC` otherwise. They are never forwarded as a trunking block (see
+  "Supplementary data host behavior").
 - Acknowledgement, status query, group affiliation query, authentication, and radio monitor
   responses from a roaming SU are ignored (logged only in verbose mode).
 - A request from an unassigned pool WUID (including the responses above) is answered with a
   Unit Registration Command.
 - Unit-addressed requests from Home SUs to a pool WUID (call alert, status and message updates,
-  radio monitor) are denied with `DENY_SYS_UNSUPPORTED_SVC` and are not mirrored to the network.
+  radio monitor) are sent as supplementary data when roaming is negotiated. Otherwise they are
+  denied with `DENY_SYS_UNSUPPORTED_SVC`. They are never mirrored to the network as a trunking
+  block.
   A unit-to-unit voice request to a pool WUID goes to call control, and is denied the same way
   without it. Acknowledgement, status query, and extended function
   responses addressed to a pool WUID are consumed locally and not forwarded. Unit-to-unit voice
@@ -994,7 +995,8 @@ delivers to the sites with members in its group Serving Registration.
 
 ### Host contract
 
-The host hookup is a later change; the FNE side is in place.
+Both sides are in place; the host's handling is described under "Supplementary data host behavior"
+below.
 
 - Calling side: for a request whose source is a roamer, whose destination unit is foreign or
   away, or whose destination group is homed in another system, the host sends `ROAM_SD_REQ` with
@@ -1010,7 +1012,8 @@ The host hookup is a later change; the FNE side is in place.
   own tag) and does not repeat it.
 - The emergency functions are acknowledged on air by the host as today; the result only reports
   delivery.
-- Until hosts send `ROAM_SD_REQ`, a supplementary data trunking block with a roaming party (a
+- A host that does not send `ROAM_SD_REQ` (built before the host side, or a host that is not a
+  control channel) may still send supplementary data as a trunking block. A block with a roaming party (a
   flagged source or destination, or an own unit registered in another system) is delivered to
   this FNE's own sites only and never repeated to another system's link; a flagged destination
   reached only through another system is dropped. One warning is logged per block.
@@ -1034,6 +1037,91 @@ The host hookup is a later change; the FNE side is in place.
 | `SDE_RESPONSE_TIMEOUT` (`0x77`) | `DENY_CALL_TIMEOUT` (closest available) |
 | `SDE_TRANSPORT_FAILURE` (`0x75`), `SDE_DOWNSTREAM_TIMEOUT` (`0x79`) | `DENY_NO_NET_RSRC_AVAIL` (closest available) |
 | `SDE_REQUEST_UNKNOWN` (`0x70`), obsolete `0x71` | `DENY_SYS_UNSUPPORTED_SVC` (closest available) |
+
+### Supplementary data host behavior
+
+A control channel host serves both of its roles in `SuppDataControl`
+(`src/host/p25/packet/SuppDataControl.{h,cpp}`). It sees each inbound TSBK before the local service path.
+
+Calling serving (requests from RF):
+
+- A request takes this path when a party is a roamer registered here (a pool WUID), when it names
+  a unit of another system by its full identity (an extended request), or, for the emergency
+  functions, when the source is a roamer or the talkgroup is a group homed elsewhere that the unit
+  is accepted on. A request between own units on own talkgroups keeps the local path unchanged.
+- Services sent: call alert (`CALL_ALRT_REQ`), short message (`MSG_UPDT_REQ`, the 16-bit message
+  as two octets), status update (`STS_UPDT_REQ`, user status then unit status), radio unit monitor
+  (`RAD_MON_REQ`, one octet: the TX multiplier), emergency alarm (`EMERG_ALRM_REQ`, the two special
+  information octets when either is nonzero, otherwise none), and emergency alarm cancellation
+  (`CAN_SRV_REQ` for `EMERG_ALRM_REQ` naming its group).
+- Checks before sending, each denied on air and never sent:
+  - Roaming must be negotiated on the FNE link, or the request is denied
+    `DENY_SYS_UNSUPPORTED_SVC`. It is never served as a local-only action.
+    `BaseNetwork::writeMaster()` refuses the `ROAMING` function on such a link as well.
+  - An own source needs the site RID ACL and a registration here.
+  - A roamer needs its home's answer, or it is denied `DENY_REQ_UNIT_NOT_REG_HOME`. A roamer with
+    no access, emergency-only access or inhibited is denied `DENY_REQ_UNIT_NOT_AUTH` for anything
+    but the emergency functions.
+  - An own talkgroup must pass the talkgroup ACL.
+  - An unknown or unregistered roamer is left to the local path, which commands it to register.
+- The request carries the host's transaction ID, a tag of the site's RFSS identity and a sequence
+  (seeded from the clock at start-up), the full source and destination identities, and the group
+  the source is affiliated to here by its home identity (zero when it has none).
+- When the request is sent, the requester gets `ACK_RSP_FNE` sourced by the FNE (pending). The
+  emergency functions get the same acknowledgement as a local alarm. A repeat of a pending request
+  is acknowledged again but not sent again.
+- On `ROAM_SD_RSP` (matched by transaction ID, tag sequence and function):
+  - Success is aired as `ACK_RSP_FNE` sourced by the target unit (additional information = the
+    target's address here).
+  - A failure is aired as a deny with the reason from the table above.
+  - A general response rejecting the request is aired as `DENY_SYS_UNSUPPORTED_SVC`.
+  - With no answer within 5 s (longer than the FNE's own end-to-end timer) the request is denied
+    `DENY_NO_NET_RSRC_AVAIL`.
+  - For the emergency functions the result is logged only.
+
+Destination serving (`ROAM_SD_REQ` with target role called serving):
+
+- Unit delivery: the destination must be registered at this site, or the host answers
+  `SDE_SU_NR_AT_SERVING`. The source is named by its address here: its WUID when it roams here,
+  its Unit ID when it is an own unit. The host airs:
+  - `CALL_ALRT`, `MSG_UPDT` or `STS_UPDT`, and waits for `ACK_RSP_U` from the unit for that
+    service;
+  - `STS_Q`, and waits for `STS_Q_RSP`; the two status octets go back as the response parameters;
+  - `EXT_FNCT_CMD` check, inhibit or uninhibit, and waits for the matching `EXT_FNCT_RSP`
+    acknowledgement. A source with no address here is named by the FNE's WUID as the argument.
+- The OSP is aired again every second. The unit's acknowledgement is answered `SUCCESS`.
+  Without one by 2.5 s the host answers `SDE_UNSUCCESSFUL_FWD`.
+- `ROAM_SD_SRSP` ends the repeats.
+- A repeated request is answered again from the stored answer for 3.8 s.
+- An acknowledgement that answers a delivery is consumed. It does not reach the local path or the
+  network.
+- Group delivery: nothing is aired. Group supplementary data is not routed to mobile SUs, and a
+  control channel does not air a network emergency alarm. If the group has a talkgroup here, the
+  host logs the request (an activity log line for an emergency alarm) and answers `SUCCESS`;
+  otherwise it answers `SDE_UNSUCCESSFUL_FWD`. Its own group request coming back (its own tag) is
+  answered `SUCCESS` and not repeated.
+
+Host limitations (not verified over the air):
+
+- An emergency alarm from a roamer, or from an own unit on a group homed elsewhere, no longer
+  reaches the FNE as a trunking block. Dispatch consoles that read the trunking block do not see
+  it. A delivered group alarm is answered but not shown to anything at the site.
+- Units that have no address here can be named on air only by the extended (SUID) forms, and the
+  host does not encode the extended `ACK_RSP_FNE`, `CALL_ALRT`, `MSG_UPDT`, `STS_UPDT` or
+  `RAD_MON_CMD`. So:
+  - a success for such a target is acknowledged as sourced by the FNE;
+  - a delivery from such a source other than an extended function is answered
+    `SDE_UNSUCCESSFUL_FWD`.
+- The host cannot tell that an own unit is registered in another system (away). A request
+  between own units keeps the local path.
+- Not sent from RF:
+  - status query: the inbound `STS_Q_REQ` has no local handling;
+  - radio check, inhibit, uninhibit, detach and individual regroup: there is no subscriber
+    originator for these.
+- Not delivered (answered `SDE_UNSUCCESSFUL_FWD`): radio detach, individual regroup and its
+  cancellation, and radio unit monitor. The `RAD_MON_CMD` encoder (`IOSP_RAD_MON::encode()`) adds
+  the source and target addresses into one field, so the command would not name the target.
+- Hosts that share one RFSS identity keep tags apart only by their clock-seeded sequences.
 
 ### Departures from TIA-102.BACD-B
 
