@@ -598,7 +598,7 @@ public:
      * @return True if found, false otherwise.
      */
     static bool findSuidRegistration(network::TrafficNetwork& network, const network::roaming::SUID& suid,
-        network::SuidRegistrationTable::Entry& entry);
+        fne_lookups::ForeignAffiliationLookup::Entry& entry);
     /**
      * @brief Resolves the next-hop peer of a SUID route.
      * @param network The TrafficNetwork instance.

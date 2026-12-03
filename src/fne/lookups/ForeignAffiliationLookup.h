@@ -8,13 +8,13 @@
  *
  */
 /**
- * @file SuidRegistrationTable.h
- * @ingroup fne_network
- * @file SuidRegistrationTable.cpp
- * @ingroup fne_network
+ * @file ForeignAffiliationLookup.h
+ * @ingroup fne_lookups
+ * @file ForeignAffiliationLookup.cpp
+ * @ingroup fne_lookups
  */
-#if !defined(__SUID_REGISTRATION_TABLE_H__)
-#define __SUID_REGISTRATION_TABLE_H__
+#if !defined(__FNE_FOREIGN_AFFILIATION_LOOKUP_H__)
+#define __FNE_FOREIGN_AFFILIATION_LOOKUP_H__
 
 #include "fne/Defines.h"
 #include "common/network/roaming/P25Roaming.h"
@@ -24,7 +24,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace network
+namespace fne_lookups
 {
     // ---------------------------------------------------------------------------
     //  Class Declaration
@@ -33,25 +33,25 @@ namespace network
     /**
      * @brief Stores foreign (roaming) SU registrations and group affiliations by packed SUID and owning peer.
      *  Own-system units stay in the per-peer affiliation lookups keyed by bare Unit ID.
-     * @ingroup fne_network
+     * @ingroup fne_lookups
      */
-    class HOST_SW_API SuidRegistrationTable {
+    class HOST_SW_API ForeignAffiliationLookup {
     public:
         /**
          * @brief One foreign SU known behind a peer.
-         * @ingroup fne_network
+         * @ingroup fne_lookups
          */
         struct Entry {
-            roaming::SUID suid;                         //!< Foreign SUID.
+            network::roaming::SUID suid;                         //!< Foreign SUID.
             uint32_t peerId = 0U;                       //!< Peer that announced the SU.
             uint32_t talkgroup = 0U;                    //!< Affiliated local talkgroup (0 = none).
             bool registered = false;                    //!< True while the SU is registered behind the peer.
         };
 
         /**
-         * @brief Initializes a new instance of the SuidRegistrationTable class.
+         * @brief Initializes a new instance of the ForeignAffiliationLookup class.
          */
-        SuidRegistrationTable();
+        ForeignAffiliationLookup();
 
         /**
          * @brief Registers a foreign SU behind a peer (moving it from any other peer).
@@ -59,14 +59,14 @@ namespace network
          * @param peerId Announcing peer ID.
          * @returns bool True if stored; false for peer 0 or an out-of-range SUID.
          */
-        bool registerUnit(const roaming::SUID& suid, uint32_t peerId);
+        bool registerUnit(const network::roaming::SUID& suid, uint32_t peerId);
         /**
          * @brief Removes a foreign SU when it is registered behind the specified peer.
          * @param suid Foreign SUID.
          * @param peerId Announcing peer ID.
          * @returns bool True if removed; otherwise, false.
          */
-        bool deregisterUnit(const roaming::SUID& suid, uint32_t peerId);
+        bool deregisterUnit(const network::roaming::SUID& suid, uint32_t peerId);
         /**
          * @brief Records a foreign SU's group affiliation behind a peer (moving it from any other peer, which ends
          *  its registration there).
@@ -76,14 +76,14 @@ namespace network
          * @param[out] previousPeerId Peer the SU was moved from (0 when it was not behind another peer).
          * @returns bool True if stored; false for peer 0 or an out-of-range SUID.
          */
-        bool affiliate(const roaming::SUID& suid, uint32_t peerId, uint32_t talkgroup, uint32_t& previousPeerId);
+        bool affiliate(const network::roaming::SUID& suid, uint32_t peerId, uint32_t talkgroup, uint32_t& previousPeerId);
         /**
          * @brief Replaces a peer's foreign registrations with a complete snapshot.
          * @param peerId Announcing peer ID.
          * @param regs Complete list of foreign SUIDs registered behind the peer.
-         * @returns std::vector<roaming::SUID> SUIDs whose registration the snapshot removed.
+         * @returns std::vector<network::roaming::SUID> SUIDs whose registration the snapshot removed.
          */
-        std::vector<roaming::SUID> replacePeerRegistrations(uint32_t peerId, const std::vector<roaming::SUID>& regs);
+        std::vector<network::roaming::SUID> replacePeerRegistrations(uint32_t peerId, const std::vector<network::roaming::SUID>& regs);
         /**
          * @brief Replaces a peer's foreign affiliations with a complete snapshot (moving each listed SU from any other
          *  peer, which ends its registration there).
@@ -91,20 +91,20 @@ namespace network
          * @param affs Complete list of foreign SUIDs and talkgroups behind the peer.
          * @returns std::vector<Entry> Entries the snapshot moved from another peer, as they were before the move.
          */
-        std::vector<Entry> replacePeerAffiliations(uint32_t peerId, const std::vector<roaming::SuidAnnouncement>& affs);
+        std::vector<Entry> replacePeerAffiliations(uint32_t peerId, const std::vector<network::roaming::SuidAnnouncement>& affs);
         /**
          * @brief Removes every foreign SU behind a peer.
          * @param peerId Peer ID.
-         * @returns std::vector<roaming::SUID> Removed SUIDs.
+         * @returns std::vector<network::roaming::SUID> Removed SUIDs.
          */
-        std::vector<roaming::SUID> erasePeer(uint32_t peerId);
+        std::vector<network::roaming::SUID> erasePeer(uint32_t peerId);
         /**
          * @brief Finds a foreign SU.
          * @param suid Foreign SUID.
          * @param[out] entry Entry when found.
          * @returns bool True if found; otherwise, false.
          */
-        bool find(const roaming::SUID& suid, Entry& entry) const;
+        bool find(const network::roaming::SUID& suid, Entry& entry) const;
         /**
          * @brief Gets a copy of every entry.
          * @returns std::vector<Entry> Entries.
@@ -115,6 +115,6 @@ namespace network
         mutable std::mutex m_mutex;
         std::unordered_map<uint64_t, Entry> m_entries;
     };
-} // namespace network
+} // namespace fne_lookups
 
-#endif // __SUID_REGISTRATION_TABLE_H__
+#endif // __FNE_FOREIGN_AFFILIATION_LOOKUP_H__

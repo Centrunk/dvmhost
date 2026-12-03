@@ -7,8 +7,9 @@
  *  Copyright (C) 2026 David Andrzejewski
  *
  */
-#include "fne/network/SuidRegistrationTable.h"
+#include "fne/lookups/ForeignAffiliationLookup.h"
 
+using namespace fne_lookups;
 using namespace network;
 using namespace network::roaming;
 
@@ -18,9 +19,9 @@ using namespace network::roaming;
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
-/* Initializes a new instance of the SuidRegistrationTable class. */
+/* Initializes a new instance of the ForeignAffiliationLookup class. */
 
-SuidRegistrationTable::SuidRegistrationTable() :
+ForeignAffiliationLookup::ForeignAffiliationLookup() :
     m_mutex(),
     m_entries()
 {
@@ -29,7 +30,7 @@ SuidRegistrationTable::SuidRegistrationTable() :
 
 /* Registers a foreign SU behind a peer. */
 
-bool SuidRegistrationTable::registerUnit(const SUID& suid, uint32_t peerId)
+bool ForeignAffiliationLookup::registerUnit(const SUID& suid, uint32_t peerId)
 {
     if (peerId == 0U || !suid.valid()) {
         return false;
@@ -49,7 +50,7 @@ bool SuidRegistrationTable::registerUnit(const SUID& suid, uint32_t peerId)
 
 /* Removes a foreign SU when it is registered behind the specified peer. */
 
-bool SuidRegistrationTable::deregisterUnit(const SUID& suid, uint32_t peerId)
+bool ForeignAffiliationLookup::deregisterUnit(const SUID& suid, uint32_t peerId)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_entries.find(suid.pack());
@@ -63,7 +64,7 @@ bool SuidRegistrationTable::deregisterUnit(const SUID& suid, uint32_t peerId)
 
 /* Records a foreign SU's group affiliation behind a peer. */
 
-bool SuidRegistrationTable::affiliate(const SUID& suid, uint32_t peerId, uint32_t talkgroup, uint32_t& previousPeerId)
+bool ForeignAffiliationLookup::affiliate(const SUID& suid, uint32_t peerId, uint32_t talkgroup, uint32_t& previousPeerId)
 {
     previousPeerId = 0U;
     if (peerId == 0U || !suid.valid()) {
@@ -85,7 +86,7 @@ bool SuidRegistrationTable::affiliate(const SUID& suid, uint32_t peerId, uint32_
 
 /* Replaces a peer's foreign registrations with a complete snapshot. */
 
-std::vector<SUID> SuidRegistrationTable::replacePeerRegistrations(uint32_t peerId, const std::vector<SUID>& regs)
+std::vector<SUID> ForeignAffiliationLookup::replacePeerRegistrations(uint32_t peerId, const std::vector<SUID>& regs)
 {
     std::vector<SUID> removed;
     std::unordered_set<uint64_t> keep;
@@ -127,7 +128,7 @@ std::vector<SUID> SuidRegistrationTable::replacePeerRegistrations(uint32_t peerI
 
 /* Replaces a peer's foreign affiliations with a complete snapshot. */
 
-std::vector<SuidRegistrationTable::Entry> SuidRegistrationTable::replacePeerAffiliations(uint32_t peerId,
+std::vector<ForeignAffiliationLookup::Entry> ForeignAffiliationLookup::replacePeerAffiliations(uint32_t peerId,
     const std::vector<SuidAnnouncement>& affs)
 {
     std::vector<Entry> moved;
@@ -170,7 +171,7 @@ std::vector<SuidRegistrationTable::Entry> SuidRegistrationTable::replacePeerAffi
 
 /* Removes every foreign SU behind a peer. */
 
-std::vector<SUID> SuidRegistrationTable::erasePeer(uint32_t peerId)
+std::vector<SUID> ForeignAffiliationLookup::erasePeer(uint32_t peerId)
 {
     std::vector<SUID> removed;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -189,7 +190,7 @@ std::vector<SUID> SuidRegistrationTable::erasePeer(uint32_t peerId)
 
 /* Finds a foreign SU. */
 
-bool SuidRegistrationTable::find(const SUID& suid, Entry& entry) const
+bool ForeignAffiliationLookup::find(const SUID& suid, Entry& entry) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_entries.find(suid.pack());
@@ -203,7 +204,7 @@ bool SuidRegistrationTable::find(const SUID& suid, Entry& entry) const
 
 /* Gets a copy of every entry. */
 
-std::vector<SuidRegistrationTable::Entry> SuidRegistrationTable::snapshot() const
+std::vector<ForeignAffiliationLookup::Entry> ForeignAffiliationLookup::snapshot() const
 {
     std::vector<Entry> entries;
     std::lock_guard<std::mutex> lock(m_mutex);
