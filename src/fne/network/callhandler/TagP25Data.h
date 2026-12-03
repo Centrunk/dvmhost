@@ -213,6 +213,23 @@ namespace network
              * @param dstId Destination Radio ID.
              */
             void write_TSDU_U_Reg_Cmd(uint32_t peerId, uint32_t dstId);
+            /**
+             * @brief Helper to tell a host that its talker may not transmit on a group under roaming group call control,
+             *  by a grant denial (TDU with the grant demand and grant denial control flags) naming the group and talker.
+             * @param peerId Host peer ID (a control channel host).
+             * @param sgid Group.
+             * @param talker Talker.
+             */
+            void writeGroupFloorDenied(uint32_t peerId, const network::roaming::SGID& sgid, const network::roaming::SUID& talker);
+            /**
+             * @brief Helper to answer a host's grant request on a group homed in another system with a group voice grant.
+             * @param peerId Host peer ID (a control channel host).
+             * @param sgid Group homed in another system.
+             * @param talker Talker.
+             * @param serviceOptions Service options of the talk spurt.
+             */
+            void writeGroupFloorGranted(uint32_t peerId, const network::roaming::SGID& sgid, const network::roaming::SUID& talker,
+                uint8_t serviceOptions);
 
             /**
              * @brief Gets instance of the P25PacketData class.
@@ -507,6 +524,36 @@ namespace network
              */
             bool writeRoamingCallVoice(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
                 uint32_t streamId, const CallVoiceHop& hop);
+            /**
+             * @brief Helper to hand group voice to roaming group call control. A frame of a group this FNE homes and
+             *  arbitrates continues on the talkgroup path with its header naming the talker as this system sees it.
+             * @param[in,out] buffer P25 network message; rewritten when the talkgroup path continues.
+             * @param len Length of the message in bytes.
+             * @param peerId Peer ID the message arrived from.
+             * @param ssrc RTP synchronization source ID.
+             * @param pktSeq RTP packet sequence.
+             * @param streamId Stream ID.
+             * @param fromUpstream Flag indicating the message arrived from an upstream master.
+             * @param duid Data unit ID of the frame.
+             * @param[out] result Value processFrame returns when the frame was handled here.
+             * @param[out] localPath Flag indicating the talkgroup path continues for this system's own sites only.
+             * @returns bool True, if group call control handled (forwarded or dropped) the frame, otherwise false.
+             */
+            bool routeRoamingGroupVoice(uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
+                uint32_t streamId, bool fromUpstream, P25DEF::DUID::E duid, bool& result, bool& localPath);
+            /**
+             * @brief Helper to write a group voice frame on one hop of a roaming group call, naming the group and talker
+             *  as the far end of that hop sees them.
+             * @param[in] buffer P25 network message.
+             * @param len Length of the message in bytes.
+             * @param peerId Peer ID the message arrived from.
+             * @param ssrc RTP synchronization source ID.
+             * @param pktSeq RTP packet sequence.
+             * @param hop Hop.
+             * @param decision Group and talker of the talk spurt.
+             */
+            void writeRoamingGroupVoice(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
+                const GroupVoiceHop& hop, const GroupVoiceDecision& decision);
 
             /**
              * @brief Helper to determine if the peer is permitted for traffic.
