@@ -47,8 +47,8 @@ bool RoamingCall::isCallMessage(uint8_t subFunc, const uint8_t* data, uint32_t l
         return true;
     }
 
-    // a general response names the rejected request sub-function in byte 6
-    return subFunc == NET_SUBFUNC::ROAM_GEN_RSP && data != nullptr && length == MSG_ROAM_GEN_RSP_LEN && isCallSubFunc(data[6U]);
+    uint8_t rejected = 0U;
+    return Roaming::rejectedSubFunc(subFunc, data, length, rejected) && isCallSubFunc(rejected);
 }
 
 /* Gets the exact length of a call control message. */

@@ -9,6 +9,7 @@
  */
 #include <catch2/catch_test_macros.hpp>
 
+#include "fne/FNETestHooks.h"
 #include "fne/network/RoamingGroupCallService.h"
 #include "fne/network/RoamingService.h"
 #include "common/network/P25Roaming.h"
@@ -59,8 +60,7 @@ namespace {
     struct FloorAnswer {
         uint32_t peerId = 0U;                   //!< Host peer.
         SUID talker;                            //!< Talker.
-        bool grantRequest = false;              //!< Flag indicating the request came from a grant request.
-        uint8_t reason = 0U;                    //!< Group home's deny reason (GroupPttDeny::E), or 0.
+        uint8_t reason = 0U;                   //!< Group home's deny reason (GroupPttDeny::E), or 0.
     };
 
     // ---------------------------------------------------------------------------
@@ -141,13 +141,12 @@ namespace {
          * @param peerId Host peer.
          * @param sgid Group.
          * @param talker Talker.
-         * @param grantRequest Grant request flag.
          * @param reason Deny reason.
          */
-        void groupFloorDenied(uint32_t peerId, const SGID& sgid, const SUID& talker, bool grantRequest, uint8_t reason) override
+        void groupFloorDenied(uint32_t peerId, const SGID& sgid, const SUID& talker, uint8_t reason) override
         {
             (void)sgid;
-            denials.push_back(FloorAnswer{ peerId, talker, grantRequest, reason });
+            denials.push_back(FloorAnswer{ peerId, talker, reason });
         }
         /**
          * @brief Records a grant.
@@ -160,7 +159,7 @@ namespace {
         {
             (void)sgid;
             (void)serviceOptions;
-            grants.push_back(FloorAnswer{ peerId, talker, true });
+            grants.push_back(FloorAnswer{ peerId, talker });
         }
 
         /**
@@ -870,8 +869,10 @@ TEST_CASE("Serving FNE abandons the floor request when the group home is unreach
         star.s1.mobility.linkDown(star.s1Up);
         star.s1.calls.linkDown(star.s1Up);
         REQUIRE(star.s1.calls.grantRequest(TALKER_PEER, SG, star.s1.unit(0x7D1U), 0U, star.net.now) == false);
-        CHECK(star.s1.denials.size() == 1U);
-        CHECK(star.s1.denials[0U].grantRequest);
+        REQUIRE(star.s1.denials.size() == 1U);
+        CHECK(star.s1.denials[0U].peerId == TALKER_PEER);
+        CHECK(star.s1.denials[0U].talker == star.s1.unit(0x7D1U));
+        CHECK(star.s1.denials[0U].reason == 0U);
     }
 
     SECTION("PTT_Request_Repeats_Then_Times_Out") {
@@ -933,7 +934,7 @@ TEST_CASE("Transit FNE relays group call control and the granted voice", "[fne][
     voice(net, s1, RoamingLink{ TALKER_PEER, false }, false, 0x8100U, s1.unit(0x7D1U));
     CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, transitUp) == 1U);
     CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, transitToS1) == 1U);
-    CHECK(transit.calls.transitSegmentCount() == 1U);
+    CHECK(FNETestHooks::groupCallTransitSegmentCount(transit.calls) == 1U);
     CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_START, homeToS2) == 1U);
 
     VoiceOut out = voice(net, transit, transitToS1, true, 0x8100U, SUID());

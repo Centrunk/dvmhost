@@ -2476,13 +2476,8 @@ bool TagP25Data::isOwnUnitOnForeignGroup(uint32_t peerId, uint32_t unitId) const
     suid.netId = m_network->m_roamingConfig.netId();
     suid.sysId = m_network->m_roamingConfig.sysId();
     suid.unitId = unitId;
-    for (const RoamingService::HostGroupReport& report : m_network->m_roaming->hostGroupReports()) {
-        if (report.peerId == peerId && report.suid == suid) {
-            return true;
-        }
-    }
-
-    return false;
+    RoamingService::HostGroupReport report;
+    return m_network->m_roaming->hostGroupReport(peerId, suid, report);
 }
 
 /* Helper to determine if a destination Unit ID names a unit of this system registered in another system. */
