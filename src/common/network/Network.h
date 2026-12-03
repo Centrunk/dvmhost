@@ -240,13 +240,14 @@ namespace network
          * @param slot DMR slot number, or zero for protocols without slots.
          * @param unitToUnit Flag indicating an individual-call grant request.
          * @param serviceOptions Protocol service-options octet for the requested grant.
-         * @param srcNetId Source radio's home WACN ID (0 = own system).
-         * @param srcSysId Source radio's home System ID (0 = own system).
+         * @param srcNetId Home WACN ID of the party named by its home identity (0 = own system).
+         * @param srcSysId Home System ID of the party named by its home identity (0 = own system).
+         * @param roamFlags ROAM_GRANT_REQ_DST and ROAM_GRANT_REQ_SRC_OWN flags; zero names the source only.
          * @return True if the request was written; otherwise false.
          */
         bool writeGrantReq(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
             const uint8_t slot, const bool unitToUnit, const uint8_t serviceOptions,
-            const uint32_t srcNetId = 0U, const uint32_t srcSysId = 0U);
+            const uint32_t srcNetId = 0U, const uint32_t srcSysId = 0U, const uint8_t roamFlags = 0U);
 
         /**
          * @brief Releases a grant previously assigned by the connected FNE.
