@@ -29,6 +29,7 @@
 #include <asio.hpp>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -707,8 +708,10 @@ TEST_CASE("FNE REST reports P25 roaming locations and served roamers and starts 
     CHECK(sawLocal);
     CHECK(sawForeign);
 
-    // a valid Forced query is actually issued: a pending transaction toward the serving link is created
-    const size_t pendingBefore = traffic.roaming()->pendingCount();
+    // a valid Forced query is sent to the serving link: version 1, hop count, transaction ID, SUID, query type FORCED
+    FNETestHooks::addPeer(traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    std::vector<FNETestHooks::PeerWrite> writes;
+    FNETestHooks::capturePeerWriteData(traffic, writes);
     uint32_t queryNetId = 0xDEE00U;
     uint32_t querySysId = 0x911U;
     uint32_t queryUnitId = 0x0F4240U;
@@ -717,11 +720,18 @@ TEST_CASE("FNE REST reports P25 roaming locations and served roamers and starts 
     query["sysId"].set<uint32_t>(querySysId);
     query["unitId"].set<uint32_t>(queryUnitId);
     sendRequest(port, HTTP_PUT, FNE_PUT_P25_ROAMING_QUERY, query);
-    CHECK(traffic.roaming()->pendingCount() == pendingBefore + 1U);
+    REQUIRE(writes.size() == 1U);
+    CHECK(writes[0U].peerId == 2001U);
+    CHECK(writes[0U].function == network::NET_FUNC::ROAMING);
+    CHECK(writes[0U].subFunction == network::NET_SUBFUNC::ROAM_QUERY);
+    REQUIRE(writes[0U].data.size() == MSG_ROAM_QUERY_LEN);
+    std::vector<uint8_t> sent = writes[0U].data;
+    ::memset(sent.data() + 2U, 0x00U, 4U);                                         // transaction ID is generated
+    CHECK(sent == std::vector<uint8_t>({ 0x01U, ROAM_DEFAULT_HOP_COUNT, 0x00U, 0x00U, 0x00U, 0x00U,
+        0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0x42U, 0x40U, RoamQueryType::FORCED }));
 
     // validation failures are rejected with 400 and a specific message, and issue nothing
     const std::string token = authenticateRaw(port);
-    const size_t pendingAfter = traffic.roaming()->pendingCount();
     const std::string numberMessage = "netId, sysId and unitId must be valid integers";
     const std::string rangeMessage = "netId, sysId or unitId out of range";
     auto expectRejected = [&](const std::string& body, const std::string& message) {
@@ -756,5 +766,6 @@ TEST_CASE("FNE REST reports P25 roaming locations and served roamers and starts 
 
     // no home location record for this SUID
     expectRejected("{\"netId\":912896,\"sysId\":2321,\"unitId\":99}", "SUID has no home location record");
-    CHECK(traffic.roaming()->pendingCount() == pendingAfter);
+    CHECK(writes.size() == 1U);
+    FNETestHooks::clearPeerWriteCapture(traffic);
 }

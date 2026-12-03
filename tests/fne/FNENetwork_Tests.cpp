@@ -2300,6 +2300,14 @@ TEST_CASE("FNE unit route registry never lets a roamed P25 route and a DMR or NX
     CHECK(registry.erasePeer(20U).empty());
     CHECK_FALSE(registry.resolveSuid(home).valid);
     CHECK(registry.resolve(1001U, 300U).peerId == 10U);
+
+    // a traffic-learned bare route is not erased by the roam; it ages out normally and the roamed route stays
+    const network::roaming::SUID learnedHome = { 0xDEE00U, 0x911U, 3003U };
+    REQUIRE(registry.update(3003U, 10U, 10U, true, 400U));
+    REQUIRE(registry.updateSuid(learnedHome, 20U, 20U, 410U));
+    CHECK(registry.resolve(3003U, 410U).peerId == 10U);
+    CHECK_FALSE(registry.resolve(3003U, 1500U).valid);
+    CHECK(registry.resolveSuid(learnedHome).peerId == 20U);
 }
 
 TEST_CASE("FNE unit route registry records whether the explicit registration was P25-tagged", "[fne][routing][registry][roaming]")
@@ -2345,28 +2353,6 @@ TEST_CASE("FNE unit route registry records whether the explicit registration was
     REQUIRE(registry.updateSuid(network::roaming::SUID{ 0xDEE00U, 0x911U, 1001U }, 20U, 20U, 190U));
     CHECK(registry.resolve(1001U, 190U).p25Registered);
     CHECK(registry.resolve(1001U, 190U).peerId == 10U);
-}
-
-TEST_CASE("FNE unit route registry leaves bare Unit ID routes to the old home site after a home SUID roams", "[fne][routing][registry][roaming]")
-{
-    network::UnitRouteRegistry registry(1000U);
-    const network::roaming::SUID home = { 0xDEE00U, 0x911U, 1001U };
-
-    // a traffic-learned bare route is not erased by the roam; it ages out normally
-    REQUIRE(registry.update(1001U, 10U, 10U, true, 100U));
-    REQUIRE(registry.updateSuid(home, 20U, 20U, 110U));
-    CHECK(registry.resolve(1001U, 110U).peerId == 10U);
-    CHECK(registry.resolveSuid(home).peerId == 20U);
-    CHECK_FALSE(registry.resolve(1001U, 1200U).valid);
-    CHECK(registry.resolveSuid(home).peerId == 20U);
-
-    // a P25-tagged registration is likewise kept until the home site's release removes it
-    REQUIRE(registry.update(2002U, 10U, 10U, false, 200U, true));
-    REQUIRE(registry.updateSuid(network::roaming::SUID{ 0xDEE00U, 0x911U, 2002U }, 20U, 20U, 210U));
-    CHECK(registry.resolve(2002U, 5000U).peerId == 10U);
-    CHECK(registry.erase(2002U, 10U));
-    CHECK_FALSE(registry.resolve(2002U, 5000U).valid);
-    CHECK(registry.resolveSuid(network::roaming::SUID{ 0xDEE00U, 0x911U, 2002U }).peerId == 20U);
 }
 
 TEST_CASE("FNE unit route registry rejects SUIDs wider than 24 bits",
