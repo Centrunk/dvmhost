@@ -79,6 +79,7 @@ namespace network
             m_netId(0xBB800U),
             m_sysId(1U),
             m_p25RoamingCapable(false),
+            m_p25HomeIdentity(false),
             m_config(),
             m_peerLockMtx(),
             m_jitterBuffers(),
@@ -123,6 +124,7 @@ namespace network
             m_netId(0xBB800U),
             m_sysId(1U),
             m_p25RoamingCapable(false),
+            m_p25HomeIdentity(false),
             m_config(),
             m_peerLockMtx(),
             m_jitterBuffers(),
@@ -328,6 +330,11 @@ namespace network
          * @brief Flag indicating P25 roaming was negotiated on this connection.
          */
         DECLARE_PROPERTY_PLAIN(bool, p25RoamingCapable);
+        /**
+         * @brief Flag indicating the peer said in its RPTC configuration (p25HomeIdentity) that it understands P25
+         *  parties named by their home identity; an older peer never says so.
+         */
+        DECLARE_PROPERTY_PLAIN(bool, p25HomeIdentity);
 
         /**
          * @brief JSON objecting containing peer configuration information.

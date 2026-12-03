@@ -726,6 +726,12 @@ namespace network
         std::atomic<uint32_t> m_masterP25SysId;
         /** @brief Flag indicating the master confirmed unit call control in the RPTC ACK. */
         std::atomic<bool> m_masterP25UnitCall;
+        /**
+         * @brief Flag indicating the RPTC ACK carried the P25 roaming capability bit, whether or not this peer offered
+         *  roaming; such a master understands parties named by their home identity and protocol-tagged unit
+         *  registrations. An older master never sets it.
+         */
+        std::atomic<bool> m_masterP25Capable;
 
         /**
          * @brief P25 Roaming Message Callback.
@@ -1040,6 +1046,9 @@ namespace network
          *      "conventionalPeer": <Boolean flag indicating whether or not this is a conventional peer>,
          * 
          *      "sysView": <Boolean flag indicating whether or not this peer is a SysView peer>,
+         *
+         *      "p25HomeIdentity": <Boolean flag, always true from this host, indicating it understands P25 parties named
+         *          by their home identity (NET_CTRL_SRC_SUID / NET_CTRL_DST_SUID) and the extended RPTC ACK>,
          *  }
          * \endcode
          * @returns bool True, if configuration response was sent, otherwise false.
@@ -1073,6 +1082,14 @@ namespace network
          * @returns bool True, if stay-alive ping was sent, otherwise false.
          */
         bool writePing();
+
+        /**
+         * @brief Tests whether the master accepts a message carrying P25 roaming content.
+         * @param content P25 roaming content of the message.
+         * @returns bool True, if the ROAMING function and SUID announcements are negotiated on this link, or other
+         *  roaming content goes to a master that answered P25 roaming capable; otherwise, false.
+         */
+        bool masterAcceptsP25Roaming(P25_ROAMING_CONTENT::ENUM content) const override;
     };
 } // namespace network
 

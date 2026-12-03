@@ -153,16 +153,24 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         // attach extra notification data to the RPTC ACK to notify the peer of 
                         // the use of the alternate diagnostic port
                         // payload byte 0 bit 7 always marks the alternate diagnostics port; bit 6 and the master P25
-                        //  identity are added when this FNE has a P25 identity
+                        //  identity are added when this FNE has a P25 identity, and only for a peer that offered a P25
+                        //  identity or said it understands home identities; an older peer gets the 1 byte payload it
+                        //  always had
+                        const json::object::const_iterator homeIdentity = offered.find("p25HomeIdentity");
+                        const bool homeIdentityPeer = homeIdentity != offered.end() && homeIdentity->second.is<bool>() &&
+                            homeIdentity->second.get<bool>();
+                        const bool roamingAware = homeIdentityPeer || offered.find("p25Roaming") != offered.end();
+
                         uint8_t buffer[roaming::CONFIG_ACK_ROAMING_LEN];
                         ::memset(buffer, 0x00U, sizeof(buffer));
-                        uint32_t ackLength = network->m_roamingConfig.buildConfigAck(buffer, sizeof(buffer));
+                        uint32_t ackLength = roamingAware ? network->m_roamingConfig.buildConfigAck(buffer, sizeof(buffer)) : 0U;
                         if (ackLength == 0U) {
                             buffer[0U] = roaming::CONFIG_ACK_ALT_DIAG_PORT;
                             ackLength = 1U;
                         }
 
                         connection->p25RoamingCapable(roamingLogin == RoamingLogin::CAPABLE);
+                        connection->p25HomeIdentity(homeIdentityPeer);
                         if (roamingLogin == RoamingLogin::CAPABLE) {
                             LogInfoEx(LOG_MASTER, "PEER %u >> P25 Roaming [netId $%05X, sysId $%03X, rfssId $%02X]", peerId,
                                 peerRoaming.netId, peerRoaming.sysId, peerRoaming.rfssId);

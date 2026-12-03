@@ -25,12 +25,16 @@ using namespace network;
 using namespace network::frame;
 
 #include <cassert>
+#include <chrono>
 
 // ---------------------------------------------------------------------------
 //  Constants
 // ---------------------------------------------------------------------------
 
 #define NET_RING_BUF_SIZE 4098U
+
+/** @brief Minimum interval between warnings for P25 roaming content not sent to the master, in milliseconds. */
+const uint64_t P25_ROAMING_DROP_WARN_MS = 60000U;
 
 // ---------------------------------------------------------------------------
 //  Public Class Members
@@ -64,7 +68,8 @@ BaseNetwork::BaseNetwork(uint32_t peerId, bool duplex, bool debug, bool slot1, b
     m_analogStreamId(0U),
     m_radioAliasSyncStreamId(0U),
     m_pktSeq(0U),
-    m_audio()
+    m_audio(),
+    m_p25RoamingDropWarnMs(0U)
 {
     assert(peerId < 999999999U);
 
@@ -416,7 +421,9 @@ bool BaseNetwork::announceUnitRegistration(uint32_t srcId, NET_SUBFUNC::ENUM pro
     SET_UINT24(srcId, buffer, 0U);
     buffer[3U] = protocol;                                                      // Protocol (optional for older FNEs)
 
-    return writeMaster({ NET_FUNC::ANNOUNCE, NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG }, buffer, MSG_ANNC_UNIT_REG_PROTO, RTP_END_OF_CALL_SEQ, 0U, true);
+    // an older master gets the 3 byte form it always had
+    const uint32_t length = masterAcceptsP25Roaming(P25_ROAMING_CONTENT::PROTOCOL_TAG) ? MSG_ANNC_UNIT_REG_PROTO : MSG_ANNC_UNIT_REG;
+    return writeMaster({ NET_FUNC::ANNOUNCE, NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG }, buffer, length, RTP_END_OF_CALL_SEQ, 0U, true);
 }
 
 /* Writes a unit deregistration to the network. */
@@ -431,7 +438,9 @@ bool BaseNetwork::announceUnitDeregistration(uint32_t srcId, NET_SUBFUNC::ENUM p
     SET_UINT24(srcId, buffer, 0U);
     buffer[3U] = protocol;                                                      // Protocol (optional for older FNEs)
 
-    return writeMaster({ NET_FUNC::ANNOUNCE, NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG }, buffer, MSG_ANNC_UNIT_REG_PROTO, RTP_END_OF_CALL_SEQ, 0U, true);
+    // an older master gets the 3 byte form it always had
+    const uint32_t length = masterAcceptsP25Roaming(P25_ROAMING_CONTENT::PROTOCOL_TAG) ? MSG_ANNC_UNIT_REG_PROTO : MSG_ANNC_UNIT_REG;
+    return writeMaster({ NET_FUNC::ANNOUNCE, NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG }, buffer, length, RTP_END_OF_CALL_SEQ, 0U, true);
 }
 
 /* Writes a complete update of the peer affiliation list to the network. */
@@ -612,6 +621,20 @@ uint32_t BaseNetwork::getP25P2StreamId(uint32_t slotNo) const
 bool BaseNetwork::writeMaster(FrameQueue::OpcodePair opcode, const uint8_t* data, uint32_t length, uint16_t pktSeq, uint32_t streamId, 
     bool metadata, uint32_t peerId, uint32_t ssrc)
 {
+    // P25 roaming content reaches only a master that understands it; an older master would read a party named by its
+    //  home identity as one of its own units
+    const P25_ROAMING_CONTENT::ENUM content = p25RoamingContent(opcode, data, length);
+    if (content != P25_ROAMING_CONTENT::NONE && !masterAcceptsP25Roaming(content)) {
+        const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        uint64_t last = m_p25RoamingDropWarnMs.load();
+        if ((last == 0U || now - last >= P25_ROAMING_DROP_WARN_MS) && m_p25RoamingDropWarnMs.compare_exchange_strong(last, now)) {
+            LogWarning(LOG_NET, "PEER %u master %s:%u did not negotiate P25 roaming, P25 roaming traffic not sent, function = $%02X, subFunction = $%02X",
+                m_peerId, udp::Socket::address(m_addr).c_str(), udp::Socket::port(m_addr), opcode.first, opcode.second);
+        }
+
+        return false;
+    }
+
     if (peerId == 0U)
         peerId = m_peerId;
     if (ssrc == 0U)
@@ -633,6 +656,54 @@ bool BaseNetwork::writeMaster(FrameQueue::OpcodePair opcode, const uint8_t* data
     }
 
     return true;
+}
+
+/* Classifies the P25 roaming content of a network message as it is written to a link. */
+
+P25_ROAMING_CONTENT::ENUM BaseNetwork::p25RoamingContent(FrameQueue::OpcodePair opcode, const uint8_t* data, uint32_t length)
+{
+    switch (opcode.first) {
+    case NET_FUNC::ROAMING:
+        return P25_ROAMING_CONTENT::NEGOTIATED;
+
+    case NET_FUNC::ANNOUNCE:
+        switch (opcode.second) {
+        case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID:
+        case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID:
+        case NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID:
+        case NET_SUBFUNC::ANNC_SUBFUNC_GRP_UNAFFIL_SUID:
+        case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID:
+        case NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID:
+            return P25_ROAMING_CONTENT::NEGOTIATED;
+        default:
+            return P25_ROAMING_CONTENT::NONE;
+        }
+
+    case NET_FUNC::PROTOCOL:
+        // a PDU packs other fields into the header and has no control byte
+        if (opcode.second == NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 && data != nullptr && length >= MSG_HDR_SIZE &&
+            data[22U] != P25DEF::DUID::PDU && (data[14U] & (NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID)) != 0U) {
+            return P25_ROAMING_CONTENT::HOME_IDENTITY;
+        }
+        return P25_ROAMING_CONTENT::NONE;
+
+    case NET_FUNC::GRANT_REQ:
+    case NET_FUNC::GRANT_REL:
+        if (data != nullptr && length >= MSG_HDR_SIZE) {
+            // bytes 4-8 (home WACN ID and System ID) are zero for a unit of this system, as an older host sends them;
+            //  only a grant request carries the party flags in byte 19
+            const bool homeSystem = data[4U] != 0U || data[5U] != 0U || data[6U] != 0U || data[7U] != 0U || data[8U] != 0U;
+            const bool partyFlags = opcode.first == NET_FUNC::GRANT_REQ &&
+                (data[19U] & (roaming::ROAM_GRANT_REQ_DST | roaming::ROAM_GRANT_REQ_SRC_OWN)) != 0U;
+            if (homeSystem || partyFlags) {
+                return P25_ROAMING_CONTENT::HOME_IDENTITY;
+            }
+        }
+        return P25_ROAMING_CONTENT::NONE;
+
+    default:
+        return P25_ROAMING_CONTENT::NONE;
+    }
 }
 
 /* Reads DMR raw frame data from the DMR ring buffer. */
