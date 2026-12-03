@@ -286,6 +286,8 @@ flag the header is unchanged.
   The source never becomes a bare Unit ID route.
 - A site shows a flagged network source on air as that SU's WUID when it is registered there,
   and otherwise as source address 0: a foreign Unit ID is never placed in an on-air address field.
+  When `allowExplicitSourceId` is enabled the Explicit Source ID link control carries the source's
+  full home identity (WACN ID, System ID and Unit ID) in the voice stream.
 - Peers that do not know the flag (older hosts, bridges, consoles) read the home Unit ID as an
   ordinary source ID.
 
