@@ -70,6 +70,8 @@ namespace p25
                 uint8_t access = 0U;                    //!< Access (network::roaming::RoamAccess::E).
                 bool inhibited = false;                 //!< Radio inhibited.
                 uint32_t expires = 0U;                  //!< Home registration lifetime in seconds.
+                bool hasUnitProfile = false;            //!< Flag indicating the home returned a unit service profile.
+                network::roaming::UnitProfile unitProfile; //!< Unit service profile (valid when hasUnitProfile is set).
             };
 
             /**
