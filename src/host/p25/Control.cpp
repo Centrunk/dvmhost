@@ -86,6 +86,8 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_allowRoaming(false),
     m_roamingSysIds(),
     m_roamingAllowUnverified(false),
+    m_roamingGroupMap(),
+    m_roamingStrictGroups(false),
     m_allowRFGrantTGSteering(false),
     m_disableNetworkHDU(false),
     m_hideRemoteGrantLog(false),
@@ -577,6 +579,13 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
 
     // FAILED Serving Registration policy and the wait for the home's answer
     m_roamingAllowUnverified = p25Protocol["roamingAllowUnverified"].as<bool>(false);
+
+    // groups homed in other systems
+    if (!parseRoamingGroupMap(p25Protocol["roamingGroupMap"], m_roamingGroupMap)) {
+        LogError(LOG_P25, "roamingGroupMap ignored, entries must be unique WACN.SYSID.GROUPID=TGID values");
+        m_roamingGroupMap.clear();
+    }
+    m_roamingStrictGroups = p25Protocol["roamingStrictGroups"].as<bool>(false);
     uint32_t roamingHomeTimeout = p25Protocol["roamingHomeTimeout"].as<uint32_t>(network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS);
     if (roamingHomeTimeout == 0U) {
         LogWarning(LOG_P25, "roamingHomeTimeout must be greater than 0, using %u ms", network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS);
@@ -704,6 +713,7 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
             LogInfo("    Roaming WUID Pool: %u - %u", m_wuidLookup->poolStart(), m_wuidLookup->poolEnd());
             LogInfo("    Roaming Allow Unverified: %s", m_roamingAllowUnverified ? "yes" : "no");
             LogInfo("    Roaming Home Timeout: %ums", m_roamingClient->homeTimeout());
+            LogInfo("    Roaming Strict Groups: %s", m_roamingStrictGroups ? "yes" : "no");
             if (m_roamingSysIds.empty()) {
                 LogInfo("    Roaming System IDs: any in WACN $%05X", m_siteData.netId());
             }
@@ -3022,6 +3032,98 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
         });
     }
 
+    return true;
+}
+
+/* Builds the roamingGroupMap key of a group. */
+
+uint64_t Control::roamingGroupKey(uint32_t netId, uint32_t sysId, uint32_t groupId)
+{
+    return ((uint64_t)(netId & 0xFFFFFU) << 28) | ((uint64_t)(sysId & 0xFFFU) << 16) | (uint64_t)(groupId & 0xFFFFU);
+}
+
+/* Parses the map of groups homed in other systems to local talkgroups (roamingGroupMap). */
+
+bool Control::parseRoamingGroupMap(yaml::Node& node, std::unordered_map<uint64_t, uint32_t>& groupMap)
+{
+    groupMap.clear();
+
+    if (node.isNone()) {
+        return true;
+    }
+
+    // this YAML parser has no flow sequences; an empty value and `[]` arrive as scalars and mean an empty map
+    if (node.isScalar()) {
+        std::string value = node.as<std::string>("");
+        value.erase(std::remove_if(value.begin(), value.end(), [](char c) { return ::isspace(static_cast<unsigned char>(c)) != 0; }), value.end());
+        return value.empty() || value == "[]";
+    }
+
+    if (!node.isSequence()) {
+        return false;
+    }
+
+    // reads one field: digits of the given base only, ended exactly by the given character (or the string end)
+    auto field = [](const char*& p, int base, char terminator, unsigned long max, unsigned long& out) {
+        const bool digit = (base == 16) ? (::isxdigit(static_cast<unsigned char>(*p)) != 0) : (::isdigit(static_cast<unsigned char>(*p)) != 0);
+        if (!digit) {
+            return false;
+        }
+
+        char* end = nullptr;
+        out = ::strtoul(p, &end, base);
+        if (*end != terminator || out > max) {
+            return false;
+        }
+
+        p = (terminator == '\0') ? end : end + 1;
+        return true;
+    };
+
+    for (size_t i = 0U; i < node.size(); i++) {
+        const std::string value = node[i].as<std::string>("");
+        const char* p = value.c_str();
+
+        unsigned long netId = 0UL, sysId = 0UL, groupId = 0UL, tgId = 0UL;
+        if (!field(p, 16, '.', 0xFFFFFUL, netId) || !field(p, 16, '.', 0xFFFUL, sysId) ||
+            !field(p, 16, '=', 0xFFFFUL, groupId) || !field(p, 10, '\0', 0xFFFEUL, tgId)) {
+            groupMap.clear();
+            return false;
+        }
+
+        if (netId == 0UL || sysId == 0UL || groupId == 0UL || tgId == 0UL) {
+            groupMap.clear();
+            return false;
+        }
+
+        const uint64_t key = roamingGroupKey((uint32_t)netId, (uint32_t)sysId, (uint32_t)groupId);
+        if (groupMap.find(key) != groupMap.end()) {
+            groupMap.clear();
+            return false;
+        }
+
+        groupMap[key] = (uint32_t)tgId;
+    }
+
+    return true;
+}
+
+/* Finds the working talkgroup this site assigns to a group named by its home identity. */
+
+bool Control::resolveRoamingGroup(uint32_t netId, uint32_t sysId, uint32_t groupId, uint32_t& wgid) const
+{
+    // a group homed in this system keeps its Group ID as the working talkgroup
+    if (netId == m_siteData.netId() && sysId == m_siteData.sysId()) {
+        wgid = groupId;
+        return true;
+    }
+
+    auto it = m_roamingGroupMap.find(roamingGroupKey(netId, sysId, groupId));
+    if (it == m_roamingGroupMap.end()) {
+        return false;
+    }
+
+    wgid = it->second;
     return true;
 }
 

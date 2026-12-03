@@ -4114,6 +4114,152 @@ TEST_CASE("P25 voice and data network guards suppress roaming WUIDs", "[p25][hos
     p25::lc::TSBK::setSiteData(previous);
 }
 
+/**
+ * @brief Builds a decoded extended Group Affiliation Request.
+ * @param srcId Requesting unit address.
+ * @param netId Group home WACN ID.
+ * @param sysId Group home System ID.
+ * @param groupId Group ID.
+ * @returns std::unique_ptr<p25::lc::AMBT> Decoded request.
+ */
+static std::unique_ptr<p25::lc::AMBT> buildExtendedGroupAffRequest(uint32_t srcId, uint32_t netId, uint32_t sysId, uint16_t groupId)
+{
+    p25::data::DataHeader header;
+    header.setFormat(p25::defines::PDUFormatType::AMBT);
+    header.setSAP(p25::defines::PDUSAP::TRUNK_CTRL);
+    header.setMFId(p25::defines::MFG_STANDARD);
+    header.setOutbound(false);
+    header.setLLId(srcId);
+    header.setBlocksToFollow(1U);
+    header.setAMBTOpcode(p25::defines::TSBKO::IOSP_GRP_AFF);
+    header.setAMBTField8((netId >> 12) & 0xFFU);
+    header.setAMBTField9((netId >> 4) & 0xFFU);
+
+    uint8_t raw[p25::defines::P25_PDU_UNCONFIRMED_LENGTH_BYTES] = { 0U };
+    raw[0U] = (uint8_t)(((netId & 0x0FU) << 4) | ((sysId >> 8) & 0x0FU));
+    raw[1U] = (uint8_t)(sysId & 0xFFU);
+    raw[2U] = (uint8_t)(groupId >> 8);
+    raw[3U] = (uint8_t)(groupId & 0xFFU);
+
+    p25::data::DataBlock blocks[1U];
+    blocks[0U].setFormat(header);
+    blocks[0U].setData(raw);
+
+    std::unique_ptr<p25::lc::AMBT> ambt = p25::lc::tsbk::TSBKFactory::createAMBT(header, blocks);
+    REQUIRE(ambt != nullptr);
+    return ambt;
+}
+
+TEST_CASE("P25 roaming group map parsing is strict", "[p25][host][roaming][config][group]")
+{
+    auto parse = [](const std::string& document, std::unordered_map<uint64_t, uint32_t>& groupMap) {
+        yaml::Node root;
+        REQUIRE(yaml::Parse(root, document));
+        return HostTestHooks::p25ParseRoamingGroupMap(root["roamingGroupMap"], groupMap);
+    };
+
+    std::unordered_map<uint64_t, uint32_t> groupMap;
+
+    // absent, empty and `[]` are an empty map
+    CHECK(parse("allowRoaming: true\n", groupMap));
+    CHECK(groupMap.empty());
+    CHECK(parse("roamingGroupMap: []\n", groupMap));
+    CHECK(groupMap.empty());
+    CHECK(parse("roamingGroupMap:\nallowRoaming: true\n", groupMap));
+    CHECK(groupMap.empty());
+
+    REQUIRE(parse("roamingGroupMap:\n  - DEE01.001.01F4=500\n  - bb800.2a5.FFFF=65534\n", groupMap));
+    REQUIRE(groupMap.size() == 2U);
+    // key: WACN ID << 28 | System ID << 16 | Group ID
+    CHECK(groupMap.at(0xDEE01001'01F4ULL) == 500U);
+    CHECK(groupMap.at(0xBB8002A5'FFFFULL) == 65534U);
+
+    // anything else is rejected whole
+    const char* bad[] = {
+        "roamingGroupMap: DEE01.001.01F4=500\n",
+        "roamingGroupMap:\n  - DEE01.001.01F4\n",
+        "roamingGroupMap:\n  - DEE01.001.01F4=\n",
+        "roamingGroupMap:\n  - DEE01.001.01F4=0\n",
+        "roamingGroupMap:\n  - DEE01.001.01F4=65535\n",
+        "roamingGroupMap:\n  - DEE01.001.0000=500\n",
+        "roamingGroupMap:\n  - DEE01.000.01F4=500\n",
+        "roamingGroupMap:\n  - 100000.001.01F4=500\n",
+        "roamingGroupMap:\n  - DEE01.1000.01F4=500\n",
+        "roamingGroupMap:\n  - DEE01.001.10000=500\n",
+        "roamingGroupMap:\n  - DEE01.001.01F4=5x\n",
+        "roamingGroupMap:\n  - DEE01.001.01F4=-5\n",
+        "roamingGroupMap:\n  - DEE01-001-01F4=500\n",
+        "roamingGroupMap:\n  - DEE01.001.01F4=500\n  - DEE01.001.01F4=501\n"
+    };
+    for (const char* document : bad) {
+        INFO(document);
+        groupMap[1U] = 1U;
+        CHECK_FALSE(parse(document, groupMap));
+        CHECK(groupMap.empty());
+    }
+}
+
+TEST_CASE("P25 extended group affiliation maps a group homed in another system to a local talkgroup", "[p25][host][roaming][group]")
+{
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const uint16_t localPort = reserveLoopbackPort();
+    REQUIRE(localPort != 0U);
+    P25HostHarness harness(true, true, localPort, 1U, false, false, true);
+    harness.network()->activateForTest();
+    prepareRoaming(harness, true, {});
+
+    yaml::Node root;
+    REQUIRE(yaml::Parse(root, std::string("roamingGroupMap:\n  - BB800.002.01F4=600\n")));
+
+    const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1001U);
+    REQUIRE(wuid == 9000000U);
+
+    SECTION("Resolution") {
+        REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], false));
+        uint32_t wgid = 0U;
+        // a group homed in this system keeps its Group ID
+        CHECK(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB800U, 0x001U, 0x01F4U, wgid));
+        CHECK(wgid == 500U);
+        CHECK(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB800U, 0x002U, 0x01F4U, wgid));
+        CHECK(wgid == 600U);
+        CHECK_FALSE(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB800U, 0x002U, 0x01F5U, wgid));
+        CHECK_FALSE(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB801U, 0x002U, 0x01F4U, wgid));
+    }
+
+    SECTION("Mapped_Group_Affiliates_The_Local_Talkgroup") {
+        REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(wuid, 0xBB800U, 0x002U, 500U)));
+        CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 600U));
+        CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 500U));
+
+        // the extended response is not a single block TSBK
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_GRP_AFF) == nullptr);
+    }
+
+    SECTION("Home_Group_In_An_Extended_Request_Keeps_Its_Group_ID") {
+        REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(wuid, 0xBB800U, 0x001U, 500U)));
+        CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 500U));
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_GRP_AFF) != nullptr);
+    }
+
+    SECTION("Unmapped_Group_Is_Refused_When_Strict") {
+        REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(wuid, 0xBB800U, 0x002U, 501U)));
+        CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 501U));
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_GRP_AFF) == nullptr);
+    }
+
+    SECTION("Unmapped_Group_Affiliates_The_Same_Numbered_Talkgroup_By_Default") {
+        REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], false));
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(wuid, 0xBB800U, 0x002U, 501U)));
+        CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 501U));
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_GRP_AFF) != nullptr);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
 TEST_CASE("P25 roaming System ID list parsing is strict", "[p25][host][roaming][config]")
 {
     auto parse = [](const std::string& document, std::vector<uint32_t>& sysIds) {

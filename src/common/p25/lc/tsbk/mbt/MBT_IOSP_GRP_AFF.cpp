@@ -24,9 +24,14 @@ using namespace p25::lc::tsbk;
 /* Initializes a new instance of the MBT_IOSP_GRP_AFF class. */
 
 MBT_IOSP_GRP_AFF::MBT_IOSP_GRP_AFF() : AMBT(),
-    m_announceGroup(WUID_ALL)
+    m_announceGroup(WUID_ALL),
+    m_groupId(0U)
 {
     m_lco = TSBKO::IOSP_GRP_AFF;
+
+    // a response names this site's system as the group's home unless the caller names another
+    m_netId = s_siteData.netId();
+    m_sysId = s_siteData.sysId();
 }
 
 /* Decode a alternate trunking signalling block. */
@@ -46,6 +51,7 @@ bool MBT_IOSP_GRP_AFF::decodeMBT(const data::DataHeader& dataHeader, const data:
     m_netId = (uint32_t)((tsbkValue >> 44) & 0xFFFFFU);                             // Network ID
     m_sysId = (uint32_t)((tsbkValue >> 32) & 0xFFFU);                               // System ID
     m_dstId = (uint32_t)((tsbkValue >> 16) & 0xFFFFU);                              // Talkgroup Address
+    m_groupId = m_dstId;                                                            // Group ID
     m_srcId = dataHeader.getLLId();                                                 // Source Radio Address
 
     return true;
@@ -59,25 +65,41 @@ void MBT_IOSP_GRP_AFF::encodeMBT(data::DataHeader& dataHeader, uint8_t* pduUserD
 
     dataHeader.setBlocksToFollow(2U);
 
-    dataHeader.setAMBTField8((s_siteData.netId() >> 12) & 0xFFU);                   // Network ID (b19-12)
-    dataHeader.setAMBTField9((s_siteData.netId() >> 4) & 0xFFU);                    // Network ID (b11-b4)
+    dataHeader.setAMBTField8((m_netId >> 12) & 0xFFU);                              // (Group) Network ID (b19-12)
+    dataHeader.setAMBTField9((m_netId >> 4) & 0xFFU);                               // (Group) Network ID (b11-b4)
+
+    const uint32_t groupId = (m_groupId != 0U) ? m_groupId : m_dstId;
 
     /** Block 1 */
-    pduUserData[0U] = ((s_siteData.netId() & 0x0FU) << 4) +                         // Network ID (b3-b0)
-        ((s_siteData.sysId() >> 8) & 0xFFU);                                        // System ID (b11-b8)
-    pduUserData[1U] = (s_siteData.sysId() & 0xFFU);                                 // System ID (b7-b0)
+    pduUserData[0U] = ((m_netId & 0x0FU) << 4) +                                    // (Group) Network ID (b3-b0)
+        ((m_sysId >> 8) & 0x0FU);                                                   // (Group) System ID (b11-b8)
+    pduUserData[1U] = (m_sysId & 0xFFU);                                            // (Group) System ID (b7-b0)
 
-    SET_UINT16(m_dstId, pduUserData, 2U);                                           // Group ID
+    SET_UINT16(groupId, pduUserData, 2U);                                           // Group ID
     SET_UINT16(m_announceGroup, pduUserData, 4U);                                   // Announcement Group
-    SET_UINT16(m_dstId, pduUserData, 6U);                                           // Talkgroup Address
+    SET_UINT16(m_dstId, pduUserData, 6U);                                           // Group Address
+
+    pduUserData[8U] = 0x80U +                                                       // Local/Global Affiliation Flag (0 = Local, 1 = Global)
+        (m_response & 0x03U);                                                       // Affiliation Response
+    ::memset(pduUserData + 9U, 0x00U, 3U);
 
     /** Block 2 */
-    ::memset(pduUserData + 12U, 0x00U, 7U);
+    ::memset(pduUserData + 12U, 0x00U, 8U);
 
     AMBT::encode(dataHeader, pduUserData);
 }
 
 /* Returns a string that represents the current TSBK. */
+
+/* Sets the home system of the group named by a response. */
+
+void MBT_IOSP_GRP_AFF::setGroupSystem(uint32_t netId, uint32_t sysId)
+{
+    m_netId = netId & 0xFFFFFU;
+    m_sysId = sysId & 0xFFFU;
+}
+
+/* Returns a string that represents the current AMBT. */
 
 std::string MBT_IOSP_GRP_AFF::toString(bool isp)
 {

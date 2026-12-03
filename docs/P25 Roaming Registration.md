@@ -26,6 +26,8 @@ a locally significant Working Unit ID (WUID):
 | `roamingWuidStart` | `0` | First WUID of the roaming pool (decimal, inclusive). |
 | `roamingWuidEnd` | `0` | Last WUID of the roaming pool (decimal, inclusive). |
 | `roamingAllowUnverified` | `false` | When the home system cannot be reached (timeout, no route, an FNE link without P25 roaming, a lost FNE link, or no network), admit the SU with REG_FAIL and a local WUID instead of REG_DENY. |
+| `roamingGroupMap` | `[]` | Groups homed in other systems that are served on a local talkgroup: a list of `WACN.SYSID.GROUPID=TGID` entries (group home WACN ID, System ID and Group ID in hexadecimal; local talkgroup in decimal, 1 - 65534). An invalid list is ignored whole. |
+| `roamingStrictGroups` | `false` | Refuse an extended Group Affiliation Request for a group that is neither homed in this system nor in `roamingGroupMap`. When `false` such a request affiliates the same-numbered local talkgroup. |
 | `roamingHomeTimeout` | `5000` | Milliseconds to wait for the home system's Serving Registration response (an engineering choice; the standards define no SU wait time). `0` is replaced by the default with a warning. |
 
 The pool must satisfy `0 < roamingWuidStart <= roamingWuidEnd` and lie below the reserved
@@ -192,7 +194,8 @@ without user action.
 
 ## Current limitations
 
-Roaming SUs are authorized by their home system but are still served locally only; group and
+Roaming SUs are authorized by their home system. Group voice is carried to the network under the
+SU's home identity (see "Group voice"); group calls are not yet routed between systems, and
 unit-to-unit mobility across systems is not yet supported:
 
 - Group affiliation, location registration, and de-registration are processed locally. A roamer
@@ -201,11 +204,12 @@ unit-to-unit mobility across systems is not yet supported:
   validity timer.
 - Over-the-air verification across two DVM systems needs a second system configured with its own
   System ID and an APX; until then the in-process multi-FNE harness is the cross-system proof.
-- Voice, data, unit-to-unit, telephone interconnect, status, message, call alert, and extended
+- Data, unit-to-unit, telephone interconnect, status, message, call alert, and extended
   function requests are denied with `DENY_SYS_UNSUPPORTED_SVC`.
-- Group affiliation requests name the group's own System ID (TIA-102.AABC-D 6.1.9.1). Groups are
-  not translated: a roaming SU affiliates to the same-numbered local talkgroup, and the host logs
-  the group and site System IDs when they differ.
+- An abbreviated Group Affiliation Request names only the group's System ID (TIA-102.AABC-D
+  6.1.9.1) and is not translated: the SU affiliates to the same-numbered local talkgroup, and the
+  host logs the group and site System IDs when they differ. Extended requests are translated as
+  described under "Groups homed in other systems".
 - PDU-borne SNDCP control data (for example context activation) and conventional data
   registration from a pool WUID are logged as denied. No local SNDCP state is created, nothing is
   forwarded, and no response is sent (both responses are FNE-owned).
@@ -238,6 +242,49 @@ de-registering are never released and the pool can be exhausted; a warning is lo
 A forced de-registration (for example over REST) that runs between WUID allocation and unit
 registration of the same roaming SU can leave the SU registered without a WUID mapping. The window
 is small, and the next request from the SU is answered with a Unit Registration Command.
+
+## Groups homed in other systems
+
+An extended Group Affiliation Request names the group by its home WACN ID, System ID and Group ID
+(TIA-102.AABC-D 6.1.9.2). The site assigns the working talkgroup as follows (TIA-102.AABD-B 6.7),
+for any requesting SU:
+
+1. A group homed in this system keeps its Group ID as the working talkgroup and is answered in the
+   abbreviated format.
+2. A group listed in `roamingGroupMap` is served on the mapped local talkgroup. The response uses
+   the extended format (TIA-102.AABC-D 6.2.8.2): it names the group by its home identity and
+   carries the local talkgroup as the Group Address.
+3. Any other group is refused (extended format, `AFF_REFUSED`) when `roamingStrictGroups` is
+   enabled. Otherwise it affiliates the same-numbered local talkgroup and is answered in the
+   abbreviated format, as before.
+
+The mapped talkgroup is then subject to the same talkgroup rules as any other affiliation. Working
+talkgroups are not assigned from a pool, and a group is not registered with its home system.
+
+## Group voice
+
+A registered roaming SU may request a group voice channel. A roamer its home system authorized is
+served within the returned service profile: an inhibited SU or one without access is denied with
+`DENY_REQ_UNIT_NOT_AUTH`, and an emergency-only SU is served only for emergency calls. A roamer
+admitted unverified (`roamingAllowUnverified`) has no profile and is served. The local RID ACL is
+not applied to a roaming SU; the talkgroup rules are.
+
+On the network the SU is named by its home identity, never by its WUID. The P25 message header
+control byte carries `NET_CTRL_SRC_SUID` (`0x04`); when it is set the header System ID (octets
+11 - 12) and WACN ID (octets 16 - 18) are those of the source's home system and the source
+(octets 5 - 7) is its home Unit ID. A grant request names the source the same way. Without the
+flag the header is unchanged.
+
+- The control channel passes the WUID mapping of the call's source to the voice channel with the
+  permit, along with the pool range; a voice channel refuses any other pool WUID.
+- The FNE accepts a flagged source only when P25 roaming is enabled, from a site that negotiated
+  P25 roaming (or a voice channel that site announced), and never for a unit of its own system.
+  The RID ACL is not applied; a talkgroup with a RID admission list admits no roaming source.
+  The source never becomes a bare Unit ID route.
+- A site shows a flagged network source on air as that SU's WUID when it is registered there,
+  and otherwise as source address 0: a foreign Unit ID is never placed in an on-air address field.
+- Peers that do not know the flag (older hosts, bridges, consoles) read the home Unit ID as an
+  ordinary source ID.
 
 ## Behavior changes regardless of `allowRoaming`
 

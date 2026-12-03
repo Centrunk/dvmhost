@@ -371,6 +371,8 @@ namespace p25
         bool m_allowRoaming;
         std::vector<uint32_t> m_roamingSysIds;
         bool m_roamingAllowUnverified;
+        std::unordered_map<uint64_t, uint32_t> m_roamingGroupMap;
+        bool m_roamingStrictGroups;
         bool m_allowRFGrantTGSteering;
         bool m_disableNetworkHDU;
         bool m_hideRemoteGrantLog;
@@ -648,6 +650,34 @@ namespace p25
          * @returns bool True if the key is absent or a list of valid System IDs; otherwise, false.
          */
         static bool parseRoamingSysIds(yaml::Node& node, std::vector<uint32_t>& sysIds);
+        /**
+         * @brief Parses the map of groups homed in other systems to local talkgroups (roamingGroupMap).
+         *  Each entry is `WACN.SYSID.GROUPID=TGID`: the group's home WACN ID, System ID and Group ID in
+         *  hexadecimal, and the local talkgroup in decimal (1 - 65534). An absent key, an empty value, or `[]`
+         *  is an empty map.
+         * @param node roamingGroupMap configuration node.
+         * @param[out] groupMap Parsed map, keyed by roamingGroupKey().
+         * @returns bool True if the key is absent or a list of valid, unique entries; otherwise, false.
+         */
+        static bool parseRoamingGroupMap(yaml::Node& node, std::unordered_map<uint64_t, uint32_t>& groupMap);
+        /**
+         * @brief Builds the roamingGroupMap key of a group.
+         * @param netId Group home WACN ID (20-bit).
+         * @param sysId Group home System ID (12-bit).
+         * @param groupId Group ID within its home system (16-bit).
+         * @returns uint64_t Map key.
+         */
+        static uint64_t roamingGroupKey(uint32_t netId, uint32_t sysId, uint32_t groupId);
+        /**
+         * @brief Finds the working talkgroup this site assigns to a group named by its home identity.
+         * @param netId Group home WACN ID.
+         * @param sysId Group home System ID.
+         * @param groupId Group ID within its home system.
+         * @param[out] wgid Working talkgroup: the Group ID itself for a group homed in this system, otherwise
+         *  the roamingGroupMap entry.
+         * @returns bool True if the group is homed here or mapped; otherwise, false.
+         */
+        bool resolveRoamingGroup(uint32_t netId, uint32_t sysId, uint32_t groupId, uint32_t& wgid) const;
 
         /**
          * @brief Fills the serving RFSS identity (this site) and reports whether the FNE link negotiated P25 roaming.
