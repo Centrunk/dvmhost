@@ -735,6 +735,25 @@ void HostTestHooks::p25WriteVoiceNetwork(p25::Control& control, const p25::lc::L
     control.m_voice->writeNetwork(data, p25::defines::DUID::LDU1);
 }
 
+/* Writes the RF terminator of a call to the air and the network using the given link control. */
+
+void HostTestHooks::p25WriteTerminator(p25::Control& control, const p25::lc::LC& lc)
+{
+    control.m_voice->m_rfLC = lc;
+    control.writeRF_TDU(false);
+}
+
+/* Runs the RF voice call termination timer out for a finished call and clocks the controller. */
+
+void HostTestHooks::p25ExpireCallTermination(p25::Control& control, uint32_t srcId, uint32_t dstId)
+{
+    control.m_rfCallTermSrcId = srcId;
+    control.m_rfCallTermDstId = dstId;
+    control.m_rfVoiceCallTermTimeout.start();
+    control.m_rfVoiceCallTermTimeout.clock(0x7FFFFFFFU);
+    control.clock();
+}
+
 /* Writes an RF PDU block to the network using the given data header. */
 
 void HostTestHooks::p25WriteDataNetwork(p25::Control& control, const p25::data::DataHeader& header, bool extendedAddress)
