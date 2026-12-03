@@ -873,44 +873,6 @@ std::vector<RoamingService::GroupHomeRecord> RoamingService::groupServingLinks(c
     return records;
 }
 
-/* Checks whether a serving RFSS behind a link is registered for a group homed here. */
-
-bool RoamingService::isGroupServingLink(const SGID& sgid, const RoamingLink& link) const
-{
-    const uint64_t key = sgid.pack();
-    std::lock_guard<std::mutex> lock(m_mutex);
-    for (auto it = m_groupHome.lower_bound(std::make_pair(key, (uint64_t)0U)); it != m_groupHome.end() && it->first.first == key; ++it) {
-        if (it->second.link == link) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* Sends a group Home Query to a serving RFSS registered for a group homed here. */
-
-bool RoamingService::groupHomeQuery(const SGID& sgid, const RfssIdentity& serving, uint8_t queryType, uint64_t nowMs)
-{
-    // a Serving query never applies to a group (BACA 5.5.3)
-    if (queryType > RoamQueryType::CONFIRMED) {
-        return false;
-    }
-
-    ActionList actions;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        auto it = m_groupHome.find(std::make_pair(sgid.pack(), rfssKey(serving)));
-        if (it == m_groupHome.end()) {
-            return false;
-        }
-
-        sendGroupHomeRequest(actions, it->second, NET_SUBFUNC::ROAM_GRP_QUERY, queryType, nowMs);
-    }
-
-    runActions(actions);
-    return true;
-}
-
 /* Deregisters a serving RFSS from a group homed here by local policy. */
 
 bool RoamingService::groupHomeDeregistration(const SGID& sgid, const RfssIdentity& serving, uint64_t nowMs)
@@ -1413,14 +1375,6 @@ void RoamingService::handleResponse(ActionList& actions, const RoamingLink& from
                 from.peerId, msg.subFunc, sgid.netId, sgid.sysId, sgid.groupId, msg.txnId, msg.result);
             if (pending.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG) {
                 groupRegistrationOutcome(actions, pending, msg.txnId, &msg, nowMs);
-            }
-            else if (pending.subFunc == NET_SUBFUNC::ROAM_GRP_QUERY && msg.subFunc == NET_SUBFUNC::ROAM_GRP_QUERY_RSP &&
-                msg.result == RoamResult::MME_SG_UNKNOWN) {
-                // the serving RFSS holds no interest in the group: it is no longer registered there (local policy)
-                auto rec = m_groupHome.find(std::make_pair(pending.suid, rfssKey(pending.serving)));
-                if (rec != m_groupHome.end() && rec->second.link == from) {
-                    m_groupHome.erase(rec);
-                }
             }
             return;
         }

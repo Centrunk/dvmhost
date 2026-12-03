@@ -1242,7 +1242,8 @@ TEST_CASE("FNE homes a group from its talkgroup rules and maps only the strappin
     CHECK(rsp[13U] == RoamResult::MME_SG_UNKNOWN);
 
     REQUIRE(harness.traffic.roaming()->groupHomeRecords().size() == 3U);
-    CHECK(harness.traffic.roaming()->isGroupServingLink(SGID{ 0xDEE00U, 0x911U, 4001U }, RoamingLink{ 2001U, false }));
+    const std::vector<RoamingService::GroupHomeRecord> links = harness.traffic.roaming()->groupServingLinks(SGID{ 0xDEE00U, 0x911U, 4001U });
+    CHECK(std::any_of(links.begin(), links.end(), [](const RoamingService::GroupHomeRecord& rec) { return rec.link == RoamingLink{ 2001U, false }; }));
 
     // the rule turning inactive deregisters the serving RFSS at the next revalidation
     lookups::TalkgroupRuleGroupVoice rule = harness.talkgroups.find(4001U, 0U);
