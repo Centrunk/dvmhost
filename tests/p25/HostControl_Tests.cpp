@@ -6788,6 +6788,441 @@ TEST_CASE("P25 control channel host runs the called serving end of unit call con
     p25::lc::TSBK::setSiteData(previous);
 }
 
+/**
+ * @brief Builds the in-call roaming CALL_SETUP a home sends toward the new serving host of a party.
+ * @param calling Calling SU.
+ * @param called Called SU.
+ * @param role Target role (CALLED_SERVING for the called SU, CALLING_SERVING for the calling SU).
+ * @param initialTx Initial transmitter the home chose (CallInitialTx::E).
+ * @param callId Call ID.
+ * @returns network::roaming::CallMessage Setup message on an FNE-chosen segment, without the direct flag.
+ */
+static network::roaming::CallMessage inCallSetup(const network::roaming::SUID& calling, const network::roaming::SUID& called,
+    network::roaming::CallRole::E role, uint8_t initialTx, uint32_t callId = 0x00000077U)
+{
+    network::roaming::CallMessage msg;
+    msg.subFunc = network::NET_SUBFUNC::ROAM_CALL_SETUP;
+    msg.segmentId = 0x00009000U + callId;
+    msg.callId = callId;
+    msg.origin = network::roaming::RfssIdentity{ 0xBB800U, 0x003U, 0x02U };
+    msg.calling = calling;
+    msg.called = called;
+    msg.targetRole = role;
+    msg.flags = network::roaming::ROAM_CALL_FLAG_IN_CALL_ROAMING;
+    msg.initialTx = initialTx;
+    return msg;
+}
+
+TEST_CASE("P25 control channel host takes in-call roaming segments of unit call control", "[p25][host][roaming][u2u][unitcall]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareUnitCall(harness);
+    const uint32_t roamerA = registerRoamerOf(harness, 0x002U, 1002U);
+    REQUIRE(roamerA == 9000000U);
+
+    const SUID own = { 0xBB800U, 0x001U, 1001U };
+    const SUID suidA = { 0xBB800U, 0x002U, 1002U };
+    const SUID far = { 0xBB800U, 0x003U, 3000U };
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    p25::data::DataHeader header;
+    uint8_t userData[P25_MAX_PDU_BLOCKS * P25_PDU_CONFIRMED_LENGTH_BYTES + 2U];
+    ::memset(userData, 0x00U, sizeof(userData));
+
+    // drains every queued RF frame: returns the decoded TSBKs and counts the PDU frames (an extended answer request
+    //  or grant naming a unit with no address here is a PDU)
+    const auto drainFrames = [&](size_t& pdus) {
+        std::vector<std::vector<uint8_t>> tsbks;
+        pdus = 0U;
+        uint8_t frame[P25_PDU_FRAME_LENGTH_BYTES + 2U];
+        uint32_t len = 0U;
+        while ((len = harness.m_control->getFrame(frame)) > 0U) {
+            if (frame[0U] == modem::TAG_EOT) {
+                continue;
+            }
+
+            if (len != P25_TSDU_FRAME_LENGTH_BYTES + 2U) {
+                pdus++;
+                continue;
+            }
+
+            std::unique_ptr<p25::lc::TSBK> tsbk = p25::lc::tsbk::TSBKFactory::createTSBK(frame + 2U);
+            if (tsbk != nullptr && tsbk->getDecodedRaw() != nullptr) {
+                const uint8_t* bytes = tsbk->getDecodedRaw();
+                tsbks.push_back(std::vector<uint8_t>(bytes, bytes + P25_TSBK_LENGTH_BYTES));
+            }
+        }
+
+        HostTestHooks::p25SetRFPDUPacing(*harness.m_control, 0U);
+        return tsbks;
+    };
+
+    // nothing is aired to either unit while the segment is set up: no answer request, queue, acknowledge, deny or grant
+    const auto checkNothingAired = [&]() {
+        size_t pdus = 0U;
+        const std::vector<std::vector<uint8_t>> tsbks = drainFrames(pdus);
+        CHECK(pdus == 0U);
+        for (const uint8_t lco : { TSBKO::IOSP_UU_ANS, TSBKO::IOSP_UU_VCH, TSBKO::OSP_QUE_RSP, TSBKO::IOSP_ACK_RSP, TSBKO::OSP_DENY_RSP }) {
+            INFO("lco $" << std::hex << (uint32_t)lco);
+            CHECK(findTSBK(tsbks, lco) == nullptr);
+        }
+    };
+
+    const auto drainPDU = [&]() {
+        const bool found = drainForPDU(*harness.m_control, header, userData);
+        HostTestHooks::p25SetRFPDUPacing(*harness.m_control, 0U);
+        return found;
+    };
+
+    const auto confirmOn = [&](const CallMessage& setup) {
+        CallMessage confirm = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        confirm.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        injectCall(harness, confirm);
+    };
+
+    SECTION("Called_Serving_Answers_Without_A_Check_Or_Progress_And_Grants_The_Initial_Transmitter_On_Confirm") {
+        // without the direct flag: an in-call roaming segment still runs no availability check
+        const CallMessage setup = inCallSetup(far, own, CallRole::CALLED_SERVING, CallInitialTx::CALLED);
+        injectCall(harness, setup);
+        checkNothingAired();
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_PROGRESS).empty());
+
+        const CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.segmentId == setup.segmentId);
+        CHECK(result.callId == setup.callId);
+        CHECK(result.origin == setup.origin);
+        CHECK(result.result == CallResult::SUCCESS);
+        CHECK((result.flags & ROAM_CALL_FLAG_RF_AVAILABLE) != 0U);
+        CHECK(result.initialTx == CallInitialTx::CALLED);
+        CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
+
+        // a repeated setup is not answered again
+        injectCall(harness, setup);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size() == 1U);
+
+        // the confirm grants with the called unit, which the home chose to talk first, as source
+        confirmOn(setup);
+        REQUIRE(drainPDU());
+        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_VCH);
+        CHECK(header.getLLId() == 1001U);                                           // source address
+        CHECK(getUint24(userData, 4U) == 1001U);                                    // source ID
+        CHECK(getUint24(userData, 7U) == 0U);                                       // target address (none here)
+        CHECK(getUint24(userData, 17U) == 3000U);                                   // target ID
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+        // afterwards it is the called side: a network release ends the call without a release back
+        CallMessage release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        release.direction = CallReleaseDir::TOWARD_CALLED;
+        injectCall(harness, release);
+        CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+    }
+
+    SECTION("Calling_Serving_Answers_Instead_Of_Awaiting_A_Result_And_Grants_On_Confirm") {
+        // the calling roamer moved here; the call was set up by another RFSS
+        const CallMessage setup = inCallSetup(suidA, far, CallRole::CALLING_SERVING, CallInitialTx::CALLING);
+        injectCall(harness, setup);
+        checkNothingAired();
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_PROGRESS).empty());
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+
+        const CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.segmentId == setup.segmentId);
+        CHECK(result.origin == setup.origin);
+        CHECK(result.result == CallResult::SUCCESS);
+        CHECK((result.flags & ROAM_CALL_FLAG_RF_AVAILABLE) != 0U);
+        CHECK(result.initialTx == CallInitialTx::CALLING);
+        CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, roamerA));
+
+        // progress or a result on the FNE-chosen segment does not touch the record
+        CallMessage stray = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        stray.result = CallResult::VCE_CALLED_SU_BUSY;
+        injectCall(harness, stray);
+        checkNothingAired();
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+
+        // the confirm grants with the calling roamer, by its WUID and home identity, as source; no confirm is sent back
+        confirmOn(setup);
+        REQUIRE(drainPDU());
+        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_VCH);
+        CHECK(header.getLLId() == roamerA);                                         // source address
+        CHECK(getUint24(userData, 4U) == 1002U);                                    // source ID (home Unit ID)
+        CHECK(getUint24(userData, 17U) == 3000U);                                   // target ID
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_CONFIRM).empty());
+
+        // afterwards it is the calling side: the voice channel releasing ends the call toward the called side
+        HostTestHooks::p25UnitCallGrantReleased(*harness.m_control, roamerA);
+        REQUIRE(HostTestHooks::p25ReleaseU2UGrant(*harness.m_control, roamerA));
+        const CallMessage release = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        CHECK(release.segmentId == setup.segmentId);
+        CHECK(release.direction == CallReleaseDir::TOWARD_CALLED);
+        CHECK(release.reason == CallReleaseReason::NORMAL);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Calling_Serving_Talker_Follows_The_Initial_Transmitter") {
+        const CallMessage setup = inCallSetup(own, suidA, CallRole::CALLING_SERVING, CallInitialTx::CALLED);
+        injectCall(harness, setup);
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::SUCCESS);
+
+        // both parties have an address here: the plain grant names the called roamer as source
+        confirmOn(setup);
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* grant = findTSBK(tsbks, TSBKO::IOSP_UU_VCH);
+        REQUIRE(grant != nullptr);
+        CHECK(getUint24(grant->data(), 4U) == 1001U);                               // target address
+        CHECK(getUint24(grant->data(), 7U) == roamerA);                             // source address
+    }
+
+    SECTION("No_RF_Answers_VCE_NO_RF_After_The_Local_Timer_Without_Progress") {
+        REQUIRE(HostTestHooks::p25SeedGrant(*harness.m_control, 1003U, 2001U, false));
+        for (const CallRole::E role : { CallRole::CALLED_SERVING, CallRole::CALLING_SERVING }) {
+            INFO("role " << (uint32_t)role);
+            const bool calling = role == CallRole::CALLING_SERVING;
+            const CallMessage setup = calling ? inCallSetup(suidA, far, role, CallInitialTx::CALLING) :
+                inCallSetup(far, own, role, CallInitialTx::CALLING);
+            const size_t resultsBefore = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size();
+            injectCall(harness, setup);
+            checkNothingAired();
+            CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size() == resultsBefore);
+
+            for (uint32_t i = 0U; i < 11U; i++) {
+                HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+            }
+
+            checkNothingAired();
+            const CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+            CHECK(result.segmentId == setup.segmentId);
+            CHECK(result.result == CallResult::VCE_NO_RF);
+            CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_PROGRESS).empty());
+            CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+            CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        }
+    }
+
+    SECTION("No_RF_Then_RF_Answers_Success") {
+        REQUIRE(HostTestHooks::p25SeedGrant(*harness.m_control, 1003U, 2001U, false));
+        injectCall(harness, inCallSetup(far, own, CallRole::CALLED_SERVING, CallInitialTx::CALLING));
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).empty());
+
+        REQUIRE(HostTestHooks::p25ReleaseGrant(*harness.m_control, 2001U));
+        HostTestHooks::p25ClockU2U(*harness.m_control, 10U);
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::SUCCESS);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_PROGRESS).empty());
+    }
+
+    SECTION("Party_Not_Registered_Here") {
+        // an own unit not registered, and a roamer with no WUID here, in each role
+        const CallMessage called = inCallSetup(far, SUID{ 0xBB800U, 0x001U, 1009U }, CallRole::CALLED_SERVING, CallInitialTx::CALLING);
+        injectCall(harness, called);
+        CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.segmentId == called.segmentId);
+        CHECK(result.result == CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV);
+
+        const CallMessage calling = inCallSetup(SUID{ 0xBB800U, 0x002U, 1003U }, far, CallRole::CALLING_SERVING, CallInitialTx::CALLING,
+            0x00000078U);
+        injectCall(harness, calling);
+        result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.segmentId == calling.segmentId);
+        CHECK(result.result == CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV);
+
+        checkNothingAired();
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Unit_In_Another_Call_Or_Grant_Is_Busy") {
+        // the roamer talks on a group grant, which takes the only voice channel
+        REQUIRE(HostTestHooks::p25SeedGrant(*harness.m_control, roamerA, 2001U, false));
+        const CallMessage calling = inCallSetup(suidA, far, CallRole::CALLING_SERVING, CallInitialTx::CALLING, 0x00000079U);
+        injectCall(harness, calling);
+        CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.callId == calling.callId);
+        CHECK(result.result == CallResult::VCE_CALLED_SU_BUSY);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+
+        // own unit 1001 is the called party of another call, still waiting for a voice channel
+        injectCall(harness, calledServingSetup(far, own, true));
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+
+        const CallMessage moving = inCallSetup(SUID{ 0xBB800U, 0x003U, 3001U }, own, CallRole::CALLED_SERVING, CallInitialTx::CALLING);
+        injectCall(harness, moving);
+        result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.callId == moving.callId);
+        CHECK(result.result == CallResult::VCE_CALLED_SU_BUSY);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+    }
+
+    SECTION("A_Record_Of_The_Same_Call_Is_Not_Busy_Another_Call_Is") {
+        // own unit 1001 calls roamer $BB800.$003.1005, not here yet; the call is established at this calling serving host
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedUnitRequest(TSBKO::IOSP_UU_VCH, 1001U, 0xBB800U, 0x003U, 1005U)));
+        const CallMessage ownSetup = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP);
+        CallMessage ok = onSegment(ownSetup, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        ok.result = CallResult::SUCCESS;
+        ok.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        ok.initialTx = CallInitialTx::CALLING;
+        injectCall(harness, ok);
+        REQUIRE(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_CONFIRM).size() == 1U);
+        drainTSBKs(*harness.m_control);
+
+        // the called roamer registers here and its home moves the call: the record this host holds for the same call
+        //  in the calling role does not make it or the calling unit busy
+        const uint32_t roamerB = registerRoamerOf(harness, 0x003U, 1005U);
+        CallMessage same = inCallSetup(ownSetup.calling, ownSetup.called, CallRole::CALLED_SERVING, CallInitialTx::CALLING,
+            ownSetup.callId);
+        same.origin = ownSetup.origin;
+        injectCall(harness, same);
+        for (const CallMessage& result : callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT)) {
+            CHECK(result.result != CallResult::VCE_CALLED_SU_BUSY);
+        }
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 2U);
+
+        // a setup for another call of the same parties is busy
+        CallMessage other = inCallSetup(ownSetup.calling, ownSetup.called, CallRole::CALLED_SERVING, CallInitialTx::CALLING,
+            ownSetup.callId + 1U);
+        other.origin = ownSetup.origin;
+        injectCall(harness, other);
+        const CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.callId == other.callId);
+        CHECK(result.result == CallResult::VCE_CALLED_SU_BUSY);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 2U);
+        CHECK(roamerB != 0U);
+    }
+
+    SECTION("Release_Before_Confirm_Frees_The_Reservation_Silently") {
+        for (const CallRole::E role : { CallRole::CALLED_SERVING, CallRole::CALLING_SERVING }) {
+            INFO("role " << (uint32_t)role);
+            const bool calling = role == CallRole::CALLING_SERVING;
+            const CallMessage setup = calling ? inCallSetup(suidA, far, role, CallInitialTx::CALLING) :
+                inCallSetup(far, own, role, CallInitialTx::CALLING);
+            const uint32_t address = calling ? roamerA : 1001U;
+            injectCall(harness, setup);
+            REQUIRE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, address));
+
+            // the home cancels the pending segment toward this host
+            CallMessage release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+            release.direction = calling ? CallReleaseDir::TOWARD_CALLING : CallReleaseDir::TOWARD_CALLED;
+            release.reason = CallReleaseReason::CANCEL;
+            injectCall(harness, release);
+            CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, address));
+            CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+            CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+            checkNothingAired();
+        }
+    }
+
+    SECTION("Release_After_Confirm_Ends_The_Call") {
+        const CallMessage setup = inCallSetup(suidA, far, CallRole::CALLING_SERVING, CallInitialTx::CALLING);
+        injectCall(harness, setup);
+        confirmOn(setup);
+        REQUIRE(drainPDU());
+        REQUIRE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, roamerA));
+
+        CallMessage release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        release.direction = CallReleaseDir::TOWARD_CALLING;
+        release.reason = CallReleaseReason::NORMAL;
+        injectCall(harness, release);
+        CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, roamerA));
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+        checkNothingAired();
+    }
+
+    SECTION("Confirm_Timeout_Releases_Toward_The_Called_Side_From_The_Calling_Role") {
+        const CallMessage setup = inCallSetup(suidA, far, CallRole::CALLING_SERVING, CallInitialTx::CALLING);
+        injectCall(harness, setup);
+        for (uint32_t i = 0U; i < 33U; i++) {
+            HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+        }
+
+        const CallMessage release = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        CHECK(release.segmentId == setup.segmentId);
+        CHECK(release.direction == CallReleaseDir::TOWARD_CALLED);
+        CHECK(release.reason == CallReleaseReason::NO_RESPONSE);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        checkNothingAired();
+    }
+
+    SECTION("Previous_Serving_Roamed_Release_Is_Unchanged") {
+        // established called serving call: ends on air, nothing sent back
+        const CallMessage called = calledServingSetup(far, own, true);
+        injectCall(harness, called);
+        confirmOn(called);
+        REQUIRE(drainPDU());
+        CallMessage release = onSegment(called, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        release.direction = CallReleaseDir::TOWARD_CALLED;
+        release.reason = CallReleaseReason::ROAMED;
+        injectCall(harness, release);
+        CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+
+        // calling serving setup: the calling unit is denied as target unavailable
+        buildUUVchRequest(roamerA, 1001U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        drainTSBKs(*harness.m_control);
+        const CallMessage setup = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP);
+        release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        release.direction = CallReleaseDir::TOWARD_CALLING;
+        release.reason = CallReleaseReason::ROAMED;
+        injectCall(harness, release);
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == ReasonCode::DENY_TGT_UNIT_UNAVAILABLE);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+    }
+
+    SECTION("A_Setup_Without_The_Flag_Behaves_As_Before") {
+        // the same setup without the in-call roaming flag runs the availability check
+        CallMessage setup = inCallSetup(far, own, CallRole::CALLED_SERVING, CallInitialTx::CALLING);
+        setup.flags = 0U;
+        injectCall(harness, setup);
+        REQUIRE(drainPDU());
+        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_ANS);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).empty());
+
+        // and the calling serving role is not taken without it
+        CallMessage calling = inCallSetup(suidA, far, CallRole::CALLING_SERVING, CallInitialTx::CALLING, 0x00000078U);
+        calling.flags = 0U;
+        injectCall(harness, calling);
+        const CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.callId == calling.callId);
+        CHECK(result.result == CallResult::GEN_PROC_UNSUPPORTED);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 in-call roaming segments fail closed without unit call control", "[p25][host][roaming][u2u][unitcall]")
+{
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareMobility(harness);
+    harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+    REQUIRE(harness.m_chLookup.initializeRFCh(1U));
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+    drainTSBKs(*harness.m_control);
+
+    const CallMessage setup = inCallSetup(SUID{ 0xBB800U, 0x003U, 3000U }, SUID{ 0xBB800U, 0x001U, 1001U }, CallRole::CALLED_SERVING,
+        CallInitialTx::CALLING);
+    injectCall(harness, setup);
+    const CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+    CHECK(result.segmentId == setup.segmentId);
+    CHECK(result.result == CallResult::GEN_PROC_UNSUPPORTED);
+    CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
 TEST_CASE("P25 unit call control voice names each party by its home identity on the voice channel", "[p25][host][roaming][u2u][voice]")
 {
     using network::roaming::SUID;
