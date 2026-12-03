@@ -52,9 +52,9 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
             const bool ownSystem = (srcNetId == 0U && srcSysId == 0U) ||
                 (network->m_roamingConfig.enabled() && srcNetId == network->m_roamingConfig.netId() &&
                  srcSysId == network->m_roamingConfig.sysId());
-            if (!ownSystem) {
-                // TODO(P25-ROAM): cross-system grant requests are not handled; remove when group and unit-to-unit roaming is supported.
-                LogWarning(LOG_MASTER, "PEER %u (%s) grant request for a roaming source ($%05X.$%03X) is not supported, dropped",
+            // a roaming source is accepted only from a site that negotiated P25 roaming on this link
+            if (!ownSystem && (!network->m_roamingConfig.enabled() || !connection->p25RoamingCapable())) {
+                LogWarning(LOG_MASTER, "PEER %u (%s) grant request for a roaming source ($%05X.$%03X) on a link without P25 roaming, dropped",
                     peerId, connection->identWithQualifier().c_str(), srcNetId, srcSysId);
                 return;
             }
@@ -68,6 +68,15 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
 
             DVM_STATE state = (DVM_STATE)req->buffer[20U];                  // DVM Mode State
             uint8_t serviceOptions = req->buffer[21U];                     // Service Options
+
+            // TODO(P25-ROAM): unit-to-unit grant requests from a roaming source are not handled; remove when cross-system
+            //  unit-to-unit calls are supported.
+            if (!ownSystem && (state != STATE_P25 || unitToUnit)) {
+                LogWarning(LOG_MASTER, "PEER %u (%s) grant request for a roaming source ($%05X.$%03X.$%06X) is not supported for this service, dropped",
+                    peerId, connection->identWithQualifier().c_str(), srcNetId, srcSysId, srcId);
+                return;
+            }
+
             switch (state) {
             case STATE_DMR:
                 if (network->m_dmrEnabled) {
@@ -83,7 +92,7 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
                 if (network->m_p25Enabled) {
                     if (network->m_tagP25 != nullptr) {
                         network->m_tagP25->processGrantReq(srcId, dstId, unitToUnit, serviceOptions,
-                            peerId, req->rtpHeader.getSequence(), streamId);
+                            peerId, req->rtpHeader.getSequence(), streamId, ownSystem ? 0U : srcNetId, ownSystem ? 0U : srcSysId);
                     } else {
                         network->writePeerNAK(peerId, streamId, TAG_P25_DATA, NET_CONN_NAK_MODE_NOT_ENABLED);
                     }

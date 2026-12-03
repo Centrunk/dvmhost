@@ -33,6 +33,14 @@ using namespace p25::defines;
 #include <chrono>
 
 // ---------------------------------------------------------------------------
+//  Constants
+// ---------------------------------------------------------------------------
+
+// Radio ID no SU can hold (wider than 24 bits). A roaming source is tested against a talkgroup's RID
+// admission list with this value, so it is admitted only to talkgroups that have no admission list.
+const uint32_t ROAMING_SRC_ADMISSION_RID = 0x1000000U;
+
+// ---------------------------------------------------------------------------
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
@@ -113,6 +121,17 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         if (m_network->m_disablePacketData)
             return false;
         return m_packetData->processFrame(data, len, peerId, pktSeq, streamId, fromUpstream);
+    }
+
+    // a roaming source is named by its home WACN ID, System ID and Unit ID; only a site that negotiated P25
+    //  roaming (or the voice channel of one) may present it, and never for this system's own units
+    const bool roamingSrc = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
+    if (roamingSrc && !isRoamingSourcePermitted(peerId, netId, sysId, srcId, fromUpstream)) {
+        if (duid == DUID::LDU1 || duid == DUID::TSDU) {
+            LogWarning(LOG_P25, "PEER %u roaming source $%05X.$%03X.$%06X not accepted from this peer, dropped, dstId = %u",
+                peerId, netId, sysId, srcId, dstId);
+        }
+        return false;
     }
 
     // a control channel relays the SNDCP data channel grants it issues, so packet data
@@ -237,13 +256,15 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
     }
 
     // is the stream valid?
-    if (validate(peerId, control, duid, tsbk.get(), frameType, streamId)) {
+    if (validate(peerId, control, duid, tsbk.get(), frameType, streamId, roamingSrc)) {
         // is this peer ignored?
         if (!isPeerPermitted(peerId, control, duid, streamId, fromUpstream)) {
             return false;
         }
 
-        m_network->learnUnitRouteFromTraffic(peerId, srcId, ssrc);
+        // a roaming source's Unit ID belongs to another system; it never becomes a bare unit route here
+        if (!roamingSrc)
+            m_network->learnUnitRouteFromTraffic(peerId, srcId, ssrc);
 
         // special case: if we've received a TSDU and its an LC_CALL_TERM; lets validate the source peer ID,
         //  LC_CALL_TERMs should only be sourced from the peer that initiated the call; other peers should not be
@@ -942,8 +963,14 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 /* Process a grant request frame from the network. */
 
 bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit, uint8_t serviceOptions,
-    uint32_t peerId, uint16_t pktSeq, uint32_t streamId)
+    uint32_t peerId, uint16_t pktSeq, uint32_t streamId, uint32_t srcNetId, uint32_t srcSysId)
 {
+    // a roaming source is named by its home identity and authorized by its home system
+    const bool roamingSrc = srcNetId != 0U || srcSysId != 0U;
+    if (roamingSrc && unitToUnit) {
+        return false;
+    }
+
     if (unitToUnit && (!m_network->isUnitToUnitPeerAllowed(peerId) || !m_network->isUnitToUnitRouteAvailable(dstId))) {
         return false;
     }
@@ -961,10 +988,12 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
     }
 
     // is the source ID a blacklisted ID?
-    lookups::RadioId rid = m_network->m_ridLookup->find(srcId);
-    if (!rid.radioDefault()) {
-        if (!rid.radioEnabled()) {
-            return false;
+    if (!roamingSrc) {
+        lookups::RadioId rid = m_network->m_ridLookup->find(srcId);
+        if (!rid.radioDefault()) {
+            if (!rid.radioEnabled()) {
+                return false;
+            }
         }
     }
 
@@ -981,7 +1010,7 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
         }
 
         // check if the source RID is permitted for this talkgroup
-        if (!m_network->m_tidLookup->isRIDPermitted(dstId, 0U, srcId)) {
+        if (!m_network->m_tidLookup->isRIDPermitted(dstId, 0U, roamingSrc ? ROAMING_SRC_ADMISSION_RID : srcId)) {
             return false;
         }
     }
@@ -1019,7 +1048,7 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
                 continue;
 
             write_TSDU_Grant(peer.first, srcId, dstId, serviceOptions, !unitToUnit,
-                peer.first == peerId);
+                peer.first == peerId, srcNetId, srcSysId);
         }
     }
 
@@ -1830,6 +1859,52 @@ bool TagP25Data::isTelIntPeerPermitted(uint32_t srcPeerId, uint32_t dstPeerId, c
     return sitePeerId == regPeerId;
 }
 
+/* Helper to determine if a peer may present traffic from a roaming SU named by its home identity. */
+
+bool TagP25Data::isRoamingSourcePermitted(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t srcId, bool fromUpstream) const
+{
+    const RoamingConfig& config = m_network->m_roamingConfig;
+    if (!config.enabled()) {
+        return false;
+    }
+
+    // TODO(P25-ROAM): roaming sources are accepted from this system's own sites only; remove when group calls are
+    //  routed between systems.
+    if (fromUpstream) {
+        return false;
+    }
+
+    roaming::SUID suid;
+    suid.netId = netId;
+    suid.sysId = sysId;
+    suid.unitId = srcId;
+    if (!suid.valid()) {
+        return false;
+    }
+
+    // a unit of this system is never a roaming source
+    if (netId == config.netId() && sysId == config.sysId()) {
+        return false;
+    }
+
+    TrafficNetwork::PeerConnectionPtr connection = m_network->findPeer(peerId);
+    if (connection == nullptr) {
+        return false;
+    }
+
+    if (connection->p25RoamingCapable()) {
+        return true;
+    }
+
+    // a voice channel is covered by the control channel that announced it
+    if (connection->ccPeerId() > 0U) {
+        TrafficNetwork::PeerConnectionPtr ccConnection = m_network->findPeer(connection->ccPeerId());
+        return ccConnection != nullptr && ccConnection->p25RoamingCapable();
+    }
+
+    return false;
+}
+
 /* Helper to determine if the peer is permitted for traffic. */
 
 bool TagP25Data::isPeerPermitted(uint32_t peerId, lc::LC& control, DUID::E duid, uint32_t streamId, bool fromUpstream)
@@ -1999,7 +2074,8 @@ bool TagP25Data::isPeerPermitted(uint32_t peerId, lc::LC& control, DUID::E duid,
 
 /* Helper to validate the P25 call stream. */
 
-bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const p25::lc::TSBK* tsbk, uint8_t frameType, uint32_t streamId)
+bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const p25::lc::TSBK* tsbk, uint8_t frameType, uint32_t streamId,
+    bool roamingSrc)
 {
     // promiscuous hub mode performs no ACL checking and will pass all traffic
     if (g_promiscuousHub)
@@ -2007,6 +2083,11 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
 
     bool skipRidCheck = false;
     if ((control.getMFId() == MFG_MOT && control.getSrcId() == 0U) || control.getSrcId() > WUID_FNE) {
+        skipRidCheck = true;
+    }
+
+    // a roaming SU is authorized by its home system; its Unit ID means nothing in this system's RID ACL
+    if (roamingSrc) {
         skipRidCheck = true;
     }
 
@@ -2318,7 +2399,7 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
 
     // always peers can violate the rules...hurray
     if (!isAlwaysPeer) {
-        if (!m_network->m_tidLookup->isRIDPermitted(control.getDstId(), 0U, control.getSrcId())) {
+        if (!m_network->m_tidLookup->isRIDPermitted(control.getDstId(), 0U, roamingSrc ? ROAMING_SRC_ADMISSION_RID : control.getSrcId())) {
                 // report error event to metrics
                 TrafficNetwork::MetricsLogging::logCallErrorEvent(m_network, peerId, streamId, control.getSrcId(), control.getDstId(), std::string(DB_ERRSTR_RID_NOT_PERMITTED));
 
@@ -2337,7 +2418,7 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
 /* Helper to write a grant packet. */
 
 bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstId,
-    uint8_t serviceOptions, bool grp, bool requestingPeer)
+    uint8_t serviceOptions, bool grp, bool requestingPeer, uint32_t srcNetId, uint32_t srcSysId)
 {
     bool emergency = ((serviceOptions & 0xFFU) & 0x80U) == 0x80U;           // Emergency Flag
     bool encryption = ((serviceOptions & 0xFFU) & 0x40U) == 0x40U;          // Encryption Flag
@@ -2377,7 +2458,7 @@ bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstI
                 iosp->toString().c_str(), iosp->getEmergency(), iosp->getEncrypted(), iosp->getPriority(), iosp->getGrpVchId(), iosp->getGrpVchNo(), iosp->getSrcId(), iosp->getDstId(), peerId);
         }
 
-        write_TSDU(peerId, iosp.get());
+        write_TSDU(peerId, iosp.get(), srcNetId, srcSysId);
     }
     else {
         std::unique_ptr<lc::tsbk::IOSP_UU_VCH> iosp = std::make_unique<lc::tsbk::IOSP_UU_VCH>();
@@ -2394,7 +2475,7 @@ bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstI
                 iosp->toString().c_str(), iosp->getEmergency(), iosp->getEncrypted(), iosp->getPriority(), iosp->getGrpVchId(), iosp->getGrpVchNo(), iosp->getSrcId(), iosp->getDstId(), peerId);
         }
 
-        write_TSDU(peerId, iosp.get());
+        write_TSDU(peerId, iosp.get(), srcNetId, srcSysId);
     }
 
     return true;
@@ -2444,7 +2525,7 @@ void TagP25Data::write_TSDU_Queue(uint32_t peerId, uint32_t srcId, uint32_t dstI
 
 /* Helper to write a network TSDU. */
 
-void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk)
+void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t srcNetId, uint32_t srcSysId)
 {
     uint8_t data[P25_TSDU_FRAME_LENGTH_BYTES];
     ::memset(data, 0x00U, P25_TSDU_FRAME_LENGTH_BYTES);
@@ -2476,8 +2557,16 @@ void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk)
     lc.setSrcId(tsbk->getSrcId());
     lc.setDstId(tsbk->getDstId());
 
+    // a roaming source is named by its home identity in the message header
+    uint8_t controlByte = 0U;
+    if (srcNetId != 0U || srcSysId != 0U) {
+        lc.setNetId(srcNetId);
+        lc.setSysId(srcSysId);
+        controlByte = NET_CTRL_SRC_SUID;
+    }
+
     uint32_t messageLength = 0U;
-    UInt8Array message = m_network->createP25_TSDUMessage(messageLength, lc, data, 0U);
+    UInt8Array message = m_network->createP25_TSDUMessage(messageLength, lc, data, controlByte);
     if (message == nullptr) {
         return;
     }

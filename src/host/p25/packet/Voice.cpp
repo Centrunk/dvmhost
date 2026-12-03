@@ -287,8 +287,10 @@ bool Voice::process(uint8_t* data, uint32_t len)
                 }
             }
 
-            // validate the source RID
-            if (!acl::AccessControl::validateSrcId(srcId)) {
+            // validate the source RID; a roaming SU is authorized by its home system, not by this site's RID ACL
+            network::roaming::SUID roamSuid;
+            const bool roamingSrc = m_p25->roamingSource(srcId, roamSuid);
+            if (!roamingSrc && !acl::AccessControl::validateSrcId(srcId)) {
                 if (m_lastRejectId == 0U || m_lastRejectId != srcId) {
                     LogWarning(LOG_RF, P25_HDU_STR " denial, RID rejection, srcId = %u", srcId);
                     if (m_p25->m_enableControl) {
@@ -1513,10 +1515,14 @@ void Voice::writeNetwork(const uint8_t *data, defines::DUID::E duid, defines::Fr
     if (m_p25->m_network == nullptr)
         return;
 
-    // roaming SU WUIDs are local only until roaming identity translation exists, as source or unit-to-unit target
-    if (m_p25->m_wuidLookup->isPoolWuid(m_rfLC.getSrcId()))
+    // the network knows a roaming SU by its home identity; a pool WUID never leaves the site
+    network::roaming::SUID roamSuid;
+    const bool roamingSrc = m_p25->roamingSource(m_rfLC.getSrcId(), roamSuid);
+    if (!roamingSrc && m_p25->isRoamingWuid(m_rfLC.getSrcId()))
         return;
-    if (!m_rfLC.getGroup() && m_p25->m_wuidLookup->isPoolWuid(m_rfLC.getDstId()))
+
+    // unit-to-unit calls from or to a roaming SU stay local
+    if (!m_rfLC.getGroup() && (roamingSrc || m_p25->isRoamingWuid(m_rfLC.getDstId())))
         return;
 
     if (m_p25->m_network->disallowUnitToUnit() && !m_rfLC.getGroup())
@@ -1525,30 +1531,38 @@ void Voice::writeNetwork(const uint8_t *data, defines::DUID::E duid, defines::Fr
     if (m_p25->m_rfTimeoutTimer.isRunning() && m_p25->m_rfTimeoutTimer.hasExpired())
         return;
 
+    lc::LC netLC = m_rfLC;
     uint8_t controlByte = 0U;
+    if (roamingSrc) {
+        netLC.setSrcId(roamSuid.unitId);
+        netLC.setNetId(roamSuid.netId);
+        netLC.setSysId(roamSuid.sysId);
+        controlByte = network::NET_CTRL_SRC_SUID;
+    }
+
     switch (duid) {
         case DUID::HDU:
             // ignore HDU
             break;
         case DUID::LDU1:
             if (!m_rfLC.getGroup())
-                controlByte = network::NET_CTRL_U2U;
-            m_p25->m_network->writeP25LDU1(m_rfLC, m_rfLSD, data, frameType, controlByte);
+                controlByte |= network::NET_CTRL_U2U;
+            m_p25->m_network->writeP25LDU1(netLC, m_rfLSD, data, frameType, controlByte);
             break;
         case DUID::VSELP1:
             // ignore VSELP1
             break;
         case DUID::LDU2:
             if (!m_rfLC.getGroup())
-                controlByte = network::NET_CTRL_U2U;
-            m_p25->m_network->writeP25LDU2(m_rfLC, m_rfLSD, data, controlByte);
+                controlByte |= network::NET_CTRL_U2U;
+            m_p25->m_network->writeP25LDU2(netLC, m_rfLSD, data, controlByte);
             break;
         case DUID::VSELP2:
             // ignore VSELP2
             break;
         case DUID::TDU:
         case DUID::TDULC:
-            m_p25->m_network->writeP25TDU(m_rfLC, m_rfLSD);
+            m_p25->m_network->writeP25TDU(netLC, m_rfLSD, controlByte);
             break;
         default:
             LogError(LOG_NET, "P25 unhandled voice DUID, duid = $%02X", duid);
@@ -1912,8 +1926,8 @@ void Voice::writeNet_LDU1()
         m_netLC.setKId(control.getKId());
         m_rfLC.setKId(control.getKId());
 
-        // validate source RID
-        if (!acl::AccessControl::validateSrcId(srcId)) {
+        // validate source RID; a roaming source is authorized by its home system
+        if (!m_p25->m_netSourceRoaming && !acl::AccessControl::validateSrcId(srcId)) {
             LogWarning(LOG_NET, P25_HDU_STR " denial, RID rejection, srcId = %u", srcId);
             resetNet();
             m_p25->m_netState = RS_NET_IDLE;

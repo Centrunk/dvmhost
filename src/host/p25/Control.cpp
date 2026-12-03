@@ -123,6 +123,12 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_permittedSrcId(0U),
     m_permittedU2U(false),
     m_permittedTelInt(false),
+    m_permittedRoamWuid(0U),
+    m_permittedRoamSuid(),
+    m_roamPoolHintStart(0U),
+    m_roamPoolHintEnd(0U),
+    m_netSourceRoaming(false),
+    m_netSourceSuid(),
     m_tailOnIdle(false),
     m_ccRunning(false),
     m_ccPrevRunning(false),
@@ -229,8 +235,11 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
                 return network::Network::RX_PACKET_PREPROCESS_RESULT::DROP;
             }
 
+            // a roaming source is authorized by its home system, not by this site's RID ACL
+            const bool srcSuid = (data[14U] & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID;
+
             // enforce source ID access control
-            if (!acl::AccessControl::validateSrcId(srcId)) {
+            if (!srcSuid && !acl::AccessControl::validateSrcId(srcId)) {
                 if (m_debug)
                     LogDebug(LOG_NET, "P25 packet denial, RID rejection, srcId = %u", srcId);
                 return network::Network::RX_PACKET_PREPROCESS_RESULT::DROP;
@@ -238,7 +247,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
 
             // enforce talkgroup or source ID access control
             if (data[4U] == LCO::GROUP) {
-                if (!acl::AccessControl::validateTGId(dstId) || !acl::AccessControl::validateTGAccess(srcId, dstId)) {
+                if (!acl::AccessControl::validateTGId(dstId) || (!srcSuid && !acl::AccessControl::validateTGAccess(srcId, dstId))) {
                     if (m_debug)
                         LogDebug(LOG_NET, "P25 packet denial, TGID/RID admission rejection, srcId = %u, dstId = %u",
                             srcId, dstId);
@@ -1538,6 +1547,10 @@ void Control::permittedTG(uint32_t dstId, bool dataPermit, bool telInt, uint32_t
 
     m_permittedDstId = dstId;
     m_permittedSrcId = (dstId != 0U && unitToUnit) ? srcId : 0U;
+
+    // every permit names its own roaming source
+    m_permittedRoamWuid = 0U;
+    m_permittedRoamSuid = network::roaming::SUID();
     m_permittedU2U = (dstId != 0U) && unitToUnit;
     m_permittedTelInt = (dstId != 0U) && telInt;
 
@@ -1556,6 +1569,75 @@ void Control::permittedTG(uint32_t dstId, bool dataPermit, bool telInt, uint32_t
         m_dataChPermitHold.stop();
         m_dataChKeepAlive.stop();
     }
+}
+
+/* Records the roaming SU that is the source of the permitted call on a non-authoritative host. */
+
+void Control::permittedRoamingSource(uint32_t wuid, const network::roaming::SUID& suid, uint32_t poolStart, uint32_t poolEnd)
+{
+    m_roamPoolHintStart = poolStart;
+    m_roamPoolHintEnd = poolEnd;
+
+    if (wuid == 0U || !suid.valid()) {
+        return;
+    }
+
+    m_permittedRoamWuid = wuid;
+    m_permittedRoamSuid = suid;
+
+    if (m_verbose) {
+        LogInfoEx(LOG_P25, "non-authoritative TG permit, roaming source, netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u",
+            suid.netId, suid.sysId, suid.unitId, wuid);
+    }
+}
+
+/* Finds the home identity of a roaming SU transmitting at this site. */
+
+bool Control::roamingSource(uint32_t wuid, network::roaming::SUID& suid) const
+{
+    lookups::P25WuidLookup::SUID wsuid;
+    if (m_wuidLookup->findByWuid(wuid, wsuid)) {
+        suid.netId = wsuid.netId;
+        suid.sysId = wsuid.sysId;
+        suid.unitId = wsuid.unitId;
+        return true;
+    }
+
+    if (m_permittedRoamWuid != 0U && wuid == m_permittedRoamWuid) {
+        suid = m_permittedRoamSuid;
+        return true;
+    }
+
+    return false;
+}
+
+/* Tests whether an on-air address lies in the site's roaming WUID pool. */
+
+bool Control::isRoamingWuid(uint32_t wuid) const
+{
+    if (m_wuidLookup->isPoolWuid(wuid)) {
+        return true;
+    }
+
+    return m_roamPoolHintStart != 0U && wuid >= m_roamPoolHintStart && wuid <= m_roamPoolHintEnd;
+}
+
+/* Converts the home identity of a network source to the source address this site shows on air. */
+
+uint32_t Control::networkSourceToAir(const network::roaming::SUID& suid) const
+{
+    const lookups::P25WuidLookup::SUID wsuid = { suid.netId, suid.sysId, suid.unitId };
+    uint32_t wuid = 0U;
+    if (m_wuidLookup->findBySuid(wsuid, wuid)) {
+        return wuid;
+    }
+
+    if (m_permittedRoamWuid != 0U && suid == m_permittedRoamSuid) {
+        return m_permittedRoamWuid;
+    }
+
+    // a foreign Unit ID is never placed in an on-air address field
+    return 0U;
 }
 
 /* Tests traffic identities against the current voice-channel permit. */
@@ -1841,6 +1923,23 @@ void Control::processNetwork()
 
     FrameType::E frameType = FrameType::DATA_UNIT;
 
+    // a roaming source is named by its home identity; show the address this site uses for it on air
+    m_netSourceRoaming = false;
+    if ((buffer[14U] & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID) {
+        network::roaming::SUID suid;
+        suid.netId = netId;
+        suid.sysId = sysId;
+        suid.unitId = srcId;
+        if (!suid.valid()) {
+            LogWarning(LOG_NET, "P25, network traffic from out-of-range SUID $%05X.$%03X.$%06X, dropped", netId, sysId, srcId);
+            return;
+        }
+
+        m_netSourceRoaming = true;
+        m_netSourceSuid = suid;
+        srcId = networkSourceToAir(suid);
+    }
+
     // if the netId or sysId is missing; default to our netId and sysId
     if (netId == 0U) {
         netId = lc::LC::getSiteData().netId();
@@ -1975,8 +2074,8 @@ void Control::processNetwork()
                     }
                 }
 
-                // validate source RID
-                if (!acl::AccessControl::validateSrcId(srcId)) {
+                // validate source RID; a roaming source is authorized by its home system
+                if (!m_netSourceRoaming && !acl::AccessControl::validateSrcId(srcId)) {
                     return;
                 }
 
@@ -2536,6 +2635,20 @@ void Control::RPC_permittedTG(json::object& req, json::object& reply)
     // LogDebugEx(LOG_P25, "Control::RPC_permittedTG()", "callback, dstId = %u, dataPermit = %u", dstId, dataPermit);
 
     permittedTG(dstId, dataPermit, telInt, srcId, unitToUnit);
+
+    // the control channel names the roaming source of the call and its WUID pool
+    if (req["roamPoolStart"].is<int>() && req["roamPoolEnd"].is<int>()) {
+        network::roaming::SUID suid;
+        uint32_t wuid = 0U;
+        if (req["roamWuid"].is<int>() && req["roamNetId"].is<int>() && req["roamSysId"].is<int>() && req["roamUnitId"].is<int>()) {
+            wuid = req["roamWuid"].get<uint32_t>();
+            suid.netId = req["roamNetId"].get<uint32_t>();
+            suid.sysId = req["roamSysId"].get<uint32_t>();
+            suid.unitId = req["roamUnitId"].get<uint32_t>();
+        }
+
+        permittedRoamingSource(wuid, suid, req["roamPoolStart"].get<uint32_t>(), req["roamPoolEnd"].get<uint32_t>());
+    }
 }
 
 /* (RPC Handler) Active TGID list from the authoritative CC host. */
