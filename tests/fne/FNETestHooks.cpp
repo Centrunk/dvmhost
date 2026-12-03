@@ -233,6 +233,31 @@ void FNETestHooks::enableReplicaPeer(PeerNetwork& peer)
     peer.m_peerReplica = true;
 }
 
+/* Sets the upstream link state a P25 roaming gate test needs. */
+
+void FNETestHooks::setUpstreamP25Roaming(PeerNetwork& peer, bool negotiated, bool capable)
+{
+    peer.m_status = network::NET_STAT_RUNNING;
+    peer.m_p25RoamingActive = negotiated;
+    peer.m_masterP25Capable = capable;
+}
+
+/* Writes a message to a downstream peer through TrafficNetwork::writePeer(). */
+
+bool FNETestHooks::writePeerMessage(TrafficNetwork& network, uint32_t peerId, uint8_t function, uint8_t subFunction,
+    const std::vector<uint8_t>& payload)
+{
+    return network.writePeer(peerId, network.m_peerId, { (NET_FUNC::ENUM)function, (NET_SUBFUNC::ENUM)subFunction }, payload.data(),
+        (uint32_t)payload.size(), RTP_END_OF_CALL_SEQ, 0x13572468U);
+}
+
+/* Tests whether an upstream link accepts a message carrying P25 roaming content. */
+
+bool FNETestHooks::upstreamAcceptsP25Roaming(PeerNetwork& peer, network::P25_ROAMING_CONTENT::ENUM content)
+{
+    return peer.masterAcceptsP25Roaming(content);
+}
+
 /* Delivers a packed subscriber operation proxy response. */
 
 void FNETestHooks::deliverSubscriberOperationProxyResponse(TrafficNetwork& network,
