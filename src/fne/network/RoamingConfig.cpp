@@ -26,12 +26,14 @@ RoamingConfig::RoamingConfig() :
     m_enabled(false),
     m_netId(0U),
     m_sysId(0U),
-    m_expires(ROAM_DEFAULT_EXPIRES)
+    m_expires(ROAM_DEFAULT_EXPIRES),
+    m_groupSystems()
 {
     /* stub */
 }
 
-/* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId and system.p25RoamingExpires. */
+/* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId, system.p25RoamingExpires and
+   system.p25RoamingGroupSystems. */
 
 RoamingConfigLoad::E RoamingConfig::load(yaml::Node& systemConf)
 {
@@ -39,6 +41,7 @@ RoamingConfigLoad::E RoamingConfig::load(yaml::Node& systemConf)
     m_enabled = false;
     m_netId = 0U;
     m_sysId = 0U;
+    m_groupSystems.clear();
     m_expires = systemConf["p25RoamingExpires"].as<uint32_t>(ROAM_DEFAULT_EXPIRES);
 
     const bool enforce = systemConf["systemIdentityEnforcement"].as<bool>(false);
@@ -87,6 +90,13 @@ RoamingConfigLoad::E RoamingConfig::load(yaml::Node& systemConf)
         return RoamingConfigLoad::EXPIRES_TOO_SHORT;
     }
 
+    // a malformed entry fails startup rather than silently allowing or denying a system
+    std::vector<RoamingGroupSystem> groupSystems;
+    if (!parseGroupSystems(systemConf["p25RoamingGroupSystems"], groupSystems)) {
+        return RoamingConfigLoad::INVALID_GROUP_SYSTEMS;
+    }
+
+    m_groupSystems = groupSystems;
     m_enabled = true;
     return RoamingConfigLoad::OK;
 }
@@ -100,6 +110,7 @@ bool RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
     m_netId = 0U;
     m_sysId = 0U;
     m_expires = expires;
+    m_groupSystems.clear();
 
     if (!SUID::validIdentity(netId, sysId) || expires <= ROAM_MIN_EXPIRES ||
         (netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END)) {
@@ -181,6 +192,97 @@ bool RoamingConfig::parseHex(const std::string& text, uint32_t max, uint32_t& va
 
     const uint32_t parsed = (uint32_t)::strtoul(digits.c_str(), nullptr, 16);
     if (parsed > max) {
+        return false;
+    }
+
+    value = parsed;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+//  Private Class Members
+// ---------------------------------------------------------------------------
+
+/* Parses system.p25RoamingGroupSystems. */
+
+bool RoamingConfig::parseGroupSystems(yaml::Node& node, std::vector<RoamingGroupSystem>& systems) const
+{
+    std::vector<RoamingGroupSystem> out;
+
+    // an absent key allows no other system to register this system's talkgroups
+    if (node.isNone()) {
+        systems.swap(out);
+        return true;
+    }
+
+    if (!node.isSequence()) {
+        return false;
+    }
+
+    for (size_t i = 0U; i < node.size(); i++) {
+        yaml::Node& entry = node[i];
+        if (!entry.isMap()) {
+            return false;
+        }
+
+        RoamingGroupSystem system;
+        if (!parseHex(entry["netId"].as<std::string>(""), ROAM_MAX_WACN, system.netId) ||
+            !parseHex(entry["sysId"].as<std::string>(""), ROAM_MAX_SYSID, system.sysId) ||
+            !SUID::validIdentity(system.netId, system.sysId)) {
+            return false;
+        }
+
+        // the protected range is refused here as everywhere else (see AGENTS.md), and this system is the home itself
+        if ((system.netId >= ROAM_WACN_PROTECTED_START && system.netId <= ROAM_WACN_PROTECTED_END) ||
+            (system.netId == m_netId && system.sysId == m_sysId)) {
+            return false;
+        }
+
+        for (const RoamingGroupSystem& other : out) {
+            if (other.netId == system.netId && other.sysId == system.sysId) {
+                return false;
+            }
+        }
+
+        // an entry must name its talkgroups; there is no wildcard
+        yaml::Node& talkgroups = entry["talkgroups"];
+        if (!talkgroups.isSequence() || talkgroups.size() == 0U) {
+            return false;
+        }
+
+        for (size_t t = 0U; t < talkgroups.size(); t++) {
+            uint32_t groupId = 0U;
+            if (!talkgroups[t].isScalar() || !parseGroupId(talkgroups[t].as<std::string>(""), groupId)) {
+                return false;
+            }
+
+            system.talkgroups.push_back(groupId);
+        }
+
+        out.push_back(system);
+    }
+
+    systems.swap(out);
+    return true;
+}
+
+/* Parses a decimal Group ID. */
+
+bool RoamingConfig::parseGroupId(const std::string& text, uint32_t& value)
+{
+    // at most 5 decimal digits fit 65535
+    if (text.empty() || text.size() > 5U) {
+        return false;
+    }
+
+    for (char c : text) {
+        if (::isdigit(static_cast<unsigned char>(c)) == 0) {
+            return false;
+        }
+    }
+
+    const uint32_t parsed = (uint32_t)::strtoul(text.c_str(), nullptr, 10);
+    if (parsed == 0U || parsed > ROAM_MAX_GROUP_ID) {
         return false;
     }
 

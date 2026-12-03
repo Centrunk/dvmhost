@@ -47,7 +47,8 @@ lies inside the pool is refused.
 | `systemIdentityEnforcement` | `false` | Enforce this system's P25 identity on hosts at login. While `false`, `p25NetId` and `p25SysId` are ignored. Restart required. |
 | `p25NetId` | unset (example: `0`) | This system's WACN ID (hexadecimal, 1 - FFFFF). Required while enforcement is on. |
 | `p25SysId` | unset (example: `0`) | This system's System ID (hexadecimal, 0 - FFF). `0` or unset accepts hosts with any System ID in the WACN and disables roaming. |
-| `p25RoamingExpires` | `18000` | Seconds a home registration lasts. Must be greater than 14400 while roaming is available. |
+| `p25RoamingExpires` | `18000` | Seconds a home registration, or a group registration this system grants as group home, lasts. Must be greater than 14400 while roaming is available. |
+| `p25RoamingGroupSystems` | absent | Other systems allowed to register this system's talkgroups (see [Group mobility between FNEs](#group-mobility-between-fnes)). Absent allows none. Read only while roaming is available; a malformed entry stops the FNE from starting. |
 
 The three keys give three modes:
 
@@ -262,7 +263,8 @@ for any requesting SU:
    abbreviated format, as before.
 
 The mapped talkgroup is then subject to the same talkgroup rules as any other affiliation. Working
-talkgroups are not assigned from a pool, and a group is not registered with its home system.
+talkgroups are not assigned from a pool, and a host affiliation does not yet register the group
+with its home system (the FNE's serving role below has no host trigger yet).
 
 ## Group voice
 
@@ -306,8 +308,59 @@ home identity:
   (the RID ACL applies).
 
 Trunking signaling (TSDU) is not translated. Group calls are not set up through a group home
-system and a serving system does not register a group with its home; which systems carry a group
-is decided by the talkgroup rules on each FNE.
+system; which systems carry a group is decided by the talkgroup rules on each FNE.
+
+## Group mobility between FNEs
+
+The FNE implements the group mobility roles of TIA-102.BACA-B (5.5.1, 5.5.3 - 5.5.5) over the
+ROAMING function, on FNE links that negotiated P25 roaming. Each system has one group serving
+function, the FNE that holds the system identity, named as RFSS ID 0. Group messages arriving on a
+host link are dropped.
+
+| Sub-function | Message | Direction |
+| --- | --- | --- |
+| `0x08` / `0x09` | Group Serving Registration / response | serving to group home |
+| `0x0A` / `0x0B` | Group Serving Deregistration / response | serving to group home |
+| `0x0C` / `0x0D` | Group Home Deregistration / response | group home to serving |
+| `0x0E` / `0x0F` | Group Home Query / response | group home to serving |
+
+A group is named by its SGID: the WACN ID and System ID of its group home and a 16-bit Group ID.
+A peer whose ROAMING function predates group mobility answers these requests with
+`GEN_PROC_UNSUPPORTED`, and the serving side stops until a new trigger.
+
+**Group home.** A group is homed here when an active talkgroup rule holds its Group ID. A serving
+system must be listed in `p25RoamingGroupSystems` with that talkgroup; any other system is answered
+`MME_SG_REG_DISALLOWED`, and a group with no active rule `MME_SG_UNKNOWN`. The group home keeps one
+record per registered serving RFSS, refreshed by each registration and dropped at
+`p25RoamingExpires`, on a Serving Deregistration from the link it was learned on (otherwise
+`MME_OBJ_NOT_REG_AT_SERV`), on a Home Query answered `MME_SG_UNKNOWN`, or by a Non-Roamed Home
+Deregistration sent when the rule turns inactive or the system is no longer allowed (checked every
+5 seconds). The group service profile carries only the rule's strapping as `g-sec` (strapped:
+secure only; clear: clear only); every other attribute is absent and reads as its BACA default.
+
+```yaml
+system:
+    p25RoamingGroupSystems:
+        - netId: "DEE00"
+          sysId: "13B"
+          talkgroups:
+              - 1
+```
+
+**Serving.** The first affiliation to a group homed elsewhere registers it with its group home over
+the link toward that system (the system's FNE link, else the default upstream link). Affiliations
+are counted per peer and unit, so a repeat changes nothing; the last one, or the peer going away,
+deregisters the group. A registered group is refreshed at 80 % of its expires. An announcement group
+named by the profile is registered as well. `MME_SG_REG_DISALLOWED`, `GEN_PROC_UNSUPPORTED` and a
+Home Deregistration stop registration until a new affiliation; `MME_SG_UNKNOWN` stops it while any
+affiliation remains; no answer within 10 seconds, or no link, marks the group home unreachable and
+the next attempt waits 10 seconds (RetryTime). A Home Query is answered from the affiliations held
+(`SUCCESS` or `MME_SG_UNKNOWN`); a Forced query also re-registers. The affiliation entry points exist
+in the FNE, but host affiliations do not call them yet.
+
+**Transit.** An FNE between the two relays group requests like unit mobility requests, and learns
+from each successful registration it relays which link leads back to the serving RFSS, so the group
+home's queries and deregistrations reach it.
 
 ## Behavior changes regardless of `allowRoaming`
 

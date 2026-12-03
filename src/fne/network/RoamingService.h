@@ -17,6 +17,7 @@
 #define __ROAMING_SERVICE_H__
 
 #include "fne/Defines.h"
+#include "fne/network/RoamingConfig.h"
 #include "common/network/P25Roaming.h"
 
 #include <cstdint>
@@ -24,12 +25,36 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace network
 {
+    /**
+     * @brief Group Serving Registration state of a group homed in another system, held by the serving FNE
+     *  (TIA-102.BACA-B 5.4, 5.5.1).
+     * @ingroup fne_network
+     */
+    namespace GroupRegState {
+        /** @brief Group Registration State */
+        enum E : uint8_t {
+            REGISTERING = 0U,                           //!< Serving Registration sent; no answer yet
+            REGISTERED = 1U,                            //!< The group home accepted; the profile is valid and is refreshed
+                                                        //!<  before expiry (a refresh may be in flight)
+            UNREACHABLE = 2U,                           //!< Timeout, no link toward the group home, or registration lapsed;
+                                                        //!<  retried no sooner than RetryTime (BACA 5.5.1(4), 5.5 Gen Req 10)
+            DISALLOWED = 3U,                            //!< MME_SG_REG_DISALLOWED; no retry until a new trigger (BACA 5.5.1(3c))
+            UNKNOWN = 4U,                               //!< MME_SG_UNKNOWN; no further attempt while the interest lasts
+                                                        //!<  (BACA 5.5.1(3b))
+            UNSUPPORTED = 5U,                           //!< GEN_PROC_UNSUPPORTED from the group home or a link toward it;
+                                                        //!<  no retry until a new trigger
+            HOME_DEREGISTERED = 6U                      //!< The group home deregistered the group; no retry until a new
+                                                        //!<  trigger (BACA 5.5.5)
+        };
+    }
+
     // ---------------------------------------------------------------------------
     //  Structure Declaration
     // ---------------------------------------------------------------------------
@@ -121,6 +146,19 @@ namespace network
          * @param link Next-hop link.
          */
         virtual void eraseUnitRoute(const roaming::SUID& suid, const RoamingLink& link) = 0;
+        /**
+         * @brief Looks up a group of this system in its group directory (BACA 2.1.3.1.2) and builds the group service
+         *  profile the group home returns. The default knows no group, so every group is answered MME_SG_UNKNOWN.
+         * @param groupId Group ID of this system (16-bit).
+         * @param[out] profile Group service profile; written only when the group is homed here.
+         * @returns bool True if the group is homed here; otherwise, false.
+         */
+        virtual bool findHomeGroup(uint32_t groupId, roaming::GroupServiceProfile& profile)
+        {
+            (void)groupId;
+            (void)profile;
+            return false;
+        }
     };
 
     // ---------------------------------------------------------------------------
@@ -154,6 +192,52 @@ namespace network
             roaming::SUID suid;                         //!< Roaming SU.
             RoamingLink link;                           //!< Link toward the serving host.
             uint64_t requestSeq = 0U;                   //!< Arrival order of the Serving Registration that created the record.
+        };
+
+        /**
+         * @brief Group home record: one serving RFSS registered for a group homed here (BACA 2.1.3.1.2, 5.5.1(2a ii)).
+         *  The group home keeps one record per serving RFSS and never learns individual affiliations.
+         * @ingroup fne_network
+         */
+        struct GroupHomeRecord {
+            roaming::SGID sgid;                         //!< Group homed in this system.
+            roaming::RfssIdentity serving;              //!< Registered serving RFSS.
+            RoamingLink link;                           //!< Link toward the serving RFSS.
+            uint64_t expiresAtMs = 0U;                  //!< Record expiry time in milliseconds.
+            uint32_t lastTxnId = 0U;                    //!< Transaction ID of the registration that created or refreshed the record.
+        };
+
+        /**
+         * @brief Group serving record: this FNE's interest in, and Serving Registration of, a group homed in another
+         *  system (BACA 2.1.3.1.2, 5.5.1).
+         * @ingroup fne_network
+         */
+        struct GroupServingRecord {
+            roaming::SGID sgid;                         //!< Group homed in another system.
+            uint8_t state = GroupRegState::REGISTERING; //!< Registration state (GroupRegState::E).
+            RoamingLink link;                           //!< Link toward the group home the last Serving Registration used.
+            uint32_t txnId = 0U;                        //!< Transaction ID of the open Serving Registration, or 0.
+            uint64_t expiresAtMs = 0U;                  //!< Expiry of the group home's registration in milliseconds (REGISTERED).
+            uint64_t refreshAtMs = 0U;                  //!< Time of the next refresh in milliseconds (REGISTERED).
+            uint64_t retryAtMs = 0U;                    //!< Earliest retry time in milliseconds (UNREACHABLE).
+            roaming::GroupServiceProfile profile;       //!< Group service profile returned by the group home (REGISTERED).
+            std::set<uint64_t> members;                 //!< Affiliated units at this FNE's peers, (peer ID << 32) | Unit ID.
+            std::set<uint64_t> announcedBy;             //!< Packed SGIDs of registered groups whose profile names this group
+                                                        //!<  as their announcement group (BACA 5.5.1(3a)).
+            uint64_t announcementGroup = 0U;            //!< Packed SGID of the announcement group this group's profile names
+                                                        //!<  and this record holds interest in, or 0.
+        };
+
+        /**
+         * @brief Transit record: a serving RFSS whose group Serving Registration this FNE relayed toward the group home,
+         *  used to route the group home's requests back toward that serving RFSS.
+         * @ingroup fne_network
+         */
+        struct GroupTransitRecord {
+            roaming::SGID sgid;                         //!< Group homed in another system.
+            roaming::RfssIdentity serving;              //!< Registered serving RFSS.
+            RoamingLink link;                           //!< Link toward the serving RFSS.
+            uint64_t expiresAtMs = 0U;                  //!< Expiry of the relayed registration in milliseconds.
         };
 
         /**
@@ -196,7 +280,8 @@ namespace network
          */
         void linkUp(const RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId);
         /**
-         * @brief Removes a link; its pending transactions complete as FAILED and its served records are dropped.
+         * @brief Removes a link; its pending transactions complete as FAILED (a group Serving Registration as a
+         *  timeout), its served and transit records are dropped, and the group affiliations of a host link are removed.
          * @param link Link.
          */
         void linkDown(const RoamingLink& link);
@@ -235,12 +320,14 @@ namespace network
          */
         void process(const RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs);
         /**
-         * @brief Expires forwarded transactions and home records.
+         * @brief Expires forwarded transactions and home, group home and transit records, and runs the group serving
+         *  timers.
          * @param nowMs Current time in milliseconds.
          */
         void clock(uint64_t nowMs);
         /**
-         * @brief Sends Non-Roamed Home Deregistration for home records whose unit is no longer authorized.
+         * @brief Sends Non-Roamed Home Deregistration for home records whose unit is no longer authorized, and for group
+         *  home records whose group left the group directory or whose serving system is no longer allowed.
          * @param nowMs Current time in milliseconds.
          */
         void revalidateHomeRecords(uint64_t nowMs);
@@ -274,6 +361,90 @@ namespace network
          */
         size_t pendingCount() const;
 
+        /**
+         * @brief Sets the other systems allowed to register this system's talkgroups; every other system is answered
+         *  MME_SG_REG_DISALLOWED (BACA 2.1.3.1.2, 5.5.1(2b ii)).
+         * @param systems Allowed serving systems and their talkgroups.
+         */
+        void setGroupSystems(const std::vector<RoamingGroupSystem>& systems);
+        /**
+         * @brief Records the affiliation of a unit at one of this FNE's peers to a group homed in another system. The
+         *  first affiliation to the group registers it with its group home (BACA 5.5.1); a further affiliation by a new
+         *  unit is a new registration trigger only while the registration is stopped awaiting one. A unit holds one
+         *  affiliation per peer, so an affiliation to another group moves it. Repeating an affiliation changes nothing.
+         * @param sgid Group homed in another system.
+         * @param peerId Peer (site) where the unit affiliated.
+         * @param unitId Unit ID or working unit ID as known at that peer.
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if recorded; false for an invalid SGID, a group of this system, or a disabled service.
+         */
+        bool groupAffiliation(const roaming::SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs);
+        /**
+         * @brief Removes the affiliation of a unit at one of this FNE's peers. When no affiliation (or announcement
+         *  interest) remains, the group is deregistered from its group home (BACA 5.5.4).
+         * @param sgid Group homed in another system.
+         * @param peerId Peer (site) where the unit was affiliated.
+         * @param unitId Unit ID or working unit ID as known at that peer.
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if the affiliation was held; otherwise, false.
+         */
+        bool groupDeaffiliation(const roaming::SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs);
+        /**
+         * @brief Gets this FNE's registration state and group service profile for a group homed in another system.
+         * @param sgid Group homed in another system.
+         * @param[out] record Copy of the group serving record; written only when one exists.
+         * @returns bool True if this FNE holds interest in the group; otherwise, false.
+         */
+        bool groupRegistration(const roaming::SGID& sgid, GroupServingRecord& record) const;
+        /**
+         * @brief Gets a copy of the group serving table.
+         * @returns std::vector<GroupServingRecord> Group serving records.
+         */
+        std::vector<GroupServingRecord> groupServingRecords() const;
+        /**
+         * @brief Gets a copy of the group home table.
+         * @returns std::vector<GroupHomeRecord> Group home records.
+         */
+        std::vector<GroupHomeRecord> groupHomeRecords() const;
+        /**
+         * @brief Gets a copy of the group transit table.
+         * @returns std::vector<GroupTransitRecord> Group transit records.
+         */
+        std::vector<GroupTransitRecord> groupTransitRecords() const;
+        /**
+         * @brief Gets the serving RFSSs registered for a group homed here and the links toward them; this is the set a
+         *  group home includes in calls for the group (BACA 2.1.4.1.1, 5.5.1(2a vii)).
+         * @param sgid Group homed in this system.
+         * @returns std::vector<GroupHomeRecord> Registered serving RFSSs (empty when none).
+         */
+        std::vector<GroupHomeRecord> groupServingLinks(const roaming::SGID& sgid) const;
+        /**
+         * @brief Checks whether a serving RFSS behind a link is registered for a group homed here.
+         * @param sgid Group homed in this system.
+         * @param link Link toward the serving RFSS.
+         * @returns bool True if a registered serving RFSS of the group sits behind the link; otherwise, false.
+         */
+        bool isGroupServingLink(const roaming::SGID& sgid, const RoamingLink& link) const;
+        /**
+         * @brief Sends a group Home Query to a serving RFSS registered for a group homed here (BACA 5.5.3). A
+         *  MME_SG_UNKNOWN answer removes the serving RFSS's record.
+         * @param sgid Group homed in this system.
+         * @param serving Registered serving RFSS.
+         * @param queryType RoamQueryType::NORMAL_HOME, FORCED or CONFIRMED.
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if sent; false if no such record exists or the query type does not apply to a group.
+         */
+        bool groupHomeQuery(const roaming::SGID& sgid, const roaming::RfssIdentity& serving, uint8_t queryType, uint64_t nowMs);
+        /**
+         * @brief Deregisters a serving RFSS from a group homed here by local policy (Non-Roamed Home Deregistration;
+         *  BACA 5.5.5(3)).
+         * @param sgid Group homed in this system.
+         * @param serving Registered serving RFSS.
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if sent; false if no such record exists.
+         */
+        bool groupHomeDeregistration(const roaming::SGID& sgid, const roaming::RfssIdentity& serving, uint64_t nowMs);
+
     private:
         /**
          * @brief State of one link.
@@ -295,13 +466,16 @@ namespace network
             RoamingLink ingress;                        //!< Link to relay the response to (invalid when originated here).
             RoamingLink egress;                         //!< Link the request was sent on.
             uint8_t subFunc = 0U;                       //!< Request sub-function.
-            uint64_t suid = 0U;                         //!< Packed subject SUID.
+            uint64_t suid = 0U;                         //!< Packed subject: the SUID, or the SGID of a group request.
             uint64_t startedMs = 0U;                    //!< Time the request was sent.
             uint64_t requestSeq = 0U;                   //!< Arrival order of the request at this FNE.
+            roaming::RfssIdentity serving;              //!< Serving RFSS named by a group request.
         };
 
         /** @brief Deferred sends and host updates run after the service lock is released. */
         typedef std::vector<std::function<void()>> ActionList;
+        /** @brief Group home or transit table key: (packed SGID, packed serving RFSS identity). */
+        typedef std::pair<uint64_t, uint64_t> GroupRfssKey;
 
         RoamingServiceHost* m_host;
         mutable std::mutex m_mutex;
@@ -316,6 +490,11 @@ namespace network
         std::map<std::pair<uint64_t, uint32_t>, Pending> m_pending;
         uint64_t m_requestSeq;
         std::mt19937 m_random;
+        std::unordered_map<uint32_t, std::set<uint32_t>> m_groupSystems;
+        std::map<GroupRfssKey, GroupHomeRecord> m_groupHome;
+        std::unordered_map<uint64_t, GroupServingRecord> m_groupServing;
+        std::map<GroupRfssKey, GroupTransitRecord> m_groupTransit;
+        uint64_t m_lastNowMs;
 
         /**
          * @brief Checks a WACN ID and System ID against this system (caller holds m_mutex).
@@ -376,9 +555,11 @@ namespace network
          * @param nowMs Current time in milliseconds.
          * @param authorized Home RID ACL result (SERVING_REG for this system only).
          * @param localPeer Home site holding the unit (SERVING_REG for this system only).
+         * @param groupHomed Group directory result (GRP_SERVING_REG for this system only).
+         * @param groupProfile Group service profile of a group homed here (GRP_SERVING_REG for this system only).
          */
         void handleRequest(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
-            bool authorized, uint32_t localPeer);
+            bool authorized, uint32_t localPeer, bool groupHomed, const roaming::GroupServiceProfile& groupProfile);
         /**
          * @brief Home handling of a Serving Registration (caller holds m_mutex). A previous serving RFSS behind a
          *  different link receives a Roamed Home Deregistration from the home; one behind the same link is
@@ -443,6 +624,193 @@ namespace network
          * @param nowMs Current time in milliseconds.
          */
         void handleResponse(ActionList& actions, const RoamingLink& from, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        /**
+         * @brief Removes a known link's routing entries, completes its transactions as FAILED and drops its served and
+         *  transit records (caller holds m_mutex).
+         * @param actions Action list.
+         * @param link Link.
+         */
+        void linkDownLocked(ActionList& actions, const RoamingLink& link);
+        /**
+         * @brief Gets the link toward another P25 system (caller holds m_mutex); see systemLink().
+         * @param netId WACN ID of the system.
+         * @param sysId System ID of the system.
+         * @param[out] link Link toward the system; written only on success.
+         * @returns bool True if a link toward the system exists; otherwise, false.
+         */
+        bool systemLinkLocked(uint32_t netId, uint32_t sysId, RoamingLink& link) const;
+        /**
+         * @brief Gets this FNE's identity as the serving RFSS of groups homed elsewhere: this system with RFSS ID 0
+         *  (caller holds m_mutex).
+         * @returns roaming::RfssIdentity Serving RFSS identity.
+         */
+        roaming::RfssIdentity ownServingIdentity() const;
+        /**
+         * @brief Packs an RFSS identity into a table key.
+         * @param rfss RFSS identity.
+         * @returns uint64_t (system key << 8) | RFSS ID.
+         */
+        static uint64_t rfssKey(const roaming::RfssIdentity& rfss);
+        /**
+         * @brief Checks the configured group authorization of a serving system (caller holds m_mutex).
+         * @param netId WACN ID of the serving system.
+         * @param sysId System ID of the serving system.
+         * @param groupId Group ID of this system.
+         * @returns bool True if p25RoamingGroupSystems allows the system to register the group; otherwise, false.
+         */
+        bool groupSystemAllowed(uint32_t netId, uint32_t sysId, uint32_t groupId) const;
+        /**
+         * @brief Checks whether a group registration state awaits a new trigger before registering again.
+         * @param state GroupRegState::E value.
+         * @returns bool True for DISALLOWED, UNSUPPORTED and HOME_DEREGISTERED; otherwise, false.
+         */
+        static bool groupStopped(uint8_t state);
+        /**
+         * @brief Group home handling of a group Serving Registration (caller holds m_mutex; BACA 5.5.1(2)).
+         * @param actions Action list.
+         * @param ingress Ingress link.
+         * @param msg Request.
+         * @param nowMs Current time in milliseconds.
+         * @param homed Flag indicating the group directory holds the group.
+         * @param profile Group service profile of the group.
+         */
+        void handleGroupHomeReg(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
+            bool homed, const roaming::GroupServiceProfile& profile);
+        /**
+         * @brief Group home handling of a group Serving Deregistration (caller holds m_mutex; BACA 5.5.4(2)).
+         * @param actions Action list.
+         * @param ingress Ingress link.
+         * @param msg Request.
+         */
+        void handleGroupHomeDereg(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg);
+        /**
+         * @brief Serving handling of a group Home Deregistration addressed to this FNE (caller holds m_mutex; BACA 5.5.5).
+         * @param actions Action list.
+         * @param ingress Ingress link.
+         * @param msg Request.
+         * @param nowMs Current time in milliseconds.
+         */
+        void handleGroupServingHomeDereg(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        /**
+         * @brief Serving handling of a group Home Query addressed to this FNE (caller holds m_mutex; BACA 5.5.3).
+         * @param actions Action list.
+         * @param ingress Ingress link.
+         * @param msg Request.
+         * @param nowMs Current time in milliseconds.
+         */
+        void handleGroupServingQuery(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        /**
+         * @brief Forwards a group home's request toward the serving RFSS it names, on the link a relayed registration
+         *  was learned from (caller holds m_mutex).
+         * @param actions Action list.
+         * @param ingress Ingress link.
+         * @param msg Request.
+         * @param nowMs Current time in milliseconds.
+         */
+        void forwardGroupTowardServing(ActionList& actions, const RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        /**
+         * @brief Sends a group Home Query or Home Deregistration originated here and opens its transaction (caller holds
+         *  m_mutex).
+         * @param actions Action list.
+         * @param rec Group home record of the addressed serving RFSS.
+         * @param subFunc ROAM_GRP_QUERY or ROAM_GRP_HOME_DEREG.
+         * @param value Query type or qualifier.
+         * @param nowMs Current time in milliseconds.
+         */
+        void sendGroupHomeRequest(ActionList& actions, const GroupHomeRecord& rec, uint8_t subFunc, uint8_t value, uint64_t nowMs);
+        /**
+         * @brief Sends this FNE's group Serving Registration toward the group home and opens its transaction; without a
+         *  link toward the group home the attempt completes as a timeout (caller holds m_mutex).
+         * @param actions Action list.
+         * @param rec Group serving record.
+         * @param nowMs Current time in milliseconds.
+         */
+        void groupSendRegistration(ActionList& actions, GroupServingRecord& rec, uint64_t nowMs);
+        /**
+         * @brief Sends this FNE's group Serving Deregistration and opens its transaction (caller holds m_mutex).
+         * @param actions Action list.
+         * @param sgid Group homed in another system.
+         * @param link Link toward the group home.
+         * @param nowMs Current time in milliseconds.
+         */
+        void groupSendDeregistration(ActionList& actions, const roaming::SGID& sgid, const RoamingLink& link, uint64_t nowMs);
+        /**
+         * @brief Completes a group Serving Registration that went unanswered: a registration still within its expires
+         *  stays in force and retries its refresh after RetryTime; otherwise the group home is unreachable and the next
+         *  attempt waits RetryTime (caller holds m_mutex; BACA 5.5.1(4)).
+         * @param[in,out] rec Group serving record.
+         * @param nowMs Current time in milliseconds.
+         */
+        void groupTimeout(GroupServingRecord& rec, uint64_t nowMs);
+        /**
+         * @brief Checks whether this FNE still has interest in a group: an affiliation, or a group with interest whose
+         *  profile names it as announcement group (caller holds m_mutex).
+         * @param key Packed SGID.
+         * @param[in,out] visited Packed SGIDs already examined (breaks announcement cycles).
+         * @returns bool True if interest remains; otherwise, false.
+         */
+        bool groupHasInterest(uint64_t key, std::set<uint64_t>& visited) const;
+        /**
+         * @brief Stops a group whose interest has ended (caller holds m_mutex).
+         * @param actions Action list.
+         * @param key Packed SGID.
+         * @param nowMs Current time in milliseconds.
+         */
+        void groupCheckInterest(ActionList& actions, uint64_t key, uint64_t nowMs);
+        /**
+         * @brief Deregisters a group whose interest has ended, removes its record and releases its announcement group
+         *  (caller holds m_mutex; BACA 5.5.4).
+         * @param actions Action list.
+         * @param key Packed SGID.
+         * @param nowMs Current time in milliseconds.
+         */
+        void groupStop(ActionList& actions, uint64_t key, uint64_t nowMs);
+        /**
+         * @brief Takes interest in the announcement group a registered group's profile names and registers it unless
+         *  already registered (caller holds m_mutex; BACA 5.5.1(3a)).
+         * @param actions Action list.
+         * @param ownerKey Packed SGID of the registered group.
+         * @param agroup Announcement group.
+         * @param nowMs Current time in milliseconds.
+         * @returns uint64_t Packed SGID of the announcement group now held, or 0 when none is held (this system's own
+         *  group, or the group itself).
+         */
+        uint64_t groupAddAnnouncement(ActionList& actions, uint64_t ownerKey, const roaming::SGID& agroup, uint64_t nowMs);
+        /**
+         * @brief Releases a group's interest in its announcement group (caller holds m_mutex).
+         * @param actions Action list.
+         * @param ownerKey Packed SGID of the group.
+         * @param agroupKey Packed SGID of the announcement group.
+         * @param nowMs Current time in milliseconds.
+         */
+        void groupReleaseAnnouncement(ActionList& actions, uint64_t ownerKey, uint64_t agroupKey, uint64_t nowMs);
+        /**
+         * @brief Removes every affiliation matching a peer, or one member, from the group serving table and stops groups
+         *  left without interest (caller holds m_mutex).
+         * @param actions Action list.
+         * @param peerId Peer whose affiliations are removed, or 0 to match the member instead.
+         * @param member Member to remove when peerId is 0, (peer ID << 32) | Unit ID.
+         * @param exceptKey Packed SGID left untouched, or 0.
+         * @param nowMs Current time in milliseconds.
+         */
+        void groupRemoveMembers(ActionList& actions, uint32_t peerId, uint64_t member, uint64_t exceptKey, uint64_t nowMs);
+        /**
+         * @brief Applies the outcome of this FNE's group Serving Registration (caller holds m_mutex; BACA 5.5.1(3), (4)).
+         * @param actions Action list.
+         * @param pending Completed transaction.
+         * @param txnId Transaction ID.
+         * @param rsp Response, or nullptr for a timeout or a dropped link.
+         * @param nowMs Current time in milliseconds.
+         */
+        void groupRegistrationOutcome(ActionList& actions, const Pending& pending, uint32_t txnId, const roaming::RoamingMessage* rsp,
+            uint64_t nowMs);
+        /**
+         * @brief Runs the group serving timers: refresh before expiry, lapse at expiry and retry after RetryTime (caller
+         *  holds m_mutex).
+         * @param actions Action list.
+         * @param nowMs Current time in milliseconds.
+         */
+        void groupClock(ActionList& actions, uint64_t nowMs);
         /**
          * @brief Runs deferred actions (no lock held).
          * @param actions Action list.

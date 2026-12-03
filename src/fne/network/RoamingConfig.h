@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace network
 {
@@ -39,10 +40,27 @@ namespace network
             EXPIRES_TOO_SHORT = 2U,                     //!< Enforcement on with a System ID and p25RoamingExpires <= 14400;
                                                         //!<  startup must fail
             PROTECTED_WACN = 3U,                        //!< p25NetId inside BEE00 - BEEFF; startup must fail
-            IDENTITY_IGNORED = 4U                       //!< Enforcement off with p25NetId or p25SysId set; the identity is
+            IDENTITY_IGNORED = 4U,                      //!< Enforcement off with p25NetId or p25SysId set; the identity is
                                                         //!<  ignored
+            INVALID_GROUP_SYSTEMS = 5U                  //!< P25 roaming enabled with a malformed p25RoamingGroupSystems entry;
+                                                        //!<  startup must fail
         };
     }
+
+    // ---------------------------------------------------------------------------
+    //  Structure Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Another P25 system this system, as group home, allows to register some of its talkgroups
+     *  (system.p25RoamingGroupSystems; TIA-102.BACA-B 2.1.3.1.2).
+     * @ingroup fne_network
+     */
+    struct HOST_SW_API RoamingGroupSystem {
+        uint32_t netId = 0U;                            //!< WACN ID of the serving system.
+        uint32_t sysId = 0U;                            //!< System ID of the serving system.
+        std::vector<uint32_t> talkgroups;               //!< Group IDs of this system the serving system may register.
+    };
 
     /**
      * @brief Result of evaluating a peer's P25 identity at login.
@@ -77,8 +95,8 @@ namespace network
         RoamingConfig();
 
         /**
-         * @brief Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId and
-         *  system.p25RoamingExpires.
+         * @brief Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId,
+         *  system.p25RoamingExpires and, while roaming is enabled, system.p25RoamingGroupSystems.
          * @param systemConf FNE system configuration node.
          * @returns RoamingConfigLoad::E Load result; roaming is enabled only on OK with enforcement on and a
          *  non-zero System ID.
@@ -119,6 +137,11 @@ namespace network
          * @returns uint32_t Lifetime in seconds.
          */
         uint32_t expires() const { return m_expires; }
+        /**
+         * @brief Gets the other systems allowed to register this system's talkgroups (empty denies every system).
+         * @returns const std::vector<RoamingGroupSystem>& Allowed serving systems.
+         */
+        const std::vector<RoamingGroupSystem>& groupSystems() const { return m_groupSystems; }
 
         /**
          * @brief Evaluates the p25Roaming object of an RPTC configuration.
@@ -152,6 +175,24 @@ namespace network
         uint32_t m_netId;
         uint32_t m_sysId;
         uint32_t m_expires;
+        std::vector<RoamingGroupSystem> m_groupSystems;
+
+        /**
+         * @brief Parses system.p25RoamingGroupSystems: a sequence of entries, each with netId and sysId (hexadecimal
+         *  strings naming another system) and a non-empty talkgroups list (decimal Group IDs 1 - 65535).
+         * @param node p25RoamingGroupSystems node (absent or an empty sequence allows no system).
+         * @param[out] systems Parsed entries; written only on success.
+         * @returns bool True if every entry is well formed; false for a malformed entry, a WACN ID in BEE00 - BEEFF, this
+         *  system's own identity, or a duplicated system.
+         */
+        bool parseGroupSystems(yaml::Node& node, std::vector<RoamingGroupSystem>& systems) const;
+        /**
+         * @brief Parses a decimal Group ID (digits only).
+         * @param text Text to parse.
+         * @param[out] value Parsed value; written only on success.
+         * @returns bool True if the text is 1 - 65535 in decimal; otherwise, false.
+         */
+        static bool parseGroupId(const std::string& text, uint32_t& value);
     };
 } // namespace network
 

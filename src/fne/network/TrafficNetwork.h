@@ -547,6 +547,15 @@ namespace network
              * @param link Next-hop link.
              */
             void eraseUnitRoute(const roaming::SUID& suid, const RoamingLink& link) override;
+            /**
+             * @brief Looks up a group of this system in the talkgroup rules: an active rule homes the group here. Only
+             *  the encryption strapping maps to a group service attribute (g-sec); every other attribute is left absent
+             *  and reads as its default.
+             * @param groupId Group ID of this system (16-bit).
+             * @param[out] profile Group service profile; written only when the group is homed here.
+             * @returns bool True if an active talkgroup rule holds the group; otherwise, false.
+             */
+            bool findHomeGroup(uint32_t groupId, roaming::GroupServiceProfile& profile) override;
 
         private:
             TrafficNetwork* m_network;
