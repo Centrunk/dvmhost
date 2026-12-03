@@ -140,6 +140,14 @@ preserve.
   compatibility even when their spelling is imperfect.
 - Protocol terminology is part of the API. Keep established abbreviations such as
   LLID, RSI, KMM, CSBK, TSBK, TGID, NAC, FNE, DLD, and DLI consistent.
+- A file that serves one protocol only, in a folder shared by several
+  protocols, carries that protocol's prefix in its file and class name
+  (`P25RoamingService` beside `P25OTARService` in `src/fne/network`). Inside a
+  protocol's own folder (`src/host/p25`, `src/common/p25`) no prefix is needed.
+  Network message handler files in the `packet` folders under `src/common/network`
+  and `src/fne/network` are the established exception: they are named after the
+  network message they handle (`KeyRequest`, `KEKKeyResponse`, `Roaming`), not
+  after the protocol.
 
 ### Includes and namespaces
 
