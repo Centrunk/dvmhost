@@ -1900,6 +1900,13 @@ void TrafficNetwork::learnUnitRouteFromTraffic(uint32_t peerId, uint32_t srcId, 
     // check the current unit route for the source ID; if it is not valid or the peer ID does not match,
     // update the peer unit registration
     const UnitRoute current = m_unitRouteRegistry.resolve(srcId, now);
+
+    // a P25-tagged unit registration names the site the unit registered on; traffic through any other peer (a voice
+    //  channel of that site or another site's peer) neither moves nor untags it, so a later roam away still finds and
+    //  releases the registration on the registering peer
+    if (current.valid && !current.learned && current.p25Registered && current.peerId != peerId)
+        return;
+
     if (!current.valid || current.peerId != peerId) {
         updatePeerUnitRegistration(peerId, srcId, ssrc, NET_SUBFUNC::NOP, false);
     }
@@ -2117,7 +2124,14 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
                 }
             }
             else {
-                m_suidRegistrations.affiliate(entry.suid, peerId, entry.talkgroup);
+                // an affiliation behind another peer moves the SU there and ends its registration behind the old
+                //  peer; that peer's route goes with it, as the old peer can no longer deregister an SU it no
+                //  longer owns
+                uint32_t previousPeerId = 0U;
+                m_suidRegistrations.affiliate(entry.suid, peerId, entry.talkgroup, previousPeerId);
+                if (previousPeerId != 0U) {
+                    m_unitRouteRegistry.eraseSuid(entry.suid, previousPeerId);
+                }
             }
 
             if (m_verbose) {
@@ -2170,7 +2184,11 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
                 }
             }
 
-            m_suidRegistrations.replacePeerAffiliations(peerId, affs);
+            // an SU the snapshot moved from another peer loses its registration and route behind that peer
+            const std::vector<SuidRegistrationTable::Entry> moved = m_suidRegistrations.replacePeerAffiliations(peerId, affs);
+            for (const SuidRegistrationTable::Entry& previous : moved) {
+                m_unitRouteRegistry.eraseSuid(previous.suid, previous.peerId);
+            }
             return true;
         }
 

@@ -63,8 +63,9 @@ bool SuidRegistrationTable::deregisterUnit(const SUID& suid, uint32_t peerId)
 
 /* Records a foreign SU's group affiliation behind a peer. */
 
-bool SuidRegistrationTable::affiliate(const SUID& suid, uint32_t peerId, uint32_t talkgroup)
+bool SuidRegistrationTable::affiliate(const SUID& suid, uint32_t peerId, uint32_t talkgroup, uint32_t& previousPeerId)
 {
+    previousPeerId = 0U;
     if (peerId == 0U || !suid.valid()) {
         return false;
     }
@@ -72,6 +73,7 @@ bool SuidRegistrationTable::affiliate(const SUID& suid, uint32_t peerId, uint32_
     std::lock_guard<std::mutex> lock(m_mutex);
     Entry& entry = m_entries[suid.pack()];
     if (entry.peerId != 0U && entry.peerId != peerId) {
+        previousPeerId = entry.peerId;
         entry.registered = false;
     }
 
@@ -125,8 +127,10 @@ std::vector<SUID> SuidRegistrationTable::replacePeerRegistrations(uint32_t peerI
 
 /* Replaces a peer's foreign affiliations with a complete snapshot. */
 
-void SuidRegistrationTable::replacePeerAffiliations(uint32_t peerId, const std::vector<SuidAnnouncement>& affs)
+std::vector<SuidRegistrationTable::Entry> SuidRegistrationTable::replacePeerAffiliations(uint32_t peerId,
+    const std::vector<SuidAnnouncement>& affs)
 {
+    std::vector<Entry> moved;
     std::unordered_map<uint64_t, uint32_t> talkgroups;
     for (const SuidAnnouncement& aff : affs) {
         talkgroups[aff.suid.pack()] = aff.talkgroup;
@@ -152,6 +156,7 @@ void SuidRegistrationTable::replacePeerAffiliations(uint32_t peerId, const std::
 
         Entry& entry = m_entries[aff.suid.pack()];
         if (entry.peerId != 0U && entry.peerId != peerId) {
+            moved.push_back(entry);
             entry.registered = false;
         }
 
@@ -159,6 +164,8 @@ void SuidRegistrationTable::replacePeerAffiliations(uint32_t peerId, const std::
         entry.peerId = peerId;
         entry.talkgroup = aff.talkgroup;
     }
+
+    return moved;
 }
 
 /* Removes every foreign SU behind a peer. */
