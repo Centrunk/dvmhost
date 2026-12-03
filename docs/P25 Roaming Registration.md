@@ -49,6 +49,8 @@ lies inside the pool is refused.
 | `p25SysId` | unset (example: `0`) | This system's System ID (hexadecimal, 0 - FFF). `0` or unset accepts hosts with any System ID in the WACN and disables roaming. |
 | `p25RoamingExpires` | `18000` | Seconds a home registration, or a group registration this system grants as group home, lasts. Must be greater than 14400 while roaming is available. |
 | `p25RoamingGroupSystems` | absent | Other systems allowed to register this system's talkgroups (see [Group mobility between FNEs](#group-mobility-between-fnes)). Absent allows none. Read only while roaming is available; a malformed entry stops the FNE from starting. |
+| `p25RoamingUnitCall` | `0` | Unit-to-unit permission (u-ucall) stated for this system's roaming SUs: `0` none, `1` receive, `2` initiate, `3` both. Another value stops the FNE from starting. |
+| `p25RoamingUnitSecure` | `false` | This system's roaming SUs can take protected unit-to-unit calls (u-sec). |
 
 The three keys give three modes:
 
@@ -361,6 +363,64 @@ in the FNE, but host affiliations do not call them yet.
 **Transit.** An FNE between the two relays group requests like unit mobility requests, and learns
 from each successful registration it relays which link leads back to the serving RFSS, so the group
 home's queries and deregistrations reach it.
+
+## Unit-to-unit call control between systems
+
+Unit-to-unit calls with a roaming party follow the TIA-102.BACA-B 6.5 roles (calling serving,
+calling home, called home, called serving) over the FNE ROAMING function. Every FNE on the path
+keeps a record per call; when roles share an FNE they collapse into one record. The FNE side and
+the wire messages are implemented; the host side is not yet hooked up, so hosts still deny
+unit-to-unit requests from roaming SUs (see "Current limitations").
+
+### Unit service profile
+
+A home that answers a Serving Registration with success sends the SU's unit profile when the link
+negotiated unit call control: u-ucall (`p25RoamingUnitCall`), u-upri (absent), u-dup (half
+duplex), u-sec (`p25RoamingUnitSecure`), u-availcheck (both) and u-prefsetup (availability check).
+The extended response is 27 bytes; the 21-byte form carries no profile and is still accepted. A
+roamer without a profile, or with u-ucall `0`, has no unit-to-unit service.
+
+Unit call control is negotiated at login: a peer adds `"unitCall": 1` to its RPTC `p25Roaming`
+object and the master sets bit `0x20` in the configuration ACK. A link without it never receives
+the extended response or a call message; a call that would need such a link fails with
+`GEN_PROC_UNSUPPORTED`.
+
+### Messages
+
+| Sub-function | Value | Meaning |
+| --- | --- | --- |
+| `ROAM_CALL_SETUP` | `0x40` | Asks the next role to set up the call. |
+| `ROAM_CALL_PROGRESS` | `0x41` | Ringing or RF temporarily unavailable at the called serving. |
+| `ROAM_CALL_RESULT` | `0x43` | Success or a `VCE_*` failure, back toward the calling serving. |
+| `ROAM_CALL_CONFIRM` | `0x44` | The calling serving holds RF; the called serving may grant. |
+| `ROAM_CALL_RELEASE` | `0x46` | Ends or cancels the call in one direction. |
+
+Each message names its hop segment, the call ID, the originating RFSS, and both parties by full
+SUID. Each FNE allocates its own segment ID toward the next hop.
+
+### Checks and timers
+
+The calling serving checks that it holds the calling SU's registration; the calling home checks
+registration, that the called home is known, that the SU is known (RID ACL), and its u-ucall; the
+called home checks registration, u-ucall and the RID ACL of the called SU and decides direct call,
+duplex and protection. Failures return to the calling host as the matching `VCE_*` code.
+
+| Timer | Value | Behavior |
+| --- | --- | --- |
+| Setup | 32 s | No answer releases the call with reason "no response"; progress restarts it. |
+| Confirm | 32 s | A success not confirmed in time releases the call. |
+| Tu2uhangtime | 30 s | At the called home, restarted by voice; expiry releases the call. |
+| Idle | 40 s | At the other roles, restarted by voice. |
+
+Two setups between the same pair collide: emergency wins, then the higher priority, then the
+greater calling SUID; the loser receives `VCE_COLLIDING_CALL`. A party that registers elsewhere
+during a call ends the call (in-call roaming is not supported) and a setup marked as an in-call
+roaming segment is refused.
+
+Unit-to-unit voice that involves a roaming party is forwarded only along an established call,
+in the direction of the talking party; any other such voice is dropped with one warning per
+stream. Unit-to-unit grant requests and voice channel grants or answers that involve a roaming
+party are no longer routed directly to the unit's FNE link; they are left to call control.
 
 ## Behavior changes regardless of `allowRoaming`
 
