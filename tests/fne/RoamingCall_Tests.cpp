@@ -74,6 +74,7 @@ namespace {
             mobility(this),
             calls(&mobility, this),
             authorized(),
+            inhibited(),
             localPeers(),
             profile(),
             profiles(),
@@ -109,6 +110,12 @@ namespace {
          * @returns bool True if authorized.
          */
         bool isHomeUnitAuthorized(uint32_t unitId) override { return authorized.count(unitId) > 0U; }
+        /**
+         * @brief Answers from the inhibited set.
+         * @param unitId Unit ID.
+         * @returns bool True if inhibited.
+         */
+        bool isHomeUnitInhibited(uint32_t unitId) override { return inhibited.count(unitId) > 0U; }
         /**
          * @brief Answers from the home-site registration map.
          * @param unitId Unit ID.
@@ -180,6 +187,7 @@ namespace {
         RoamingService mobility;
         RoamingCallService calls;
         std::set<uint32_t> authorized;
+        std::set<uint32_t> inhibited;
         std::map<uint32_t, uint32_t> localPeers;
         UnitProfile profile;
         std::map<uint32_t, UnitProfile> profiles;
@@ -242,6 +250,29 @@ namespace {
 
             rx.clear();
             return false;
+        }
+        /**
+         * @brief Answers every Home Deregistration received so far with success, as a host does.
+         */
+        void answerHomeDeregs()
+        {
+            const std::vector<Received> pending = rx;
+            for (const Received& r : pending) {
+                RoamingMessage dereg;
+                if (r.subFunc != NET_SUBFUNC::ROAM_HOME_DEREG ||
+                    Roaming::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), dereg) != RoamDecode::OK)
+                    continue;
+
+                RoamingMessage rsp;
+                rsp.subFunc = NET_SUBFUNC::ROAM_HOME_DEREG_RSP;
+                rsp.txnId = dereg.txnId;
+                rsp.suid = dereg.suid;
+                rsp.result = RoamResult::SUCCESS;
+                uint8_t buffer[MSG_ROAM_MAX_LEN];
+                const uint32_t len = Roaming::encode(rsp, buffer, sizeof(buffer));
+                REQUIRE(len > 0U);
+                fne.receive(link, rsp.subFunc, buffer, len);
+            }
         }
         /**
          * @brief Sends a call control message to the FNE.
@@ -480,6 +511,39 @@ namespace {
         chain.hostS1.send(setup);
         return chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_SETUP);
     }
+
+    /**
+     * @brief Establishes X (at S1) calling Y (at S2) and clears every host's messages; returns the called host's setup.
+     * @param chain Chain.
+     * @param setup Calling host's CALL_SETUP.
+     * @returns CallMessage CALL_SETUP received by the called host.
+     */
+    CallMessage establish(Chain& chain, const CallMessage& setup)
+    {
+        const CallMessage atCalled = reachCalled(chain, setup);
+        chain.hostS2.send(success(atCalled));
+        chain.hostS1.send(confirm(setup));
+        REQUIRE(chain.s1.calls.connectedCount() == 1U);
+        REQUIRE(chain.h1.calls.connectedCount() == 1U);
+        REQUIRE(chain.h2.calls.connectedCount() == 1U);
+        REQUIRE(chain.s2.calls.connectedCount() == 1U);
+        chain.clear();
+        return atCalled;
+    }
+
+    /**
+     * @brief Maps one voice frame at an FNE.
+     * @param fne FNE.
+     * @param ingress Link the frame arrives on.
+     * @param src Talking SU.
+     * @param dst Listening SU.
+     * @param[out] hop Next hop.
+     * @returns CallVoiceRoute::E Route decision.
+     */
+    CallVoiceRoute::E voice(CallFne& fne, const RoamingLink& ingress, const SUID& src, const SUID& dst, CallVoiceHop& hop)
+    {
+        return fne.calls.routeVoice(ingress, src.unitId, dst.unitId, true, true, src.netId, src.sysId, 0x77U, g_now, hop);
+    }
 } // namespace
 
 TEST_CASE("Roaming call control carries a call over four FNEs with an availability check", "[fne][roaming][call][harness]")
@@ -646,6 +710,64 @@ TEST_CASE("Roaming call control delivers each home check failure to the calling 
         REQUIRE(chain.hostS2.registerRoamer(Y));
         chain.h2.authorized.erase(Y.unitId);
         CHECK(attempt(X, Y, 0x68U) == CallResult::VCE_CALLED_SU_UNKNOWN);
+    }
+
+    SECTION("Calling_SU_Inhibited") {
+        // a RID ACL entry that is disabled reads as radio inhibited, ahead of the unknown check it also fails
+        chain.h1.authorized.erase(X.unitId);
+        chain.h1.inhibited.insert(X.unitId);
+        CHECK(attempt(X, Y, 0x69U) == CallResult::VCE_CALLING_SU_INHIBITED);
+    }
+
+    SECTION("Called_SU_Inhibited") {
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        chain.h2.authorized.erase(Y.unitId);
+        chain.h2.inhibited.insert(Y.unitId);
+        CHECK(attempt(X, Y, 0x6AU) == CallResult::VCE_CALLED_SU_INHIBITED);
+    }
+}
+
+TEST_CASE("Roaming homes act on a party found radio inhibited during a call", "[fne][roaming][call][harness]")
+{
+    SECTION("Called_SU_Inhibited_During_Setup") {
+        Chain chain;
+        const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+        const CallMessage atCalled = reachCalled(chain, setup);
+        chain.h2.inhibited.insert(Y.unitId);
+        g_now = 1000U;
+        chain.clock();
+
+        // the called home cancels its setup and fails the call back with the inhibited code
+        const CallMessage result = chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(result.result == CallResult::VCE_CALLED_SU_INHIBITED);
+        CHECK(result.segmentId == setup.segmentId);
+        const CallMessage cancel = chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE);
+        CHECK(cancel.segmentId == atCalled.segmentId);
+        CHECK(cancel.reason == CallReleaseReason::CANCEL);
+        CHECK(chain.records() == 0U);
+    }
+
+    SECTION("Calling_SU_Inhibited_During_Setup") {
+        Chain chain;
+        const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+        reachCalled(chain, setup);
+        chain.h1.inhibited.insert(X.unitId);
+        g_now = 1000U;
+        chain.clock();
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::VCE_CALLING_SU_INHIBITED);
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::CANCEL);
+        CHECK(chain.records() == 0U);
+    }
+
+    SECTION("Inhibited_During_An_Established_Call") {
+        Chain chain;
+        establish(chain, hostSetup(chain.hostS1, X, Y));
+        chain.h2.inhibited.insert(Y.unitId);
+        g_now = 1000U;
+        chain.clock();
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::POLICY);
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::POLICY);
+        CHECK(chain.records() == 0U);
     }
 }
 
@@ -1157,43 +1279,367 @@ TEST_CASE("Roaming call control forwards voice only along the call and drops voi
     CHECK(chain.h1.calls.routeVoice(chain.hostH1.link, 0x000001U, 0x000002U, false, false, 0U, 0U, 0x46U, g_now, hop) == CallVoiceRoute::NOT_CALL_CONTROLLED);
 }
 
-TEST_CASE("Roaming call control releases a call whose party roams and refuses in-call roaming setups", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming in-call roaming moves the call to the called SU's new serving FNE", "[fne][roaming][call][harness]")
+{
+    // S3 ($444) is the master of H2, so the called home is an inbound FNE link at the new serving FNE
+    Chain chain;
+    CallFne s3(WACN, 0x444U);
+    FakeHost hostS3(s3, 7001U, 1U);
+    connect(s3, chain.h2, 5005U);
+    const RoamingLink h2ToS3 = { 5005U, true };
+    const RoamingLink s3ToH2 = { 5005U, false };
+    const RoamingLink h2ToH1 = { 5002U, true };
+    const RoamingLink h2ToS2 = { 5003U, false };
+
+    const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+    establish(chain, setup);
+    REQUIRE(hostS3.registerRoamer(Y));
+
+    // from the registration on, the called home sends nothing toward the previous serving FNE
+    CallVoiceHop hop;
+    CHECK(voice(chain.h2, h2ToH1, X, Y, hop) == CallVoiceRoute::DROP);
+
+    SECTION("Home_Notices_First") {
+        g_now = 1000U;
+        chain.h2.clock();
+    }
+
+    SECTION("Previous_Serving_Tears_Down_First") {
+        // S2's host answers the Roamed Home Deregistration, so S2 tears its segment down before the home's own check
+        chain.hostS2.answerHomeDeregs();
+        g_now = 1000U;
+        chain.s2.clock();
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+        CHECK(chain.s2.calls.callCount() == 0U);
+    }
+
+    // the called home sets up the new segment marked as in-call roaming, with its initial transmitter choice
+    const CallMessage atS3 = hostS3.only(NET_SUBFUNC::ROAM_CALL_SETUP);
+    CHECK(atS3.targetRole == CallRole::CALLED_SERVING);
+    CHECK((atS3.flags & ROAM_CALL_FLAG_IN_CALL_ROAMING) != 0U);
+    CHECK(atS3.callId == setup.callId);
+    CHECK(atS3.origin == setup.origin);
+    CHECK(atS3.calling == X);
+    CHECK(atS3.called == Y);
+    CHECK(atS3.initialTx == CallInitialTx::CALLING);
+    CHECK(chain.hostS1.rx.empty());
+    CHECK(chain.h2.calls.callCount() == 1U);
+
+    // once the new serving host can grant, the home confirms, then tears down the previous segment
+    hostS3.send(success(atS3));
+    CHECK(hostS3.only(NET_SUBFUNC::ROAM_CALL_CONFIRM).segmentId == atS3.segmentId);
+    CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+    CHECK(chain.hostS1.rx.empty());
+    CHECK(chain.s2.calls.callCount() == 0U);
+    CHECK(s3.calls.connectedCount() == 1U);
+    CHECK(chain.s1.calls.connectedCount() == 1U);
+    CHECK(chain.h1.calls.connectedCount() == 1U);
+    CHECK(chain.h2.calls.connectedCount() == 1U);
+
+    // voice runs along the new segment and never along the previous one
+    REQUIRE(voice(chain.h2, h2ToH1, X, Y, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == h2ToS3);
+    REQUIRE(voice(s3, s3ToH2, X, Y, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == hostS3.link);
+    CHECK_FALSE(hop.linkIsFne);
+    REQUIRE(voice(s3, hostS3.link, Y, X, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == s3ToH2);
+    REQUIRE(voice(chain.h2, h2ToS3, Y, X, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == h2ToH1);
+    CHECK(voice(chain.h2, h2ToS2, Y, X, hop) == CallVoiceRoute::DROP);
+
+    // the new serving host ends the call as any called host does
+    hostS3.send(release(atS3, CallReleaseDir::TOWARD_CALLING, CallReleaseReason::NORMAL));
+    CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::NORMAL);
+    CHECK(chain.records() == 0U);
+    CHECK(s3.calls.callCount() == 0U);
+}
+
+TEST_CASE("Roaming in-call roaming moves the call to the calling SU's new serving FNE", "[fne][roaming][call][harness]")
+{
+    Chain chain;
+    CallFne s3(WACN, 0x444U);
+    CallFne t(WACN, 0x500U);
+    FakeHost hostS3(s3, 7001U, 1U);
+    const RoamingLink h1ToS1 = { 5001U, false };
+    const RoamingLink h1ToH2 = { 5002U, false };
+    RoamingLink h1ToNew;
+    RoamingLink s3ToHome;
+    bool transit = false;
+
+    SECTION("Direct") {
+        connect(chain.h1, s3, 5006U);
+        h1ToNew = RoamingLink{ 5006U, false };
+        s3ToHome = RoamingLink{ 5006U, true };
+    }
+
+    SECTION("Through_A_Transit_FNE") {
+        connect(chain.h1, t, 5007U);
+        connect(t, s3, 5008U);
+        h1ToNew = RoamingLink{ 5007U, false };
+        s3ToHome = RoamingLink{ 5008U, true };
+        transit = true;
+    }
+
+    const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+    establish(chain, setup);
+    REQUIRE(hostS3.registerRoamer(X));
+    g_now = 1000U;
+    chain.h1.clock();
+
+    // the calling home sets up the new segment from its side; the new serving FNE asks its host for the calling
+    //  serving role
+    const CallMessage atS3 = hostS3.only(NET_SUBFUNC::ROAM_CALL_SETUP);
+    CHECK(atS3.targetRole == CallRole::CALLING_SERVING);
+    CHECK((atS3.flags & ROAM_CALL_FLAG_IN_CALL_ROAMING) != 0U);
+    CHECK(atS3.callId == setup.callId);
+    CHECK(atS3.origin == setup.origin);
+    CHECK(atS3.initialTx == CallInitialTx::CALLING);
+    CHECK(chain.hostS2.rx.empty());
+
+    hostS3.send(success(atS3));
+    CHECK(hostS3.only(NET_SUBFUNC::ROAM_CALL_CONFIRM).segmentId == atS3.segmentId);
+
+    // the previous calling serving host is told the party roamed; the called side sees nothing
+    const CallMessage gone = chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE);
+    CHECK(gone.reason == CallReleaseReason::ROAMED);
+    CHECK(gone.direction == CallReleaseDir::TOWARD_CALLING);
+    CHECK(gone.segmentId == setup.segmentId);
+    CHECK(chain.hostS2.rx.empty());
+    CHECK(chain.s1.calls.callCount() == 0U);
+    CHECK(s3.calls.connectedCount() == 1U);
+    CHECK(t.calls.connectedCount() == (transit ? 1U : 0U));
+
+    CallVoiceHop hop;
+    REQUIRE(voice(s3, hostS3.link, X, Y, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == s3ToHome);
+    CHECK(hop.linkIsFne);
+    REQUIRE(voice(chain.h1, h1ToNew, X, Y, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == h1ToH2);
+    REQUIRE(voice(chain.h1, h1ToH2, Y, X, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == h1ToNew);
+    CHECK(voice(chain.h1, h1ToS1, X, Y, hop) == CallVoiceRoute::DROP);
+
+    // the new calling host releases toward the called side
+    hostS3.send(release(atS3, CallReleaseDir::TOWARD_CALLED, CallReleaseReason::NORMAL));
+    CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::NORMAL);
+    CHECK(chain.records() == 0U);
+    CHECK(s3.calls.callCount() == 0U);
+    CHECK(t.calls.callCount() == 0U);
+}
+
+TEST_CASE("Roaming in-call roaming with one home for both parties", "[fne][roaming][call][harness]")
+{
+    g_now = 0U;
+    const SUID x2 = { WACN, 0x911U, 0x0F4241U };
+    CallFne s1(WACN, 0x13BU);
+    CallFne h1(WACN, 0x911U);
+    CallFne s2(WACN, 0x333U);
+    CallFne s3(WACN, 0x444U);
+    FakeHost hostS1(s1, 1001U, 1U);
+    FakeHost hostS2(s2, 4001U, 1U);
+    FakeHost hostS3(s3, 7001U, 1U);
+    connect(h1, s1, 5001U);
+    connect(h1, s2, 5003U);
+    connect(h1, s3, 5006U);
+    h1.authorized.insert(X.unitId);
+    h1.authorized.insert(x2.unitId);
+    REQUIRE(hostS1.registerRoamer(X));
+    REQUIRE(hostS2.registerRoamer(x2));
+
+    const CallMessage setup = hostSetup(hostS1, X, x2);
+    hostS1.send(setup);
+    const CallMessage atS2 = hostS2.only(NET_SUBFUNC::ROAM_CALL_SETUP);
+    hostS2.send(success(atS2));
+    hostS1.send(confirm(setup));
+    REQUIRE(h1.calls.connectedCount() == 1U);
+    hostS1.rx.clear();
+    hostS2.rx.clear();
+
+    // the called SU moves to S3: the shared home moves the called side
+    REQUIRE(hostS3.registerRoamer(x2));
+    g_now = 1000U;
+    h1.clock();
+    const CallMessage calledAtS3 = hostS3.only(NET_SUBFUNC::ROAM_CALL_SETUP);
+    CHECK(calledAtS3.targetRole == CallRole::CALLED_SERVING);
+    hostS3.send(success(calledAtS3));
+    CHECK(hostS3.only(NET_SUBFUNC::ROAM_CALL_CONFIRM).segmentId == calledAtS3.segmentId);
+    CHECK(hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+    CHECK(hostS1.rx.empty());
+
+    // then the calling SU moves to S3 as well: both parties are served there, through their home
+    REQUIRE(hostS3.registerRoamer(X));
+    g_now = 2000U;
+    h1.clock();
+    const CallMessage callingAtS3 = hostS3.only(NET_SUBFUNC::ROAM_CALL_SETUP);
+    CHECK(callingAtS3.targetRole == CallRole::CALLING_SERVING);
+    CHECK(callingAtS3.segmentId != calledAtS3.segmentId);
+    hostS3.send(success(callingAtS3));
+    CHECK(hostS3.only(NET_SUBFUNC::ROAM_CALL_CONFIRM).segmentId == callingAtS3.segmentId);
+    CHECK(hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+    CHECK(s1.calls.callCount() == 0U);
+    CHECK(s2.calls.callCount() == 0U);
+    CHECK(s3.calls.connectedCount() == 2U);
+    CHECK(h1.calls.connectedCount() == 1U);
+
+    CallVoiceHop hop;
+    REQUIRE(voice(s3, hostS3.link, X, x2, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == (RoamingLink{ 5006U, true }));
+    REQUIRE(voice(h1, RoamingLink{ 5006U, false }, X, x2, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == (RoamingLink{ 5006U, false }));
+    REQUIRE(voice(s3, RoamingLink{ 5006U, true }, X, x2, hop) == CallVoiceRoute::FORWARD);
+    CHECK(hop.link == hostS3.link);
+}
+
+TEST_CASE("Roaming in-call roaming to a system without unit call control ends the call", "[fne][roaming][call][harness]")
+{
+    Chain chain;
+    CallFne s3(WACN, 0x444U);
+    FakeHost hostS3(s3, 7001U, 1U);
+    connect(chain.h2, s3, 5005U, false);
+
+    establish(chain, hostSetup(chain.hostS1, X, Y));
+    REQUIRE(hostS3.registerRoamer(Y));
+    g_now = 1000U;
+    chain.h2.clock();
+
+    // the new segment cannot be set up, and a failed segment ends the call
+    CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+    CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+    CHECK(hostS3.received(NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+    CHECK(chain.records() == 0U);
+}
+
+TEST_CASE("Roaming in-call roaming ends the call when the new segment fails", "[fne][roaming][call][harness]")
 {
     Chain chain;
     CallFne s3(WACN, 0x444U);
     FakeHost hostS3(s3, 7001U, 1U);
     connect(chain.h2, s3, 5005U);
 
-    const CallMessage setup = hostSetup(chain.hostS1, X, Y);
-    const CallMessage atCalled = reachCalled(chain, setup);
-    chain.hostS2.send(success(atCalled));
-    chain.hostS1.send(confirm(setup));
-    REQUIRE(chain.h2.calls.connectedCount() == 1U);
-    chain.clear();
-
-    // Y registers at S3 during the call: in-call roaming is not implemented, so the call is released both ways
+    establish(chain, hostSetup(chain.hostS1, X, Y));
     REQUIRE(hostS3.registerRoamer(Y));
-    g_now = 2000U;
-    chain.clock();
-    CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
-    CHECK(chain.records() == 0U);
+    g_now = 1000U;
+    chain.h2.clock();
+    const CallMessage atS3 = hostS3.only(NET_SUBFUNC::ROAM_CALL_SETUP);
+    hostS3.rx.clear();
 
-    // a setup marked as an in-call roaming segment is refused
+    SECTION("No_RF") {
+        hostS3.send(failure(atS3, CallResult::VCE_NO_RF));
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+        CHECK(hostS3.rx.empty());
+    }
+
+    SECTION("New_Serving_Host_Refuses") {
+        hostS3.send(release(atS3, CallReleaseDir::TOWARD_CALLING, CallReleaseReason::CANCEL));
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+    }
+
+    SECTION("Success_Without_RF") {
+        CallMessage ok = success(atS3);
+        ok.flags = 0U;
+        hostS3.send(ok);
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+        CHECK(hostS3.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::POLICY);
+    }
+
+    SECTION("Not_Answered") {
+        // voice from the party that stayed keeps Tu2uhangtime running while the new segment is pending
+        g_now = 20000U;
+        CallVoiceHop hop;
+        CHECK(voice(chain.h2, RoamingLink{ 5002U, true }, X, Y, hop) == CallVoiceRoute::DROP);
+
+        g_now = 1000U + ROAM_CALL_SETUP_TIMEOUT_MS - 1U;
+        chain.h2.clock();
+        CHECK(chain.hostS1.rx.empty());
+        g_now = 1000U + ROAM_CALL_SETUP_TIMEOUT_MS;
+        chain.h2.clock();
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::NO_RESPONSE);
+        CHECK(hostS3.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::CANCEL);
+    }
+
+    CHECK(chain.records() == 0U);
+    CHECK(s3.calls.callCount() == 0U);
+}
+
+TEST_CASE("Roaming call control ends a call whose party roams before it is established", "[fne][roaming][call][harness]")
+{
+    Chain chain;
+    CallFne s3(WACN, 0x444U);
+    FakeHost hostS3(s3, 7001U, 1U);
+    connect(chain.h2, s3, 5005U);
+    const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+    const CallMessage atS2 = reachCalled(chain, setup);
+
+    SECTION("Before_The_Answer") {
+    }
+
+    SECTION("Awaiting_The_Confirmation") {
+        chain.hostS2.send(success(atS2));
+        REQUIRE(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::SUCCESS);
+    }
+
+    chain.clear();
+    REQUIRE(hostS3.registerRoamer(Y));
+    g_now = 1000U;
+    chain.h2.clock();
+
+    // the called home ends a call still being set up instead of moving it
+    const CallMessage rel = chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE);
+    CHECK(rel.reason == CallReleaseReason::ROAMED);
+    CHECK(rel.segmentId == setup.segmentId);
+    CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::ROAMED);
+    CHECK(hostS3.received(NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+    CHECK(chain.records() == 0U);
+}
+
+TEST_CASE("Roaming call control refuses in-call roaming setups it cannot take", "[fne][roaming][call][harness]")
+{
+    Chain chain;
+    REQUIRE(chain.hostS1.registerRoamer(X));
+
     std::vector<Received> sent;
     const RoamingLink probe = { 6001U, false };
-    s3.mobility.linkUp(probe, true, true, WACN, 0x222U, true);
-    s3.links[probe.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) { sent.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
-    CallMessage roamed = atCalled;
-    roamed.segmentId = 0x123U;
-    roamed.flags = ROAM_CALL_FLAG_IN_CALL_ROAMING;
-    uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
-    const uint32_t len = RoamingCall::encode(roamed, buffer, sizeof(buffer));
-    s3.receive(probe, roamed.subFunc, buffer, len);
-    REQUIRE(sent.size() == 1U);
-    CallMessage rsp;
-    REQUIRE(RoamingCall::decode(sent[0U].subFunc, sent[0U].data.data(), (uint32_t)sent[0U].data.size(), rsp) == RoamDecode::OK);
-    CHECK(rsp.result == CallResult::GEN_PROC_UNSUPPORTED);
-    CHECK(hostS3.received(NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+    chain.s2.mobility.linkUp(probe, true, true, WACN, 0x222U, true);
+    chain.s2.links[probe.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) { sent.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
+    auto ask = [&](uint8_t role, uint32_t segmentId) {
+        CallMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_CALL_SETUP;
+        msg.segmentId = segmentId;
+        msg.callId = 0x5U;
+        msg.origin = chain.hostS1.rfss;
+        msg.calling = X;
+        msg.called = Y;
+        msg.targetRole = role;
+        msg.flags = ROAM_CALL_FLAG_IN_CALL_ROAMING;
+        msg.initialTx = CallInitialTx::CALLING;
+        uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
+        const uint32_t len = RoamingCall::encode(msg, buffer, sizeof(buffer));
+        REQUIRE(len > 0U);
+        sent.clear();
+        chain.s2.receive(probe, msg.subFunc, buffer, len);
+        REQUIRE(sent.size() == 1U);
+        CallMessage rsp;
+        REQUIRE(RoamingCall::decode(sent[0U].subFunc, sent[0U].data.data(), (uint32_t)sent[0U].data.size(), rsp) == RoamDecode::OK);
+        CHECK(rsp.subFunc == NET_SUBFUNC::ROAM_CALL_RESULT);
+        CHECK(rsp.segmentId == segmentId);
+        return rsp.result;
+    };
+
+    // a serving FNE that never registered the party says so, for either party
+    CHECK(ask(CallRole::CALLED_SERVING, 0x601U) == CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV);
+    CHECK(ask(CallRole::CALLING_SERVING, 0x602U) == CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV);
+    // an in-call roaming segment never asks for a home role
+    CHECK(ask(CallRole::CALLED_HOME, 0x603U) == CallResult::GEN_PROC_UNSUPPORTED);
+    CHECK(chain.s2.calls.callCount() == 0U);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+
+    // a host never asks for an in-call roaming segment
+    chain.hostS1.send(hostSetup(chain.hostS1, X, Y, ROAM_CALL_FLAG_IN_CALL_ROAMING));
+    CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::GEN_PROC_UNSUPPORTED);
+    CHECK(chain.records() == 0U);
 }
 
 TEST_CASE("Roaming home carries the unit service profile in the registration response", "[fne][roaming][call][harness]")

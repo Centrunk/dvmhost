@@ -166,6 +166,13 @@ namespace network
          * @returns roaming::UnitProfile Unit service profile.
          */
         virtual roaming::UnitProfile homeUnitProfile(uint32_t unitId) { (void)unitId; return roaming::UnitProfile(); }
+        /**
+         * @brief Checks whether this home knows one of its units as radio inhibited (BACA 6.5.2.2(2), 6.5.2.3(2)). The
+         *  default knows no inhibited unit.
+         * @param unitId Home Unit ID.
+         * @returns bool True if the unit is radio inhibited; otherwise, false.
+         */
+        virtual bool isHomeUnitInhibited(uint32_t unitId) { (void)unitId; return false; }
     };
 
     // ---------------------------------------------------------------------------
