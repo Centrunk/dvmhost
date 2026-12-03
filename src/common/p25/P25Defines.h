@@ -366,15 +366,21 @@ namespace p25
             // Denial Codes
                 DENY_REQ_UNIT_NOT_VALID = 0x10U,        //!< Requesting Unit Not Valid
                 DENY_REQ_UNIT_NOT_AUTH = 0x11U,         //!< Requesting Unit Not Authenticated
+                DENY_REQ_UNIT_NOT_REG_HOME = 0x12U,     //!< Requesting Unit Not Registered With Its Home
 
                 DENY_TGT_UNIT_NOT_VALID = 0x20U,        //!< Target Unit Not Vaild
                 DENY_TGT_UNIT_NOT_AUTH = 0x21U,         //!< Target Unit Not Authenticated
                 DENY_SU_FAILED_AUTH = 0x22U,            //!< Subscriber Failed Authentication
+                DENY_TGT_UNIT_NOT_REG_HOME = 0x25U,     //!< Target Unit Not Registered With Its Home
+                DENY_TGT_HOME_UNKNOWN = 0x26U,          //!< Target Unit Home RFSS Unknown
+                DENY_TGT_UNIT_UNAVAILABLE = 0x27U,      //!< Target Unit Currently Unavailable
                 DENY_TGT_UNIT_REFUSED = 0x2FU,          //!< Target Unit Refused
 
                 DENY_TGT_GROUP_NOT_VALID = 0x30U,       //!< Target Group Not Valid
                 DENY_TGT_GROUP_NOT_AUTH = 0x31U,        //!< Target Group Not Authenticated
 
+                DENY_CALL_TIMEOUT = 0x50U,              //!< Call Time-out
+                DENY_SU_TERMINATED = 0x52U,             //!< Subscriber Terminated Call
                 DENY_NO_NET_RSRC_AVAIL = 0x53U,         //!< No Network Resources Available
                 DENY_NO_RF_RSRC_AVAIL = 0x54U,          //!< No RF Resources Available
                 DENY_SVC_IN_USE = 0x55U,                //!< Service In Use
