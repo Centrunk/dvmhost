@@ -257,7 +257,9 @@ TEST_CASE("P25 roaming client Serving Registration outcomes", "[p25][roaming][cl
         REQUIRE(rig.outcomes.size() == 1U);
         CHECK(rig.outcomes[0U].profile.access == RoamAccess::EMERGENCY_ONLY);
         CHECK(rig.outcomes[0U].profile.inhibited);
-        CHECK(rig.client.isEmergencyOnly(ROAMER));
+        P25RoamingClient::Profile held;
+        REQUIRE(rig.client.roamerProfile(ROAMER, held));
+        CHECK(held.access == RoamAccess::EMERGENCY_ONLY);
     }
 
     SECTION("Known_Failure_Codes_Are_Rejected") {
@@ -561,7 +563,8 @@ TEST_CASE("P25 roaming client Home Deregistration, Query and Serving Deregistrat
         CHECK(rig.client.requestRegistration(alias, true) == P25RoamingClient::RequestResult::NOT_CAPABLE);
         CHECK_FALSE(rig.client.isRoamer(alias));
         CHECK_FALSE(rig.client.isPending(alias));
-        CHECK_FALSE(rig.client.isEmergencyOnly(alias));
+        P25RoamingClient::Profile aliasProfile;
+        CHECK_FALSE(rig.client.roamerProfile(alias, aliasProfile));
         CHECK_FALSE(rig.client.servingDeregistration(alias));
         rig.client.forget(alias);
         CHECK(rig.client.isRoamer(ROAMER));

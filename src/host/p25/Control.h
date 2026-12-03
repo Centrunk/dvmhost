@@ -773,6 +773,12 @@ namespace p25
          */
         bool homeUnitParty(const network::roaming::SUID& suid, UnitParty& party) const;
         /**
+         * @brief Describes an own unit named by its Unit ID as a party of a unit-addressed service.
+         * @param unitId Unit ID of the own unit, which is also its address here.
+         * @returns UnitParty Party description naming this system as the unit's home.
+         */
+        UnitParty ownUnitParty(uint32_t unitId) const;
+        /**
          * @brief Names the talker and listener of unit-to-unit voice for a network message, as the FNE's call
          *  control names them: each by its home Unit ID, the talker flagged with its home system when it is of
          *  another system, and the listener flagged when the talker is not or both share one home system.
@@ -861,6 +867,15 @@ namespace p25
          * @returns bool True if the voice can be named for the network; otherwise, false.
          */
         bool rfUnitVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& naming) const;
+        /**
+         * @brief Tests whether unit-to-unit voice from RF that cannot be named for the network is between own units
+         *  only, so it may cross the network as received.
+         * @param srcId On-air source address.
+         * @param dstId On-air destination address.
+         * @returns bool True if neither address is a pool WUID and neither permitted party is a roaming or foreign
+         *  SU; otherwise, false.
+         */
+        bool isPlainUnitVoice(uint32_t srcId, uint32_t dstId) const;
 
         /**
          * @brief Helper to process a unit de-registration from the affiliation table.

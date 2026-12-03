@@ -886,10 +886,6 @@ bool Roaming::decodeGrantSource(const uint8_t* buffer, uint32_t length, uint32_t
     return true;
 }
 
-// ---------------------------------------------------------------------------
-//  Private Class Members
-// ---------------------------------------------------------------------------
-
 /* Writes a SUID field group. */
 
 void Roaming::writeSUID(const SUID& suid, uint8_t* buffer, uint32_t offset)
@@ -966,6 +962,17 @@ bool Roaming::readSGID(const uint8_t* buffer, uint32_t offset, SGID& sgid)
     sgid.groupId = groupId;
     return true;
 }
+
+/* Checks that a SUID names an assigned system and a nonzero Unit ID. */
+
+bool Roaming::validParty(const SUID& suid)
+{
+    return suid.valid() && suid.unitId != 0U && SUID::validIdentity(suid.netId, suid.sysId);
+}
+
+// ---------------------------------------------------------------------------
+//  Private Class Members
+// ---------------------------------------------------------------------------
 
 /* Writes a group service profile field group. */
 

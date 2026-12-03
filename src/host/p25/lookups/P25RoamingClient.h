@@ -164,12 +164,6 @@ namespace p25
              */
             bool isPending(const network::roaming::SUID& suid) const;
             /**
-             * @brief Gets whether a roamer's home granted emergency access only.
-             * @param suid Roaming SUID.
-             * @returns bool True if emergency access only; otherwise, false.
-             */
-            bool isEmergencyOnly(const network::roaming::SUID& suid) const;
-            /**
              * @brief Gets the service profile the home returned for a roamer registered here.
              * @param suid Roaming SUID.
              * @param[out] profile Stored service profile when the SU is held.

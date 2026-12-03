@@ -294,6 +294,8 @@ std::string P25Utils::denyRsnToString(uint8_t reason)
     case ReasonCode::DENY_PTT_BONK:
         return std::string("DENY_PTT_BONK (Push-to-Talk Denial/Bonk)");
 
+    case ReasonCode::DENY_CALL_OPTIONS_NOT_VALID:
+        return std::string("DENY_CALL_OPTIONS_NOT_VALID (Call Options Not Valid For This Service)");
     case ReasonCode::DENY_PROTECT_OPTION_NOT_VALID:
         return std::string("DENY_PROTECT_OPTION_NOT_VALID (Protection Service Option Not Valid)");
 

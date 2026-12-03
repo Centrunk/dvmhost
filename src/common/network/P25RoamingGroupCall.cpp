@@ -94,20 +94,14 @@ uint32_t RoamingGroupCall::encode(const GroupCallMessage& msg, uint8_t* buffer, 
     buffer[1U] = msg.hopCount;                                                      // Hop Count
     SET_UINT32(msg.segmentId, buffer, 2U);                                          // Segment ID
     SET_UINT32(msg.callId, buffer, 6U);                                             // Call ID
-    SET_UINT24(msg.sgid.netId, buffer, 10U);                                        // SGID WACN ID
-    SET_UINT16(msg.sgid.sysId, buffer, 13U);                                        // SGID System ID
-    SET_UINT16(msg.sgid.groupId, buffer, 15U);                                      // SGID Group ID
-    SET_UINT24(msg.serving.netId, buffer, 17U);                                     // Serving RFSS WACN ID
-    SET_UINT16(msg.serving.sysId, buffer, 20U);                                     // Serving RFSS System ID
-    buffer[22U] = msg.serving.rfssId;                                               // Serving RFSS ID
+    Roaming::writeSGID(msg.sgid, buffer, 10U);                                      // SGID
+    Roaming::writeRfss(msg.serving, buffer, 17U);                                   // Serving RFSS
 
     switch (msg.subFunc) {
     case NET_SUBFUNC::ROAM_GRP_CALL_SETUP:
     case NET_SUBFUNC::ROAM_GRP_CALL_RESULT:
     {
-        SET_UINT24(msg.origin.netId, buffer, 23U);                                  // Originating RFSS WACN ID
-        SET_UINT16(msg.origin.sysId, buffer, 26U);                                  // Originating RFSS System ID
-        buffer[28U] = msg.origin.rfssId;                                            // Originating RFSS ID
+        Roaming::writeRfss(msg.origin, buffer, 23U);                                // Originating RFSS
         if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_CALL_SETUP) {
             buffer[29U] = msg.flags;                                                // Flags
             buffer[30U] = msg.serviceOptions;                                       // Service Options
@@ -125,9 +119,7 @@ uint32_t RoamingGroupCall::encode(const GroupCallMessage& msg, uint8_t* buffer, 
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
     case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
     {
-        SET_UINT24(msg.talker.netId, buffer, 23U);                                  // Talker WACN ID
-        SET_UINT16(msg.talker.sysId, buffer, 26U);                                  // Talker System ID
-        SET_UINT24(msg.talker.unitId, buffer, 28U);                                 // Talker Unit ID
+        Roaming::writeSUID(msg.talker, buffer, 23U);                                // Talker SUID
         SET_UINT32(msg.streamId, buffer, 31U);                                      // Stream ID
         if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_PTT_REQUEST || msg.subFunc == NET_SUBFUNC::ROAM_GRP_PTT_START) {
             buffer[35U] = msg.serviceOptions;                                       // Service Options
@@ -172,19 +164,16 @@ RoamDecode::E RoamingGroupCall::decode(uint8_t subFunc, const uint8_t* data, uin
     }
 
     out.callId = GET_UINT32(data, 6U);
-    out.sgid.netId = GET_UINT24(data, 10U);
-    out.sgid.sysId = GET_UINT16(data, 13U);
-    out.sgid.groupId = GET_UINT16(data, 15U);
-    out.serving.netId = GET_UINT24(data, 17U);
-    out.serving.sysId = GET_UINT16(data, 20U);
-    out.serving.rfssId = data[22U];
+    if (!Roaming::readSGID(data, 10U, out.sgid) || !Roaming::readRfss(data, 17U, out.serving)) {
+        return RoamDecode::OUT_OF_RANGE;
+    }
 
     switch (subFunc) {
     case NET_SUBFUNC::ROAM_GRP_CALL_SETUP:
     case NET_SUBFUNC::ROAM_GRP_CALL_RESULT:
-        out.origin.netId = GET_UINT24(data, 23U);
-        out.origin.sysId = GET_UINT16(data, 26U);
-        out.origin.rfssId = data[28U];
+        if (!Roaming::readRfss(data, 23U, out.origin)) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
         if (subFunc == NET_SUBFUNC::ROAM_GRP_CALL_SETUP) {
             out.flags = data[29U];
             out.serviceOptions = data[30U];
@@ -200,9 +189,9 @@ RoamDecode::E RoamingGroupCall::decode(uint8_t subFunc, const uint8_t* data, uin
     case NET_SUBFUNC::ROAM_GRP_PTT_DENY:
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
     case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
-        out.talker.netId = GET_UINT24(data, 23U);
-        out.talker.sysId = GET_UINT16(data, 26U);
-        out.talker.unitId = GET_UINT24(data, 28U);
+        if (!Roaming::readSUID(data, 23U, out.talker)) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
         out.streamId = GET_UINT32(data, 31U);
         if (subFunc == NET_SUBFUNC::ROAM_GRP_PTT_REQUEST || subFunc == NET_SUBFUNC::ROAM_GRP_PTT_START) {
             out.serviceOptions = data[35U];
@@ -274,28 +263,21 @@ bool RoamingGroupCall::validate(const GroupCallMessage& msg)
         }
         return msg.result == GroupCallResult::SUCCESS || msg.flags == 0U;
     case NET_SUBFUNC::ROAM_GRP_PTT_REQUEST:
-        return validTalker(msg.talker) && msg.streamId != 0U && (msg.serviceOptions & ~GRP_SVC_DEFINED) == 0U;
+        return Roaming::validParty(msg.talker) && msg.streamId != 0U && (msg.serviceOptions & ~GRP_SVC_DEFINED) == 0U;
     case NET_SUBFUNC::ROAM_GRP_PTT_GRANT:
     case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
-        return validTalker(msg.talker) && msg.streamId != 0U;
+        return Roaming::validParty(msg.talker) && msg.streamId != 0U;
     case NET_SUBFUNC::ROAM_GRP_PTT_DENY:
-        return validTalker(msg.talker) && msg.streamId != 0U && msg.reason >= GroupPttDeny::BUSY &&
+        return Roaming::validParty(msg.talker) && msg.streamId != 0U && msg.reason >= GroupPttDeny::BUSY &&
             msg.reason <= GroupPttDeny::PREEMPTED;
     case NET_SUBFUNC::ROAM_GRP_PTT_START:
         // the talker is the full SUID, or all zero when unknown (BACA 4.3.4)
-        return (zeroTalker || validTalker(msg.talker)) && msg.streamId != 0U && (msg.serviceOptions & ~GRP_SVC_DEFINED) == 0U;
+        return (zeroTalker || Roaming::validParty(msg.talker)) && msg.streamId != 0U && (msg.serviceOptions & ~GRP_SVC_DEFINED) == 0U;
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
-        return (zeroTalker || validTalker(msg.talker)) && msg.streamId != 0U;
+        return (zeroTalker || Roaming::validParty(msg.talker)) && msg.streamId != 0U;
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE:
         return msg.scope <= GroupReleaseScope::CALL && msg.reason <= GroupReleaseReason::NO_MEMBERS;
     default:
         return false;
     }
-}
-
-/* Checks that a SUID names an assigned system and fits its field widths. */
-
-bool RoamingGroupCall::validTalker(const SUID& suid)
-{
-    return suid.valid() && suid.unitId != 0U && SUID::validIdentity(suid.netId, suid.sysId);
 }

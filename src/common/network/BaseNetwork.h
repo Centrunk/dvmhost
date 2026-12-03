@@ -717,7 +717,7 @@ namespace network
          * \code{.unparsed}
          *  Below is the representation of the data layout for the unit registration
          *  announcement message. The message is 4 bytes in length (MSG_ANNC_UNIT_REG_PROTO).
-         *
+         * 
          *  Byte 0               1               2               3
          *  Bit  7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0
          *      +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
@@ -730,7 +730,7 @@ namespace network
          * \endcode
          * @param srcId Source Radio ID.
          * @param protocol Protocol the unit registration occurred on (NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR, _P25 or _NXDN).
-         * @returns bool True, if unit registration announcement was sent, otherwise false.
+         * @returns bool True, if unit registration announcement was sent, otherwise false. 
          */
         virtual bool announceUnitRegistration(uint32_t srcId, NET_SUBFUNC::ENUM protocol);
         /**
@@ -738,7 +738,7 @@ namespace network
          * \code{.unparsed}
          *  Below is the representation of the data layout for the unit deregistration
          *  announcement message. The message is 4 bytes in length (MSG_ANNC_UNIT_REG_PROTO).
-         *
+         * 
          *  Byte 0               1               2               3
          *  Bit  7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0 7 6 5 4 3 2 1 0
          *      +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
@@ -751,7 +751,7 @@ namespace network
          * \endcode
          * @param srcId Source Radio ID.
          * @param protocol Protocol the unit deregistration occurred on (NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR, _P25 or _NXDN).
-         * @returns bool True, if unit deregistration announcement was sent, otherwise false.
+         * @returns bool True, if unit deregistration announcement was sent, otherwise false. 
          */
         virtual bool announceUnitDeregistration(uint32_t srcId, NET_SUBFUNC::ENUM protocol);
 
@@ -900,7 +900,7 @@ namespace network
          * @param ssrc If non-zero, overrides the RTP synchronization source ID sent in the packet to the master.
          * @returns bool True, if message was sent, otherwise false. 
          */
-        bool writeMaster(FrameQueue::OpcodePair opcode, const uint8_t* data, uint32_t length,
+        bool writeMaster(FrameQueue::OpcodePair opcode, const uint8_t* data, uint32_t length, 
             uint16_t pktSeq, uint32_t streamId, bool metadata = false, uint32_t peerId = 0U, uint32_t ssrc = 0U);
         /**
          * @brief Classifies the P25 roaming content of a network message as it is written to a link.
