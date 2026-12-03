@@ -501,7 +501,8 @@ namespace network
          * @brief Writes a P25 ROAMING mobility or call control message to the master.
          * @param subFunc ROAMING sub-function.
          * @param[in] data Encoded ROAMING message.
-         * @param length Message length in bytes (at most roaming::MSG_ROAM_ANY_MAX_LEN).
+         * @param length Message length in bytes (at most roaming::MSG_ROAM_ANY_MAX_LEN, or roaming::MSG_ROAM_SD_MAX_LEN
+         *  for a supplementary data sub-function).
          * @returns bool True if the message was sent; false if roaming is not negotiated or the message is invalid.
          */
         virtual bool writeRoaming(NET_SUBFUNC::ENUM subFunc, const uint8_t* data, uint32_t length);
