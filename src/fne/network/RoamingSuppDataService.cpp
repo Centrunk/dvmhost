@@ -613,6 +613,7 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
                     plan.push_back(std::make_tuple(link, true, (uint8_t)SuppDataRole::CALLED_SERVING, noServing));
                 }
 
+                queueEmergency(actions, msg, view.groupPeers);
                 if (plan.empty()) {
                     queueReject(actions, ingress, msg, SuppDataResult::SDE_NULL_TARGET);
                     return;
@@ -684,14 +685,17 @@ void RoamingSuppDataService::handleRequest(ActionList& actions, const RoamingLin
                         }
                     }
 
+                    std::vector<uint32_t> hosts;
                     for (uint32_t peerId : peers) {
                         RoamingLink link;
                         link.peerId = peerId;
                         if (m_roaming->isLinkCapable(link) && !isFneLink(link)) {
                             plan.push_back(std::make_tuple(link, true, (uint8_t)SuppDataRole::CALLED_SERVING, noServing));
+                            hosts.push_back(peerId);
                         }
                     }
 
+                    queueEmergency(actions, msg, hosts);
                     if (plan.empty()) {
                         queueReject(actions, ingress, msg, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
                         return;
@@ -1337,6 +1341,27 @@ void RoamingSuppDataService::queueInterest(ActionList& actions, const RoamingLin
     const uint8_t subFunc = msg.subFunc;
     actions.push_back([host, link, subFunc, bytes]() {
         host->sendRoaming(link, subFunc, bytes.data(), (uint32_t)bytes.size());
+    });
+}
+
+/* Queues showing an emergency alarm or its cancellation that another system raised to this FNE's own peers. */
+
+void RoamingSuppDataService::queueEmergency(ActionList& actions, const SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) const
+{
+    if (msg.function != SuppDataFunction::EMERG_ALARM && msg.function != SuppDataFunction::EMERG_ALARM_CANCEL) {
+        return;
+    }
+
+    // an alarm raised at one of this system's sites reached this FNE's peers as a trunking block when it was raised
+    uint32_t netId = 0U, sysId = 0U;
+    m_roaming->identity(netId, sysId);
+    if (msg.tagRfss.netId == netId && msg.tagRfss.sysId == sysId) {
+        return;
+    }
+
+    RoamingSuppDataHost* sdHost = m_sdHost;
+    actions.push_back([sdHost, msg, hostPeers]() {
+        sdHost->groupEmergency(msg, hostPeers);
     });
 }
 
