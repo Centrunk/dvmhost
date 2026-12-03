@@ -104,8 +104,10 @@ namespace network
              * @param netId Home WACN ID of the party or parties named by home identity (0 when both belong to this system).
              * @param sysId Home System ID of the party or parties named by home identity (0 when both belong to this system).
              * @param roamFlags GRANT_REQ party flags (roaming::ROAM_GRANT_REQ_DST, roaming::ROAM_GRANT_REQ_SRC_OWN); zero
-             *  with a home system names the source only.
-             * @returns bool True, if the grant was processed, otherwise false.
+             *  with a home system names the source only. On a group request the destination flag names a group of the
+             *  home system, whose call roaming group call control sets up.
+             * @returns bool True, if the grant was processed (or, for a group of another system, the floor request was
+             *  taken), otherwise false.
              */
             bool processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit, uint8_t serviceOptions,
                 uint32_t peerId, uint16_t pktSeq, uint32_t streamId, uint32_t netId = 0U, uint32_t sysId = 0U,

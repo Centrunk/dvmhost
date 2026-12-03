@@ -1778,8 +1778,8 @@ TEST_CASE("FNE decodes grant request party flags apart from the slot and leaves 
     SECTION("Malformed_Party_Flags_Are_Dropped") {
         // own-source flag without the destination flag
         CHECK(run(partyGrantRequest(U2U_ROAMER, U2U_OWN, 0xDEE00U, 0x911U, U2U | SRC_OWN), U2U_SITE_A).empty());
-        // destination flag on a group request
-        CHECK(run(partyGrantRequest(U2U_ROAMER, 500U, 0xDEE00U, 0x911U, DST), U2U_SITE_A).empty());
+        // destination flag on a group request naming a Group ID wider than 16 bits
+        CHECK(run(partyGrantRequest(U2U_ROAMER, 0x010000U, 0xDEE00U, 0x911U, DST), U2U_SITE_A).empty());
         // party flags without a home system
         CHECK(run(partyGrantRequest(U2U_OWN_2, U2U_OWN, 0U, 0U, U2U | DST), U2U_SITE_A).empty());
     }
@@ -1792,6 +1792,189 @@ TEST_CASE("FNE decodes grant request party flags apart from the slot and leaves 
         CHECK(partyFlagsOf(writes[1U].data) == 0x00U);
         CHECK(FNETestHooks::isGranted(harness.traffic, U2U_OWN));
     }
+}
+
+TEST_CASE("FNE hands a group grant request naming a group of another system to roaming group call control", "[fne][roaming][grant][grpcall]")
+{
+    RoamingFNEHarness harness;
+    setUpUnitToUnit(harness);
+    harness.talkgroups.addEntry(500U, 0U, true);
+
+    auto run = [&](const std::vector<uint8_t>& packet, uint32_t peerId) {
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REQ, network::NET_SUBFUNC::NOP, peerId, packet);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        return p25Writes(writes);
+    };
+
+    const uint8_t DST = ROAM_GRANT_REQ_DST;
+    const uint8_t SRC_OWN = ROAM_GRANT_REQ_SRC_OWN;
+
+    SECTION("Old_Format_Group_Request_Is_An_Ordinary_Talkgroup_Grant") {
+        // bytes 4-8 zero and byte 19 zero: the request older hosts send
+        const std::vector<FNETestHooks::PeerWrite> writes = run(partyGrantRequest(U2U_OWN_2, 500U, 0U, 0U, 0x00U), U2U_SITE_A);
+        REQUIRE_FALSE(writes.empty());
+        CHECK(writes[0U].peerId == U2U_SITE_A);
+        CHECK((writes[0U].data[14U] & (network::NET_CTRL_GRANT_DENIAL | U2U_CTRL_MASK)) == 0x00U);
+        CHECK(FNETestHooks::isGranted(harness.traffic, 500U));
+        CHECK(harness.traffic.roamingGroupCall()->servingSegmentCount() == 0U);
+    }
+
+    SECTION("Group_Of_Another_System_Without_A_Registration_Is_Denied_By_Group_Call_Control") {
+        // own unit 2002 asks for group $0FA1 of $DEE00.$911, which this FNE has not registered with its home
+        const std::vector<FNETestHooks::PeerWrite> writes = run(partyGrantRequest(U2U_OWN_2, 0x0FA1U, 0xDEE00U, 0x911U, DST | SRC_OWN),
+            U2U_SITE_A);
+        REQUIRE(writes.size() == 1U);
+        const std::vector<uint8_t>& deny = writes[0U].data;
+        CHECK(writes[0U].peerId == U2U_SITE_A);
+        CHECK(deny[22U] == p25::defines::DUID::TDU);
+        CHECK((deny[14U] & (network::NET_CTRL_GRANT_DEMAND | network::NET_CTRL_GRANT_DENIAL)) ==
+            (network::NET_CTRL_GRANT_DEMAND | network::NET_CTRL_GRANT_DENIAL));
+        CHECK((deny[14U] & U2U_CTRL_MASK) == network::NET_CTRL_DST_SUID);
+        const uint32_t denySrcId = GET_UINT24(deny.data(), 5U);
+        const uint32_t denyDstId = GET_UINT24(deny.data(), 8U);
+        CHECK(denySrcId == U2U_OWN_2);
+        CHECK(denyDstId == 0x0FA1U);
+        CHECK(headerNetIdOf(deny) == 0xDEE00U);
+        CHECK(headerSysIdOf(deny) == 0x911U);
+
+        // never an ordinary grant on the same-numbered talkgroup of this system
+        CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, 0x0FA1U));
+    }
+
+    SECTION("Group_Request_From_A_Host_Without_P25_Roaming_Is_Dropped") {
+        CHECK(run(partyGrantRequest(U2U_OWN_2, 0x0FA1U, 0xDEE00U, 0x911U, DST | SRC_OWN), U2U_PLAIN).empty());
+    }
+
+    SECTION("Group_Request_Naming_This_System_Is_An_Ordinary_Talkgroup_Grant") {
+        const std::vector<FNETestHooks::PeerWrite> writes = run(partyGrantRequest(U2U_OWN_2, 500U, 0xDEE00U, 0x13BU, DST | SRC_OWN), U2U_SITE_A);
+        REQUIRE_FALSE(writes.empty());
+        CHECK((writes[0U].data[14U] & (network::NET_CTRL_GRANT_DENIAL | U2U_CTRL_MASK)) == 0x00U);
+        CHECK(FNETestHooks::isGranted(harness.traffic, 500U));
+    }
+}
+
+TEST_CASE("FNE carries a host's group grant request to the group home on an inbound FNE link and the granted voice to the other host", "[fne][roaming][grant][grpcall][hostgroup]")
+{
+    constexpr uint32_t SITE_A = 1001U;
+    constexpr uint32_t SITE_B = 1002U;
+    constexpr uint32_t HOME = 2001U;
+    constexpr uint32_t GROUP = 0x0FA1U;
+    const SGID sgid = { 0xDEE00U, 0x911U, GROUP };
+
+    // this FNE serves $13B; the group home's FNE ($DEE00.$911) is an inbound peer of this FNE
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+    FNETestHooks::addPeer(harness.traffic, SITE_A, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    FNETestHooks::addPeer(harness.traffic, SITE_B, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    network::FNEPeerConnection& home = FNETestHooks::addPeer(harness.traffic, HOME, network::NET_STAT_RUNNING, true);
+    home.p25RoamingCapable(true);
+    home.peerClass(network::PEER_CONN_CLASS_NEIGHBOR);
+    FNETestHooks::roamingLinkUp(harness.traffic, SITE_A, false, false, 0xDEE00U, 0x13BU);
+    FNETestHooks::roamingLinkUp(harness.traffic, SITE_B, false, false, 0xDEE00U, 0x13BU);
+    FNETestHooks::roamingLinkUp(harness.traffic, HOME, false, true, 0xDEE00U, 0x911U, true);
+
+    std::vector<FNETestHooks::PeerWrite> writes;
+    FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+    auto find = [&](uint32_t peerId, network::NET_SUBFUNC::ENUM subFunction) -> const FNETestHooks::PeerWrite* {
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == peerId && write.function == network::NET_FUNC::ROAMING && write.subFunction == subFunction)
+                return &write;
+        }
+        return nullptr;
+    };
+    auto fromHome = [&](const GroupCallMessage& msg) {
+        uint8_t bytes[MSG_ROAM_GRP_CALL_MAX_LEN];
+        const uint32_t length = RoamingGroupCall::encode(msg, bytes, sizeof(bytes));
+        REQUIRE(length > 0U);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, (network::NET_SUBFUNC::ENUM)msg.subFunc, HOME,
+            std::vector<uint8_t>(bytes, bytes + length));
+    };
+
+    // both hosts report a unit affiliated to the group; the group home answers the registration with SUCCESS
+    const std::vector<uint8_t> reportA = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x01U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U,
+        0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x12U, 0x34U };
+    std::vector<uint8_t> reportB = reportA;
+    reportB[20U] = 0x35U;
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SITE_A, reportA);
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SITE_B, reportB);
+    const FNETestHooks::PeerWrite* reg = find(HOME, network::NET_SUBFUNC::ROAM_GRP_SERVING_REG);
+    REQUIRE(reg != nullptr);
+    std::vector<uint8_t> answer = { 0x01U, 0x08U, reg->data[2U], reg->data[3U], reg->data[4U], reg->data[5U], 0x0DU, 0xEEU, 0x00U, 0x09U,
+        0x11U, 0x0FU, 0xA1U, 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x01U, 0x00U };
+    answer.insert(answer.end(), 16U, 0x00U);
+    answer.insert(answer.end(), { 0x03U, 0x00U, 0x00U });                         // g-sec both clear and protected
+    REQUIRE(answer.size() == MSG_ROAM_GRP_SERVING_REG_RSP_LEN);
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, HOME, answer);
+
+    // site A's own unit $001234 asks for the group by the extended grant request; the request goes to the group home
+    writes.clear();
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REQ, network::NET_SUBFUNC::NOP, SITE_A,
+        partyGrantRequest(0x001234U, GROUP, 0xDEE00U, 0x911U, ROAM_GRANT_REQ_DST | ROAM_GRANT_REQ_SRC_OWN));
+    const FNETestHooks::PeerWrite* setupWrite = find(HOME, network::NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
+    REQUIRE(setupWrite != nullptr);
+    GroupCallMessage setup;
+    REQUIRE(RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_SETUP, setupWrite->data.data(), (uint32_t)setupWrite->data.size(), setup) ==
+        RoamDecode::OK);
+    CHECK(setup.sgid == sgid);
+    CHECK(p25Writes(writes).empty());                                               // no grant before the group home answers
+
+    // the group home sets the segment up and grants the floor; site A receives a group voice grant naming the group
+    GroupCallMessage result = setup;
+    result.subFunc = NET_SUBFUNC::ROAM_GRP_CALL_RESULT;
+    result.result = GroupCallResult::SUCCESS;
+    result.flags = ROAM_GRP_CALL_FLAG_RF_AVAILABLE;
+    writes.clear();
+    fromHome(result);
+    const FNETestHooks::PeerWrite* pttWrite = find(HOME, network::NET_SUBFUNC::ROAM_GRP_PTT_REQUEST);
+    REQUIRE(pttWrite != nullptr);
+    GroupCallMessage ptt;
+    REQUIRE(RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, pttWrite->data.data(), (uint32_t)pttWrite->data.size(), ptt) ==
+        RoamDecode::OK);
+    CHECK(ptt.talker.unitId == 0x001234U);
+    CHECK(ptt.talker.sysId == 0x13BU);
+
+    GroupCallMessage grant = ptt;
+    grant.subFunc = NET_SUBFUNC::ROAM_GRP_PTT_GRANT;
+    writes.clear();
+    fromHome(grant);
+    const std::vector<FNETestHooks::PeerWrite> grants = p25Writes(writes);
+    REQUIRE(grants.size() == 1U);
+    CHECK(grants[0U].peerId == SITE_A);
+    const std::vector<uint8_t>& tsdu = grants[0U].data;
+    CHECK(tsdu[22U] == p25::defines::DUID::TSDU);
+    CHECK(tsdu[4U] == p25::defines::TSBKO::IOSP_GRP_VCH);
+    CHECK((tsdu[14U] & U2U_CTRL_MASK) == network::NET_CTRL_DST_SUID);
+    const uint32_t grantSrcId = GET_UINT24(tsdu.data(), 5U);
+    const uint32_t grantDstId = GET_UINT24(tsdu.data(), 8U);
+    CHECK(grantSrcId == 0x001234U);
+    CHECK(grantDstId == GROUP);
+    CHECK(headerNetIdOf(tsdu) == 0xDEE00U);
+    CHECK(headerSysIdOf(tsdu) == 0x911U);
+
+    // site A's voice on the group, named as the grant named it, reaches the group home and site B, never back to site A
+    std::vector<uint8_t> ldu1(204U, 0x00U);
+    ::memcpy(ldu1.data(), "P25D", 4U);
+    SET_UINT24(0x001234U, ldu1.data(), 5U);
+    SET_UINT24(GROUP, ldu1.data(), 8U);
+    SET_UINT16(0x911U, ldu1.data(), 11U);
+    ldu1[14U] = network::NET_CTRL_DST_SUID;
+    SET_UINT24(0xDEE00U, ldu1.data(), 16U);
+    ldu1[22U] = p25::defines::DUID::LDU1;
+    ldu1[23U] = 0xB4U;
+    writes.clear();
+    FNETestHooks::processP25Frame(harness.traffic, ldu1, SITE_A, 0x5001U);
+    const std::vector<FNETestHooks::PeerWrite> voice = p25Writes(writes);
+    const auto toHome = std::find_if(voice.begin(), voice.end(), [&](const FNETestHooks::PeerWrite& w) { return w.peerId == HOME; });
+    const auto toB = std::find_if(voice.begin(), voice.end(), [&](const FNETestHooks::PeerWrite& w) { return w.peerId == SITE_B; });
+    REQUIRE(toHome != voice.end());
+    REQUIRE(toB != voice.end());
+    CHECK((toB->data[14U] & U2U_CTRL_MASK) == network::NET_CTRL_DST_SUID);
+    const uint32_t voiceDstId = GET_UINT24(toB->data.data(), 8U);
+    CHECK(voiceDstId == GROUP);
+    CHECK(headerSysIdOf(toB->data) == 0x911U);
+    CHECK(std::none_of(voice.begin(), voice.end(), [&](const FNETestHooks::PeerWrite& w) { return w.peerId == SITE_A; }));
 }
 
 TEST_CASE("FNE drops unit-to-unit voice and blocks with a roaming party that belong to no roaming call", "[fne][roaming][traffic][u2u]")
