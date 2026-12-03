@@ -321,6 +321,12 @@ std::unique_ptr<AMBT> TSBKFactory::createAMBT(const data::DataHeader& dataHeader
 
     // standard P25 reference opcodes
     switch (lco) {
+    case TSBKO::IOSP_UU_VCH:
+        MBT_IS_AMBT return decode(new MBT_IOSP_UU_VCH(), dataHeader, blocks);
+        break;
+    case TSBKO::IOSP_UU_ANS:
+        MBT_IS_AMBT return decode(new MBT_IOSP_UU_ANS(), dataHeader, blocks);
+        break;
     case TSBKO::IOSP_TELE_INT_DIAL:
         MBT_IS_SMBT return decode(new MBT_ISP_TELE_INT_DIAL_REQ(), dataHeader, blocks);
     case TSBKO::IOSP_STS_UPDT:
