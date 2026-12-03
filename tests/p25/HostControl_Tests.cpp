@@ -4909,7 +4909,7 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         answer.access = RoamAccess::FULL;
         uint8_t buffer[MSG_ROAM_MAX_LEN];
         const uint32_t length = Roaming::encode(answer, buffer, sizeof(buffer));
-        REQUIRE(length == MSG_ROAM_MAX_LEN);
+        REQUIRE(length == MSG_ROAM_SERVING_REG_RSP_LEN);
         buffer[19U] = 0x03U;                                                        // access
         harness.network()->injectRoamingForTest(answer.subFunc, std::vector<uint8_t>(buffer, buffer + length));
         CHECK(findTSBK(drainTSBKs(*harness.m_control), p25::defines::TSBKO::IOSP_U_REG) == nullptr);

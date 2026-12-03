@@ -47,6 +47,9 @@ namespace network
         const uint32_t MSG_ROAM_SERVING_REG_LEN = 21U;
         /** @brief Total ROAM_SERVING_REG_RSP length in bytes. */
         const uint32_t MSG_ROAM_SERVING_REG_RSP_LEN = 21U;
+        /** @brief Total ROAM_SERVING_REG_RSP length in bytes when it carries the unit service profile (sent only on
+         *  links that negotiated unit call control). */
+        const uint32_t MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN = 27U;
         /** @brief Total ROAM_SERVING_DEREG length in bytes. */
         const uint32_t MSG_ROAM_SERVING_DEREG_LEN = 20U;
         /** @brief Total ROAM_SERVING_DEREG_RSP length in bytes. */
@@ -61,8 +64,9 @@ namespace network
         const uint32_t MSG_ROAM_QUERY_RSP_LEN = 16U;
         /** @brief Total ROAM_GEN_RSP length in bytes. */
         const uint32_t MSG_ROAM_GEN_RSP_LEN = 8U;
-        /** @brief Largest unit mobility ROAMING message (sub-functions $00 - $07 and $7F) in bytes. */
-        const uint32_t MSG_ROAM_MAX_LEN = 21U;
+        /** @brief Largest unit mobility ROAMING message (sub-functions $00 - $07 and $7F) in bytes: a
+         *  ROAM_SERVING_REG_RSP carrying the unit service profile. */
+        const uint32_t MSG_ROAM_MAX_LEN = 27U;
 
         /** @brief Total ROAM_GRP_SERVING_REG length in bytes. */
         const uint32_t MSG_ROAM_GRP_SERVING_REG_LEN = 19U;
@@ -76,7 +80,8 @@ namespace network
         const uint32_t MSG_ROAM_GRP_HOME_DEREG_LEN = 20U;
         /** @brief Total ROAM_GRP_QUERY length in bytes. */
         const uint32_t MSG_ROAM_GRP_QUERY_LEN = 20U;
-        /** @brief Largest ROAMING message of any sub-function, unit or group mobility (ROAM_GRP_SERVING_REG_RSP), in bytes. */
+        /** @brief Largest ROAMING message of any sub-function, unit mobility, group mobility or unit call control
+         *  (ROAM_GRP_SERVING_REG_RSP), in bytes; the one write limit for every ROAMING message. */
         const uint32_t MSG_ROAM_ANY_MAX_LEN = 39U;
 
         /** @brief Length of UNIT_REG_SUID, UNIT_DEREG_SUID and GRP_UNAFFIL_SUID announcements in bytes. */
@@ -126,9 +131,16 @@ namespace network
         const uint8_t CONFIG_ACK_ROAMING_CAPABLE = 0x40U;
         /** @brief Length of the extended RPTC ACK payload (flags 1, WACN 3, System ID 2) in bytes. */
         const uint32_t CONFIG_ACK_ROAMING_LEN = 6U;
+        /** @brief RPTC ACK payload byte 0 flag: master supports unit call control (the unit service profile in the
+         *  Serving Registration Response and the CALL_* sub-functions); meaningful only with CONFIG_ACK_ROAMING_CAPABLE. */
+        const uint8_t CONFIG_ACK_UNIT_CALL = 0x20U;
+        /** @brief Value of the RPTC p25Roaming "unitCall" member offering unit call control. */
+        const uint32_t ROAM_CONFIG_UNIT_CALL_VERSION = 1U;
 
         /** @brief SERVING_REG_RSP flags bit 7: radio inhibited (BACA 3.8.2.15 u-radinhib). */
         const uint8_t ROAM_FLAG_RADIO_INHIBITED = 0x80U;
+        /** @brief Largest u-upri value (BACA 3.8.2.6); 0 means the home did not state a priority. */
+        const uint8_t ROAM_MAX_UNIT_PRIORITY = 10U;
 
         // group service profile attribute presence bits (GRP_SERVING_REG_RSP bytes 18 - 19, BACA 3.8.1 Table 27); an
         //  absent attribute takes its BACA default
@@ -242,6 +254,45 @@ namespace network
                 CONFIRMED = 2U,                         //!< Confirmed query (unsupported for an SU; answered from the
                                                         //!<  affiliation state for an SG)
                 SERVING = 3U                            //!< Serving query (unsupported; never applies to an SG)
+            };
+        }
+
+        /**
+         * @brief Unit-to-unit call permission values (BACA 3.8.2.5 u-ucall; absent means none).
+         * @ingroup network_core
+         */
+        namespace RoamUnitCall {
+            /** @brief Unit-to-unit Call Permission */
+            enum E : uint8_t {
+                NONE = 0U,                              //!< No unit-to-unit call permission
+                RECEIVE = 1U,                           //!< May receive unit-to-unit calls
+                INITIATE = 2U,                          //!< May initiate unit-to-unit calls
+                BOTH = 3U                               //!< May receive and initiate unit-to-unit calls
+            };
+        }
+
+        /**
+         * @brief Availability check attribute values (BACA 3.8.2.13 u-availcheck; absent means both).
+         * @ingroup network_core
+         */
+        namespace RoamAvailCheck {
+            /** @brief Availability Check */
+            enum E : uint8_t {
+                AVAILABILITY_ONLY = 1U,                 //!< The SU supports only an availability check
+                DIRECT_ONLY = 2U,                       //!< The SU supports only a direct call
+                BOTH = 3U                               //!< The SU supports both
+            };
+        }
+
+        /**
+         * @brief Call set-up preference values (BACA 3.8.2.14 u-prefsetup; absent means availability check).
+         * @ingroup network_core
+         */
+        namespace RoamPrefSetup {
+            /** @brief Call Set-up Preference */
+            enum E : uint8_t {
+                AVAILABILITY_CHECK = 0U,                //!< The calling SU prefers an availability check of the called SU
+                DIRECT = 1U                             //!< The calling SU prefers a direct call
             };
         }
 
@@ -425,6 +476,36 @@ namespace network
         // ---------------------------------------------------------------------------
 
         /**
+         * @brief Unit-to-unit part of the user service profile a home RFSS gives with a successful Serving Registration
+         *  (BACA 3.8.2). Default values are BACA's values for absent attributes.
+         * @ingroup network_core
+         */
+        struct DVM_COMMON_API UnitProfile {
+            uint8_t unitCall = RoamUnitCall::NONE;      //!< u-ucall (RoamUnitCall::E).
+            uint8_t priority = 0U;                      //!< u-upri 1 - 10; 0 when not stated (serving local policy).
+            bool fullDuplex = false;                    //!< u-dup: true for a full duplex SU.
+            bool secure = false;                        //!< u-sec: true for an SU capable of secure operation.
+            uint8_t availCheck = RoamAvailCheck::BOTH;  //!< u-availcheck (RoamAvailCheck::E).
+            uint8_t prefSetup = RoamPrefSetup::AVAILABILITY_CHECK; //!< u-prefsetup (RoamPrefSetup::E).
+
+            /**
+             * @brief Checks every attribute against its range.
+             * @returns bool True if every attribute is in range; otherwise, false.
+             */
+            bool valid() const;
+            /**
+             * @brief Compares two profiles.
+             * @param other Profile to compare.
+             * @returns bool True if all attributes are equal; otherwise, false.
+             */
+            bool operator==(const UnitProfile& other) const;
+        };
+
+        // ---------------------------------------------------------------------------
+        //  Structure Declaration
+        // ---------------------------------------------------------------------------
+
+        /**
          * @brief Decoded ROAMING mobility message. Fields that a sub-function does not carry are ignored.
          * @ingroup network_core
          */
@@ -448,6 +529,9 @@ namespace network
             uint8_t queryType = 0U;                     //!< Query type (RoamQueryType::E).
             uint8_t interested = 0U;                    //!< 1 if the serving side still needs the SU registered.
             uint8_t rejectedSubFunc = 0U;               //!< Rejected request sub-function (ROAM_GEN_RSP).
+            bool hasUnitProfile = false;                //!< Flag indicating a successful SERVING_REG_RSP carries the
+                                                        //!<  unit service profile (27-byte form).
+            UnitProfile unitProfile;                    //!< Unit service profile (SERVING_REG_RSP with hasUnitProfile).
         };
 
         // ---------------------------------------------------------------------------
@@ -477,6 +561,7 @@ namespace network
             uint8_t rfssId = 0U;                        //!< Peer RFSS ID (0 for a downstream FNE).
             bool roaming = true;                        //!< Flag indicating the peer offers P25 roaming; false when the
                                                         //!<  identity is offered for the login identity check only.
+            bool unitCall = false;                      //!< Flag indicating the peer offers unit call control.
         };
 
         // ---------------------------------------------------------------------------
@@ -491,7 +576,8 @@ namespace network
         class DVM_COMMON_API Roaming {
         public:
             /**
-             * @brief Gets the exact length of a ROAMING message.
+             * @brief Gets the exact length of a ROAMING message (for SERVING_REG_RSP, the form without the unit
+             *  service profile).
              * @param subFunc ROAMING sub-function.
              * @returns uint32_t Length in bytes, or 0 for an unknown sub-function.
              */
@@ -509,18 +595,20 @@ namespace network
              */
             static bool isGroup(uint8_t subFunc);
             /**
-             * @brief Encodes a ROAMING message.
+             * @brief Encodes a ROAMING message. A SERVING_REG_RSP with hasUnitProfile set is written in its 27-byte form.
              * @param msg Message to encode.
              * @param[out] buffer Output buffer.
              * @param bufferLen Output buffer length in bytes.
-             * @returns uint32_t Bytes written, or 0 for an unknown sub-function, out-of-range field or short buffer.
+             * @returns uint32_t Bytes written, or 0 for an unknown sub-function, out-of-range field, a profile on a
+             *  failure response, or a short buffer.
              */
             static uint32_t encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bufferLen);
             /**
              * @brief Decodes a ROAMING message.
              * @param subFunc ROAMING sub-function from the FNE header.
              * @param[in] data Message bytes.
-             * @param length Available length in bytes; must equal messageLength(subFunc).
+             * @param length Available length in bytes; must equal messageLength(subFunc), or for SERVING_REG_RSP
+             *  MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN (a successful response carrying the unit service profile).
              * @param[out] msg Decoded message; written only when the result is RoamDecode::OK.
              * @returns RoamDecode::E Decode status.
              */
@@ -589,15 +677,18 @@ namespace network
              * @param rfssId RFSS ID (0 for a downstream FNE).
              * @param roaming Flag indicating the peer offers P25 roaming; when false the object carries
              *  "roaming": false and offers the identity for the login identity check only.
+             * @param unitCall Flag indicating the peer offers unit call control; adds "unitCall": 1 when roaming is offered.
              * @returns json::object p25Roaming object.
              */
-            static json::object buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming = true);
+            static json::object buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming = true, bool unitCall = false);
             /**
              * @brief Parses the RPTC p25Roaming object; a missing object or version other than 1 means not capable.
              * @param config RPTC configuration JSON.
              * @param[out] peer Offered identity; written only on success.
              * @returns bool True if a valid version 1 object with non-zero, in-range identity was found; otherwise, false.
-             *  An absent "roaming" member means the peer offers roaming; a present one must be a boolean.
+             *  An absent "roaming" member means the peer offers roaming; a present one must be a boolean. An absent
+             *  "unitCall" member means no unit call control; a present one must be a number, and only
+             *  ROAM_CONFIG_UNIT_CALL_VERSION offers it.
              */
             static bool parseConfig(const json::object& config, RoamingPeerConfig& peer);
             /**
@@ -607,9 +698,11 @@ namespace network
              * @param capable Flag indicating the master is P25 roaming capable.
              * @param netId Master WACN ID.
              * @param sysId Master System ID.
+             * @param unitCall Flag indicating the master supports unit call control (sets CONFIG_ACK_UNIT_CALL when capable).
              * @returns uint32_t 1 (not capable) or 6 (capable), or 0 on a short buffer or out-of-range identity.
              */
-            static uint32_t encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId);
+            static uint32_t encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId,
+                bool unitCall = false);
             /**
              * @brief Decodes the RPTC ACK payload.
              * @param[in] payload Payload bytes (packet byte 6 onward).
@@ -617,9 +710,12 @@ namespace network
              * @param[out] capable Flag indicating the master is P25 roaming capable.
              * @param[out] netId Master WACN ID (when capable).
              * @param[out] sysId Master System ID (when capable).
+             * @param[out] unitCall Optional flag indicating the master supports unit call control (written on success;
+             *  false when not capable).
              * @returns bool True if the payload is well formed (capable or not); false if empty, truncated or out of range.
              */
-            static bool decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId);
+            static bool decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
+                bool* unitCall = nullptr);
             /**
              * @brief Writes the source WACN ID and System ID into a GRANT_REQ message (bytes 4-6 and 7-8).
              * @param[in,out] buffer GRANT_REQ buffer of at least ROAM_GRANT_REQ_LEN bytes.

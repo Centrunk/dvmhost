@@ -60,15 +60,20 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
             network->m_p25RoamingActive = false;
             network->m_masterP25NetId = 0U;
             network->m_masterP25SysId = 0U;
+            network->m_masterP25UnitCall = false;
             if (network->m_p25RoamingOffered && length > 6) {
                 bool capable = false;
+                bool unitCall = false;
                 uint32_t masterNetId = 0U;
                 uint32_t masterSysId = 0U;
-                const bool decoded = roaming::Roaming::decodeConfigAck(buffer + 6U, static_cast<uint32_t>(length - 6), capable, masterNetId, masterSysId);
+                const bool decoded = roaming::Roaming::decodeConfigAck(buffer + 6U, static_cast<uint32_t>(length - 6), capable, masterNetId, masterSysId,
+                    &unitCall);
                 if (decoded && capable) {
-                    // identity first, so a reader that sees the flag raised also sees the identity
+                    // identity first, so a reader that sees the flag raised also sees the identity; unit call control
+                    //  needs both ends to offer it
                     network->m_masterP25NetId = masterNetId;
                     network->m_masterP25SysId = masterSysId;
+                    network->m_masterP25UnitCall = unitCall && network->m_p25RoamingUnitCall;
                     network->m_p25RoamingActive = true;
                     LogInfoEx(LOG_NET, "PEER %u RPTC ACK, P25 roaming negotiated, master netId = $%05X, sysId = $%03X", network->m_peerId,
                         masterNetId, masterSysId);
