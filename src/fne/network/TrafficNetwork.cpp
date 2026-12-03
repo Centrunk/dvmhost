@@ -2518,6 +2518,15 @@ std::vector<uint32_t> TrafficNetwork::RoamingSuppDataAdapter::localGroupPeers(ui
     return peers;
 }
 
+/* Shows an emergency alarm or its cancellation from another system to this FNE's own peers. */
+
+void TrafficNetwork::RoamingSuppDataAdapter::groupEmergency(const roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers)
+{
+    if (m_network->m_tagP25 != nullptr) {
+        m_network->m_tagP25->writeGroupEmergency(msg, hostPeers);
+    }
+}
+
 /* Helper to determine if the peer is local to this master. */
 
 bool TrafficNetwork::isPeerLocal(uint32_t peerId)

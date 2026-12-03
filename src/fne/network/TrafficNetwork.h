@@ -659,6 +659,13 @@ namespace network
              * @returns std::vector<uint32_t> Host peer IDs.
              */
             std::vector<uint32_t> localGroupPeers(uint32_t groupId) override;
+            /**
+             * @brief Shows an emergency alarm or its cancellation from another system to this FNE's own peers as the
+             *  emergency alarm trunking block of a local alarm.
+             * @param msg Group-addressed EMERG_ALARM or EMERG_ALARM_CANCEL request.
+             * @param hostPeers Host peers holding the group here.
+             */
+            void groupEmergency(const roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) override;
 
         private:
             TrafficNetwork* m_network;

@@ -82,6 +82,13 @@ namespace network
          * @returns std::vector<uint32_t> Host peer IDs.
          */
         virtual std::vector<uint32_t> localGroupPeers(uint32_t groupId) = 0;
+        /**
+         * @brief Shows an emergency alarm or its cancellation from another system to this FNE's own peers as the
+         *  emergency alarm trunking block of a local alarm.
+         * @param msg Group-addressed EMERG_ALARM or EMERG_ALARM_CANCEL request.
+         * @param hostPeers Host peers holding the group here.
+         */
+        virtual void groupEmergency(const roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) = 0;
     };
 
     // ---------------------------------------------------------------------------
@@ -480,6 +487,14 @@ namespace network
          * @param msg Message.
          */
         void queueInterest(ActionList& actions, const RoamingLink& link, const roaming::SuppDataInterestMessage& msg) const;
+        /**
+         * @brief Queues showing an emergency alarm or its cancellation that another system raised to this FNE's own peers
+         *  (an alarm raised at one of this system's sites already reached them as a trunking block).
+         * @param actions Deferred sends.
+         * @param msg Group-addressed request.
+         * @param hostPeers Host peers holding the group here.
+         */
+        void queueEmergency(ActionList& actions, const roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) const;
         /**
          * @brief Polls the triggers of this FNE's Group SD interest registrations and runs their timers.
          * @param actions Deferred sends.
