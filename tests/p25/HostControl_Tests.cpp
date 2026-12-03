@@ -4148,11 +4148,23 @@ TEST_CASE("P25 voice and data network guards suppress roaming WUIDs", "[p25][hos
         HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
         CHECK(harness.network()->voiceWriteCount() == before);
 
-        // unit-to-unit calls from a roamer stay local
+        // unit-to-unit voice from a roamer carries its home identity
         lc.setLCO(p25::defines::LCO::PRIVATE);
         lc.setGroup(false);
         lc.setSrcId(wuid);
         lc.setDstId(1002U);
+        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
+        REQUIRE(harness.network()->voiceWriteCount() == before + 1U);
+        CHECK(harness.network()->lastVoiceLC().getSrcId() == 1001U);
+        CHECK(harness.network()->lastVoiceLC().getDstId() == 1002U);
+        CHECK(harness.network()->lastVoiceLC().getNetId() == 0xBB800U);
+        CHECK(harness.network()->lastVoiceLC().getSysId() == 0x002U);
+        CHECK(harness.network()->lastVoiceControlByte() == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_U2U));
+
+        // and to a pool WUID no roamer holds it is not written
+        lc.setSrcId(1002U);
+        lc.setDstId(wuid + 1U);
+        before = harness.network()->voiceWriteCount();
         HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
         CHECK(harness.network()->voiceWriteCount() == before);
     }
@@ -5909,6 +5921,112 @@ TEST_CASE("P25 unit-to-unit calls name roaming and foreign units by their home i
         buildCancelServiceRequest(wuid, TSBKO::IOSP_UU_VCH, raw);
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
         CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 0U);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 unit-to-unit voice names roaming and foreign units by their home identity", "[p25][host][roaming][u2u][voice]")
+{
+    using network::roaming::SUID;
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+
+    // a voice channel with no WUID table of its own learns the parties with the permit
+    const uint16_t localPort = reserveLoopbackPort();
+    REQUIRE(localPort != 0U);
+    P25HostHarness voice(false, true, localPort, 2U, false, false, true);
+    voice.network()->activateForTest();
+    HostTestHooks::p25SetSiteData(*voice.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+
+    SECTION("Roamer_Here_And_Local_Unit") {
+        // roamer $BB800.$002.1002 holds WUID 9000000 at the site; it calls own unit 1001
+        json::object req = json::object();
+        uint32_t dstId = 1001U;
+        uint32_t srcId = 9000000U;
+        uint32_t wuid = 9000000U;
+        uint32_t netId = 0xBB800U;
+        uint32_t sysId = 0x002U;
+        uint32_t unitId = 1002U;
+        uint32_t poolStart = 9000000U;
+        uint32_t poolEnd = 9000010U;
+        bool unitToUnit = true;
+        req["dstId"].set<uint32_t>(dstId);
+        req["srcId"].set<uint32_t>(srcId);
+        req["unitToUnit"].set<bool>(unitToUnit);
+        req["roamPoolStart"].set<uint32_t>(poolStart);
+        req["roamPoolEnd"].set<uint32_t>(poolEnd);
+        req["roamWuid"].set<uint32_t>(wuid);
+        req["roamNetId"].set<uint32_t>(netId);
+        req["roamSysId"].set<uint32_t>(sysId);
+        req["roamUnitId"].set<uint32_t>(unitId);
+        REQUIRE(HostTestHooks::p25PermitTG(*voice.m_control, req));
+
+        CHECK(voice.m_control->isPermitted(9000000U, 1001U, false));
+        CHECK(voice.m_control->isPermitted(1001U, 9000000U, false));
+
+        // RF voice from the roamer goes out under its home identity
+        p25::lc::LC lc;
+        lc.setLCO(p25::defines::LCO::PRIVATE);
+        lc.setGroup(false);
+        lc.setSrcId(9000000U);
+        lc.setDstId(1001U);
+        uint32_t before = voice.network()->voiceWriteCount();
+        HostTestHooks::p25WriteVoiceNetwork(*voice.m_control, lc);
+        REQUIRE(voice.network()->voiceWriteCount() == before + 1U);
+        CHECK(voice.network()->lastVoiceLC().getSrcId() == 1002U);
+        CHECK(voice.network()->lastVoiceLC().getDstId() == 1001U);
+        CHECK(voice.network()->lastVoiceLC().getSysId() == 0x002U);
+        CHECK(voice.network()->lastVoiceControlByte() == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_U2U));
+
+        // and the reply names the roamer as the flagged destination
+        lc.setSrcId(1001U);
+        lc.setDstId(9000000U);
+        HostTestHooks::p25WriteVoiceNetwork(*voice.m_control, lc);
+        REQUIRE(voice.network()->voiceWriteCount() == before + 2U);
+        CHECK(voice.network()->lastVoiceLC().getSrcId() == 1001U);
+        CHECK(voice.network()->lastVoiceLC().getDstId() == 1002U);
+        CHECK(voice.network()->lastVoiceLC().getSysId() == 0x002U);
+        CHECK(voice.network()->lastVoiceControlByte() == (network::NET_CTRL_DST_SUID | network::NET_CTRL_U2U));
+    }
+
+    SECTION("Foreign_Unit_Elsewhere_And_Local_Unit") {
+        // own unit 1001 holds the grant; the far unit $BB800.$003.2000 has no address here
+        json::object req = json::object();
+        uint32_t dstId = 1001U;
+        uint32_t srcId = 0U;
+        uint32_t netId = 0xBB800U;
+        uint32_t sysId = 0x003U;
+        uint32_t unitId = 2000U;
+        bool unitToUnit = true;
+        req["dstId"].set<uint32_t>(dstId);
+        req["srcId"].set<uint32_t>(srcId);
+        req["unitToUnit"].set<bool>(unitToUnit);
+        req["roamNetId"].set<uint32_t>(netId);
+        req["roamSysId"].set<uint32_t>(sysId);
+        req["roamUnitId"].set<uint32_t>(unitId);
+        REQUIRE(HostTestHooks::p25PermitTG(*voice.m_control, req));
+
+        // RF voice from the local unit names the far unit by its identity
+        p25::lc::LC lc;
+        lc.setLCO(p25::defines::LCO::PRIVATE);
+        lc.setGroup(false);
+        lc.setSrcId(1001U);
+        lc.setDstId(0U);
+        uint32_t before = voice.network()->voiceWriteCount();
+        HostTestHooks::p25WriteVoiceNetwork(*voice.m_control, lc);
+        REQUIRE(voice.network()->voiceWriteCount() == before + 1U);
+        CHECK(voice.network()->lastVoiceLC().getSrcId() == 1001U);
+        CHECK(voice.network()->lastVoiceLC().getDstId() == 2000U);
+        CHECK(voice.network()->lastVoiceLC().getSysId() == 0x003U);
+        CHECK(voice.network()->lastVoiceControlByte() == (network::NET_CTRL_DST_SUID | network::NET_CTRL_U2U));
+
+        // network voice from the far unit is admitted under its identity and aired with source address 0
+        CHECK(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 1001U, false, 0U, 0U));
+        CHECK_FALSE(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 2000U, false, 0U, 0U));
+        CHECK(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 2000U, true, 0xBB800U, 0x003U));
+        CHECK_FALSE(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 2000U, true, 0xBB800U, 0x004U));
+        SUID far = { 0xBB800U, 0x003U, 2000U };
+        CHECK(voice.m_control->networkSourceToAir(far) == 0U);
     }
 
     p25::lc::TSBK::setSiteData(previous);
