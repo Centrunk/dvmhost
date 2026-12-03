@@ -10,7 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "fne/network/RoamingService.h"
+#include "fne/network/P25RoamingService.h"
 #include "host/p25/RoamingClient.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/RTPFNEHeader.h"
@@ -36,9 +36,9 @@ namespace {
     // ---------------------------------------------------------------------------
 
     /**
-     * @brief One FNE: a production RoamingService whose host adapter delivers sends synchronously.
+     * @brief One FNE: a production P25RoamingService whose host adapter delivers sends synchronously.
      */
-    class HarnessFne : public RoamingServiceHost {
+    class HarnessFne : public P25RoamingServiceHost {
     public:
         /**
          * @brief Initializes a new instance of the HarnessFne class.
@@ -64,7 +64,7 @@ namespace {
          * @param length Message length.
          * @returns bool True if the link is wired.
          */
-        bool sendRoaming(const RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
+        bool sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
         {
             auto it = links.find(link.key());
             if (it == links.end()) {
@@ -106,13 +106,13 @@ namespace {
          * @param suid SUID.
          * @param link Next-hop link.
          */
-        void setUnitRoute(const SUID& suid, const RoamingLink& link) override { routes[suid.pack()] = link; }
+        void setUnitRoute(const SUID& suid, const P25RoamingLink& link) override { routes[suid.pack()] = link; }
         /**
          * @brief Removes a SUID route owned by the link.
          * @param suid SUID.
          * @param link Next-hop link.
          */
-        void eraseUnitRoute(const SUID& suid, const RoamingLink& link) override
+        void eraseUnitRoute(const SUID& suid, const P25RoamingLink& link) override
         {
             auto it = routes.find(suid.pack());
             if (it != routes.end() && it->second == link) {
@@ -120,12 +120,12 @@ namespace {
             }
         }
 
-        RoamingService service;
+        P25RoamingService service;
         std::set<uint32_t> authorized;
         std::unordered_map<uint32_t, uint32_t> localPeers;
         std::vector<uint32_t> removedLocal;
         std::unordered_map<uint64_t, Delivery> links;
-        std::unordered_map<uint64_t, RoamingLink> routes;
+        std::unordered_map<uint64_t, P25RoamingLink> routes;
     };
 
     // ---------------------------------------------------------------------------
@@ -200,12 +200,12 @@ TEST_CASE("Multi-FNE harness carries Serving Registration, refresh, Home Deregis
     fneB.authorized.insert(0x0F4240U);
 
     // A sees B as downstream FNE peer 2001; B reaches A through its upstream link (own peer ID 2001); B-C likewise
-    const RoamingLink aToB = { 2001U, false };
-    const RoamingLink bToA = { 2001U, true };
-    const RoamingLink bToC = { 2002U, false };
-    const RoamingLink cToB = { 2002U, true };
-    const RoamingLink aHost = { 1001U, false };
-    const RoamingLink cHost = { 3001U, false };
+    const P25RoamingLink aToB = { 2001U, false };
+    const P25RoamingLink bToA = { 2001U, true };
+    const P25RoamingLink bToC = { 2002U, false };
+    const P25RoamingLink cToB = { 2002U, true };
+    const P25RoamingLink aHost = { 1001U, false };
+    const P25RoamingLink cHost = { 3001U, false };
 
     fneA.service.linkUp(aHost, true, false, 0xDEE00U, 0x13BU);
     fneA.service.linkUp(aToB, true, true, 0xDEE00U, 0x911U);

@@ -7,7 +7,7 @@
  *  Copyright (C) 2026 David Andrzejewski
  *
  */
-#include "fne/network/RoamingGroupCallService.h"
+#include "fne/network/P25RoamingGroupCallService.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/Log.h"
 
@@ -30,9 +30,9 @@ const uint64_t GRP_FIRST_VOICE_TIMEOUT_MS = 5000U;
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
-/* Initializes a new instance of the RoamingGroupCallService class. */
+/* Initializes a new instance of the P25RoamingGroupCallService class. */
 
-RoamingGroupCallService::RoamingGroupCallService(RoamingService* roaming, RoamingServiceHost* host, RoamingGroupCallHost* callHost) :
+P25RoamingGroupCallService::P25RoamingGroupCallService(P25RoamingService* roaming, P25RoamingServiceHost* host, P25RoamingGroupCallHost* callHost) :
     m_roaming(roaming),
     m_host(host),
     m_callHost(callHost),
@@ -51,7 +51,7 @@ RoamingGroupCallService::RoamingGroupCallService(RoamingService* roaming, Roamin
 
 /* Processes one group call message received on a link. */
 
-void RoamingGroupCallService::process(const RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs)
+void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs)
 {
     // group call control runs only between FNEs of different systems that negotiated call control
     bool ingressFne = false;
@@ -125,23 +125,23 @@ void RoamingGroupCallService::process(const RoamingLink& ingress, uint8_t subFun
     if (msg.sgid.netId == netId && msg.sgid.sysId == sysId) {
         GroupServiceProfile profile;
         const bool known = m_host->findHomeGroup(msg.sgid.groupId, profile) && profile.valid();
-        const std::vector<RoamingService::GroupHomeRecord> registered = m_roaming->groupServingLinks(msg.sgid);
+        const std::vector<P25RoamingService::GroupHomeRecord> registered = m_roaming->groupServingLinks(msg.sgid);
 
         std::lock_guard<std::mutex> lock(m_mutex);
         handleHome(actions, ingress, msg, known, profile, registered, nowMs);
     }
     else if (msg.serving == own) {
-        RoamingService::GroupServingRecord reg;
+        P25RoamingService::GroupServingRecord reg;
         const bool interest = m_roaming->groupRegistration(msg.sgid, reg);
 
         std::lock_guard<std::mutex> lock(m_mutex);
         handleServing(actions, ingress, msg, interest, nowMs);
     }
     else {
-        RoamingLink homeLink, servingLink;
+        P25RoamingLink homeLink, servingLink;
         const bool hasHome = m_roaming->systemLink(msg.sgid.netId, msg.sgid.sysId, homeLink);
         bool hasServing = false;
-        for (const RoamingService::GroupTransitRecord& rec : m_roaming->groupTransitRecords()) {
+        for (const P25RoamingService::GroupTransitRecord& rec : m_roaming->groupTransitRecords()) {
             if (rec.sgid == msg.sgid && rec.serving == msg.serving) {
                 servingLink = rec.link;
                 hasServing = true;
@@ -158,7 +158,7 @@ void RoamingGroupCallService::process(const RoamingLink& ingress, uint8_t subFun
 
 /* Ends every segment that used a link that went down. */
 
-void RoamingGroupCallService::linkDown(const RoamingLink& link)
+void P25RoamingGroupCallService::linkDown(const P25RoamingLink& link)
 {
     uint32_t netId = 0U, sysId = 0U;
     m_roaming->identity(netId, sysId);
@@ -233,7 +233,7 @@ void RoamingGroupCallService::linkDown(const RoamingLink& link)
 
 /* Runs the timers. */
 
-void RoamingGroupCallService::clock(uint64_t nowMs)
+void P25RoamingGroupCallService::clock(uint64_t nowMs)
 {
     uint32_t netId = 0U, sysId = 0U;
     if (!m_roaming->identity(netId, sysId)) {
@@ -252,7 +252,7 @@ void RoamingGroupCallService::clock(uint64_t nowMs)
         }
     }
 
-    std::map<uint64_t, std::vector<RoamingService::GroupHomeRecord>> registered;
+    std::map<uint64_t, std::vector<P25RoamingService::GroupHomeRecord>> registered;
     std::map<uint64_t, GroupServiceProfile> profiles;
     for (const SGID& sgid : homeGroups) {
         registered[sgid.pack()] = m_roaming->groupServingLinks(sgid);
@@ -262,9 +262,9 @@ void RoamingGroupCallService::clock(uint64_t nowMs)
         }
     }
 
-    std::map<uint64_t, RoamingService::GroupServingRecord> servingRegs;
+    std::map<uint64_t, P25RoamingService::GroupServingRecord> servingRegs;
     for (const SGID& sgid : servingGroups) {
-        RoamingService::GroupServingRecord reg;
+        P25RoamingService::GroupServingRecord reg;
         if (m_roaming->groupRegistration(sgid, reg)) {
             servingRegs[sgid.pack()] = reg;
         }
@@ -292,11 +292,11 @@ void RoamingGroupCallService::clock(uint64_t nowMs)
                 }
             }
 
-            const std::vector<RoamingService::GroupHomeRecord>& regs = registered[entry.first];
+            const std::vector<P25RoamingService::GroupHomeRecord>& regs = registered[entry.first];
             std::vector<uint64_t> drop;
             for (const auto& seg : call.segments) {
                 bool stillRegistered = false;
-                for (const RoamingService::GroupHomeRecord& rec : regs) {
+                for (const P25RoamingService::GroupHomeRecord& rec : regs) {
                     if (rec.serving == seg.second.serving && rec.link == seg.second.link) {
                         stillRegistered = true;
                         break;
@@ -429,7 +429,7 @@ void RoamingGroupCallService::clock(uint64_t nowMs)
 
 /* Maps one group voice frame to group call control. */
 
-GroupVoiceRoute::E RoamingGroupCallService::routeVoice(const GroupVoiceFrame& frame, uint64_t nowMs, GroupVoiceDecision& decision)
+GroupVoiceRoute::E P25RoamingGroupCallService::routeVoice(const GroupVoiceFrame& frame, uint64_t nowMs, GroupVoiceDecision& decision)
 {
     decision = GroupVoiceDecision();
 
@@ -441,7 +441,7 @@ GroupVoiceRoute::E RoamingGroupCallService::routeVoice(const GroupVoiceFrame& fr
     ActionList actions;
     GroupVoiceRoute::E route = GroupVoiceRoute::NOT_CONTROLLED;
     if (frame.sgid.netId == netId && frame.sgid.sysId == sysId) {
-        const std::vector<RoamingService::GroupHomeRecord> registered = m_roaming->groupServingLinks(frame.sgid);
+        const std::vector<P25RoamingService::GroupHomeRecord> registered = m_roaming->groupServingLinks(frame.sgid);
         bool hasCall = false;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -463,9 +463,9 @@ GroupVoiceRoute::E RoamingGroupCallService::routeVoice(const GroupVoiceFrame& fr
         route = homeVoice(frame, profile, registered, ownRfss(netId, sysId), nowMs, decision, actions);
     }
     else {
-        RoamingService::GroupServingRecord reg;
+        P25RoamingService::GroupServingRecord reg;
         const bool hasReg = m_roaming->groupRegistration(frame.sgid, reg);
-        RoamingLink homeLink;
+        P25RoamingLink homeLink;
         const bool hasHome = !frame.ingressFne && m_roaming->systemLink(frame.sgid.netId, frame.sgid.sysId, homeLink);
 
         // a host names an own unit by this system's identity, or a unit of the group's system that roams behind it
@@ -475,7 +475,7 @@ GroupVoiceRoute::E RoamingGroupCallService::routeVoice(const GroupVoiceFrame& fr
                 talkerOk = frame.talker.unitId != 0U;
             }
             else {
-                RoamingService::ServingRecord roamer;
+                P25RoamingService::ServingRecord roamer;
                 talkerOk = m_roaming->servingRecord(frame.talker, roamer) && !roamer.link.upstream && roamer.link.peerId == frame.ingress.peerId;
             }
         }
@@ -490,7 +490,7 @@ GroupVoiceRoute::E RoamingGroupCallService::routeVoice(const GroupVoiceFrame& fr
 
 /* Gets whether group call control applies to a group's voice. */
 
-bool RoamingGroupCallService::controls(const SGID& sgid) const
+bool P25RoamingGroupCallService::controls(const SGID& sgid) const
 {
     uint32_t netId = 0U, sysId = 0U;
     if (!m_roaming->identity(netId, sysId)) {
@@ -511,23 +511,23 @@ bool RoamingGroupCallService::controls(const SGID& sgid) const
 
 /* Asks for the floor of a group homed elsewhere for a host's grant request. */
 
-bool RoamingGroupCallService::grantRequest(uint32_t peerId, const SGID& sgid, const SUID& talker, uint8_t serviceOptions, uint64_t nowMs)
+bool P25RoamingGroupCallService::grantRequest(uint32_t peerId, const SGID& sgid, const SUID& talker, uint8_t serviceOptions, uint64_t nowMs)
 {
     uint32_t netId = 0U, sysId = 0U;
     if (!m_roaming->identity(netId, sysId) || (sgid.netId == netId && sgid.sysId == sysId)) {
         return false;
     }
 
-    RoamingService::GroupServingRecord reg;
+    P25RoamingService::GroupServingRecord reg;
     const bool hasReg = m_roaming->groupRegistration(sgid, reg);
-    RoamingLink homeLink;
+    P25RoamingLink homeLink;
     const bool hasHome = m_roaming->systemLink(sgid.netId, sgid.sysId, homeLink);
     bool talkerOk = false;
     if (talker.netId == netId && talker.sysId == sysId) {
         talkerOk = talker.unitId != 0U;
     }
     else {
-        RoamingService::ServingRecord roamer;
+        P25RoamingService::ServingRecord roamer;
         talkerOk = m_roaming->servingRecord(talker, roamer) && !roamer.link.upstream && roamer.link.peerId == peerId;
     }
 
@@ -559,7 +559,7 @@ bool RoamingGroupCallService::grantRequest(uint32_t peerId, const SGID& sgid, co
 
 /* Gets the number of calls this FNE holds as group home. */
 
-size_t RoamingGroupCallService::homeCallCount() const
+size_t P25RoamingGroupCallService::homeCallCount() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_homeCalls.size();
@@ -567,7 +567,7 @@ size_t RoamingGroupCallService::homeCallCount() const
 
 /* Gets the number of established segments of a call held here as group home. */
 
-size_t RoamingGroupCallService::homeSegmentCount(const SGID& sgid) const
+size_t P25RoamingGroupCallService::homeSegmentCount(const SGID& sgid) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_homeCalls.find(sgid.pack());
@@ -586,7 +586,7 @@ size_t RoamingGroupCallService::homeSegmentCount(const SGID& sgid) const
 
 /* Gets the number of segments this FNE holds as serving FNE. */
 
-size_t RoamingGroupCallService::servingSegmentCount() const
+size_t P25RoamingGroupCallService::servingSegmentCount() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_serving.size();
@@ -598,7 +598,7 @@ size_t RoamingGroupCallService::servingSegmentCount() const
 
 /* Gets the number of segments this FNE relays as transit FNE. */
 
-size_t RoamingGroupCallService::transitSegmentCount() const
+size_t P25RoamingGroupCallService::transitSegmentCount() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_transit.size();
@@ -606,7 +606,7 @@ size_t RoamingGroupCallService::transitSegmentCount() const
 
 /* Compares the precedence of two talk spurts or setups. */
 
-int RoamingGroupCallService::precedence(uint8_t a, uint8_t b)
+int P25RoamingGroupCallService::precedence(uint8_t a, uint8_t b)
 {
     const bool emergencyA = (a & ROAM_GRP_SVC_EMERGENCY) != 0U;
     const bool emergencyB = (b & ROAM_GRP_SVC_EMERGENCY) != 0U;
@@ -619,7 +619,7 @@ int RoamingGroupCallService::precedence(uint8_t a, uint8_t b)
 
 /* Checks the protected state of a talk spurt against g-sec. */
 
-bool RoamingGroupCallService::protectionAllowed(uint8_t serviceOptions, uint8_t security)
+bool P25RoamingGroupCallService::protectionAllowed(uint8_t serviceOptions, uint8_t security)
 {
     const bool prot = (serviceOptions & ROAM_GRP_SVC_PROTECTED) != 0U;
     return prot ? (security != ROAM_GSP_SEC_CLEAR) : (security != ROAM_GSP_SEC_SECURE);
@@ -627,7 +627,7 @@ bool RoamingGroupCallService::protectionAllowed(uint8_t serviceOptions, uint8_t 
 
 /* Checks a host floor request against the serving record and the group service profile. */
 
-const char* RoamingGroupCallService::admissionRefusal(bool hasReg, const RoamingService::GroupServingRecord& reg, bool talkerOk,
+const char* P25RoamingGroupCallService::admissionRefusal(bool hasReg, const P25RoamingService::GroupServingRecord& reg, bool talkerOk,
     uint8_t serviceOptions)
 {
     if (!hasReg || reg.state != GroupRegState::REGISTERED) {
@@ -657,7 +657,7 @@ const char* RoamingGroupCallService::admissionRefusal(bool hasReg, const Roaming
 
 /* Allocates a nonzero identifier. */
 
-uint32_t RoamingGroupCallService::allocateId()
+uint32_t P25RoamingGroupCallService::allocateId()
 {
     m_nextId++;
     if (m_nextId == 0U) {
@@ -668,7 +668,7 @@ uint32_t RoamingGroupCallService::allocateId()
 
 /* Logs a dropped voice frame once per link and stream. */
 
-void RoamingGroupCallService::warnVoice(const GroupVoiceFrame& frame, uint64_t nowMs, const char* reason)
+void P25RoamingGroupCallService::warnVoice(const GroupVoiceFrame& frame, uint64_t nowMs, const char* reason)
 {
     const std::pair<uint64_t, uint32_t> key(frame.ingress.key(), frame.streamId);
     if (m_voiceWarned.find(key) != m_voiceWarned.end()) {
@@ -682,7 +682,7 @@ void RoamingGroupCallService::warnVoice(const GroupVoiceFrame& frame, uint64_t n
 
 /* Queues an encoded group call message on a link. */
 
-void RoamingGroupCallService::queueSend(ActionList& actions, const RoamingLink& link, const GroupCallMessage& msg) const
+void P25RoamingGroupCallService::queueSend(ActionList& actions, const P25RoamingLink& link, const GroupCallMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
     const uint32_t len = RoamingGroupCall::encode(msg, buffer, MSG_ROAM_GRP_CALL_MAX_LEN);
@@ -696,7 +696,7 @@ void RoamingGroupCallService::queueSend(ActionList& actions, const RoamingLink& 
 
 /* Queues a GRP_CALL_RESULT answering a setup. */
 
-void RoamingGroupCallService::queueResult(ActionList& actions, const RoamingLink& link, const GroupCallMessage& setup, uint8_t result,
+void P25RoamingGroupCallService::queueResult(ActionList& actions, const P25RoamingLink& link, const GroupCallMessage& setup, uint8_t result,
     uint8_t flags) const
 {
     GroupCallMessage rsp = setup;
@@ -714,10 +714,10 @@ void RoamingGroupCallService::queueResult(ActionList& actions, const RoamingLink
 
 /* Queues a host floor denial. */
 
-void RoamingGroupCallService::queueDenied(ActionList& actions, uint32_t peerId, const SGID& sgid, const SUID& talker,
+void P25RoamingGroupCallService::queueDenied(ActionList& actions, uint32_t peerId, const SGID& sgid, const SUID& talker,
     uint8_t reason) const
 {
-    RoamingGroupCallHost* callHost = m_callHost;
+    P25RoamingGroupCallHost* callHost = m_callHost;
     actions.push_back([callHost, peerId, sgid, talker, reason]() {
         callHost->groupFloorDenied(peerId, sgid, talker, reason);
     });
@@ -725,7 +725,7 @@ void RoamingGroupCallService::queueDenied(ActionList& actions, uint32_t peerId, 
 
 /* Builds a message naming a home segment. */
 
-GroupCallMessage RoamingGroupCallService::buildHome(const HomeCall& call, const HomeSegment& seg, uint8_t subFunc)
+GroupCallMessage P25RoamingGroupCallService::buildHome(const HomeCall& call, const HomeSegment& seg, uint8_t subFunc)
 {
     GroupCallMessage msg;
     msg.subFunc = subFunc;
@@ -739,7 +739,7 @@ GroupCallMessage RoamingGroupCallService::buildHome(const HomeCall& call, const 
 
 /* Builds a message naming a serving segment. */
 
-GroupCallMessage RoamingGroupCallService::buildServing(const ServingSegment& seg, const RfssIdentity& serving, uint8_t subFunc)
+GroupCallMessage P25RoamingGroupCallService::buildServing(const ServingSegment& seg, const RfssIdentity& serving, uint8_t subFunc)
 {
     GroupCallMessage msg;
     msg.subFunc = subFunc;
@@ -753,8 +753,8 @@ GroupCallMessage RoamingGroupCallService::buildServing(const ServingSegment& seg
 
 /* Handles a message for a group homed here. */
 
-void RoamingGroupCallService::handleHome(ActionList& actions, const RoamingLink& ingress, const GroupCallMessage& msg, bool known,
-    const GroupServiceProfile& profile, const std::vector<RoamingService::GroupHomeRecord>& registered, uint64_t nowMs)
+void P25RoamingGroupCallService::handleHome(ActionList& actions, const P25RoamingLink& ingress, const GroupCallMessage& msg, bool known,
+    const GroupServiceProfile& profile, const std::vector<P25RoamingService::GroupHomeRecord>& registered, uint64_t nowMs)
 {
     if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_CALL_SETUP) {
         if (!known) {
@@ -820,7 +820,7 @@ void RoamingGroupCallService::handleHome(ActionList& actions, const RoamingLink&
         call.segments.erase(servingKey);
         if (msg.result == GroupCallResult::VCE_SG_UNKNOWN) {
             // the serving RFSS does not know the group: it leaves the group's serving list (BACA 6.6.1.3.1)
-            RoamingService* roaming = m_roaming;
+            P25RoamingService* roaming = m_roaming;
             const SGID sgid = call.sgid;
             actions.push_back([roaming, sgid, serving, nowMs]() {
                 roaming->groupHomeDeregistration(sgid, serving, nowMs);
@@ -871,12 +871,12 @@ void RoamingGroupCallService::handleHome(ActionList& actions, const RoamingLink&
 
 /* Handles a serving RFSS's setup at the group home. */
 
-void RoamingGroupCallService::handleHomeSetup(ActionList& actions, const RoamingLink& ingress, const GroupCallMessage& msg,
-    const GroupServiceProfile& profile, const std::vector<RoamingService::GroupHomeRecord>& registered, uint64_t nowMs)
+void P25RoamingGroupCallService::handleHomeSetup(ActionList& actions, const P25RoamingLink& ingress, const GroupCallMessage& msg,
+    const GroupServiceProfile& profile, const std::vector<P25RoamingService::GroupHomeRecord>& registered, uint64_t nowMs)
 {
     // only a serving RFSS registered for the group over this link may set up a segment (BACA 6.6.1.2.2)
     bool reg = false;
-    for (const RoamingService::GroupHomeRecord& rec : registered) {
+    for (const P25RoamingService::GroupHomeRecord& rec : registered) {
         if (rec.serving == msg.serving && rec.link == ingress) {
             reg = true;
             break;
@@ -956,7 +956,7 @@ void RoamingGroupCallService::handleHomeSetup(ActionList& actions, const Roaming
 
 /* Creates a call at the group home. */
 
-RoamingGroupCallService::HomeCall& RoamingGroupCallService::homeCreate(const SGID& sgid, uint32_t callId, const RfssIdentity& origin,
+P25RoamingGroupCallService::HomeCall& P25RoamingGroupCallService::homeCreate(const SGID& sgid, uint32_t callId, const RfssIdentity& origin,
     uint8_t serviceOptions, uint64_t nowMs)
 {
     HomeCall& call = m_homeCalls[sgid.pack()];
@@ -975,10 +975,10 @@ RoamingGroupCallService::HomeCall& RoamingGroupCallService::homeCreate(const SGI
 
 /* Invites every registered serving RFSS that has no segment and is not held off. */
 
-void RoamingGroupCallService::homeInvite(ActionList& actions, HomeCall& call, const std::vector<RoamingService::GroupHomeRecord>& registered,
+void P25RoamingGroupCallService::homeInvite(ActionList& actions, HomeCall& call, const std::vector<P25RoamingService::GroupHomeRecord>& registered,
     const GroupServiceProfile& profile, uint64_t nowMs)
 {
-    for (const RoamingService::GroupHomeRecord& rec : registered) {
+    for (const P25RoamingService::GroupHomeRecord& rec : registered) {
         const uint64_t key = rfssKey(rec.serving);
         if (call.segments.find(key) != call.segments.end()) {
             continue;
@@ -1016,7 +1016,7 @@ void RoamingGroupCallService::homeInvite(ActionList& actions, HomeCall& call, co
 
 /* Arbitrates a floor request at the group home. */
 
-uint8_t RoamingGroupCallService::homeArbitrate(ActionList& actions, HomeCall& call, const Spurt& request, bool local, uint32_t peerId,
+uint8_t P25RoamingGroupCallService::homeArbitrate(ActionList& actions, HomeCall& call, const Spurt& request, bool local, uint32_t peerId,
     uint64_t serving, const GroupServiceProfile& profile, uint64_t nowMs)
 {
     // the group home SHALL deny a protected state the group does not support (BACA 7.9.1(11))
@@ -1104,7 +1104,7 @@ uint8_t RoamingGroupCallService::homeArbitrate(ActionList& actions, HomeCall& ca
 
 /* Ends the floor at the group home and tells the other segments. */
 
-void RoamingGroupCallService::homeEndFloor(ActionList& actions, HomeCall& call)
+void P25RoamingGroupCallService::homeEndFloor(ActionList& actions, HomeCall& call)
 {
     if (!call.floorBusy) {
         return;
@@ -1130,7 +1130,7 @@ void RoamingGroupCallService::homeEndFloor(ActionList& actions, HomeCall& call)
 
 /* Removes a segment from a call at the group home. */
 
-void RoamingGroupCallService::homeDropSegment(ActionList& actions, HomeCall& call, uint64_t servingKey, bool release, uint8_t reason)
+void P25RoamingGroupCallService::homeDropSegment(ActionList& actions, HomeCall& call, uint64_t servingKey, bool release, uint8_t reason)
 {
     auto it = call.segments.find(servingKey);
     if (it == call.segments.end()) {
@@ -1153,7 +1153,7 @@ void RoamingGroupCallService::homeDropSegment(ActionList& actions, HomeCall& cal
 
 /* Releases every segment of a call and removes it. */
 
-void RoamingGroupCallService::homeRelease(ActionList& actions, uint64_t key, uint8_t reason)
+void P25RoamingGroupCallService::homeRelease(ActionList& actions, uint64_t key, uint8_t reason)
 {
     auto it = m_homeCalls.find(key);
     if (it == m_homeCalls.end()) {
@@ -1175,7 +1175,7 @@ void RoamingGroupCallService::homeRelease(ActionList& actions, uint64_t key, uin
 
 /* Handles a message at the serving FNE. */
 
-void RoamingGroupCallService::handleServing(ActionList& actions, const RoamingLink& ingress, const GroupCallMessage& msg, bool interest,
+void P25RoamingGroupCallService::handleServing(ActionList& actions, const P25RoamingLink& ingress, const GroupCallMessage& msg, bool interest,
     uint64_t nowMs)
 {
     const uint64_t key = msg.sgid.pack();
@@ -1269,7 +1269,7 @@ void RoamingGroupCallService::handleServing(ActionList& actions, const RoamingLi
         // a group home that says this FNE is not registered, or does not know the group, makes it unregistered here;
         //  it registers again first (BACA 6.6.1.2.1)
         if (msg.result == GroupCallResult::VCE_SG_NOT_REG || msg.result == GroupCallResult::VCE_SG_UNKNOWN) {
-            RoamingService* roaming = m_roaming;
+            P25RoamingService* roaming = m_roaming;
             const SGID sgid = seg.sgid;
             actions.push_back([roaming, sgid, nowMs]() {
                 roaming->groupReregister(sgid, nowMs);
@@ -1288,7 +1288,7 @@ void RoamingGroupCallService::handleServing(ActionList& actions, const RoamingLi
             LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, PTT granted, sgid = $%05X.$%03X.$%04X, srcId = %u, streamId = %u", seg.sgid.netId,
                 seg.sgid.sysId, seg.sgid.groupId, req.talker.unitId, req.streamId);
             if (req.grantRequest) {
-                RoamingGroupCallHost* callHost = m_callHost;
+                P25RoamingGroupCallHost* callHost = m_callHost;
                 const uint32_t peerId = req.peerId;
                 const SGID sgid = seg.sgid;
                 const SUID talker = req.talker;
@@ -1334,7 +1334,7 @@ void RoamingGroupCallService::handleServing(ActionList& actions, const RoamingLi
 
 /* Sends the pending local request on an established segment. */
 
-void RoamingGroupCallService::servingSendRequest(ActionList& actions, ServingSegment& seg, const RfssIdentity& serving, uint64_t nowMs)
+void P25RoamingGroupCallService::servingSendRequest(ActionList& actions, ServingSegment& seg, const RfssIdentity& serving, uint64_t nowMs)
 {
     LocalRequest& req = seg.request;
     req.sent = true;
@@ -1350,7 +1350,7 @@ void RoamingGroupCallService::servingSendRequest(ActionList& actions, ServingSeg
 
 /* Ends a local request, telling the host when asked. */
 
-void RoamingGroupCallService::servingEndRequest(ActionList& actions, ServingSegment& seg, bool deny, uint64_t nowMs, uint8_t reason)
+void P25RoamingGroupCallService::servingEndRequest(ActionList& actions, ServingSegment& seg, bool deny, uint64_t nowMs, uint8_t reason)
 {
     LocalRequest& req = seg.request;
     if (!req.active) {
@@ -1369,8 +1369,8 @@ void RoamingGroupCallService::servingEndRequest(ActionList& actions, ServingSegm
 
 /* Starts a local floor request at the serving FNE. */
 
-bool RoamingGroupCallService::servingStart(ActionList& actions, const SGID& sgid, const RoamingService::GroupServingRecord& reg,
-    const LocalRequest& request, const RfssIdentity& serving, bool hasHomeLink, const RoamingLink& homeLink, uint64_t nowMs)
+bool P25RoamingGroupCallService::servingStart(ActionList& actions, const SGID& sgid, const P25RoamingService::GroupServingRecord& reg,
+    const LocalRequest& request, const RfssIdentity& serving, bool hasHomeLink, const P25RoamingLink& homeLink, uint64_t nowMs)
 {
     const uint64_t key = sgid.pack();
     auto it = m_serving.find(key);
@@ -1436,8 +1436,8 @@ bool RoamingGroupCallService::servingStart(ActionList& actions, const SGID& sgid
 
 /* Relays a message as transit FNE. */
 
-void RoamingGroupCallService::handleTransit(ActionList& actions, const RoamingLink& ingress, const GroupCallMessage& msg, const RoamingLink& homeLink,
-    bool hasHomeLink, const RoamingLink& servingLink, bool hasServingLink, uint64_t nowMs)
+void P25RoamingGroupCallService::handleTransit(ActionList& actions, const P25RoamingLink& ingress, const GroupCallMessage& msg, const P25RoamingLink& homeLink,
+    bool hasHomeLink, const P25RoamingLink& servingLink, bool hasServingLink, uint64_t nowMs)
 {
     if (msg.hopCount <= 1U) {
         LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u subFunc = $%02X hop count exhausted, dropped", linkName(ingress), ingress.peerId,
@@ -1447,7 +1447,7 @@ void RoamingGroupCallService::handleTransit(ActionList& actions, const RoamingLi
 
     const TransitKey tk(msg.sgid.pack(), rfssKey(msg.serving), msg.segmentId);
     auto it = m_transit.find(tk);
-    RoamingLink egress;
+    P25RoamingLink egress;
     if (it == m_transit.end()) {
         if (msg.subFunc != NET_SUBFUNC::ROAM_GRP_CALL_SETUP) {
             LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u subFunc = $%02X for no relayed segment, sgid = $%05X.$%03X.$%04X, segmentId = %08X",
@@ -1540,7 +1540,7 @@ void RoamingGroupCallService::handleTransit(ActionList& actions, const RoamingLi
 
 /* Handles a general response rejecting one of this FNE's group call requests. */
 
-void RoamingGroupCallService::handleRejected(ActionList& actions, const RoamingLink& ingress, uint32_t segmentId, uint8_t rejectedSubFunc,
+void P25RoamingGroupCallService::handleRejected(ActionList& actions, const P25RoamingLink& ingress, uint32_t segmentId, uint8_t rejectedSubFunc,
     uint64_t nowMs)
 {
     LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u does not support subFunc = $%02X, segmentId = %08X", linkName(ingress), ingress.peerId,
@@ -1590,8 +1590,8 @@ void RoamingGroupCallService::handleRejected(ActionList& actions, const RoamingL
 
 /* Maps a voice frame of a group homed here. */
 
-GroupVoiceRoute::E RoamingGroupCallService::homeVoice(const GroupVoiceFrame& frame, const GroupServiceProfile& profile,
-    const std::vector<RoamingService::GroupHomeRecord>& registered, const RfssIdentity& own, uint64_t nowMs, GroupVoiceDecision& decision,
+GroupVoiceRoute::E P25RoamingGroupCallService::homeVoice(const GroupVoiceFrame& frame, const GroupServiceProfile& profile,
+    const std::vector<P25RoamingService::GroupHomeRecord>& registered, const RfssIdentity& own, uint64_t nowMs, GroupVoiceDecision& decision,
     ActionList& actions)
 {
     const uint64_t key = frame.sgid.pack();
@@ -1696,8 +1696,8 @@ GroupVoiceRoute::E RoamingGroupCallService::homeVoice(const GroupVoiceFrame& fra
 
 /* Maps a voice frame of a group homed elsewhere. */
 
-GroupVoiceRoute::E RoamingGroupCallService::foreignVoice(const GroupVoiceFrame& frame, bool hasReg, const RoamingService::GroupServingRecord& reg,
-    bool talkerOk, const RfssIdentity& serving, bool hasHomeLink, const RoamingLink& homeLink, uint64_t nowMs, GroupVoiceDecision& decision,
+GroupVoiceRoute::E P25RoamingGroupCallService::foreignVoice(const GroupVoiceFrame& frame, bool hasReg, const P25RoamingService::GroupServingRecord& reg,
+    bool talkerOk, const RfssIdentity& serving, bool hasHomeLink, const P25RoamingLink& homeLink, uint64_t nowMs, GroupVoiceDecision& decision,
     ActionList& actions)
 {
     const uint64_t key = frame.sgid.pack();
@@ -1833,7 +1833,7 @@ GroupVoiceRoute::E RoamingGroupCallService::foreignVoice(const GroupVoiceFrame& 
 
 /* Adds a hop for every host peer holding the group at this FNE, except one. */
 
-void RoamingGroupCallService::addMemberHops(const RoamingService::GroupServingRecord& reg, uint32_t exceptPeerId, uint32_t streamId,
+void P25RoamingGroupCallService::addMemberHops(const P25RoamingService::GroupServingRecord& reg, uint32_t exceptPeerId, uint32_t streamId,
     GroupVoiceDecision& decision)
 {
     std::set<uint32_t> peers;

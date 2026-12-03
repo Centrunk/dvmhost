@@ -11,8 +11,8 @@
 #define __FNE_TEST_HOOKS_H__
 
 #include "fne/network/MetadataNetwork.h"
-#include "fne/network/RoamingGroupCallService.h"
-#include "fne/network/RoamingSuppDataService.h"
+#include "fne/network/P25RoamingGroupCallService.h"
+#include "fne/network/P25RoamingSuppDataService.h"
 #include "fne/network/TrafficNetwork.h"
 #include "common/p25/lc/LC.h"
 #include "common/p25/lc/TSBK.h"
@@ -867,7 +867,7 @@ public:
      * @param sd Supplementary data service.
      * @returns size_t Transaction count.
      */
-    static size_t sdTransactionCount(const network::RoamingSuppDataService& sd);
+    static size_t sdTransactionCount(const network::P25RoamingSuppDataService& sd);
     /**
      * @brief Gets a service's Group SD interest registration state for a group homed in another system.
      * @param sd Supplementary data service.
@@ -875,7 +875,7 @@ public:
      * @param[out] state Registration state (SdInterestState::E); written only when an entry exists.
      * @returns bool True if an entry exists; otherwise, false.
      */
-    static bool sdInterestState(const network::RoamingSuppDataService& sd, const network::roaming::SGID& sgid, uint8_t& state);
+    static bool sdInterestState(const network::P25RoamingSuppDataService& sd, const network::roaming::SGID& sgid, uint8_t& state);
     /**
      * @brief Checks whether a serving RFSS holds a Group SD interest registration at a service for a group homed there.
      * @param sd Supplementary data service.
@@ -883,14 +883,14 @@ public:
      * @param serving Serving RFSS.
      * @returns bool True if registered; otherwise, false.
      */
-    static bool sdInterestRegistered(const network::RoamingSuppDataService& sd, const network::roaming::SGID& sgid,
+    static bool sdInterestRegistered(const network::P25RoamingSuppDataService& sd, const network::roaming::SGID& sgid,
         const network::roaming::RfssIdentity& serving);
     /**
      * @brief Gets the number of group call segments a service relays as transit FNE.
      * @param calls Group call service.
      * @returns size_t Segments.
      */
-    static size_t groupCallTransitSegmentCount(const network::RoamingGroupCallService& calls);
+    static size_t groupCallTransitSegmentCount(const network::P25RoamingGroupCallService& calls);
 };
 
 #endif // __FNE_TEST_HOOKS_H__
