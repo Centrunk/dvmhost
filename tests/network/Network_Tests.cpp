@@ -1423,6 +1423,21 @@ TEST_CASE("Network grant requests carry the source WACN and System ID in bytes 4
     bytes = reinterpret_cast<const uint8_t*>(payload.data());
     CHECK(bytes[19U] == 0xC0U);
 
+    // a group request from a unit of this system ($001234) on group $0FA1 homed in $DEE00.$911: the destination flag
+    //  without the unit-to-unit flag names the group of the system in bytes 4-8
+    REQUIRE(network.writeGrantReq(2U, 0x001234U, 0x000FA1U, 0U, false, 0x04U, 0xDEE00U, 0x911U,
+        roaming::ROAM_GRANT_REQ_DST | roaming::ROAM_GRANT_REQ_SRC_OWN));
+    REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::GRANT_REQ, payload, fneHeader));
+    REQUIRE(payload.size() == MSG_HDR_SIZE);
+    bytes = reinterpret_cast<const uint8_t*>(payload.data());
+    const uint8_t groupRequest[MSG_HDR_SIZE] = {
+        0x00U, 0x00U, 0x00U, 0x00U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x00U, 0x00U, 0x00U,
+        0x12U, 0x34U, 0x00U, 0x00U, 0x0FU, 0xA1U, 0x00U, 0x60U, 0x02U, 0x04U, 0x00U, 0x00U };
+    for (uint32_t i = 0U; i < MSG_HDR_SIZE; i++) {
+        INFO("byte " << i);
+        CHECK(bytes[i] == groupRequest[i]);
+    }
+
     // party flags without a system, an own-system source without a flagged destination, and unknown flag bits
     CHECK_FALSE(network.writeGrantReq(2U, 1001U, 1002U, 0U, true, 0x04U, 0U, 0U, roaming::ROAM_GRANT_REQ_DST));
     CHECK_FALSE(network.writeGrantReq(2U, 1001U, 1002U, 0U, true, 0x04U, 0xDEE00U, 0x911U, roaming::ROAM_GRANT_REQ_SRC_OWN));
@@ -1544,6 +1559,16 @@ TEST_CASE("BaseNetwork classifies the P25 roaming content of a message", "[netwo
     grant[19U] = 0x80U;
     grant[8U] = 0x11U;                                                                              // home System ID
     CHECK(classify(grantReq, grant) == P25_ROAMING_CONTENT::HOME_IDENTITY);
+
+    // a group voice grant request naming a group homed in another system (no unit-to-unit bit)
+    const std::vector<uint8_t> groupGrant = { 0x00U, 0x00U, 0x00U, 0x00U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x00U, 0x00U, 0x00U,
+        0x12U, 0x34U, 0x00U, 0x00U, 0x0FU, 0xA1U, 0x00U, 0x60U, 0x02U, 0x04U, 0x00U, 0x00U };
+    CHECK(classify(grantReq, groupGrant) == P25_ROAMING_CONTENT::HOME_IDENTITY);
+
+    // group voice, its grant and its grant denial named by the group's home (LDU1, TSDU, TDU)
+    CHECK(classify(p25, header(NET_CTRL_DST_SUID, 0x05U)) == P25_ROAMING_CONTENT::HOME_IDENTITY);
+    CHECK(classify(p25, header(NET_CTRL_DST_SUID | NET_CTRL_SRC_SUID, 0x07U)) == P25_ROAMING_CONTENT::HOME_IDENTITY);
+    CHECK(classify(p25, header(NET_CTRL_GRANT_DEMAND | NET_CTRL_GRANT_DENIAL | NET_CTRL_DST_SUID, 0x03U)) == P25_ROAMING_CONTENT::HOME_IDENTITY);
 
     // GRANT_REL in the same layout: bytes 4-8 name a roaming source's home system, byte 19 is slot / unit-to-unit only
     const FrameQueue::OpcodePair grantRel = { NET_FUNC::GRANT_REL, NET_SUBFUNC::NOP };
@@ -1669,6 +1694,16 @@ TEST_CASE("Network toward an older master sends the base wire forms and never P2
     CHECK_FALSE(network.writeP25LDU1(unit, lsd, voice.data(), p25::defines::FrameType::DATA_UNIT, NET_CTRL_U2U | NET_CTRL_DST_SUID));
     CHECK_FALSE(network.writeGrantReq(2U, 0x0F4240U, 500U, 0U, false, 0x00U, 0xDEE00U, 0x911U));
     CHECK_FALSE(network.writeGrantReq(2U, 1001U, 0x00235BU, 0U, true, 0x00U, 0xDEE00U, 0x911U,
+        roaming::ROAM_GRANT_REQ_DST | roaming::ROAM_GRANT_REQ_SRC_OWN));
+
+    // nor a group homed in another system: its voice named by the group's home, or a grant request for it
+    p25::lc::LC homedElsewhere = group;
+    homedElsewhere.setDstId(0x0FA1U);
+    homedElsewhere.setNetId(0xDEE00U);
+    homedElsewhere.setSysId(0x911U);
+    CHECK_FALSE(network.writeP25LDU1(homedElsewhere, lsd, voice.data(), p25::defines::FrameType::DATA_UNIT, NET_CTRL_DST_SUID));
+    CHECK_FALSE(network.writeP25TDU(homedElsewhere, lsd, NET_CTRL_GRANT_DEMAND | NET_CTRL_DST_SUID));
+    CHECK_FALSE(network.writeGrantReq(2U, 1001U, 0x0FA1U, 0U, false, 0x04U, 0xDEE00U, 0x911U,
         roaming::ROAM_GRANT_REQ_DST | roaming::ROAM_GRANT_REQ_SRC_OWN));
     const std::vector<uint8_t> reg = { 0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U,
         0x0FU, 0x42U, 0x40U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, 0x01U };

@@ -103,9 +103,12 @@ namespace network
         const uint32_t MSG_ANNC_SUID_BULK_HDR_LEN = 4U;
         /** @brief Length of a NET_FUNC::GRANT_REQ message in bytes (equals MSG_HDR_SIZE). */
         const uint32_t ROAM_GRANT_REQ_LEN = 24U;
-        /** @brief GRANT_REQ byte 19 flag: the destination is a unit of the system in bytes 4-8, named by its home Unit ID. */
+        /** @brief GRANT_REQ byte 19 flag: the destination is a party of the system in bytes 4-8: with the unit-to-unit flag
+         *  a unit named by its home Unit ID, without it (P25 only) a group named by its Group ID (bytes 15-17 hold the
+         *  16-bit Group ID of the SGID). */
         const uint8_t ROAM_GRANT_REQ_DST = 0x40U;
-        /** @brief GRANT_REQ byte 19 flag: the source is a unit of this system; set only with ROAM_GRANT_REQ_DST. */
+        /** @brief GRANT_REQ byte 19 flag: the source is a unit of this system; set only with ROAM_GRANT_REQ_DST. Without
+         *  it a flagged request's source is a unit of the system in bytes 4-8. */
         const uint8_t ROAM_GRANT_REQ_SRC_OWN = 0x20U;
 
         /** @brief Largest WACN ID (20-bit). */
