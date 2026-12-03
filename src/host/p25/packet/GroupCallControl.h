@@ -20,6 +20,7 @@
 #include "common/network/P25Roaming.h"
 
 #include <cstdint>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -59,7 +60,16 @@ namespace p25
          *  delivers, and remembers every grant it makes this way so that the grant is named by the group's home identity
          *  toward the voice channel and the network, and never released or announced on the network as the
          *  same-numbered talkgroup of this system.
-         *  (Runs on the host main loop thread: RF processing, the network callback and the clock share it.)
+         *
+         *  Threading: processRequest() runs on the modem RF frame thread; processGranted(), processDenied(),
+         *  processInboundVoice() and clock() run on the host main loop (network processing and clocking);
+         *  grantReleased() runs on whichever thread releases the grant (the RF thread, the main loop on grant expiry,
+         *  or the RPC thread on a voice channel's release); foreignGrant() runs on any thread that airs a grant. One
+         *  mutex guards the request and grant tables and is taken by every public method. It is never held across an
+         *  RF or network write, a grant on air or a call into Control: those run after it is released. Only lookups
+         *  of the affiliation table, whose lock is never held while it calls into this class, are made under it.
+         *  Lock order: this mutex is outermost and is never held together with the UnitCallControl or
+         *  SuppDataControl mutex.
          * @ingroup host_p25
          */
         class HOST_SW_API GroupCallControl {
@@ -126,6 +136,7 @@ namespace p25
         private:
             friend class ::HostTestHooks;
 
+            /** @brief Owning P25 control instance. */
             Control* m_p25;
 
             /**
@@ -141,18 +152,22 @@ namespace p25
                 uint8_t serviceOptions = 0U;            //!< Service options of the request.
                 uint32_t elapsedMs = 0U;                //!< Time waited for the answer.
             };
+            /** @brief Group grant requests waiting for the FNE's answer. */
             std::vector<Request> m_requests;
+            /** @brief Groups homed elsewhere holding a grant here, keyed by local talkgroup. */
             std::unordered_map<uint32_t, network::roaming::SGID> m_grants;
+            /** @brief Guards m_requests and m_grants; taken by every public method, never across an out-of-class call. */
+            mutable std::mutex m_mutex;
 
             /**
-             * @brief Finds the pending request of a talker on a talkgroup.
+             * @brief Finds the pending request of a talker on a talkgroup (caller holds m_mutex).
              * @param srcId Talker (on-air address).
              * @param wgid Local talkgroup.
              * @returns std::vector<Request>::iterator Request, or the end of the table.
              */
             std::vector<Request>::iterator findRequest(uint32_t srcId, uint32_t wgid);
             /**
-             * @brief Denies a group voice request on air.
+             * @brief Denies a group voice request on air (caller holds no mutex).
              * @param srcId Requesting unit (on-air address).
              * @param wgid Local talkgroup.
              * @param reason Deny reason code.

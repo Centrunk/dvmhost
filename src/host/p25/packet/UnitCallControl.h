@@ -19,9 +19,11 @@
 #include "Defines.h"
 #include "common/network/P25RoamingCall.h"
 #include "common/Timer.h"
+#include "p25/DeferredActions.h"
 #include "p25/UnitParty.h"
 
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 class HostTestHooks;
@@ -49,7 +51,18 @@ namespace p25
          *  existing unit-to-unit path. When a party of an established call registers here, its home moves the call
          *  to this host by an in-call roaming CALL_SETUP on an FNE-chosen segment, in either serving role; the host
          *  answers it with RF in hand and no progress, and grants on CALL_CONFIRM with the talker the setup names.
-         *  (Runs on the host main loop thread: RF processing, the network callback and the clock share it.)
+         *
+         *  Threading: processRequest(), processAnswer(), pendingCaller() and processCancel() run on the modem RF frame
+         *  thread; processNetwork(), clock() and reset() run on the host main loop (the network callback and
+         *  clocking); grantReleased() runs on whichever thread releases a unit-to-unit grant (the RF thread, the main
+         *  loop on grant expiry, or this class itself once its mutex is released). One mutex guards the call records
+         *  and the identifier counters and is taken by every public method. RF and network writes, grant releases
+         *  (whose callback re-enters grantReleased()) and grants on air (which make a blocking permit request and look
+         *  up GroupCallControl) are collected as deferred actions and run after it is released; the outcome of a grant
+         *  on air is applied by taking the mutex again and finding the record by its serial number. Only lookups of,
+         *  and channel reservations in, the affiliation table and lookups of the roaming client are made under it;
+         *  neither calls into this class while holding its own lock. Lock order: this mutex is outermost and is never
+         *  held together with the GroupCallControl or SuppDataControl mutex.
          * @ingroup host_p25
          */
         class HOST_SW_API UnitCallControl {
@@ -116,7 +129,7 @@ namespace p25
              * @brief Gets the number of calls held.
              * @returns size_t Number of call records.
              */
-            size_t callCount() const { return m_calls.size(); }
+            size_t callCount() const;
 
         private:
             friend class ::HostTestHooks;
@@ -154,6 +167,8 @@ namespace p25
                                                     //!<  without progress, granted on CALL_CONFIRM).
                 uint32_t grantOwner;                //!< Address the grant or reservation is held under; 0 for none.
                 Timer timer;                        //!< State timer.
+                uint32_t serial;                    //!< Serial number naming the record while the mutex is released
+                                                    //!<  (never on the network).
 
                 /**
                  * @brief Initializes a call record.
@@ -161,9 +176,17 @@ namespace p25
                 Call();
             };
 
+            /** @brief Owning P25 control instance. */
             Control* m_p25;
+            /** @brief Unit calls held, in any role and state. */
             std::vector<Call> m_calls;
+            /** @brief Last segment or call ID allocated (never zero). */
             uint32_t m_nextId;
+            /** @brief Next record serial number. */
+            uint32_t m_nextSerial;
+            /** @brief Guards m_calls and the counters; never held across an RF or network write, a grant on air or a
+             *  grant release. */
+            mutable std::mutex m_mutex;
 
             /**
              * @brief Tests whether unit call control is negotiated with the FNE.
@@ -185,6 +208,12 @@ namespace p25
              */
             std::vector<Call>::iterator findCall(network::roaming::CallRole::E role, bool fneSegment, const network::roaming::CallMessage& msg);
             /**
+             * @brief Finds a record by its serial number.
+             * @param serial Record serial number.
+             * @returns std::vector<Call>::iterator Record, or end().
+             */
+            std::vector<Call>::iterator findBySerial(uint32_t serial);
+            /**
              * @brief Finds a record in which a unit takes part by its address here.
              * @param address Address of the unit here.
              * @returns std::vector<Call>::iterator Record, or end().
@@ -198,29 +227,38 @@ namespace p25
              */
             static network::roaming::CallMessage messageFor(const Call& call, uint8_t subFunc);
             /**
-             * @brief Encodes and sends a call control message to the FNE.
+             * @brief Encodes and sends a call control message to the FNE (caller holds no mutex).
              * @param msg Message.
              * @returns bool True if the message was handed to the network; otherwise, false.
              */
             bool send(const network::roaming::CallMessage& msg);
             /**
-             * @brief Sends CALL_RESULT for a record that answers a setup (called serving or in-call roaming).
+             * @brief Queues a call control message to be sent once the mutex is released.
+             * @param[in,out] actions Deferred actions.
+             * @param msg Message (copied).
+             */
+            void queueSend(ActionList& actions, const network::roaming::CallMessage& msg);
+            /**
+             * @brief Queues CALL_RESULT for a record that answers a setup (called serving or in-call roaming).
+             * @param[in,out] actions Deferred actions.
              * @param call Call record.
              * @param result Result code (CallResult::E).
              */
-            void sendResult(const Call& call, uint8_t result);
+            void sendResult(ActionList& actions, const Call& call, uint8_t result);
             /**
-             * @brief Sends CALL_RELEASE for a record in the direction its role releases toward.
+             * @brief Queues CALL_RELEASE for a record in the direction its role releases toward.
+             * @param[in,out] actions Deferred actions.
              * @param call Call record.
              * @param reason Release reason (CallReleaseReason::E).
              */
-            void sendRelease(const Call& call, uint8_t reason);
+            void sendRelease(ActionList& actions, const Call& call, uint8_t reason);
             /**
-             * @brief Writes a deny response to the calling unit of a calling serving record.
+             * @brief Queues a deny response to the calling unit of a calling serving record.
+             * @param[in,out] actions Deferred actions.
              * @param callerId Address of the calling unit.
              * @param reason Deny reason (ReasonCode::DENY_*).
              */
-            void denyCaller(uint32_t callerId, uint8_t reason);
+            void denyCaller(ActionList& actions, uint32_t callerId, uint8_t reason);
             /**
              * @brief Gets the talking and listening parties of a call by its initial transmitter.
              * @param call Call record.
@@ -229,44 +267,60 @@ namespace p25
              */
             static void grantOrder(const Call& call, const UnitParty*& talker, const UnitParty*& listener);
             /**
-             * @brief Reserves a voice channel for a call, or finds the one already held for it.
+             * @brief Reserves a voice channel for a call, or finds the one already held for it (the reservation is
+             *  made under the mutex; it calls nothing back).
              * @param call Call record; its grantOwner is set on success.
              * @param timeoutSeconds Reservation lifetime in seconds.
              * @returns bool True if a channel is held for the call; otherwise, false.
              */
             bool reserve(Call& call, uint32_t timeoutSeconds);
             /**
-             * @brief Grants the reserved voice channel on air.
+             * @brief Queues the grant of the reserved voice channel on air; once aired, the outcome is applied to the
+             *  record by grantAired().
+             * @param[in,out] actions Deferred actions.
              * @param call Call record.
-             * @returns bool True if the grant was aired; otherwise, false.
              */
-            bool grant(Call& call);
+            void queueGrant(ActionList& actions, const Call& call);
             /**
-             * @brief Releases a record's grant or reservation, if no other record holds it.
+             * @brief Applies the outcome of a grant on air to its record: a calling serving record of this host's own
+             *  setup confirms the call, any other record (granted on CALL_CONFIRM) is established; a failed grant
+             *  ends the call.
+             * @param[in,out] actions Deferred actions.
+             * @param it Record.
+             * @param aired Flag indicating the grant was aired.
+             */
+            void grantAired(ActionList& actions, std::vector<Call>::iterator it, bool aired);
+            /**
+             * @brief Queues the release of a record's grant or reservation, if no other record holds it.
+             * @param[in,out] actions Deferred actions.
              * @param call Call record (already removed from the record list).
              */
-            void releaseChannel(const Call& call);
+            void releaseChannel(ActionList& actions, const Call& call);
             /**
-             * @brief Erases a record and releases its channel.
+             * @brief Erases a record and queues the release of its channel.
+             * @param[in,out] actions Deferred actions.
              * @param it Record.
              */
-            void erase(std::vector<Call>::iterator it);
+            void erase(ActionList& actions, std::vector<Call>::iterator it);
             /**
              * @brief Handles the voice channel step of a record: grant or answer once a channel is held, else wait.
+             * @param[in,out] actions Deferred actions.
              * @param it Record.
              */
-            void advanceRf(std::vector<Call>::iterator it);
+            void advanceRf(ActionList& actions, std::vector<Call>::iterator it);
             /**
              * @brief Handles CALL_SETUP from the FNE: the called serving role, or an in-call roaming segment.
+             * @param[in,out] actions Deferred actions.
              * @param msg Received message.
              */
-            void handleSetup(const network::roaming::CallMessage& msg);
+            void handleSetup(ActionList& actions, const network::roaming::CallMessage& msg);
             /**
              * @brief Handles an in-call roaming CALL_SETUP asking this host for the called or calling serving role of
              *  an established call whose party registered here.
+             * @param[in,out] actions Deferred actions.
              * @param msg Received message.
              */
-            void handleInCallSetup(const network::roaming::CallMessage& msg);
+            void handleInCallSetup(ActionList& actions, const network::roaming::CallMessage& msg);
             /**
              * @brief Tests whether a party of an in-call roaming setup takes part in anything else at this host: a
              *  record of another call, a grant no record of this call holds, or a local availability check.
@@ -277,30 +331,35 @@ namespace p25
             bool busyOutsideCall(const network::roaming::CallMessage& msg, const UnitParty& party) const;
             /**
              * @brief Handles CALL_PROGRESS for a calling serving record.
+             * @param[in,out] actions Deferred actions.
              * @param msg Received message.
              */
-            void handleProgress(const network::roaming::CallMessage& msg);
+            void handleProgress(ActionList& actions, const network::roaming::CallMessage& msg);
             /**
              * @brief Handles CALL_RESULT for a calling serving record.
+             * @param[in,out] actions Deferred actions.
              * @param msg Received message.
              */
-            void handleResult(const network::roaming::CallMessage& msg);
+            void handleResult(ActionList& actions, const network::roaming::CallMessage& msg);
             /**
              * @brief Handles CALL_CONFIRM for a called serving record or an in-call roaming calling serving record.
+             * @param[in,out] actions Deferred actions.
              * @param msg Received message.
              */
-            void handleConfirm(const network::roaming::CallMessage& msg);
+            void handleConfirm(ActionList& actions, const network::roaming::CallMessage& msg);
             /**
              * @brief Handles CALL_RELEASE for either role.
+             * @param[in,out] actions Deferred actions.
              * @param msg Received message.
              */
-            void handleRelease(const network::roaming::CallMessage& msg);
+            void handleRelease(ActionList& actions, const network::roaming::CallMessage& msg);
             /**
              * @brief Handles a general response rejecting a call control message this host sent.
+             * @param[in,out] actions Deferred actions.
              * @param segmentId Segment ID the response names.
              * @param rejectedSubFunc Rejected sub-function.
              */
-            void handleRejected(uint32_t segmentId, uint8_t rejectedSubFunc);
+            void handleRejected(ActionList& actions, uint32_t segmentId, uint8_t rejectedSubFunc);
 
             /**
              * @brief Maps a call result to the deny reason aired to the calling unit.

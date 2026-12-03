@@ -646,13 +646,3 @@ bool P25RoamingGroupClient::terminal(uint8_t status)
     return status == RoamGroupStatus::DISALLOWED || status == RoamGroupStatus::UNKNOWN || status == RoamGroupStatus::UNSUPPORTED ||
         status == RoamGroupStatus::HOME_DEREGISTERED || status == RoamGroupStatus::REJECTED;
 }
-
-/* Runs deferred actions. */
-
-void P25RoamingGroupClient::runActions(ActionList& actions)
-{
-    for (auto& action : actions) {
-        action();
-    }
-    actions.clear();
-}

@@ -18,6 +18,7 @@
 
 #include "Defines.h"
 #include "common/network/P25Roaming.h"
+#include "p25/DeferredActions.h"
 
 #include <cstdint>
 #include <functional>
@@ -206,7 +207,6 @@ namespace p25
                 uint8_t status = 0U;                    //!< Group status (network::roaming::RoamGroupStatus::E).
                 network::roaming::GroupServiceProfile profile;  //!< Group service profile with the status.
             };
-            typedef std::vector<std::function<void()>> ActionList;
 
             mutable std::mutex m_mutex;
             uint32_t m_timeoutMs;
@@ -267,11 +267,6 @@ namespace p25
              * @returns bool True for DISALLOWED, UNKNOWN, UNSUPPORTED, HOME_DEREGISTERED and REJECTED; otherwise, false.
              */
             static bool terminal(uint8_t status);
-            /**
-             * @brief Runs deferred actions (no lock held).
-             * @param actions Action list.
-             */
-            static void runActions(ActionList& actions);
         };
     } // namespace lookups
 } // namespace p25

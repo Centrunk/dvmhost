@@ -34,7 +34,8 @@ using namespace network::roaming;
 GroupCallControl::GroupCallControl(Control* p25) :
     m_p25(p25),
     m_requests(),
-    m_grants()
+    m_grants(),
+    m_mutex()
 {
     /* stub */
 }
@@ -74,25 +75,33 @@ void GroupCallControl::processRequest(uint32_t srcId, uint32_t wgid, const SGID&
         return;
     }
 
-    // a repeated request waits on the one already sent; the FNE repeats its own floor request
-    if (findRequest(srcId, wgid) != m_requests.end()) {
-        return;
+    bool full = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        // a repeated request waits on the one already sent; the FNE repeats its own floor request
+        if (findRequest(srcId, wgid) != m_requests.end()) {
+            return;
+        }
+
+        full = m_requests.size() >= GROUP_CALL_MAX_PENDING;
+        if (!full) {
+            Request req;
+            req.srcId = srcId;
+            req.wgid = wgid;
+            req.sgid = sgid;
+            req.netSrcId = netSrcId;
+            req.roamFlags = roamFlags;
+            req.serviceOptions = serviceOptions;
+            m_requests.push_back(req);
+        }
     }
 
-    if (m_requests.size() >= GROUP_CALL_MAX_PENDING) {
+    if (full) {
         LogWarning(LOG_RF, P25_TSDU_STR ", IOSP_GRP_VCH (Group Voice Channel Request) denial, too many group requests pending, srcId = %u, dstId = %u", srcId, wgid);
         deny(srcId, wgid, ReasonCode::DENY_NO_NET_RSRC_AVAIL);
         return;
     }
-
-    Request req;
-    req.srcId = srcId;
-    req.wgid = wgid;
-    req.sgid = sgid;
-    req.netSrcId = netSrcId;
-    req.roamFlags = roamFlags;
-    req.serviceOptions = serviceOptions;
-    m_requests.push_back(req);
 
     LogInfoEx(LOG_RF, P25_TSDU_STR ", IOSP_GRP_VCH (Group Voice Channel Request), group $%05X.$%03X.$%04X, asking the FNE, srcId = %u, dstId = %u",
         sgid.netId, sgid.sysId, sgid.groupId, srcId, wgid);
@@ -106,23 +115,31 @@ void GroupCallControl::processRequest(uint32_t srcId, uint32_t wgid, const SGID&
 
 bool GroupCallControl::processGranted(uint32_t srcId, uint32_t wgid, uint8_t serviceOptions)
 {
-    auto it = findRequest(srcId, wgid);
-    if (it == m_requests.end()) {
-        LogWarning(LOG_NET, P25_TSDU_STR ", IOSP_GRP_VCH (Group Voice Channel Grant), group grant without a pending request, srcId = %u, dstId = %u",
-            srcId, wgid);
-        return false;
+    Request req;
+    bool known = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = findRequest(srcId, wgid);
+        if (it == m_requests.end()) {
+            LogWarning(LOG_NET, P25_TSDU_STR ", IOSP_GRP_VCH (Group Voice Channel Grant), group grant without a pending request, srcId = %u, dstId = %u",
+                srcId, wgid);
+            return false;
+        }
+
+        req = *it;
+        m_requests.erase(it);
+
+        // the grant is held for the group before the voice channel is permitted, so the permit names the group
+        known = m_grants.find(wgid) != m_grants.end();
+        m_grants[wgid] = req.sgid;
     }
 
-    const Request req = *it;
-    m_requests.erase(it);
-
-    // the grant is held for the group before the voice channel is permitted, so the permit names the group; a talker
-    //  of the call in progress is granted on the voice channel already serving it
+    // a talker of the call in progress is granted on the voice channel already serving it; the grant runs without the
+    //  mutex, as it looks the group up through foreignGrant() and may release a grant
     const bool granted = m_p25->m_affiliations->isGranted(wgid);
-    const bool known = m_grants.find(wgid) != m_grants.end();
-    m_grants[wgid] = req.sgid;
     if (!m_p25->m_control->writeRF_TSDU_Grant(srcId, wgid, serviceOptions, true, true, granted)) {
         if (!known) {
+            std::lock_guard<std::mutex> lock(m_mutex);
             m_grants.erase(wgid);
         }
 
@@ -140,9 +157,12 @@ bool GroupCallControl::processGranted(uint32_t srcId, uint32_t wgid, uint8_t ser
 
 void GroupCallControl::processDenied(uint32_t srcId, uint32_t wgid, uint8_t reason)
 {
-    auto it = findRequest(srcId, wgid);
-    if (it != m_requests.end()) {
-        m_requests.erase(it);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = findRequest(srcId, wgid);
+        if (it != m_requests.end()) {
+            m_requests.erase(it);
+        }
     }
 
     LogWarning(LOG_NET, P25_TDU_STR ", group grant denial from the FNE, reason = %u, srcId = %u, dstId = %u", reason, srcId, wgid);
@@ -179,10 +199,16 @@ void GroupCallControl::processInboundVoice(uint32_t srcId, uint32_t wgid, const 
         return;
     }
 
-    const bool known = m_grants.find(wgid) != m_grants.end();
-    m_grants[wgid] = sgid;
+    bool known = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        known = m_grants.find(wgid) != m_grants.end();
+        m_grants[wgid] = sgid;
+    }
+
     if (!m_p25->m_control->writeRF_TSDU_Grant(srcId, wgid, serviceOptions, true, true)) {
         if (!known) {
+            std::lock_guard<std::mutex> lock(m_mutex);
             m_grants.erase(wgid);
         }
         return;
@@ -196,6 +222,7 @@ void GroupCallControl::processInboundVoice(uint32_t srcId, uint32_t wgid, const 
 
 bool GroupCallControl::grantReleased(uint32_t wgid)
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     return m_grants.erase(wgid) > 0U;
 }
 
@@ -203,6 +230,7 @@ bool GroupCallControl::grantReleased(uint32_t wgid)
 
 bool GroupCallControl::foreignGrant(uint32_t wgid, SGID& sgid) const
 {
+    std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_grants.find(wgid);
     if (it == m_grants.end()) {
         return false;
@@ -216,25 +244,29 @@ bool GroupCallControl::foreignGrant(uint32_t wgid, SGID& sgid) const
 
 void GroupCallControl::clock(uint32_t ms)
 {
-    // a grant this host no longer holds (expired without a release) is forgotten
-    for (auto it = m_grants.begin(); it != m_grants.end();) {
-        if (!m_p25->m_affiliations->isGranted(it->first)) {
-            it = m_grants.erase(it);
-        }
-        else {
-            ++it;
-        }
-    }
-
     std::vector<Request> expired;
-    for (auto it = m_requests.begin(); it != m_requests.end();) {
-        it->elapsedMs += ms;
-        if (it->elapsedMs >= GROUP_CALL_ANSWER_TIMEOUT_MS) {
-            expired.push_back(*it);
-            it = m_requests.erase(it);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        // a grant this host no longer holds (expired without a release) is forgotten
+        for (auto it = m_grants.begin(); it != m_grants.end();) {
+            if (!m_p25->m_affiliations->isGranted(it->first)) {
+                it = m_grants.erase(it);
+            }
+            else {
+                ++it;
+            }
         }
-        else {
-            ++it;
+
+        for (auto it = m_requests.begin(); it != m_requests.end();) {
+            it->elapsedMs += ms;
+            if (it->elapsedMs >= GROUP_CALL_ANSWER_TIMEOUT_MS) {
+                expired.push_back(*it);
+                it = m_requests.erase(it);
+            }
+            else {
+                ++it;
+            }
         }
     }
 

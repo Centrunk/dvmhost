@@ -18,6 +18,7 @@
 
 #include "Defines.h"
 #include "common/network/P25Roaming.h"
+#include "p25/DeferredActions.h"
 
 #include <cstdint>
 #include <functional>
@@ -224,9 +225,6 @@ namespace p25
                 bool deregistered = false;              //!< Armed by a deregistration (never holds off a new request).
             };
 
-            /** @brief Deferred sends run after the mutex is released. */
-            typedef std::vector<std::function<void()>> ActionList;
-
             mutable std::mutex m_mutex;
             uint32_t m_homeTimeoutMs;
             bool m_linkDown;                            //!< The link was seen not roaming capable; resync when it returns.
@@ -302,11 +300,6 @@ namespace p25
              * @param msg Decoded request.
              */
             void handleQuery(const network::roaming::RoamingMessage& msg);
-            /**
-             * @brief Runs deferred actions (no lock held).
-             * @param actions Action list.
-             */
-            static void runActions(ActionList& actions);
         };
     } // namespace lookups
 } // namespace p25

@@ -751,13 +751,3 @@ void P25RoamingClient::handleQuery(const RoamingMessage& msg)
     queueSend(actions, rsp);
     runActions(actions);
 }
-
-/* Runs deferred actions. */
-
-void P25RoamingClient::runActions(ActionList& actions)
-{
-    for (auto& action : actions) {
-        action();
-    }
-    actions.clear();
-}

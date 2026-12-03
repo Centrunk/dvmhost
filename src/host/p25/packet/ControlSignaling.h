@@ -684,8 +684,9 @@ namespace p25
 
             /**
              * @brief Applies the roaming SU service policy to an inbound TSBK from a pool WUID.
-             *  Until roaming identity translation exists, roaming SUs are served locally only and
-             *  nothing carrying a pool WUID is written to the network.
+             *  Services a roaming SU may use across the network name it by its home identity (group
+             *  voice, unit call control, supplementary data, emergency alarm); every other service is
+             *  denied or answered locally, and nothing carrying a pool WUID is written to the network.
              * @param tsbk Inbound TSBK.
              * @param srcId Source address (WUID) of the TSBK.
              * @param dstId Destination address of the TSBK.
@@ -694,8 +695,10 @@ namespace p25
             bool processRoamingUnit(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId);
             /**
              * @brief Applies the roaming SU service policy to an inbound TSBK addressed to a pool WUID.
-             *  Unit-addressed requests are denied (DENY_SYS_UNSUPPORTED_SVC) and responses are consumed
-             *  without forwarding, so no pool WUID reaches the network as a target.
+             *  Reached only for what supplementary data control did not take (no control channel, a
+             *  source it does not serve, or a response matching no delivery it aired): unit-addressed
+             *  requests are denied (DENY_SYS_UNSUPPORTED_SVC) and responses are consumed without
+             *  forwarding, so no pool WUID reaches the network as a target.
              * @param tsbk Inbound TSBK.
              * @param srcId Source address of the TSBK.
              * @param dstId Target address (pool WUID) of the TSBK.
