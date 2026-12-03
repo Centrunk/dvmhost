@@ -22,6 +22,7 @@
 #include "p25/UnitCallControl.h"
 #include "p25/GroupCallControl.h"
 #include "p25/SuppDataControl.h"
+#include "p25/RoamingUnitControl.h"
 #include "common/network/roaming/P25RoamingCall.h"
 #include "common/network/roaming/P25RoamingSuppData.h"
 #include "modem/ModemV24.h"
@@ -118,6 +119,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_unitCall(nullptr),
     m_groupCall(nullptr),
     m_suppData(nullptr),
+    m_roamingUnit(nullptr),
     m_controlChData(),
     m_idenEntry(),
     m_activeTG(),
@@ -315,6 +317,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_unitCall = new UnitCallControl(this);
     m_groupCall = new GroupCallControl(this);
     m_suppData = new SuppDataControl(this);
+    m_roamingUnit = new RoamingUnitControl(this);
     m_data = new Data(this, dumpPDUData, repeatPDU, debug, verbose);
 
     // serving-side P25 roaming; the outcome callback answers the SU on air
@@ -325,7 +328,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     });
     m_roamingClient->setOutcomeCallback([this](const network::roaming::SUID& suid, RoamingClient::Outcome outcome,
         const RoamingClient::Profile& profile, bool onAir) {
-        return m_control->processRoamingOutcome(suid, outcome, profile, onAir);
+        return m_roamingUnit->processOutcome(suid, outcome, profile, onAir);
     });
     m_roamingClient->setHomeDeregCallback([this](const network::roaming::SUID& suid, uint8_t qualifier) {
         return processRoamingHomeDereg(suid, qualifier);
@@ -404,6 +407,10 @@ Control::~Control()
 
     if (m_suppData != nullptr) {
         delete m_suppData;
+    }
+
+    if (m_roamingUnit != nullptr) {
+        delete m_roamingUnit;
     }
 
     if (m_control != nullptr) {
@@ -3730,7 +3737,7 @@ bool Control::processRoamingHomeDereg(const network::roaming::SUID& suid, uint8_
 
     // roamer services are denied, so no session of the SU exists to tear down; the
     //  client already forgot the roamer, so the release sends no Serving Deregistration
-    m_control->releaseRoamingSU(wsuid);
+    m_roamingUnit->release(wsuid);
     return true;
 }
 
@@ -3758,7 +3765,7 @@ void Control::processRoamingRelease(const network::roaming::SUID& suid)
 {
     // the client already sent the Serving Deregistration and forgot the roamer
     const lookups::P25WuidLookup::SUID wsuid = { suid.netId, suid.sysId, suid.unitId };
-    m_control->releaseRoamingSU(wsuid);
+    m_roamingUnit->release(wsuid);
 }
 
 /* Converts a network SUID to the on-air target address. */

@@ -26,7 +26,6 @@
 #include "p25/Control.h"
 #include "p25/UnitParty.h"
 #include "p25/lookups/P25WuidLookup.h"
-#include "p25/RoamingClient.h"
 
 #include <cstdio>
 #include <string>
@@ -48,6 +47,7 @@ namespace p25
     class HOST_SW_API UnitCallControl;
     class HOST_SW_API GroupCallControl;
     class HOST_SW_API SuppDataControl;
+    class HOST_SW_API RoamingUnitControl;
     namespace lookups { class HOST_SW_API P25AffiliationLookup; }
     class HOST_SW_API Control;
 
@@ -177,6 +177,7 @@ namespace p25
             friend class p25::UnitCallControl;
             friend class p25::GroupCallControl;
             friend class p25::SuppDataControl;
+            friend class p25::RoamingUnitControl;
 
             /**
              * @brief Manufacturer identity retained for an asynchronous control transaction.
@@ -626,35 +627,6 @@ namespace p25
             void writeRF_TSDU_U_Reg_Rsp_Roaming(const lookups::P25WuidLookup::SUID& suid, uint8_t response, uint32_t wuid, const char* reason,
                 uint8_t mfId);
             /**
-             * @brief Applies a Serving Registration outcome on air.
-             * @param suid Roaming SUID.
-             * @param outcome Outcome.
-             * @param profile Service profile from the home.
-             * @param onAir Flag indicating an SU request is waiting for an on-air answer.
-             * @returns bool True if the SU is (still) admitted locally; otherwise, false.
-             */
-            bool processRoamingOutcome(const network::roaming::SUID& suid, RoamingClient::Outcome outcome,
-                const RoamingClient::Profile& profile, bool onAir);
-            /**
-             * @brief Accepts a roaming SU the home authorized: answers REG_ACCEPT, runs the radio inhibit procedure when
-             *  the profile is inhibited, and announces the SUID (TIA-102.AABD-B 13.3).
-             * @param suid Roaming SUID.
-             * @param profile Service profile from the home.
-             * @returns uint32_t WUID, or 0 when the pool is exhausted (nothing is sent on air).
-             */
-            uint32_t acceptRoamingSU(const lookups::P25WuidLookup::SUID& suid, const RoamingClient::Profile& profile);
-            /**
-             * @brief Assigns (or reuses) a roaming SU's WUID and records its unit registration.
-             * @param suid Roaming SUID.
-             * @returns uint32_t WUID, or 0 when the pool is exhausted.
-             */
-            uint32_t admitRoamingSU(const lookups::P25WuidLookup::SUID& suid);
-            /**
-             * @brief Releases a roaming SU's WUID and registration with no on-air or ROAMING message.
-             * @param suid Roaming SUID.
-             */
-            void releaseRoamingSU(const lookups::P25WuidLookup::SUID& suid);
-            /**
              * @brief Helper to write a unit de-registration acknowledge packet.
              * @param srcId Source Radio ID.
              */
@@ -678,30 +650,6 @@ namespace p25
              * @param grp Flag indicating the destination ID is a talkgroup.
              */
             bool writeRF_TSDU_Loc_Reg_Rsp(uint32_t srcId, uint32_t dstId, bool grp);
-
-            /**
-             * @brief Applies the roaming SU service policy to an inbound TSBK from a pool WUID.
-             *  Services a roaming SU may use across the network name it by its home identity (group
-             *  voice, unit call control, supplementary data, emergency alarm); every other service is
-             *  denied or answered locally, and nothing carrying a pool WUID is written to the network.
-             * @param tsbk Inbound TSBK.
-             * @param srcId Source address (WUID) of the TSBK.
-             * @param dstId Destination address of the TSBK.
-             * @returns bool True if the TSBK may continue to normal processing; false if the gate fully processed it.
-             */
-            bool processRoamingUnit(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId);
-            /**
-             * @brief Applies the roaming SU service policy to an inbound TSBK addressed to a pool WUID.
-             *  Reached only for what supplementary data control did not take (no control channel, a
-             *  source it does not serve, or a response matching no delivery it aired): unit-addressed
-             *  requests are denied (DENY_SYS_UNSUPPORTED_SVC) and responses are consumed without
-             *  forwarding, so no pool WUID reaches the network as a target.
-             * @param tsbk Inbound TSBK.
-             * @param srcId Source address of the TSBK.
-             * @param dstId Target address (pool WUID) of the TSBK.
-             * @returns bool True if the TSBK may continue to normal processing; false if the gate fully processed it.
-             */
-            bool processRoamingTarget(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId);
 
             /**
              * @brief Helper to write a LLA demand.
