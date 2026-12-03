@@ -140,7 +140,7 @@ void UnitCallControl::processRequest(const UnitParty& caller, const UnitParty& c
 
     // the calling serving RFSS registers the calling SU with its home before any call (BACA 6.5.1); a roamer
     //  admitted without that registration has no unit-to-unit service
-    lookups::P25RoamingClient::Profile profile;
+    RoamingClient::Profile profile;
     const bool held = caller.wuid && m_p25->m_roamingClient->roamerProfile(caller.suid, profile);
     if (caller.wuid && !held) {
         LogWarning(LOG_RF, "P25 ROAMING CALL, unit-to-unit request from a roamer not registered with its home, srcId = %u ($%05X.$%03X.%u)",

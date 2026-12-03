@@ -312,13 +312,13 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_data = new Data(this, dumpPDUData, repeatPDU, debug, verbose);
 
     // serving-side P25 roaming; the outcome callback answers the SU on air
-    m_roamingClient = new lookups::P25RoamingClient(network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS);
+    m_roamingClient = new RoamingClient(network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS);
     m_roamingClient->setContextProvider([this](network::roaming::RfssIdentity& serving) { return roamingContext(serving); });
     m_roamingClient->setSender([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
         return m_network != nullptr && m_network->writeRoaming((network::NET_SUBFUNC::ENUM)subFunc, data, length);
     });
-    m_roamingClient->setOutcomeCallback([this](const network::roaming::SUID& suid, lookups::P25RoamingClient::Outcome outcome,
-        const lookups::P25RoamingClient::Profile& profile, bool onAir) {
+    m_roamingClient->setOutcomeCallback([this](const network::roaming::SUID& suid, RoamingClient::Outcome outcome,
+        const RoamingClient::Profile& profile, bool onAir) {
         return m_control->processRoamingOutcome(suid, outcome, profile, onAir);
     });
     m_roamingClient->setHomeDeregCallback([this](const network::roaming::SUID& suid, uint8_t qualifier) {
@@ -328,7 +328,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_roamingClient->setForcedExpiryCallback([this](const network::roaming::SUID& suid) { processRoamingRelease(suid); });
 
     // affiliations to groups homed in another system are registered by the FNE; the outcome answers the SU on air
-    m_roamingGroupClient = new lookups::P25RoamingGroupClient(network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS);
+    m_roamingGroupClient = new RoamingGroupClient(network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS);
     m_roamingGroupClient->setContextProvider([this](network::roaming::RfssIdentity& serving) { return roamingContext(serving); });
     m_roamingGroupClient->setSender([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
         return m_network != nullptr && m_network->writeRoaming((network::NET_SUBFUNC::ENUM)subFunc, data, length);

@@ -26,7 +26,7 @@
 #include "p25/Control.h"
 #include "p25/UnitParty.h"
 #include "p25/lookups/P25WuidLookup.h"
-#include "p25/lookups/P25RoamingClient.h"
+#include "p25/RoamingClient.h"
 
 #include <cstdio>
 #include <string>
@@ -636,8 +636,8 @@ namespace p25
              * @param onAir Flag indicating an SU request is waiting for an on-air answer.
              * @returns bool True if the SU is (still) admitted locally; otherwise, false.
              */
-            bool processRoamingOutcome(const network::roaming::SUID& suid, lookups::P25RoamingClient::Outcome outcome,
-                const lookups::P25RoamingClient::Profile& profile, bool onAir);
+            bool processRoamingOutcome(const network::roaming::SUID& suid, RoamingClient::Outcome outcome,
+                const RoamingClient::Profile& profile, bool onAir);
             /**
              * @brief Accepts a roaming SU the home authorized: answers REG_ACCEPT, runs the radio inhibit procedure when
              *  the profile is inhibited, and announces the SUID (TIA-102.AABD-B 13.3).
@@ -645,7 +645,7 @@ namespace p25
              * @param profile Service profile from the home.
              * @returns uint32_t WUID, or 0 when the pool is exhausted (nothing is sent on air).
              */
-            uint32_t acceptRoamingSU(const lookups::P25WuidLookup::SUID& suid, const lookups::P25RoamingClient::Profile& profile);
+            uint32_t acceptRoamingSU(const lookups::P25WuidLookup::SUID& suid, const RoamingClient::Profile& profile);
             /**
              * @brief Assigns (or reuses) a roaming SU's WUID and records its unit registration.
              * @param suid Roaming SUID.

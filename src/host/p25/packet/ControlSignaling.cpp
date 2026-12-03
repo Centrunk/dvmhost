@@ -1994,7 +1994,7 @@ bool ControlSignaling::processRoamingUnit(lc::TSBK* tsbk, uint32_t srcId, uint32
         nsuid.sysId = suid.sysId;
         nsuid.unitId = suid.unitId;
 
-        lookups::P25RoamingClient::Profile profile;
+        RoamingClient::Profile profile;
         if (m_p25->m_roamingClient->roamerProfile(nsuid, profile)) {
             const bool emergencyOnly = profile.access == network::roaming::RoamAccess::EMERGENCY_ONLY;
             if (profile.inhibited || profile.access == network::roaming::RoamAccess::NONE || (emergencyOnly && !tsbk->getEmergency())) {
@@ -4440,13 +4440,13 @@ uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp_Foreign(uint32_t srcId, uint3
     const network::roaming::SGID sgid = { grpNetId, grpSysId, groupId };
     network::roaming::SUID suid;
 
-    lookups::P25RoamingGroupClient::AffResult result = lookups::P25RoamingGroupClient::AffResult::NOT_CAPABLE;
+    RoamingGroupClient::AffResult result = RoamingGroupClient::AffResult::NOT_CAPABLE;
     if (m_p25->roamingGroupIdentity(srcId, suid)) {
         result = m_p25->m_roamingGroupClient->affiliate(srcId, suid, sgid, dstId);
     }
 
     switch (result) {
-    case lookups::P25RoamingGroupClient::AffResult::REGISTERED:
+    case RoamingGroupClient::AffResult::REGISTERED:
     {
         network::roaming::SGID accepted;
         uint8_t status = network::roaming::RoamGroupStatus::REGISTERED;
@@ -4459,7 +4459,7 @@ uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp_Foreign(uint32_t srcId, uint3
         }
         return response;
     }
-    case lookups::P25RoamingGroupClient::AffResult::PENDING:
+    case RoamingGroupClient::AffResult::PENDING:
         // quiet SU retries while the group home is asked (TIA-102.AABD-B 6.7)
         if (!m_p25->m_ackTSBKRequests) {
             writeRF_TSDU_ACK_FNE(srcId, TSBKO::IOSP_GRP_AFF, true, true);
@@ -4468,7 +4468,7 @@ uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp_Foreign(uint32_t srcId, uint3
         LogInfoEx(LOG_RF, P25_TSDU_STR ", IOSP_GRP_AFF (Group Affiliation), group $%05X.$%03X.$%04X registration pending, srcId = %u, dstId = %u",
             grpNetId, grpSysId, groupId, srcId, dstId);
         return GRP_AFF_RSP_PENDING;
-    case lookups::P25RoamingGroupClient::AffResult::CONFLICT:
+    case RoamingGroupClient::AffResult::CONFLICT:
         // the group is valid, but not at this site while another group homed elsewhere holds its local talkgroup
         LogWarning(LOG_RF, P25_TSDU_STR ", IOSP_GRP_AFF (Group Affiliation) denial, group $%05X.$%03X.$%04X, local talkgroup in use by another group homed elsewhere, srcId = %u, dstId = %u",
             grpNetId, grpSysId, groupId, srcId, dstId);
@@ -4694,15 +4694,15 @@ void ControlSignaling::writeRF_TSDU_U_Reg_Rsp(const lookups::P25WuidLookup::SUID
 
         const network::roaming::SUID roamSuid = { suid.netId, suid.sysId, suid.unitId };
         switch (m_p25->m_roamingClient->requestRegistration(roamSuid, true)) {
-        case lookups::P25RoamingClient::RequestResult::SENT:
-        case lookups::P25RoamingClient::RequestResult::PENDING:
+        case RoamingClient::RequestResult::SENT:
+        case RoamingClient::RequestResult::PENDING:
             break;
-        case lookups::P25RoamingClient::RequestResult::HELD_OFF:
-        case lookups::P25RoamingClient::RequestResult::NOT_CAPABLE:
+        case RoamingClient::RequestResult::HELD_OFF:
+        case RoamingClient::RequestResult::NOT_CAPABLE:
         default:
             // RetryTime after FAILED, an FNE link without roaming, no network, or an SUID the client cannot encode: the
             //  FAILED policy applies at once; a roamer the home still holds keeps its WUID
-            processRoamingOutcome(roamSuid, lookups::P25RoamingClient::Outcome::FAILED, lookups::P25RoamingClient::Profile(), true);
+            processRoamingOutcome(roamSuid, RoamingClient::Outcome::FAILED, RoamingClient::Profile(), true);
             break;
         }
 
@@ -4761,8 +4761,8 @@ void ControlSignaling::writeRF_TSDU_U_Reg_Rsp_Roaming(const lookups::P25WuidLook
 
 /* Applies a Serving Registration outcome on air. */
 
-bool ControlSignaling::processRoamingOutcome(const network::roaming::SUID& roamSuid, lookups::P25RoamingClient::Outcome outcome,
-    const lookups::P25RoamingClient::Profile& profile, bool onAir)
+bool ControlSignaling::processRoamingOutcome(const network::roaming::SUID& roamSuid, RoamingClient::Outcome outcome,
+    const RoamingClient::Profile& profile, bool onAir)
 {
     /*
     ** Every answer here may be sent long after the request, from the thread that clocks the roaming client;
@@ -4773,7 +4773,7 @@ bool ControlSignaling::processRoamingOutcome(const network::roaming::SUID& roamS
     // only full and emergency-only access admit the SU; any other value is no access (fail closed)
     const bool granted = (profile.access == network::roaming::RoamAccess::FULL) ||
         (profile.access == network::roaming::RoamAccess::EMERGENCY_ONLY);
-    if (outcome == lookups::P25RoamingClient::Outcome::SUCCESS && granted) {
+    if (outcome == RoamingClient::Outcome::SUCCESS && granted) {
         // a timer refresh changes nothing on air
         if (!onAir) {
             return true;
@@ -4787,7 +4787,7 @@ bool ControlSignaling::processRoamingOutcome(const network::roaming::SUID& roamS
         return true;
     }
 
-    if (outcome == lookups::P25RoamingClient::Outcome::FAILED) {
+    if (outcome == RoamingClient::Outcome::FAILED) {
         // a failed timer refresh keeps the roamer until its WUID expires (TIA-102.BACA-B 5.4 footnote 28)
         if (!onAir) {
             return true;
@@ -4796,7 +4796,7 @@ bool ControlSignaling::processRoamingOutcome(const network::roaming::SUID& roamS
         // a roamer its home still holds (RetryTime after a failed refresh, or the FNE link is down) keeps its
         //  registration, WUID and stored service profile; the home already authorized it, so it is not denied or
         //  demoted to REG_FAIL
-        lookups::P25RoamingClient::Profile held;
+        RoamingClient::Profile held;
         if (m_p25->m_roamingClient->roamerProfile(roamSuid, held) && acceptRoamingSU(suid, held) != 0U) {
             return true;
         }
@@ -4822,7 +4822,7 @@ bool ControlSignaling::processRoamingOutcome(const network::roaming::SUID& roamS
     releaseRoamingSU(suid);
     if (onAir) {
         writeRF_TSDU_U_Reg_Rsp_Roaming(suid, ResponseCode::DENY, 0U,
-            (outcome == lookups::P25RoamingClient::Outcome::SUCCESS) ? "home granted no access" : "home system denied registration",
+            (outcome == RoamingClient::Outcome::SUCCESS) ? "home granted no access" : "home system denied registration",
             MFG_STANDARD);
     }
 
@@ -4831,7 +4831,7 @@ bool ControlSignaling::processRoamingOutcome(const network::roaming::SUID& roamS
 
 /* Accepts a roaming SU the home authorized and applies its service profile on air. */
 
-uint32_t ControlSignaling::acceptRoamingSU(const lookups::P25WuidLookup::SUID& suid, const lookups::P25RoamingClient::Profile& profile)
+uint32_t ControlSignaling::acceptRoamingSU(const lookups::P25WuidLookup::SUID& suid, const RoamingClient::Profile& profile)
 {
     const uint32_t wuid = admitRoamingSU(suid);
     if (wuid == 0U) {

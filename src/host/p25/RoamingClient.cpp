@@ -10,9 +10,9 @@
 #include "Defines.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/Log.h"
-#include "p25/lookups/P25RoamingClient.h"
+#include "p25/RoamingClient.h"
 
-using namespace p25::lookups;
+using namespace p25;
 using namespace network;
 using namespace network::roaming;
 
@@ -20,9 +20,9 @@ using namespace network::roaming;
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
-/* Initializes a new instance of the P25RoamingClient class. */
+/* Initializes a new instance of the RoamingClient class. */
 
-P25RoamingClient::P25RoamingClient(uint32_t homeTimeoutMs) :
+RoamingClient::RoamingClient(uint32_t homeTimeoutMs) :
     m_mutex(),
     m_homeTimeoutMs((homeTimeoutMs > 0U) ? homeTimeoutMs : ROAM_DEFAULT_HOME_TIMEOUT_MS),
     m_linkDown(false),
@@ -43,7 +43,7 @@ P25RoamingClient::P25RoamingClient(uint32_t homeTimeoutMs) :
 
 /* Sets roamingHomeTimeout. */
 
-void P25RoamingClient::setHomeTimeout(uint32_t ms)
+void RoamingClient::setHomeTimeout(uint32_t ms)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_homeTimeoutMs = (ms > 0U) ? ms : ROAM_DEFAULT_HOME_TIMEOUT_MS;
@@ -51,7 +51,7 @@ void P25RoamingClient::setHomeTimeout(uint32_t ms)
 
 /* Gets roamingHomeTimeout. */
 
-uint32_t P25RoamingClient::homeTimeout() const
+uint32_t RoamingClient::homeTimeout() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_homeTimeoutMs;
@@ -59,49 +59,49 @@ uint32_t P25RoamingClient::homeTimeout() const
 
 /* Sets the callback that fills the serving RFSS identity and reports link capability. */
 
-void P25RoamingClient::setContextProvider(std::function<bool(RfssIdentity&)>&& provider)
+void RoamingClient::setContextProvider(std::function<bool(RfssIdentity&)>&& provider)
 {
     m_provider = provider;
 }
 
 /* Sets the callback that sends an encoded ROAMING message to the FNE. */
 
-void P25RoamingClient::setSender(std::function<bool(uint8_t, const uint8_t*, uint32_t)>&& sender)
+void RoamingClient::setSender(std::function<bool(uint8_t, const uint8_t*, uint32_t)>&& sender)
 {
     m_sender = sender;
 }
 
 /* Sets the callback that applies a Serving Registration outcome on air. */
 
-void P25RoamingClient::setOutcomeCallback(std::function<bool(const SUID&, Outcome, const Profile&, bool)>&& callback)
+void RoamingClient::setOutcomeCallback(std::function<bool(const SUID&, Outcome, const Profile&, bool)>&& callback)
 {
     m_outcome = callback;
 }
 
 /* Sets the callback that releases an SU on Home Deregistration. */
 
-void P25RoamingClient::setHomeDeregCallback(std::function<bool(const SUID&, uint8_t)>&& callback)
+void RoamingClient::setHomeDeregCallback(std::function<bool(const SUID&, uint8_t)>&& callback)
 {
     m_homeDereg = callback;
 }
 
 /* Sets the callback that sends U_REG_CMD to an SU's WUID. */
 
-void P25RoamingClient::setRegCmdCallback(std::function<bool(const SUID&)>&& callback)
+void RoamingClient::setRegCmdCallback(std::function<bool(const SUID&)>&& callback)
 {
     m_regCmd = callback;
 }
 
 /* Sets the callback that releases an SU that did not answer a Forced query. */
 
-void P25RoamingClient::setForcedExpiryCallback(std::function<void(const SUID&)>&& callback)
+void RoamingClient::setForcedExpiryCallback(std::function<void(const SUID&)>&& callback)
 {
     m_forcedExpiry = callback;
 }
 
 /* Requests Serving Registration for a roaming SU. */
 
-P25RoamingClient::RequestResult P25RoamingClient::requestRegistration(const SUID& suid, bool confirmed)
+RoamingClient::RequestResult RoamingClient::requestRegistration(const SUID& suid, bool confirmed)
 {
     // validate before any lookup; SUID::pack() masks each field, so an out-of-range SUID would alias another SU's key
     if (!suid.valid()) {
@@ -174,7 +174,7 @@ P25RoamingClient::RequestResult P25RoamingClient::requestRegistration(const SUID
 
 /* Ends a home-registered roamer's registration here and tells the home. */
 
-bool P25RoamingClient::servingDeregistration(const SUID& suid)
+bool RoamingClient::servingDeregistration(const SUID& suid)
 {
     if (!suid.valid()) {
         return false;
@@ -210,7 +210,7 @@ bool P25RoamingClient::servingDeregistration(const SUID& suid)
 
 /* Forgets a roamer without any network message. */
 
-void P25RoamingClient::forget(const SUID& suid)
+void RoamingClient::forget(const SUID& suid)
 {
     if (!suid.valid()) {
         return;
@@ -223,7 +223,7 @@ void P25RoamingClient::forget(const SUID& suid)
 
 /* Gets whether an SU is registered here through its home. */
 
-bool P25RoamingClient::isRoamer(const SUID& suid) const
+bool RoamingClient::isRoamer(const SUID& suid) const
 {
     if (!suid.valid()) {
         return false;
@@ -235,7 +235,7 @@ bool P25RoamingClient::isRoamer(const SUID& suid) const
 
 /* Gets whether a Serving Registration is pending. */
 
-bool P25RoamingClient::isPending(const SUID& suid) const
+bool RoamingClient::isPending(const SUID& suid) const
 {
     if (!suid.valid()) {
         return false;
@@ -247,7 +247,7 @@ bool P25RoamingClient::isPending(const SUID& suid) const
 
 /* Gets the service profile the home returned for a roamer registered here. */
 
-bool P25RoamingClient::roamerProfile(const SUID& suid, Profile& profile) const
+bool RoamingClient::roamerProfile(const SUID& suid, Profile& profile) const
 {
     if (!suid.valid()) {
         return false;
@@ -265,7 +265,7 @@ bool P25RoamingClient::roamerProfile(const SUID& suid, Profile& profile) const
 
 /* Gets every roamer registered here through its home. */
 
-std::vector<SUID> P25RoamingClient::roamers() const
+std::vector<SUID> RoamingClient::roamers() const
 {
     std::vector<SUID> list;
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -277,7 +277,7 @@ std::vector<SUID> P25RoamingClient::roamers() const
 
 /* Processes a ROAMING message from the FNE. */
 
-void P25RoamingClient::processMessage(uint8_t subFunc, const uint8_t* data, uint32_t length)
+void RoamingClient::processMessage(uint8_t subFunc, const uint8_t* data, uint32_t length)
 {
     if (data == nullptr || length == 0U) {
         LogWarning(LOG_P25, "P25 ROAMING, malformed message, subFunc = $%02X, dropped", subFunc);
@@ -341,7 +341,7 @@ void P25RoamingClient::processMessage(uint8_t subFunc, const uint8_t* data, uint
 
 /* Updates timers by the passed number of milliseconds. */
 
-void P25RoamingClient::clock(uint32_t ms)
+void RoamingClient::clock(uint32_t ms)
 {
     RfssIdentity serving;
     const bool capable = context(serving);
@@ -438,7 +438,7 @@ void P25RoamingClient::clock(uint32_t ms)
 
 /* Fills the serving identity and reports link capability. */
 
-bool P25RoamingClient::context(RfssIdentity& serving) const
+bool RoamingClient::context(RfssIdentity& serving) const
 {
     // a serving identity that cannot be encoded makes the link unusable for roaming
     return m_provider != nullptr && m_provider(serving) && serving.valid();
@@ -446,7 +446,7 @@ bool P25RoamingClient::context(RfssIdentity& serving) const
 
 /* Generates a transaction ID. */
 
-uint32_t P25RoamingClient::nextTxnId()
+uint32_t RoamingClient::nextTxnId()
 {
     std::uniform_int_distribution<uint32_t> dist(1U, 0xFFFFFFFFU);
     return dist(m_random);
@@ -454,7 +454,7 @@ uint32_t P25RoamingClient::nextTxnId()
 
 /* Gets the refresh period for a lifetime. */
 
-uint32_t P25RoamingClient::refreshPeriodMs(uint32_t expires)
+uint32_t RoamingClient::refreshPeriodMs(uint32_t expires)
 {
     if (expires == 0U) {
         return ROAM_RETRY_TIME_MS;
@@ -466,7 +466,7 @@ uint32_t P25RoamingClient::refreshPeriodMs(uint32_t expires)
 
 /* Encodes a message and queues its send. */
 
-void P25RoamingClient::queueSend(ActionList& actions, const RoamingMessage& msg) const
+void RoamingClient::queueSend(ActionList& actions, const RoamingMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_MAX_LEN];
     const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
@@ -487,7 +487,7 @@ void P25RoamingClient::queueSend(ActionList& actions, const RoamingMessage& msg)
 
 /* Starts a Not Confirmed refresh for a roamer. */
 
-void P25RoamingClient::startRefresh(ActionList& actions, Roamer& roamer, const RfssIdentity& serving)
+void RoamingClient::startRefresh(ActionList& actions, Roamer& roamer, const RfssIdentity& serving)
 {
     Pending entry;
     entry.suid = roamer.suid;
@@ -509,7 +509,7 @@ void P25RoamingClient::startRefresh(ActionList& actions, Roamer& roamer, const R
 
 /* Sends ROAM_SERVING_DEREG without changing roamer state. */
 
-bool P25RoamingClient::sendServingDereg(const SUID& suid)
+bool RoamingClient::sendServingDereg(const SUID& suid)
 {
     RfssIdentity serving;
     if (!context(serving)) {
@@ -537,7 +537,7 @@ bool P25RoamingClient::sendServingDereg(const SUID& suid)
 
 /* Delivers an outcome and updates roamer and hold-off state. */
 
-void P25RoamingClient::completeOutcome(const SUID& suid, uint32_t txnId, Outcome outcome, const Profile& profile, bool onAir)
+void RoamingClient::completeOutcome(const SUID& suid, uint32_t txnId, Outcome outcome, const Profile& profile, bool onAir)
 {
     const uint64_t key = suid.pack();
     if (outcome == Outcome::REJECTED) {
@@ -592,7 +592,7 @@ void P25RoamingClient::completeOutcome(const SUID& suid, uint32_t txnId, Outcome
 
 /* Handles ROAM_SERVING_REG_RSP or a ROAM_GEN_RSP rejecting ROAM_SERVING_REG. */
 
-void P25RoamingClient::handleRegResponse(const RoamingMessage& msg, bool general)
+void RoamingClient::handleRegResponse(const RoamingMessage& msg, bool general)
 {
     bool found = false;
     bool onAir = false;
@@ -671,7 +671,7 @@ void P25RoamingClient::handleRegResponse(const RoamingMessage& msg, bool general
 
 /* Handles ROAM_HOME_DEREG. */
 
-void P25RoamingClient::handleHomeDereg(const RoamingMessage& msg)
+void RoamingClient::handleHomeDereg(const RoamingMessage& msg)
 {
     // forget first so the release sends no Serving Deregistration
     bool found = false;
@@ -703,7 +703,7 @@ void P25RoamingClient::handleHomeDereg(const RoamingMessage& msg)
 
 /* Handles ROAM_QUERY. */
 
-void P25RoamingClient::handleQuery(const RoamingMessage& msg)
+void RoamingClient::handleQuery(const RoamingMessage& msg)
 {
     const uint64_t key = msg.suid.pack();
     bool held = false;

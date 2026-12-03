@@ -11,7 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "fne/network/RoamingService.h"
-#include "host/p25/lookups/P25RoamingClient.h"
+#include "host/p25/RoamingClient.h"
 #include "common/network/P25Roaming.h"
 #include "common/network/RTPFNEHeader.h"
 
@@ -22,7 +22,7 @@
 
 using namespace network;
 using namespace network::roaming;
-using namespace p25::lookups;
+using namespace p25;
 
 namespace {
     /** @brief Shared harness clock in milliseconds. */
@@ -133,7 +133,7 @@ namespace {
     // ---------------------------------------------------------------------------
 
     /**
-     * @brief One dvmhost site: a production P25RoamingClient with recording callbacks.
+     * @brief One dvmhost site: a production RoamingClient with recording callbacks.
      */
     class HarnessHost {
     public:
@@ -160,11 +160,11 @@ namespace {
                 }
                 return true;
             });
-            client.setOutcomeCallback([this](const SUID& suid, P25RoamingClient::Outcome outcome, const P25RoamingClient::Profile& profile, bool onAir) {
+            client.setOutcomeCallback([this](const SUID& suid, RoamingClient::Outcome outcome, const RoamingClient::Profile& profile, bool onAir) {
                 (void)profile;
                 (void)onAir;
                 outcomes.push_back(outcome);
-                if (outcome == P25RoamingClient::Outcome::SUCCESS) {
+                if (outcome == RoamingClient::Outcome::SUCCESS) {
                     registered.insert(suid.pack());
                     return true;
                 }
@@ -179,11 +179,11 @@ namespace {
         HarnessHost(const HarnessHost&) = delete;
         HarnessHost& operator=(const HarnessHost&) = delete;
 
-        P25RoamingClient client;
+        RoamingClient client;
         RfssIdentity serving;
         bool capable;
         std::set<uint64_t> registered;
-        std::vector<P25RoamingClient::Outcome> outcomes;
+        std::vector<RoamingClient::Outcome> outcomes;
         std::vector<uint8_t> homeDeregs;
         Delivery deliver;
     };
@@ -229,9 +229,9 @@ TEST_CASE("Multi-FNE harness carries Serving Registration, refresh, Home Deregis
     const SUID roamer = { 0xDEE00U, 0x911U, 0x0F4240U };
 
     // cross-system Serving Registration: host on $13B -> FNE A -> FNE B (home) -> FNE A -> host
-    REQUIRE(hostA.client.requestRegistration(roamer, true) == P25RoamingClient::RequestResult::SENT);
+    REQUIRE(hostA.client.requestRegistration(roamer, true) == RoamingClient::RequestResult::SENT);
     REQUIRE(hostA.outcomes.size() == 1U);
-    CHECK(hostA.outcomes[0U] == P25RoamingClient::Outcome::SUCCESS);
+    CHECK(hostA.outcomes[0U] == RoamingClient::Outcome::SUCCESS);
     CHECK(hostA.client.isRoamer(roamer));
     REQUIRE(fneB.service.homeRecords().size() == 1U);
     CHECK(fneB.service.homeRecords()[0U].serving == RfssIdentity{ 0xDEE00U, 0x13BU, 0x01U });
@@ -247,12 +247,12 @@ TEST_CASE("Multi-FNE harness carries Serving Registration, refresh, Home Deregis
     g_now = 14400000U;
     hostA.client.clock(14400000U);
     REQUIRE(hostA.outcomes.size() == 2U);
-    CHECK(hostA.outcomes[1U] == P25RoamingClient::Outcome::SUCCESS);
+    CHECK(hostA.outcomes[1U] == RoamingClient::Outcome::SUCCESS);
     REQUIRE(fneB.service.homeRecords().size() == 1U);
     CHECK(fneB.service.homeRecords()[0U].expiresAtMs == 14400000U + 18000000U);
 
     // the SU moves to $222 behind FNE C: the home deregisters the old serving RFSS (Roamed)
-    REQUIRE(hostC.client.requestRegistration(roamer, true) == P25RoamingClient::RequestResult::SENT);
+    REQUIRE(hostC.client.requestRegistration(roamer, true) == RoamingClient::RequestResult::SENT);
     CHECK(hostC.client.isRoamer(roamer));
     REQUIRE(fneB.service.homeRecords().size() == 1U);
     CHECK(fneB.service.homeRecords()[0U].serving == RfssIdentity{ 0xDEE00U, 0x222U, 0x01U });
@@ -271,7 +271,7 @@ TEST_CASE("Multi-FNE harness carries Serving Registration, refresh, Home Deregis
     CHECK(fneC.service.pendingCount() == 0U);
 
     // the SU registers at A again, then on one of the home's own sites: the home deregisters A (Roamed)
-    REQUIRE(hostA.client.requestRegistration(roamer, true) == P25RoamingClient::RequestResult::SENT);
+    REQUIRE(hostA.client.requestRegistration(roamer, true) == RoamingClient::RequestResult::SENT);
     REQUIRE(hostA.client.isRoamer(roamer));
     fneB.service.localRegistration(0x0F4240U, g_now);
     REQUIRE(hostA.homeDeregs.size() == 2U);

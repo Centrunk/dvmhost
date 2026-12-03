@@ -5290,7 +5290,7 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         CHECK(tsbks[inhibit][1U] == p25::defines::MFG_STANDARD);
         CHECK(tsbks[inhibit][3U] == 0x7FU);
         CHECK(getUint24(tsbks[inhibit].data(), 7U) == 9000000U);
-        p25::lookups::P25RoamingClient::Profile held;
+        p25::RoamingClient::Profile held;
         REQUIRE(HostTestHooks::p25RoamingClient(*harness.m_control)->roamerProfile(roamer, held));
         CHECK(held.access == RoamAccess::EMERGENCY_ONLY);
         REQUIRE(harness.network()->announcedSuids().size() == announced + 1U);
@@ -7389,7 +7389,7 @@ TEST_CASE("P25 affiliation to a group homed elsewhere waits for the FNE and is a
     const p25::SiteData previous = p25::lc::TSBK::getSiteData();
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
-    p25::lookups::P25RoamingGroupClient* client = HostTestHooks::p25RoamingGroupClient(*harness.m_control);
+    p25::RoamingGroupClient* client = HostTestHooks::p25RoamingGroupClient(*harness.m_control);
     REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
 
     std::vector<std::vector<uint8_t>> tsbks;

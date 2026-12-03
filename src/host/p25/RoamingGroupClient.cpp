@@ -10,9 +10,9 @@
 #include "Defines.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/Log.h"
-#include "p25/lookups/P25RoamingGroupClient.h"
+#include "p25/RoamingGroupClient.h"
 
-using namespace p25::lookups;
+using namespace p25;
 using namespace network;
 using namespace network::roaming;
 
@@ -27,9 +27,9 @@ const uint32_t GROUP_RECONCILE_MS = 1000U;
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
-/* Initializes a new instance of the P25RoamingGroupClient class. */
+/* Initializes a new instance of the RoamingGroupClient class. */
 
-P25RoamingGroupClient::P25RoamingGroupClient(uint32_t timeoutMs) :
+RoamingGroupClient::RoamingGroupClient(uint32_t timeoutMs) :
     m_mutex(),
     m_timeoutMs((timeoutMs > 0U) ? timeoutMs : ROAM_DEFAULT_HOME_TIMEOUT_MS),
     m_linkDown(false),
@@ -51,7 +51,7 @@ P25RoamingGroupClient::P25RoamingGroupClient(uint32_t timeoutMs) :
 
 /* Sets the time to wait for the FNE's answer to a report. */
 
-void P25RoamingGroupClient::setTimeout(uint32_t ms)
+void RoamingGroupClient::setTimeout(uint32_t ms)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_timeoutMs = (ms > 0U) ? ms : ROAM_DEFAULT_HOME_TIMEOUT_MS;
@@ -59,42 +59,42 @@ void P25RoamingGroupClient::setTimeout(uint32_t ms)
 
 /* Sets the callback that reports whether the FNE link negotiated P25 roaming. */
 
-void P25RoamingGroupClient::setContextProvider(std::function<bool(RfssIdentity&)>&& provider)
+void RoamingGroupClient::setContextProvider(std::function<bool(RfssIdentity&)>&& provider)
 {
     m_provider = provider;
 }
 
 /* Sets the callback that sends an encoded ROAMING message to the FNE. */
 
-void P25RoamingGroupClient::setSender(std::function<bool(uint8_t, const uint8_t*, uint32_t)>&& sender)
+void RoamingGroupClient::setSender(std::function<bool(uint8_t, const uint8_t*, uint32_t)>&& sender)
 {
     m_sender = sender;
 }
 
 /* Sets the callback that answers a pending affiliation on air. */
 
-void P25RoamingGroupClient::setOutcomeCallback(std::function<bool(uint32_t, uint32_t, const SGID&, uint8_t, const GroupServiceProfile&)>&& callback)
+void RoamingGroupClient::setOutcomeCallback(std::function<bool(uint32_t, uint32_t, const SGID&, uint8_t, const GroupServiceProfile&)>&& callback)
 {
     m_outcome = callback;
 }
 
 /* Sets the callback that releases an accepted affiliation whose group registration ended. */
 
-void P25RoamingGroupClient::setLostCallback(std::function<void(uint32_t, uint32_t, const SGID&, uint8_t)>&& callback)
+void RoamingGroupClient::setLostCallback(std::function<void(uint32_t, uint32_t, const SGID&, uint8_t)>&& callback)
 {
     m_lost = callback;
 }
 
 /* Sets the callback that checks whether a unit still holds its local affiliation. */
 
-void P25RoamingGroupClient::setHoldsCallback(std::function<bool(uint32_t, uint32_t, const SUID&)>&& callback)
+void RoamingGroupClient::setHoldsCallback(std::function<bool(uint32_t, uint32_t, const SUID&)>&& callback)
 {
     m_holds = callback;
 }
 
 /* Requests an affiliation of a unit to a group homed in another system. */
 
-P25RoamingGroupClient::AffResult P25RoamingGroupClient::affiliate(uint32_t wuid, const SUID& suid, const SGID& sgid, uint32_t wgid)
+RoamingGroupClient::AffResult RoamingGroupClient::affiliate(uint32_t wuid, const SUID& suid, const SGID& sgid, uint32_t wgid)
 {
     // SUID::pack() and SGID::pack() mask each field, so an out-of-range identity would alias another key
     if (wuid == 0U || wgid == 0U || !suid.valid() || !SUID::validIdentity(suid.netId, suid.sysId) || !sgid.valid() || sgid.groupId == 0U) {
@@ -177,7 +177,7 @@ P25RoamingGroupClient::AffResult P25RoamingGroupClient::affiliate(uint32_t wuid,
 
 /* Releases a unit's affiliation and reports its removal. */
 
-bool P25RoamingGroupClient::release(uint32_t wuid)
+bool RoamingGroupClient::release(uint32_t wuid)
 {
     ActionList actions;
     {
@@ -196,7 +196,7 @@ bool P25RoamingGroupClient::release(uint32_t wuid)
 
 /* Gets the group a unit is accepted on. */
 
-bool P25RoamingGroupClient::acceptedGroup(uint32_t wuid, uint32_t wgid, SGID& sgid, uint8_t& status, GroupServiceProfile& profile) const
+bool RoamingGroupClient::acceptedGroup(uint32_t wuid, uint32_t wgid, SGID& sgid, uint8_t& status, GroupServiceProfile& profile) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto unit = m_units.find(wuid);
@@ -218,7 +218,7 @@ bool P25RoamingGroupClient::acceptedGroup(uint32_t wuid, uint32_t wgid, SGID& sg
 
 /* Checks whether a unit's affiliation is pending. */
 
-bool P25RoamingGroupClient::isPending(uint32_t wuid) const
+bool RoamingGroupClient::isPending(uint32_t wuid) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto unit = m_units.find(wuid);
@@ -227,7 +227,7 @@ bool P25RoamingGroupClient::isPending(uint32_t wuid) const
 
 /* Gets the last status the FNE gave for a group. */
 
-bool P25RoamingGroupClient::groupStatus(const SGID& sgid, uint8_t& status) const
+bool RoamingGroupClient::groupStatus(const SGID& sgid, uint8_t& status) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto group = m_groups.find(sgid.pack());
@@ -241,7 +241,7 @@ bool P25RoamingGroupClient::groupStatus(const SGID& sgid, uint8_t& status) const
 
 /* Finds the local talkgroup on which units of this site hold a group homed in another system. */
 
-bool P25RoamingGroupClient::heldGroup(const SGID& sgid, uint32_t& wgid) const
+bool RoamingGroupClient::heldGroup(const SGID& sgid, uint32_t& wgid) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& entry : m_units) {
@@ -257,7 +257,7 @@ bool P25RoamingGroupClient::heldGroup(const SGID& sgid, uint32_t& wgid) const
 
 /* Checks whether a local talkgroup already serves another group homed in another system. */
 
-bool P25RoamingGroupClient::servesOtherGroup(uint32_t wgid, const SGID& sgid) const
+bool RoamingGroupClient::servesOtherGroup(uint32_t wgid, const SGID& sgid) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const auto& entry : m_units) {
@@ -271,7 +271,7 @@ bool P25RoamingGroupClient::servesOtherGroup(uint32_t wgid, const SGID& sgid) co
 
 /* Processes a ROAMING message from the FNE. */
 
-void P25RoamingGroupClient::processMessage(uint8_t subFunc, const uint8_t* data, uint32_t length)
+void RoamingGroupClient::processMessage(uint8_t subFunc, const uint8_t* data, uint32_t length)
 {
     if (data == nullptr || length == 0U) {
         LogWarning(LOG_P25, "P25 ROAMING, malformed host group message, subFunc = $%02X, dropped", subFunc);
@@ -346,7 +346,7 @@ void P25RoamingGroupClient::processMessage(uint8_t subFunc, const uint8_t* data,
 
 /* Sets the groups homed in other systems this site holds without an affiliated unit. */
 
-void P25RoamingGroupClient::setInterest(const std::vector<SGID>& groups)
+void RoamingGroupClient::setInterest(const std::vector<SGID>& groups)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_interest = groups;
@@ -355,7 +355,7 @@ void P25RoamingGroupClient::setInterest(const std::vector<SGID>& groups)
 
 /* Updates timers by the passed number of milliseconds. */
 
-void P25RoamingGroupClient::clock(uint32_t ms)
+void RoamingGroupClient::clock(uint32_t ms)
 {
     const bool linkCapable = capable();
 
@@ -479,7 +479,7 @@ void P25RoamingGroupClient::clock(uint32_t ms)
 
 /* Gets whether the FNE link negotiated P25 roaming. */
 
-bool P25RoamingGroupClient::capable() const
+bool RoamingGroupClient::capable() const
 {
     RfssIdentity serving;
     return m_provider != nullptr && m_provider(serving) && serving.valid();
@@ -487,7 +487,7 @@ bool P25RoamingGroupClient::capable() const
 
 /* Generates a transaction ID. */
 
-uint32_t P25RoamingGroupClient::nextTxnId()
+uint32_t RoamingGroupClient::nextTxnId()
 {
     std::uniform_int_distribution<uint32_t> dist(1U, 0xFFFFFFFFU);
     return dist(m_random);
@@ -495,7 +495,7 @@ uint32_t P25RoamingGroupClient::nextTxnId()
 
 /* Queues a report or removal for a unit. */
 
-void P25RoamingGroupClient::queueReport(ActionList& actions, uint8_t subFunc, Unit& unit)
+void RoamingGroupClient::queueReport(ActionList& actions, uint8_t subFunc, Unit& unit)
 {
     RoamingMessage msg;
     msg.subFunc = subFunc;
@@ -525,7 +525,7 @@ void P25RoamingGroupClient::queueReport(ActionList& actions, uint8_t subFunc, Un
 
 /* Removes a unit and drops its group when no unit references it. */
 
-P25RoamingGroupClient::Unit P25RoamingGroupClient::eraseUnit(uint32_t wuid)
+RoamingGroupClient::Unit RoamingGroupClient::eraseUnit(uint32_t wuid)
 {
     Unit unit;
     auto it = m_units.find(wuid);
@@ -548,7 +548,7 @@ P25RoamingGroupClient::Unit P25RoamingGroupClient::eraseUnit(uint32_t wuid)
 
 /* Applies a group status. */
 
-void P25RoamingGroupClient::applyStatus(ActionList& actions, uint64_t key, std::vector<Delivery>& outcomes, std::vector<Delivery>& lost)
+void RoamingGroupClient::applyStatus(ActionList& actions, uint64_t key, std::vector<Delivery>& outcomes, std::vector<Delivery>& lost)
 {
     auto group = m_groups.find(key);
     if (group == m_groups.end() || !group->second.answered) {
@@ -595,7 +595,7 @@ void P25RoamingGroupClient::applyStatus(ActionList& actions, uint64_t key, std::
 
 /* Delivers outcomes and losses to Control without the lock. */
 
-void P25RoamingGroupClient::deliver(std::vector<Delivery>& outcomes, std::vector<Delivery>& lost)
+void RoamingGroupClient::deliver(std::vector<Delivery>& outcomes, std::vector<Delivery>& lost)
 {
     for (Delivery& d : outcomes) {
         bool accepted = false;
@@ -641,7 +641,7 @@ void P25RoamingGroupClient::deliver(std::vector<Delivery>& outcomes, std::vector
 
 /* Checks whether a group status ends a registration. */
 
-bool P25RoamingGroupClient::terminal(uint8_t status)
+bool RoamingGroupClient::terminal(uint8_t status)
 {
     return status == RoamGroupStatus::DISALLOWED || status == RoamGroupStatus::UNKNOWN || status == RoamGroupStatus::UNSUPPORTED ||
         status == RoamGroupStatus::HOME_DEREGISTERED || status == RoamGroupStatus::REJECTED;
