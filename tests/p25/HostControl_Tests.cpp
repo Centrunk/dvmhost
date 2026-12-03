@@ -632,6 +632,9 @@ public:
         m_voiceWriteCount(0U),
         m_lastVoiceLC(),
         m_lastVoiceControlByte(0U),
+        m_tduWriteCount(0U),
+        m_lastTDULC(),
+        m_lastTDUControlByte(0U),
         m_pduWriteCount(0U),
         m_roamingWrites(),
         m_announcedSuids(),
@@ -1157,6 +1160,30 @@ public:
     uint8_t lastVoiceControlByte() const { return m_lastVoiceControlByte; }
 
     /**
+     * @brief Records a P25 TDU write before sending it.
+     * @param control Link control for the TDU.
+     * @param lsd Low speed data.
+     * @param controlByte Network control byte.
+     * @returns bool True, if the frame was sent; otherwise, false.
+     */
+    bool writeP25TDU(const p25::lc::LC& control, const p25::data::LowSpeedData& lsd, const uint8_t controlByte = 0U) override
+    {
+        ++m_tduWriteCount;
+        m_lastTDULC = control;
+        m_lastTDUControlByte = controlByte;
+        return network::Network::writeP25TDU(control, lsd, controlByte);
+    }
+
+    /** @brief Gets the number of P25 TDU writes. */
+    uint32_t tduWriteCount() const { return m_tduWriteCount; }
+
+    /** @brief Gets the link control from the last P25 TDU write. */
+    const p25::lc::LC& lastTDULC() const { return m_lastTDULC; }
+
+    /** @brief Gets the network control byte from the last P25 TDU write. */
+    uint8_t lastTDUControlByte() const { return m_lastTDUControlByte; }
+
+    /**
      * @brief Builds the network message an LDU1 write produces and returns its 24-byte header.
      * @param control Link control for the LDU1.
      * @param controlByte Network control byte.
@@ -1252,6 +1279,9 @@ private:
     uint32_t m_voiceWriteCount;
     p25::lc::LC m_lastVoiceLC;
     uint8_t m_lastVoiceControlByte;
+    uint32_t m_tduWriteCount;
+    p25::lc::LC m_lastTDULC;
+    uint8_t m_lastTDUControlByte;
     uint32_t m_pduWriteCount;
     std::vector<RoamingWrite> m_roamingWrites;
     std::vector<network::roaming::SUID> m_announcedSuids;
@@ -4147,6 +4177,30 @@ TEST_CASE("P25 voice and data network guards suppress roaming WUIDs", "[p25][hos
         before = harness.network()->voiceWriteCount();
         HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
         CHECK(harness.network()->voiceWriteCount() == before);
+
+        // the terminator that ends the transmission names the roamer the same way
+        lc.setSrcId(wuid);
+        uint32_t termBefore = harness.network()->tduWriteCount();
+        HostTestHooks::p25WriteTerminator(*harness.m_control, lc);
+        REQUIRE(harness.network()->tduWriteCount() == termBefore + 1U);
+        CHECK(harness.network()->lastTDULC().getSrcId() == 1001U);
+        CHECK(harness.network()->lastTDULC().getSysId() == 0x002U);
+        CHECK(harness.network()->lastTDUControlByte() == network::NET_CTRL_SRC_SUID);
+
+        // the terminator sent when the call termination timer runs out names the roamer the same way
+        uint32_t tduBefore = harness.network()->tduWriteCount();
+        HostTestHooks::p25ExpireCallTermination(*harness.m_control, wuid, 4001U);
+        REQUIRE(harness.network()->tduWriteCount() == tduBefore + 1U);
+        CHECK(harness.network()->lastTDULC().getSrcId() == 1001U);
+        CHECK(harness.network()->lastTDULC().getNetId() == 0xBB800U);
+        CHECK(harness.network()->lastTDULC().getSysId() == 0x002U);
+        CHECK(harness.network()->lastTDULC().getDstId() == 4001U);
+        CHECK(harness.network()->lastTDUControlByte() == network::NET_CTRL_SRC_SUID);
+
+        // and is not sent at all for a pool WUID no roamer holds
+        tduBefore = harness.network()->tduWriteCount();
+        HostTestHooks::p25ExpireCallTermination(*harness.m_control, wuid + 1U, 4001U);
+        CHECK(harness.network()->tduWriteCount() == tduBefore);
 
         // unit-to-unit voice from a roamer carries its home identity
         lc.setLCO(p25::defines::LCO::PRIVATE);
