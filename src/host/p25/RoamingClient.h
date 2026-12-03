@@ -17,7 +17,7 @@
 #define __P25_ROAMING_CLIENT_H__
 
 #include "Defines.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 #include "p25/DeferredActions.h"
 
 #include <cstdint>

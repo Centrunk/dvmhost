@@ -12,7 +12,7 @@
 
 #include "fne/network/RoamingService.h"
 #include "host/p25/RoamingClient.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 #include "common/network/RTPFNEHeader.h"
 
 #include <functional>

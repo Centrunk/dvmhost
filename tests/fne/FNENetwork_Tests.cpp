@@ -24,7 +24,7 @@
 #include "common/lookups/PeerListLookup.h"
 #include "common/lookups/RadioIdLookup.h"
 #include "common/lookups/TalkgroupRulesLookup.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 
 #include <algorithm>
 #include <chrono>

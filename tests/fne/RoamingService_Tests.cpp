@@ -11,7 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "fne/network/RoamingService.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 #include "common/network/RTPFNEHeader.h"
 
 #include <cstring>

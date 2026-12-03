@@ -9,8 +9,8 @@
  */
 #include "Defines.h"
 #include "common/p25/P25Defines.h"
-#include "common/network/P25Roaming.h"
-#include "common/network/P25RoamingGroupCall.h"
+#include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingGroupCall.h"
 #include "common/Log.h"
 #include "p25/GroupCallControl.h"
 #include "p25/packet/ControlSignaling.h"

@@ -17,7 +17,7 @@
 #define __P25_SUPP_DATA_CONTROL_H__
 
 #include "Defines.h"
-#include "common/network/P25RoamingSuppData.h"
+#include "common/network/roaming/P25RoamingSuppData.h"
 #include "common/p25/lc/TSBK.h"
 #include "p25/DeferredActions.h"
 #include "p25/UnitParty.h"

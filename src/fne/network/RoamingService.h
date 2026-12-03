@@ -18,7 +18,7 @@
 
 #include "fne/Defines.h"
 #include "fne/network/RoamingConfig.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 
 #include <cstdint>
 #include <functional>

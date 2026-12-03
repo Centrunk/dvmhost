@@ -13,8 +13,8 @@
 #include "fne/FNETestHooks.h"
 #include "fne/network/RoamingService.h"
 #include "fne/network/RoamingSuppDataService.h"
-#include "common/network/P25Roaming.h"
-#include "common/network/P25RoamingSuppData.h"
+#include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingSuppData.h"
 #include "common/network/RTPFNEHeader.h"
 
 #include <cstring>

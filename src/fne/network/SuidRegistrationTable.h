@@ -17,7 +17,7 @@
 #define __SUID_REGISTRATION_TABLE_H__
 
 #include "fne/Defines.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 
 #include <cstdint>
 #include <mutex>

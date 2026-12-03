@@ -17,7 +17,7 @@
 #define __P25_ROAMING_CALL_H__
 
 #include "common/Defines.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 
 #include <cstdint>
 

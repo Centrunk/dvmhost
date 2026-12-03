@@ -11,7 +11,7 @@
 #include "common/Log.h"
 #include "common/network/FrameQueue.h"
 #include "common/network/Network.h"
-#include "common/network/P25RoamingSuppData.h"
+#include "common/network/roaming/P25RoamingSuppData.h"
 #include "common/network/RTPFNEHeader.h"
 #include "common/network/RTPHeader.h"
 #include "common/network/udp/Socket.h"

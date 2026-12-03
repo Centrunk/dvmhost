@@ -8,8 +8,8 @@
  *
  */
 #include "common/Defines.h"
-#include "common/network/P25Roaming.h"
-#include "common/network/P25RoamingSuppData.h"
+#include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingSuppData.h"
 #include "common/network/RTPFNEHeader.h"
 
 #include <catch2/catch_test_macros.hpp>

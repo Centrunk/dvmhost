@@ -16,7 +16,7 @@
 #include "common/lookups/PeerListLookup.h"
 #include "common/lookups/TalkgroupRulesLookup.h"
 #include "common/restapi/http/HTTPPayload.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 #include "common/network/RTPFNEHeader.h"
 #include "fne/FNETestHooks.h"
 #include "fne/HostFNE.h"

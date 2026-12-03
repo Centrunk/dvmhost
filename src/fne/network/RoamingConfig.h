@@ -18,7 +18,7 @@
 
 #include "fne/Defines.h"
 #include "common/json/json.h"
-#include "common/network/P25Roaming.h"
+#include "common/network/roaming/P25Roaming.h"
 #include "common/yaml/Yaml.h"
 
 #include <cstdint>
