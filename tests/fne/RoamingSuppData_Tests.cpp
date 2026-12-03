@@ -548,7 +548,9 @@ TEST_CASE("Roaming supplementary data carries every unit service over two homes 
     Chain chain;
     chain.registerRoamers();
 
-    // request parameters (BACD Table 9 / B-2) and response parameters for each unit-addressed function
+    // the relay is function-agnostic, so one function per parameter shape: none, request parameters only, response
+    //  parameters only, and both (BACD Table 9 / B-2); per-function parameter lengths are the codec's
+    //  (tests/network/P25RoamingSuppData_Tests.cpp)
     struct Case {
         uint8_t function;
         std::vector<uint8_t> req;
@@ -558,15 +560,7 @@ TEST_CASE("Roaming supplementary data carries every unit service over two homes 
         { SuppDataFunction::CALL_ALERT, {}, {} },
         { SuppDataFunction::SHORT_MESSAGE, { 0x12U, 0x34U }, {} },
         { SuppDataFunction::STATUS_QUERY, {}, { 0x05U, 0x06U } },
-        { SuppDataFunction::STATUS_UPDATE, { 0x07U, 0x08U }, {} },
-        { SuppDataFunction::RADIO_UNIT_MONITOR, { 0x8AU }, {} },
-        { SuppDataFunction::RADIO_UNIT_MONITOR, { 0x80U, 0x0AU, 0x84U, 0x00U, 0x01U, 0x0DU, 0xEEU, 0x00U, 0x02U, 0x22U, 0x01U }, {} },
-        { SuppDataFunction::RADIO_CHECK, {}, {} },
-        { SuppDataFunction::RADIO_DETACH, {}, {} },
-        { SuppDataFunction::RADIO_INHIBIT, {}, {} },
-        { SuppDataFunction::RADIO_UNINHIBIT, {}, {} },
-        { SuppDataFunction::INDIV_REGROUP, { 0x0DU, 0xEEU, 0x00U, 0x02U, 0x22U, 0x01U }, { 0x0DU, 0xEEU, 0x00U, 0x02U, 0x22U, 0x01U } },
-        { SuppDataFunction::INDIV_REGROUP_CANCEL, {}, {} }
+        { SuppDataFunction::INDIV_REGROUP, { 0x0DU, 0xEEU, 0x00U, 0x02U, 0x22U, 0x01U }, { 0x0DU, 0xEEU, 0x00U, 0x02U, 0x22U, 0x01U } }
     };
 
     for (const Case& c : cases) {

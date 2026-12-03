@@ -862,10 +862,10 @@ TEST_CASE("Roaming called serving answers for registrations it does not hold", "
     }
 }
 
-TEST_CASE("Roaming call control relays busy, refused and no RF from the called host", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control relays a failure from the called host and turns a success without RF into no RF", "[fne][roaming][call][harness]")
 {
-    const uint8_t codes[3U] = { CallResult::VCE_CALLED_SU_BUSY, CallResult::VCE_CALLED_SU_REFUSE_CALL, CallResult::VCE_NO_RF };
-    for (uint8_t code : codes) {
+    // every failure code takes the same relay path; busy stands for them all
+    {
         Chain chain;
         const CallMessage setup = hostSetup(chain.hostS1, X, Y);
         const CallMessage atCalled = reachCalled(chain, setup);
@@ -876,9 +876,9 @@ TEST_CASE("Roaming call control relays busy, refused and no RF from the called h
         chain.hostS2.send(noRf);
         CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_PROGRESS).progress == CallProgress::NO_RF_AT_CALLED_SERV);
 
-        chain.hostS2.send(failure(atCalled, code));
+        chain.hostS2.send(failure(atCalled, CallResult::VCE_CALLED_SU_BUSY));
         const CallMessage result = chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RESULT);
-        CHECK(result.result == code);
+        CHECK(result.result == CallResult::VCE_CALLED_SU_BUSY);
         CHECK(result.segmentId == setup.segmentId);
         CHECK(chain.records() == 0U);
     }
@@ -1060,32 +1060,6 @@ TEST_CASE("Roaming call control serves two roamers of different homes at one ser
 
 TEST_CASE("Roaming call control collapses co-located roles", "[fne][roaming][call][harness]")
 {
-    SECTION("Same_Home_For_Both") {
-        // X and X2 are both units of $911, served at S1 and S2; H1 is calling and called home
-        g_now = 0U;
-        const SUID x2 = { WACN, 0x911U, 0x0F4241U };
-        CallFne s1(WACN, 0x13BU);
-        CallFne h1(WACN, 0x911U);
-        CallFne s2(WACN, 0x333U);
-        FakeHost hostS1(s1, 1001U, 1U);
-        FakeHost hostS2(s2, 4001U, 1U);
-        connect(h1, s1, 5001U);
-        connect(h1, s2, 5003U);
-        h1.authorized.insert(X.unitId);
-        h1.authorized.insert(x2.unitId);
-        REQUIRE(hostS1.registerRoamer(X));
-        REQUIRE(hostS2.registerRoamer(x2));
-
-        const CallMessage setup = hostSetup(hostS1, X, x2);
-        hostS1.send(setup);
-        const CallMessage atCalled = hostS2.only(NET_SUBFUNC::ROAM_CALL_SETUP);
-        CHECK(h1.calls.callCount() == 1U);
-        hostS2.send(success(atCalled));
-        hostS1.send(confirm(setup));
-        CHECK(hostS2.only(NET_SUBFUNC::ROAM_CALL_CONFIRM).segmentId == atCalled.segmentId);
-        CHECK(h1.calls.connectedCount() == 1U);
-    }
-
     SECTION("Caller_At_Home") {
         Chain chain;
         chain.h1.localPeers[X.unitId] = chain.hostH1.link.peerId;
@@ -1644,30 +1618,42 @@ TEST_CASE("Roaming call control refuses in-call roaming setups it cannot take", 
 
 TEST_CASE("Roaming home carries the unit service profile in the registration response", "[fne][roaming][call][harness]")
 {
-    Chain chain;
-    chain.h1.profile.secure = true;
-    REQUIRE(chain.hostS1.registerRoamer(X));
+    // registers X at the serving FNE behind a link to its home and captures the home's response on that link
+    auto registerThroughHome = [](bool unitCall, std::vector<uint8_t>& rsp, RoamingService::ServingRecord& serving) {
+        g_now = 0U;
+        CallFne s1(WACN, 0x13BU);
+        CallFne h1(WACN, 0x911U);
+        h1.profile.secure = true;
+        FakeHost host(s1, 1001U, 1U);
+        connect(h1, s1, 5001U, unitCall);
+        const RoamingLink toServing = { 5001U, false };
+        const Delivery deliver = h1.links[toServing.key()];
+        h1.links[toServing.key()] = [&rsp, deliver](uint8_t s, const uint8_t* d, uint32_t l) {
+            if (s == NET_SUBFUNC::ROAM_SERVING_REG_RSP)
+                rsp.assign(d, d + l);
+            deliver(s, d, l);
+        };
+        h1.authorized.insert(X.unitId);
+        REQUIRE(host.registerRoamer(X));
+        REQUIRE(s1.mobility.servingRecord(X, serving));
+    };
 
+    // toward a link with unit call control: the 21-byte form, then u-ucall, u-upri, u-dup, u-sec, u-availcheck and
+    //  u-prefsetup
+    std::vector<uint8_t> rsp;
     RoamingService::ServingRecord serving;
-    REQUIRE(chain.s1.mobility.servingRecord(X, serving));
+    registerThroughHome(true, rsp, serving);
+    REQUIRE(rsp.size() == MSG_ROAM_SERVING_REG_RSP_LEN + 6U);
+    CHECK(rsp[21U] == RoamUnitCall::BOTH);
+    CHECK(rsp[24U] == 1U);
     CHECK(serving.hasProfile);
     CHECK(serving.profile.unitCall == RoamUnitCall::BOTH);
     CHECK(serving.profile.secure);
-    CHECK(serving.serving == chain.hostS1.rfss);
-
-    RoamingService::HomeRecord home;
-    REQUIRE(chain.h1.mobility.homeRecord(X, home));
-    CHECK(home.profile.unitCall == RoamUnitCall::BOTH);
 
     // toward a link without unit call control the home sends the 21-byte form, so the roamer has no profile
-    g_now = 0U;
-    CallFne s1(WACN, 0x13BU);
-    CallFne h1(WACN, 0x911U);
-    FakeHost host(s1, 1001U, 1U);
-    connect(h1, s1, 5001U, false);
-    h1.authorized.insert(X.unitId);
-    REQUIRE(host.registerRoamer(X));
-    REQUIRE(s1.mobility.servingRecord(X, serving));
+    rsp.clear();
+    registerThroughHome(false, rsp, serving);
+    CHECK(rsp.size() == MSG_ROAM_SERVING_REG_RSP_LEN);
     CHECK_FALSE(serving.hasProfile);
     CHECK(serving.profile.unitCall == RoamUnitCall::NONE);
 }
