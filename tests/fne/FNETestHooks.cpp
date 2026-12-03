@@ -1344,7 +1344,7 @@ void FNETestHooks::dispatchMetadata(TrafficNetwork& network, MetadataNetwork& me
 
 /* Looks up a foreign (SUID) registration entry. */
 
-bool FNETestHooks::findSuidRegistration(TrafficNetwork& network, const roaming::SUID& suid, fne_lookups::ForeignAffiliationLookup::Entry& entry)
+bool FNETestHooks::findSuidRegistration(TrafficNetwork& network, const roaming::SUID& suid, fne_lookups::P25ForeignAffiliationLookup::Entry& entry)
 {
     return network.m_foreignAffiliations.find(suid, entry);
 }
