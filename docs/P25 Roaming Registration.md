@@ -213,8 +213,11 @@ unit-to-unit mobility across systems is not yet supported:
 - PDU-borne SNDCP control data (for example context activation) and conventional data
   registration from a pool WUID are logged as denied. No local SNDCP state is created, nothing is
   forwarded, and no response is sent (both responses are FNE-owned).
-- Emergency alarms are acknowledged and logged (warning and activity log with SUID, WUID, and
-  site) but are not forwarded to the network.
+- Emergency alarms are acknowledged, logged (warning and activity log with SUID, WUID, and
+  site) and forwarded to the network under the SU's home identity, whatever its service profile:
+  the message header is flagged as for group voice and the trunking block carries the home Unit
+  ID. The FNE logs the alarm by SUID and does not record it as a subscriber operation of one of its
+  own units. A host never repeats such a block on air.
 - Acknowledgement, status query, group affiliation query, authentication, and radio monitor
   responses from a roaming SU are ignored (logged only in verbose mode).
 - A request from an unassigned pool WUID (including the responses above) is answered with a

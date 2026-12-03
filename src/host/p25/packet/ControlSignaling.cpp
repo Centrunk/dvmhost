@@ -780,8 +780,10 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 ISP_EMERG_ALRM_REQ* isp = static_cast<ISP_EMERG_ALRM_REQ*>(tsbk.get());
                 isp->setEmergency(true);
 
-                // validate the source RID
-                VALID_SRCID(tsbk->toString(true), TSBKO::ISP_EMERG_ALRM_REQ, srcId);
+                // validate the source RID; a roaming SU is authorized by its home system, not by this site's RID ACL
+                if (!roamingSrc) {
+                    VALID_SRCID(tsbk->toString(true), TSBKO::ISP_EMERG_ALRM_REQ, srcId);
+                }
 
                 // validate the target RID
                 VALID_TGID(tsbk->toString(true), TSBKO::ISP_EMERG_ALRM_REQ, srcId, dstId);
@@ -1529,6 +1531,11 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                             if (m_p25->m_enableControl) {
                                 return true; // do not repeat an inbound request on a trunking control channel
                             }
+
+                            // the block names a roaming SU by its home Unit ID, which is never placed on air
+                            if (m_p25->m_netSourceRoaming) {
+                                return true;
+                            }
                         }
                     }
                     break;
@@ -1838,12 +1845,14 @@ bool ControlSignaling::processRoamingUnit(lc::TSBK* tsbk, uint32_t srcId, uint32
     }
 
     case TSBKO::ISP_EMERG_ALRM_REQ:
-        LogWarning(LOG_RF, P25_TSDU_STR ", %s, roaming unit emergency alarm, not forwarded (requires roaming translation), netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u, dstId = %u, siteId = $%02X",
+        // an emergency alarm is served for every registered roamer, whatever its service profile; it reaches the
+        // network under the SU's home identity
+        LogWarning(LOG_RF, P25_TSDU_STR ", %s, roaming unit emergency alarm, netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u, dstId = %u, siteId = $%02X",
             tsbk->toString(true).c_str(), suid.netId, suid.sysId, suid.unitId, srcId, dstId, m_p25->m_siteData.siteId());
-        ::ActivityLogEx(LOG_P25, true, "emergency alarm request from roaming unit %u ($%05X.$%03X), wuid = %u, site $%02X, not forwarded",
+        ::ActivityLogEx(LOG_P25, true, "emergency alarm request from roaming unit %u ($%05X.$%03X), wuid = %u, site $%02X",
             suid.unitId, suid.netId, suid.sysId, srcId, m_p25->m_siteData.siteId());
-        writeRF_TSDU_ACK_FNE(srcId, TSBKO::ISP_EMERG_ALRM_REQ, false, true);
-        return false;
+        m_p25->m_affiliations->touchUnitRegTimer(srcId);
+        return true;
 
     case TSBKO::IOSP_ACK_RSP:
     case TSBKO::ISP_STS_Q_RSP:
@@ -2128,7 +2137,20 @@ void ControlSignaling::writeNetworkRF(lc::TSBK* tsbk, const uint8_t* data, bool 
     lc.setSrcId(tsbk->getSrcId());
     lc.setDstId(tsbk->getDstId());
 
-    const uint8_t controlByte = inbound ? network::NET_CTRL_ISP : 0U;
+    uint8_t controlByte = inbound ? network::NET_CTRL_ISP : 0U;
+
+    // the network knows a roaming SU by its home identity; a pool WUID never leaves the site
+    network::roaming::SUID suid;
+    if (m_p25->roamingSource(tsbk->getSrcId(), suid)) {
+        lc.setSrcId(suid.unitId);
+        lc.setNetId(suid.netId);
+        lc.setSysId(suid.sysId);
+        controlByte |= network::NET_CTRL_SRC_SUID;
+    }
+    else if (m_p25->isRoamingWuid(tsbk->getSrcId())) {
+        return;
+    }
+
     m_p25->m_network->writeP25TSDU(lc, data, controlByte);
     if (autoReset)
         m_p25->m_network->resetP25();
@@ -4517,9 +4539,18 @@ void ControlSignaling::writeNet_TSDU_From_RF(lc::TSBK* tsbk, uint8_t* data)
     // generate NID
     m_p25->m_nid.encode(data, DUID::TSDU);
 
+    // the copy for the network names a roaming SU by its home Unit ID; the message header carries its home system
+    const uint32_t rfSrcId = tsbk->getSrcId();
+    network::roaming::SUID suid;
+    if (m_p25->roamingSource(rfSrcId, suid)) {
+        tsbk->setSrcId(suid.unitId);
+    }
+
     // regenerate TSDU Data
     tsbk->setLastBlock(true); // always set last block -- this a Single Block TSDU
     tsbk->encode(data);
+
+    tsbk->setSrcId(rfSrcId);
 
     // add status bits
     P25Utils::addStatusBits(data, P25_TSDU_FRAME_LENGTH_BITS, false, false);
