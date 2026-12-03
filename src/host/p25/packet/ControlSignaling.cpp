@@ -2042,7 +2042,7 @@ bool ControlSignaling::processRoamingUnit(lc::TSBK* tsbk, uint32_t srcId, uint32
         return false;
 
     default:
-        LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, roaming unit service not supported (requires roaming translation), netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u, dstId = %u",
+        LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, roaming unit service not supported, netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u, dstId = %u",
             tsbk->toString(true).c_str(), suid.netId, suid.sysId, suid.unitId, srcId, dstId);
         writeRF_TSDU_Deny(srcId, WUID_FNE, ReasonCode::DENY_SYS_UNSUPPORTED_SVC, lco, false, false, true);
         return false;

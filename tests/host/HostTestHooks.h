@@ -766,6 +766,15 @@ public:
     static bool p25IsPermittedNetworkTarget(const p25::Control& control, uint32_t dstId, bool dstSuid, uint32_t netId, uint32_t sysId,
         bool srcSuid = false);
     /**
+     * @brief Names the parties of unit-to-unit voice from RF for the network, as a P25 controller does.
+     * @param control P25 controller.
+     * @param srcId On-air source address.
+     * @param dstId On-air destination address.
+     * @param[out] naming Network identities and message header flags.
+     * @returns bool True if the voice can be named for the network; otherwise, false.
+     */
+    static bool p25RfUnitVoiceNaming(const p25::Control& control, uint32_t srcId, uint32_t dstId, p25::UnitNaming& naming);
+    /**
      * @brief Advances P25 U2U availability transaction timers.
      * @param control P25 control instance.
      * @param ms Elapsed milliseconds.

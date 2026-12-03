@@ -7110,6 +7110,75 @@ TEST_CASE("P25 unit call control keeps its calls consistent while the RF thread 
     p25::lc::TSBK::setSiteData(previous);
 }
 
+TEST_CASE("P25 voice channel permit is read as one unit while the RPC thread replaces it",
+    "[p25][host][roaming][u2u][permit][concurrency]")
+{
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const uint16_t localPort = reserveLoopbackPort();
+    REQUIRE(localPort != 0U);
+    P25HostHarness voice(false, true, localPort, 2U, false, false, true);
+    HostTestHooks::p25SetSiteData(*voice.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+
+    // two complete unit-to-unit permits between WUIDs 9000000 and 9000001, whose roamers are homed in different systems
+    const auto permitOf = [](uint32_t sysId, uint32_t srcUnitId, uint32_t dstUnitId) {
+        json::object req = unitToUnitPermit(9000001U, 9000000U);
+        setPermitField(req, "roamPoolStart", 9000000U);
+        setPermitField(req, "roamPoolEnd", 9000010U);
+        setPermitField(req, "roamWuid", 9000000U);
+        setPermitField(req, "roamNetId", 0xBB800U);
+        setPermitField(req, "roamSysId", sysId);
+        setPermitField(req, "roamUnitId", srcUnitId);
+        setPermitField(req, "roamDstWuid", 9000001U);
+        setPermitField(req, "roamDstNetId", 0xBB800U);
+        setPermitField(req, "roamDstSysId", sysId);
+        setPermitField(req, "roamDstUnitId", dstUnitId);
+        return req;
+    };
+    const json::object permitA = permitOf(0x002U, 1002U, 1005U);
+    const json::object permitB = permitOf(0x003U, 2002U, 2005U);
+    json::object first = permitA;
+    REQUIRE(HostTestHooks::p25PermitTG(*voice.m_control, first));
+
+    std::atomic<bool> done(false);
+    std::atomic<uint32_t> refused(0U);
+
+    // the RPC thread: the control channel alternates the two permits, for at most 200 ms
+    std::thread rpc([&]() {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        for (uint32_t i = 0U; i < 4000U && std::chrono::steady_clock::now() < until; i++) {
+            json::object req = ((i & 1U) != 0U) ? permitA : permitB;
+            if (!HostTestHooks::p25PermitTG(*voice.m_control, req)) {
+                refused++;
+            }
+        }
+
+        done.store(true);
+    });
+
+    // the RF thread: every naming of RF voice from the roamer is the whole of one permit, never parts of both
+    uint32_t reads = 0U;
+    uint32_t mixed = 0U;
+    while (!done.load()) {
+        p25::UnitNaming naming;
+        const bool named = HostTestHooks::p25RfUnitVoiceNaming(*voice.m_control, 9000000U, 9000001U, naming);
+        const bool isA = named && naming.srcId == 1002U && naming.dstId == 1005U && naming.sysId == 0x002U;
+        const bool isB = named && naming.srcId == 2002U && naming.dstId == 2005U && naming.sysId == 0x003U;
+        if (!isA && !isB) {
+            mixed++;
+        }
+
+        reads++;
+    }
+
+    rpc.join();
+
+    CHECK(refused.load() == 0U);
+    CHECK(reads > 0U);
+    CHECK(mixed == 0U);
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
 TEST_CASE("P25 unit call control voice names each party by its home identity on the voice channel", "[p25][host][roaming][u2u][voice]")
 {
     using network::roaming::SUID;

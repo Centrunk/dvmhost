@@ -955,9 +955,10 @@ bool Data::processConvDataReg(const uint8_t* pduUserData, uint32_t length)
         return false;
     }
 
-    // roaming SU WUIDs are local only until roaming identity translation exists; data registration is FNE-owned
+    // packet data is not served to a roaming SU, since no data service names its WUID by its home identity; data
+    //  registration is FNE-owned
     if (m_p25->m_wuidLookup->isPoolWuid(registration.llId)) {
-        LogWarning(LOG_RF, P25_PDU_STR ", CONV_DATA_REG (Conventional Data Registration) denial, roaming unit packet data not supported (requires roaming translation), llId = %u",
+        LogWarning(LOG_RF, P25_PDU_STR ", CONV_DATA_REG (Conventional Data Registration) denial, roaming unit packet data not supported, llId = %u",
             registration.llId);
         return false;
     }
@@ -983,9 +984,10 @@ bool Data::processSNDCPControl(const uint8_t* pduUserData, uint32_t length)
 
     uint32_t llId = m_rfAssembler->dataHeader.getLLId();
 
-    // roaming SU WUIDs are local only until roaming identity translation exists; no SNDCP state is created for one
+    // packet data is not served to a roaming SU, since no data service names its WUID by its home identity; no SNDCP
+    //  state is created for one
     if (m_p25->m_wuidLookup->isPoolWuid(llId)) {
-        LogWarning(LOG_RF, P25_PDU_STR ", SNDCP_CTRL_DATA (SNDCP Control Data) denial, roaming unit packet data not supported (requires roaming translation), llId = %u",
+        LogWarning(LOG_RF, P25_PDU_STR ", SNDCP_CTRL_DATA (SNDCP Control Data) denial, roaming unit packet data not supported, llId = %u",
             llId);
         return false;
     }
@@ -1056,7 +1058,8 @@ void Data::writeNetwork(const uint8_t currentBlock, const uint8_t* data, uint32_
     if (m_p25->m_network == nullptr)
         return;
 
-    // roaming SU WUIDs are local only until roaming identity translation exists; the LLID is the source of an
+    // packet data of a roaming SU does not cross the network, since no data service names its WUID by its home
+    // identity; the LLID is the source of an
     // unextended PDU and the destination of an extended-address PDU, whose source is the source LLID
     if (m_p25->m_wuidLookup->isPoolWuid(m_rfAssembler->dataHeader.getLLId()))
         return;
