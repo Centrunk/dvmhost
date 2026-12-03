@@ -174,6 +174,15 @@ namespace network
             ROAM_CALL_RESULT = 0x43U,               //!< P25 Roaming SU-to-SU Call Result (toward the calling side)
             ROAM_CALL_CONFIRM = 0x44U,              //!< P25 Roaming SU-to-SU Call Confirm (toward the called side)
             ROAM_CALL_RELEASE = 0x46U,              //!< P25 Roaming SU-to-SU Call Release (either direction)
+            ROAM_GRP_CALL_SETUP = 0x50U,            //!< P25 Roaming Group Call Segment Setup (serving to group home, or group home to serving)
+            ROAM_GRP_CALL_RESULT = 0x51U,           //!< P25 Roaming Group Call Segment Setup Result (answers ROAM_GRP_CALL_SETUP)
+            ROAM_GRP_PTT_REQUEST = 0x52U,           //!< P25 Roaming Group PTT Transmit Request (serving to group home)
+            ROAM_GRP_PTT_GRANT = 0x53U,             //!< P25 Roaming Group PTT Transmit Grant (group home to serving)
+            ROAM_GRP_PTT_START = 0x54U,             //!< P25 Roaming Group PTT Transmit Start (group home to the other servings)
+            ROAM_GRP_PTT_DENY = 0x55U,              //!< P25 Roaming Group PTT Transmit Deny (group home to serving)
+            ROAM_GRP_PTT_END = 0x56U,               //!< P25 Roaming Group PTT Transmit End (either direction)
+            ROAM_GRP_PTT_WAIT = 0x57U,              //!< P25 Roaming Group PTT Transmit Wait (group home to serving)
+            ROAM_GRP_CALL_RELEASE = 0x58U,          //!< P25 Roaming Group Call Release of a segment or the whole call (either direction)
             ROAM_GEN_RSP = 0x7FU                   //!< P25 Roaming General Response (unsupported request)
         };
     };
