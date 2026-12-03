@@ -358,7 +358,9 @@ protocols:
         #   list is ignored whole.
         roamingGroupMap: []
         # Flag indicating whether an extended group affiliation request for a group that is neither homed in this
-        #   system nor listed in roamingGroupMap is refused. When false, it affiliates the same-numbered local talkgroup.
+        #   system nor listed in roamingGroupMap is refused. When false, the group is served on the same-numbered local
+        #   talkgroup. Either way a group homed in another system is accepted only after the FNE has registered it with
+        #   its group home; without an FNE link that negotiated P25 roaming the request fails (AFF_FAIL).
         roamingStrictGroups: false
         # Time to wait for the home system's answer to a roaming Serving Registration (milliseconds, greater than 0).
         #   This is an engineering choice; the standards define no SU wait time for the response.
