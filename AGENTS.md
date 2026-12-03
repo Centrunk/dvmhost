@@ -16,11 +16,15 @@ When changing code:
    explicitly changes it.
 2. Match the style of the surrounding subsystem. This repository has a stable
    house style, but some firmware and imported code have their own conventions.
-3. Keep patches focused. Do not combine a functional change with broad cleanup,
+3. Pay particular attention to code location, naming, and organization. It is
+   important to be consistent with project style and norms: place a new file in
+   the folder and namespace that already hold code of its kind, and name it the
+   way its neighbours are named.
+4. Keep patches focused. Do not combine a functional change with broad cleanup,
    renaming, or reformatting.
-4. Add or update focused tests for protocol, parser, state-machine, and boundary
+5. Add or update focused tests for protocol, parser, state-machine, and boundary
    changes.
-5. Do not claim standards compliance from an encode/decode round trip alone.
+6. Do not claim standards compliance from an encode/decode round trip alone.
    Prefer independent known-answer vectors or captured, documented wire values.
 
 ## Repository layout
