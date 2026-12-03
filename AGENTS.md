@@ -28,10 +28,11 @@ When changing code:
 - `src/common`: shared codecs, protocol primitives, networking, crypto, and
   utility code.
 - `src/host`: the modem host and DMR/P25/NXDN RF processing.
-  - `src/host/p25/packet` (namespace `p25::packet`) is reserved for code directly
-    related to encoding and decoding on the air interface. Do not place call
-    control, transaction state, network clients, or other state machines there,
-    even when they cause frames to be sent.
+  - `src/host/dmr/packet`, `src/host/p25/packet`, and `src/host/nxdn/packet`
+    (namespaces `dmr::packet`, `p25::packet`, and `nxdn::packet`) are reserved
+    for code directly related to encoding and decoding on the air interface. Do
+    not place call control, transaction state, network clients, or other state
+    machines there, even when they cause frames to be sent.
 - `src/fne`: fixed-network equipment, call handlers, packet data, and OTAR.
 - `src/fw/modem`, `src/fw/hotspot`, `src/fw/v24`: embedded firmware and platform
   code. Treat timing, memory, and hardware constraints as part of the interface.
