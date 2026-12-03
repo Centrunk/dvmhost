@@ -384,6 +384,9 @@ namespace p25
                 DENY_PTT_COLLIDE = 0x67U,               //!< Push-to-Talk Collision
                 DENY_PTT_BONK = 0x77U,                  //!< Push-to-Talk Denial/Bonk
 
+                DENY_CALL_OPTIONS_NOT_VALID = 0xF0U,    //!< Call Options Not Valid For This Service
+                DENY_PROTECT_OPTION_NOT_VALID = 0xF1U,  //!< Protection Service Option Not Valid
+
                 DENY_SYS_UNSUPPORTED_SVC = 0xFFU,       //!< Service Unsupported
             
             // Queue Codes

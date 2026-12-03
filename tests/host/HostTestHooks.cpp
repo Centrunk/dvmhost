@@ -695,6 +695,13 @@ p25::lookups::P25RoamingClient* HostTestHooks::p25RoamingClient(p25::Control& co
     return control.m_roamingClient;
 }
 
+/* Gets the P25 roaming group client. */
+
+p25::lookups::P25RoamingGroupClient* HostTestHooks::p25RoamingGroupClient(p25::Control& control)
+{
+    return control.m_roamingGroupClient;
+}
+
 /* Gets the network instance the P25 controller currently references. */
 
 network::Network* HostTestHooks::p25Network(const p25::Control& control)
