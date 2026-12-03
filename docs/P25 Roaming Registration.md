@@ -342,8 +342,10 @@ unchanged.
   and otherwise as source address 0: a foreign Unit ID is never placed in an on-air address field.
   When `allowExplicitSourceId` is enabled the Explicit Source ID link control carries the source's
   full home identity (WACN ID, System ID and Unit ID) in the voice stream.
-- Peers that do not know the flag (older hosts, bridges, consoles) read the home Unit ID as an
-  ordinary source ID.
+- The FNE sends a flagged header only to peers that understand the flag: roaming sites, hosts that
+  sent `p25HomeIdentity`, negotiated FNE links, and SysView and console peers (which show the home
+  Unit ID as an ordinary source ID). Older hosts, bridges and patch peers never receive it; see
+  [Compatibility with older peers](#compatibility-with-older-peers).
 
 ### Between systems
 
@@ -939,6 +941,67 @@ The host hookup is a later change; the FNE side is in place.
 | General FNE destinations | 3.9.1 | Refused with `SDE_CALLED_UNKNOWN`. |
 | Group short message and status update | Table 1 | Accepted on the group path like the emergency functions. |
 | Group SD interest Query, Home Deregistration | BACA 5.5 | Not used. |
+
+## Compatibility with older peers
+
+An older peer is a host or FNE built without P25 roaming. It keeps working for own-system
+traffic. It never receives anything specific to roaming, and roamers and groups homed in other
+systems are not carried through it.
+
+### What is negotiated
+
+- An FNE answers the RPTC with the extended ACK (flags, WACN ID and System ID) only when the peer
+  sent `p25Roaming` or `p25HomeIdentity`. Every other peer gets the 1 byte `$80` ACK it got before.
+- `p25Roaming` is the control channel's roaming offer. P25 roaming is active on a link only after
+  both sides confirm it. That covers the `ROAMING` function, the SUID announcements and, on an
+  upstream FNE link, a party named by its home identity.
+- `p25HomeIdentity` is a boolean login key that every current host sends. It marks a host
+  (conventional, DVRS or voice channel) that offers no roaming but understands the
+  `NET_CTRL_SRC_SUID` / `NET_CTRL_DST_SUID` control bits. Older FNEs ignore the key.
+- A host learns whether its FNE knows the control bits from the ACK's roaming capable bit. A
+  1 byte ACK leaves it clear.
+
+### What an older peer sees
+
+- The base 1 byte RPTC ACK.
+- Unit (de)registration announcements in the base 3 byte form. A host adds the protocol byte only
+  toward an FNE that answered roaming capable.
+- Own-system P25 headers, `GRANT_REQ` and `GRANT_REL` messages. These are byte-identical to
+  earlier releases: control bits clear, bytes 4-8 zero.
+- Nothing else: no `ROAMING` function, no SUID announcement, no flagged header (LDU, TDU, TDULC or
+  TSDU), and no grant request or release naming a home system.
+
+### What fails closed
+
+Each case below is dropped where it would be sent. The drop logs a warning naming the link, at
+most once a minute per link. The warning reads "did not negotiate P25 roaming, P25 roaming traffic
+not sent".
+
+- Host to an older FNE: voice, terminators and TSDUs of a roaming party, a roamer's grant request
+  or release, `ROAMING` messages and SUID announcements. A roamer admitted before the FNE was
+  replaced with an older one is still served on RF, but nothing about it reaches the network.
+- FNE to an older host, bridge, patch or downstream FNE: flagged headers, `ROAMING` messages and
+  SUID announcements. SysView and console peers still receive flagged traffic, as before.
+- FNE to an older upstream FNE: the same, plus the protocol byte of the unit registration
+  announcement.
+- A neighbor FNE link that has not negotiated roaming receives no flagged header, even from a
+  current FNE. A current FNE would drop it on receipt anyway.
+
+### Mixed-version matrix
+
+| Combination | Own-system traffic | Roaming |
+|---|---|---|
+| Current FNE, older host | As before | Absent; that host registers SUs as it did before |
+| Current host, older FNE | As before (3 byte unit registration, base headers) | Absent; roaming traffic dropped at the host |
+| Current FNE, older downstream FNE | As before | Absent; nothing flagged reaches it |
+| Current FNE, older upstream FNE | As before | Absent; dropped at the current FNE |
+| Current FNE, current host or FNE, roaming off | As before (byte-identical) | Absent |
+
+### Upgrade order
+
+Upgrade the FNEs first, then the control channel hosts, then the voice channel, conventional and
+DVRS hosts. Turn on `allowRoaming` and the FNE `system` identity only after every peer on the path
+has been upgraded. Until then the feature stays off on links that carry older peers.
 
 ## Behavior changes regardless of `allowRoaming`
 
