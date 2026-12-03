@@ -408,9 +408,9 @@ system must be listed in `p25RoamingGroupSystems` with that talkgroup; any other
 `MME_SG_REG_DISALLOWED`, and a group with no active rule `MME_SG_UNKNOWN`. The group home keeps one
 record per registered serving RFSS, refreshed by each registration and dropped at
 `p25RoamingExpires`, on a Serving Deregistration from the link it was learned on (otherwise
-`MME_OBJ_NOT_REG_AT_SERV`), on a Home Query answered `MME_SG_UNKNOWN`, or by a Non-Roamed Home
-Deregistration sent when the rule turns inactive or the system is no longer allowed (checked every
-5 seconds). The group service profile carries only the rule's strapping as `g-sec` (strapped:
+`MME_OBJ_NOT_REG_AT_SERV`), or by a Non-Roamed Home Deregistration sent when the rule turns
+inactive or the system is no longer allowed (checked every 5 seconds). The group home never sends a
+Home Query; a serving or transit FNE still answers or relays one it receives. The group service profile carries only the rule's strapping as `g-sec` (strapped:
 secure only; clear: clear only); every other attribute is absent and reads as its BACA default.
 
 ```yaml
