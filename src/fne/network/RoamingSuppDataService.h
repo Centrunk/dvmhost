@@ -514,23 +514,6 @@ namespace network
          * @returns roaming::RfssIdentity Serving RFSS identity, or all zero without a system identity.
          */
         roaming::RfssIdentity ownServing() const;
-        /**
-         * @brief Packs an RFSS identity into a table key.
-         * @param rfss RFSS identity.
-         * @returns uint64_t Key.
-         */
-        static uint64_t rfssKey(const roaming::RfssIdentity& rfss);
-        /**
-         * @brief Runs deferred sends.
-         * @param actions Deferred sends; cleared.
-         */
-        static void runActions(ActionList& actions);
-        /**
-         * @brief Gets a short link name for logs.
-         * @param link Link.
-         * @returns const char* "UPSTREAM" or "PEER".
-         */
-        static const char* linkName(const RoamingLink& link);
     };
 } // namespace network
 

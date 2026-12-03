@@ -524,12 +524,11 @@ namespace network
              * @param streamId Stream ID.
              * @param duid DUID.
              * @param fromUpstream Flag indicating the message arrived from an upstream master.
-             * @param unitToUnit Flag indicating a unit-to-unit service, which needs unit-to-unit permission on the next hop.
              * @param callStarted Flag indicating the message started a call (for call metrics).
              * @returns bool True, if the message was delivered or needs no delivery, otherwise false.
              */
             bool routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
-                uint32_t streamId, P25DEF::DUID::E duid, bool fromUpstream, bool unitToUnit, bool callStarted);
+                uint32_t streamId, P25DEF::DUID::E duid, bool fromUpstream, bool callStarted);
             /**
              * @brief Helper to hand unit-to-unit voice to roaming call control: voice of an established roaming call goes
              *  to the call's other hop only, and voice with a party away from home that maps to no call is dropped.
@@ -657,12 +656,11 @@ namespace network
              * @param sysId Home System ID of the parties named by home identity (ignored when partyFlags is zero).
              * @param partyFlags NET_CTRL_SRC_SUID and NET_CTRL_DST_SUID flags naming the parties that are units of
              *  the home system; the block carries their home Unit IDs.
-             * @param upstream Flag indicating peerId is an upstream master link.
              * @returns True, if granted, otherwise false.
              */
             bool write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstId,
                 uint8_t serviceOptions, bool grp, bool requestingPeer = false, uint32_t netId = 0U, uint32_t sysId = 0U,
-                uint8_t partyFlags = 0U, bool upstream = false);
+                uint8_t partyFlags = 0U);
             /**
              * @brief Helper to write a deny packet.
              * @param peerId Peer ID.
@@ -694,11 +692,10 @@ namespace network
              * @param sysId Home System ID of the parties named by home identity (ignored when partyFlags is zero).
              * @param partyFlags NET_CTRL_SRC_SUID and NET_CTRL_DST_SUID flags naming the parties that are units of
              *  the home system.
-             * @param upstream Flag indicating peerId is an upstream master link (ignored when peerId is zero).
              * @param inbound Flag indicating the block is an inbound request (NET_CTRL_ISP), which a host never airs.
              */
             void write_TSDU(uint32_t peerId, p25::lc::TSBK* tsbk, uint32_t netId = 0U, uint32_t sysId = 0U,
-                uint8_t partyFlags = 0U, bool upstream = false, bool inbound = false);
+                uint8_t partyFlags = 0U, bool inbound = false);
         };
     } // namespace callhandler
 } // namespace network

@@ -81,24 +81,6 @@ bool SuidRegistrationTable::affiliate(const SUID& suid, uint32_t peerId, uint32_
     return true;
 }
 
-/* Clears a foreign SU's group affiliation when it is held by the specified peer. */
-
-bool SuidRegistrationTable::unaffiliate(const SUID& suid, uint32_t peerId)
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    auto it = m_entries.find(suid.pack());
-    if (it == m_entries.end() || it->second.peerId != peerId) {
-        return false;
-    }
-
-    it->second.talkgroup = 0U;
-    if (!it->second.registered) {
-        m_entries.erase(it);
-    }
-
-    return true;
-}
-
 /* Replaces a peer's foreign registrations with a complete snapshot. */
 
 std::vector<SUID> SuidRegistrationTable::replacePeerRegistrations(uint32_t peerId, const std::vector<SUID>& regs)

@@ -104,9 +104,8 @@ TEST_CASE("Group call codec encodes known-answer vectors", "[network][roaming][g
         CHECK(RoamingGroupCall::messageLength(NET_SUBFUNC::ROAM_GRP_PTT_REQUEST) == 36U);
     }
 
-    SECTION("PTT_Grant_Wait_End") {
-        for (uint8_t subFunc : { (uint8_t)NET_SUBFUNC::ROAM_GRP_PTT_GRANT, (uint8_t)NET_SUBFUNC::ROAM_GRP_PTT_WAIT,
-                 (uint8_t)NET_SUBFUNC::ROAM_GRP_PTT_END }) {
+    SECTION("PTT_Grant_End") {
+        for (uint8_t subFunc : { (uint8_t)NET_SUBFUNC::ROAM_GRP_PTT_GRANT, (uint8_t)NET_SUBFUNC::ROAM_GRP_PTT_END }) {
             GroupCallMessage msg = base(subFunc);
             msg.talker = SUID{ 0xDEE00U, 0x13BU, 0x0007D1U };
             msg.streamId = 0x00000042U;

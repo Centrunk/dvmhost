@@ -48,12 +48,5 @@ void TrafficNetwork::PacketHandler::roaming(TrafficNetwork* network, NetPacketRe
     link.upstream = false;
     const uint8_t subFunc = req->fneHeader.getSubFunction();
     const uint32_t length = static_cast<uint32_t>(req->length);
-    if (roaming::RoamingSuppData::isSuppDataMessage(subFunc, req->buffer, length))
-        network->m_roamingSuppData->process(link, subFunc, req->buffer, length, now);
-    else if (roaming::RoamingCall::isCallMessage(subFunc, req->buffer, length))
-        network->m_roamingCall->process(link, subFunc, req->buffer, length, now);
-    else if (roaming::RoamingGroupCall::isGroupCallMessage(subFunc, req->buffer, length))
-        network->m_roamingGroupCall->process(link, subFunc, req->buffer, length, now);
-    else
-        network->m_roaming->process(link, subFunc, req->buffer, length, now);
+    network->dispatchRoaming(link, subFunc, req->buffer, length, now);
 }

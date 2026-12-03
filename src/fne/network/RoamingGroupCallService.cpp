@@ -380,12 +380,6 @@ void RoamingGroupCallService::clock(uint64_t nowMs)
                         req = LocalRequest();
                     }
                 }
-                else if (req.waiting) {
-                    // WaitTimeout: ask again (BACA 7.9.5, 7.10.2)
-                    if (nowMs >= req.timeoutMs) {
-                        servingSendRequest(actions, seg, own, nowMs);
-                    }
-                }
                 else if (nowMs >= req.timeoutMs) {
                     // RequestTimeout: DVM policy acts as a deny (BACA 7.10.1)
                     LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, PTT request unanswered, denied, sgid = $%05X.$%03X.$%04X, srcId = %u",
@@ -610,20 +604,6 @@ size_t RoamingGroupCallService::transitSegmentCount() const
 //  Private Class Members
 // ---------------------------------------------------------------------------
 
-/* Gets a printable link direction. */
-
-const char* RoamingGroupCallService::linkName(const RoamingLink& link)
-{
-    return link.upstream ? "UPSTREAM" : "PEER";
-}
-
-/* Packs an RFSS identity into a map key. */
-
-uint64_t RoamingGroupCallService::rfssKey(const RfssIdentity& rfss)
-{
-    return ((uint64_t)(rfss.netId & ROAM_MAX_WACN) << 20) | ((uint64_t)(rfss.sysId & ROAM_MAX_SYSID) << 8) | rfss.rfssId;
-}
-
 /* Compares the precedence of two talk spurts or setups. */
 
 int RoamingGroupCallService::precedence(uint8_t a, uint8_t b)
@@ -675,17 +655,6 @@ const char* RoamingGroupCallService::admissionRefusal(bool hasReg, const Roaming
     return nullptr;
 }
 
-/* Runs deferred actions after the lock is released. */
-
-void RoamingGroupCallService::runActions(ActionList& actions)
-{
-    for (auto& action : actions) {
-        action();
-    }
-
-    actions.clear();
-}
-
 /* Allocates a nonzero identifier. */
 
 uint32_t RoamingGroupCallService::allocateId()
@@ -695,17 +664,6 @@ uint32_t RoamingGroupCallService::allocateId()
         m_nextId++;
     }
     return m_nextId;
-}
-
-/* Gets this FNE's serving RFSS identity. */
-
-RfssIdentity RoamingGroupCallService::ownRfss(uint32_t netId, uint32_t sysId)
-{
-    RfssIdentity rfss;
-    rfss.netId = netId;
-    rfss.sysId = sysId;
-    rfss.rfssId = 0U;
-    return rfss;
 }
 
 /* Logs a dropped voice frame once per link and stream. */
@@ -733,12 +691,7 @@ void RoamingGroupCallService::queueSend(ActionList& actions, const RoamingLink& 
         return;
     }
 
-    std::vector<uint8_t> bytes(buffer, buffer + len);
-    RoamingServiceHost* host = m_host;
-    const uint8_t subFunc = msg.subFunc;
-    actions.push_back([host, link, subFunc, bytes]() {
-        host->sendRoaming(link, subFunc, bytes.data(), (uint32_t)bytes.size());
-    });
+    queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, len);
 }
 
 /* Queues a GRP_CALL_RESULT answering a setup. */
@@ -1330,7 +1283,6 @@ void RoamingGroupCallService::handleServing(ActionList& actions, const RoamingLi
     case NET_SUBFUNC::ROAM_GRP_PTT_GRANT:
         if (req.active && req.sent && !req.granted && req.streamId == msg.streamId) {
             req.granted = true;
-            req.waiting = false;
             req.voiceSeen = false;
             req.lastVoiceMs = nowMs;
             LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, PTT granted, sgid = $%05X.$%03X.$%04X, srcId = %u, streamId = %u", seg.sgid.netId,
@@ -1352,12 +1304,6 @@ void RoamingGroupCallService::handleServing(ActionList& actions, const RoamingLi
             LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, PTT denied, reason = %u, sgid = $%05X.$%03X.$%04X, srcId = %u", msg.reason,
                 seg.sgid.netId, seg.sgid.sysId, seg.sgid.groupId, req.talker.unitId);
             servingEndRequest(actions, seg, true, nowMs, msg.reason);
-        }
-        break;
-    case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
-        if (req.active && req.sent && !req.granted && req.streamId == msg.streamId) {
-            req.waiting = true;
-            req.timeoutMs = nowMs + ROAM_GRP_PTT_WAIT_TIMEOUT_MS;
         }
         break;
     case NET_SUBFUNC::ROAM_GRP_PTT_START:
@@ -1392,7 +1338,6 @@ void RoamingGroupCallService::servingSendRequest(ActionList& actions, ServingSeg
 {
     LocalRequest& req = seg.request;
     req.sent = true;
-    req.waiting = false;
     req.nextTxMs = nowMs + ROAM_GRP_PTT_REQUEST_INTERVAL_MS;
     req.timeoutMs = nowMs + ROAM_GRP_PTT_REQUEST_TIMEOUT_MS;
 

@@ -495,7 +495,7 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
                         std::unordered_map<uint32_t, uint32_t> affiliations;
                         affiliations.reserve(len);
                         uint32_t offs = 4U;
-                        for (uint32_t i = 0U; i < len; i++, offs += 8U) {
+                        for (uint32_t i = 0U; i < len; i++) {
                             const uint32_t srcId = GET_UINT24(req->buffer, offs);
                             const uint32_t dstId = GET_UINT24(req->buffer, offs + 4U);
 
@@ -505,6 +505,7 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
                             }
 
                             affiliations[srcId] = dstId;
+                            offs += 8U;
                         }
 
                         network->replacePeerAffiliations(peerId, affiliations);
@@ -550,7 +551,7 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
                         std::vector<uint32_t> registrations;
                         registrations.reserve(len);
                         uint32_t offs = 4U;
-                        for (uint32_t i = 0U; i < len; i++, offs += 3U) {
+                        for (uint32_t i = 0U; i < len; i++) {
                             const uint32_t srcId = GET_UINT24(req->buffer, offs);
 
                             if (srcId == P25DEF::WUID_FNE) {
@@ -559,6 +560,7 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
                             }
 
                             registrations.push_back(srcId);
+                            offs += 3U;
                         }
 
                         // the snapshot carries no protocol, so it never releases a P25 roamer (no localRegistration)
@@ -627,7 +629,6 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
     case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID:       // Announce Foreign Unit Registration (SUID)
     case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID:     // Announce Foreign Unit Deregistration (SUID)
     case NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID:      // Announce Foreign Group Affiliation (SUID)
-    case NET_SUBFUNC::ANNC_SUBFUNC_GRP_UNAFFIL_SUID:    // Announce Foreign Group Affiliation Removal (SUID)
     case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID:      // Announce Update All Foreign Unit Registrations (SUID)
     case NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID:         // Announce Update All Foreign Affiliations (SUID)
         {

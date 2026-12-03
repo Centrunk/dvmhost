@@ -181,7 +181,6 @@ namespace network
             ROAM_GRP_PTT_START = 0x54U,             //!< P25 Roaming Group PTT Transmit Start (group home to the other servings)
             ROAM_GRP_PTT_DENY = 0x55U,              //!< P25 Roaming Group PTT Transmit Deny (group home to serving)
             ROAM_GRP_PTT_END = 0x56U,               //!< P25 Roaming Group PTT Transmit End (either direction)
-            ROAM_GRP_PTT_WAIT = 0x57U,              //!< P25 Roaming Group PTT Transmit Wait (group home to serving)
             ROAM_GRP_CALL_RELEASE = 0x58U,          //!< P25 Roaming Group Call Release of a segment or the whole call (either direction)
             ROAM_SD_REQ = 0x60U,                    //!< P25 Roaming Supplementary Data Request (toward the destination)
             ROAM_SD_RSP = 0x61U,                    //!< P25 Roaming Supplementary Data Response (toward the source)

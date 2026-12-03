@@ -409,8 +409,7 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[network][roaming
         entry.suid = suid;
         entry.talkgroup = 4001U;
 
-        const uint8_t unitForms[3U] = { NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID,
-            NET_SUBFUNC::ANNC_SUBFUNC_GRP_UNAFFIL_SUID };
+        const uint8_t unitForms[2U] = { NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID };
         for (uint8_t subFunc : unitForms) {
             INFO("subFunc " << (uint32_t)subFunc);
             REQUIRE(Roaming::encodeSuidAnnouncement(subFunc, entry, buffer, sizeof(buffer)) == 8U);

@@ -76,13 +76,6 @@ namespace network
          */
         bool affiliate(const roaming::SUID& suid, uint32_t peerId, uint32_t talkgroup);
         /**
-         * @brief Clears a foreign SU's group affiliation when it is held by the specified peer.
-         * @param suid Foreign SUID.
-         * @param peerId Announcing peer ID.
-         * @returns bool True if cleared; otherwise, false.
-         */
-        bool unaffiliate(const roaming::SUID& suid, uint32_t peerId);
-        /**
          * @brief Replaces a peer's foreign registrations with a complete snapshot.
          * @param peerId Announcing peer ID.
          * @param regs Complete list of foreign SUIDs registered behind the peer.

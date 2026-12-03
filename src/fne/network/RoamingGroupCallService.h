@@ -306,11 +306,10 @@ namespace network
             uint8_t serviceOptions = 0U;                //!< Service options.
             bool grantRequest = false;                  //!< Flag indicating a grant request rather than voice started it.
             bool sent = false;                          //!< Flag indicating a PTT_REQUEST was sent.
-            bool waiting = false;                       //!< Flag indicating the group home answered PTT_WAIT.
             bool granted = false;                       //!< Flag indicating the group home granted the floor.
             bool voiceSeen = false;                     //!< Flag indicating a voice frame arrived since the grant.
             uint64_t nextTxMs = 0U;                     //!< Time of the next PTT_REQUEST repetition in milliseconds.
-            uint64_t timeoutMs = 0U;                    //!< RequestTimeout, WaitTimeout or setup timeout in milliseconds.
+            uint64_t timeoutMs = 0U;                    //!< RequestTimeout or setup timeout in milliseconds.
             uint64_t lastVoiceMs = 0U;                  //!< Time of the last voice frame (or the grant) in milliseconds.
         };
 
@@ -370,18 +369,6 @@ namespace network
                                                                             //!<  host was denied.
 
         /**
-         * @brief Gets a printable link direction.
-         * @param link Link.
-         * @returns const char* "UPSTREAM" or "PEER".
-         */
-        static const char* linkName(const RoamingLink& link);
-        /**
-         * @brief Packs an RFSS identity into a map key.
-         * @param rfss RFSS identity.
-         * @returns uint64_t Packed identity.
-         */
-        static uint64_t rfssKey(const roaming::RfssIdentity& rfss);
-        /**
          * @brief Compares the precedence of two talk spurts or setups: emergency above any priority, then the priority
          *  level (BACA 7.9.1, 6.6.3).
          * @param a Service options of the first.
@@ -407,22 +394,10 @@ namespace network
          */
         static const char* admissionRefusal(bool hasReg, const RoamingService::GroupServingRecord& reg, bool talkerOk, uint8_t serviceOptions);
         /**
-         * @brief Runs deferred actions after the lock is released.
-         * @param actions Actions.
-         */
-        static void runActions(ActionList& actions);
-        /**
          * @brief Allocates a nonzero identifier (segment ID, call ID or stream ID).
          * @returns uint32_t Identifier.
          */
         uint32_t allocateId();
-        /**
-         * @brief Gets this FNE's serving RFSS identity (RFSS ID 0, as group mobility registers it).
-         * @param netId This system's WACN ID.
-         * @param sysId This system's System ID.
-         * @returns roaming::RfssIdentity Identity.
-         */
-        static roaming::RfssIdentity ownRfss(uint32_t netId, uint32_t sysId);
         /**
          * @brief Logs a dropped voice frame once per link and stream.
          * @param frame Frame.
