@@ -489,11 +489,36 @@ namespace network
          */
         void setGroupSystems(const std::vector<P25RoamingGroupSystem>& systems);
         /**
-         * @brief Sets the systems pinned to downstream FNE peers (system.p25RoamingPeerSystems). Only a pinned peer may
-         *  hold a pinned system; the login check refuses other downstream claims, and linkUp() refuses an upstream one.
+         * @brief Sets the systems pinned to FNE links and the systems behind each (system.p25RoamingPeerSystems). Only
+         *  a pinned link may hold a pinned system: the login check refuses other downstream claims, and linkUp() refuses
+         *  an upstream one, as well as an upstream connection pinned to one system whose master presents another.
          * @param systems Pinned peers.
          */
         void setPinnedSystems(const std::vector<P25RoamingPeerSystem>& systems);
+        /**
+         * @brief Checks whether a link may speak for a P25 system, i.e. whether a roaming message arriving on the link
+         *  may name the system as its serving system (or, for a message from a home toward a serving system, as its
+         *  home). A host link speaks for this system only. An FNE link speaks for the one system its far end presented
+         *  at login (pinned or not), and for the systems system.p25RoamingPeerSystems lists behind that link; never for
+         *  this system. A link not up, or that did not negotiate roaming, speaks for none. This is local policy: the
+         *  standard binds no serving identity to a link, but lets a home refuse any registration it does not authorize.
+         * @param link Link the message arrived on.
+         * @param netId WACN ID the message names.
+         * @param sysId System ID the message names.
+         * @returns bool True if the link may speak for the system; otherwise, false.
+         */
+        bool linkMaySpeakFor(const P25RoamingLink& link, uint32_t netId, uint32_t sysId) const;
+        /**
+         * @brief Applies linkMaySpeakFor() to a message and, when refused, queues the rate-limited warning that names the
+         *  peer, the system the message named and the system of the link. Changes no state; the caller answers or drops.
+         * @param actions Deferred actions; the warning runs with them, after every service lock is released.
+         * @param link Link the message arrived on.
+         * @param subFunc ROAMING sub-function of the message.
+         * @param netId WACN ID the message names.
+         * @param sysId System ID the message names.
+         * @returns bool True if the link may speak for the system; otherwise, false.
+         */
+        bool admitLinkClaim(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, uint32_t netId, uint32_t sysId) const;
         /**
          * @brief Sets the per-link record cap (tests only; the default is ROAM_MAX_LINK_RECORDS).
          * @param cap Records one link may hold in each table.
@@ -634,7 +659,17 @@ namespace network
         uint64_t m_requestSeq;
         std::mt19937 m_random;
         std::unordered_map<uint32_t, std::set<uint32_t>> m_groupSystems;
-        std::set<uint32_t> m_pinnedSystems;             //!< System keys pinned to downstream peers.
+        std::set<uint32_t> m_pinnedSystems;             //!< System keys pinned to FNE links.
+        /**
+         * @brief System pinned to one FNE link and the systems behind it (system.p25RoamingPeerSystems).
+         * @ingroup fne_network
+         */
+        struct LinkPin {
+            uint32_t netId = 0U;                        //!< Pinned WACN ID.
+            uint32_t sysId = 0U;                        //!< Pinned System ID.
+            std::set<uint32_t> behind;                  //!< System keys (SUID::systemKey) of the systems behind the link.
+        };
+        std::unordered_map<uint64_t, LinkPin> m_linkPins;                               //!< Keyed by P25RoamingLink::key().
         std::map<GroupRfssKey, GroupHomeRecord> m_groupHome;
         std::unordered_map<uint64_t, GroupServingRecord> m_groupServing;
         std::map<GroupRfssKey, GroupTransitRecord> m_groupTransit;
@@ -719,6 +754,24 @@ namespace network
          * @param txnId Request transaction ID.
          */
         void queueCapWarning(ActionList& actions, const P25RoamingLink& ingress, uint8_t subFunc, uint32_t txnId) const;
+        /**
+         * @brief The one decision behind linkMaySpeakFor() (caller holds m_mutex).
+         * @param link Link the message arrived on.
+         * @param netId WACN ID the message names.
+         * @param sysId System ID the message names.
+         * @returns bool True if the link may speak for the system; otherwise, false.
+         */
+        bool linkMaySpeakForLocked(const P25RoamingLink& link, uint32_t netId, uint32_t sysId) const;
+        /**
+         * @brief admitLinkClaim() for a caller that holds m_mutex.
+         * @param actions Action list.
+         * @param link Link the message arrived on.
+         * @param subFunc ROAMING sub-function of the message.
+         * @param netId WACN ID the message names.
+         * @param sysId System ID the message names.
+         * @returns bool True if the link may speak for the system; otherwise, false.
+         */
+        bool admitLinkClaimLocked(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, uint32_t netId, uint32_t sysId) const;
         /**
          * @brief Encodes a message in the link's negotiated version and queues its send (caller holds m_mutex).
          * @param actions Action list.

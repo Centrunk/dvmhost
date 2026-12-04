@@ -600,6 +600,14 @@ TEST_CASE("A host link claims only this system while a relaying FNE may name ano
     REQUIRE(node.mobility.linkUp(FNE_H, true, true, WACN, 0x911U));
     REQUIRE(node.mobility.linkUp(FNE_S, true, true, WACN, 0x13BU));
 
+    // system $222 is configured behind FNE_S (system.p25RoamingPeerSystems behind)
+    P25RoamingPeerSystem relay;
+    relay.peerId = FNE_S.peerId;
+    relay.netId = WACN;
+    relay.sysId = 0x13BU;
+    relay.behind = { SERVING_222 };
+    node.mobility.setPinnedSystems({ relay });
+
     RoamingMessage msg;
     msg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG;
     msg.suid = SU_911;

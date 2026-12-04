@@ -96,13 +96,19 @@ namespace network
     // ---------------------------------------------------------------------------
 
     /**
-     * @brief The one other P25 system a downstream FNE peer may claim in its login (system.p25RoamingPeerSystems).
+     * @brief The one other P25 system an FNE link may claim in its login, and the systems behind it whose roaming
+     *  messages the link may relay (system.p25RoamingPeerSystems).
      * @ingroup fne_network
      */
     struct HOST_SW_API P25RoamingPeerSystem {
-        uint32_t peerId = 0U;                           //!< Peer ID of the downstream FNE.
+        uint32_t peerId = 0U;                           //!< Peer ID of the downstream FNE, or this FNE's own peer ID on an
+                                                        //!<  upstream master connection (peers[].peerId) when upstream is set.
         uint32_t netId = 0U;                            //!< WACN ID the peer may claim.
         uint32_t sysId = 0U;                            //!< System ID the peer may claim.
+        bool upstream = false;                          //!< Flag indicating the entry names an upstream master connection.
+        std::vector<roaming::RfssIdentity> behind;      //!< Other systems reachable behind the link that a roaming message
+                                                        //!<  arriving on it may name as its serving or home system (RFSS
+                                                        //!<  ID unused, 0); empty for a direct link.
     };
 
     // ---------------------------------------------------------------------------
@@ -185,7 +191,8 @@ namespace network
          */
         const std::vector<P25RoamingGroupSystem>& groupSystems() const { return m_groupSystems; }
         /**
-         * @brief Gets the downstream FNE peers pinned to the one system each may claim (empty pins none).
+         * @brief Gets the FNE links pinned to the one system each may claim, with the systems behind each (empty pins
+         *  none).
          * @returns const std::vector<P25RoamingPeerSystem>& Pinned peers.
          */
         const std::vector<P25RoamingPeerSystem>& peerSystems() const { return m_peerSystems; }
@@ -198,7 +205,7 @@ namespace network
          */
         bool setPeerSystems(const std::vector<P25RoamingPeerSystem>& systems);
         /**
-         * @brief Gets the system pinned to a downstream FNE peer.
+         * @brief Gets the system pinned to a downstream FNE peer (entries naming an upstream connection are skipped).
          * @param peerId Peer ID.
          * @param[out] netId Pinned WACN ID; written only on success.
          * @param[out] sysId Pinned System ID; written only on success.
@@ -206,10 +213,10 @@ namespace network
          */
         bool peerPin(uint32_t peerId, uint32_t& netId, uint32_t& sysId) const;
         /**
-         * @brief Checks whether a system is pinned to any downstream FNE peer.
+         * @brief Checks whether a system is pinned to any FNE link (downstream peer or upstream connection).
          * @param netId WACN ID.
          * @param sysId System ID.
-         * @returns bool True if some peer is pinned to the system; otherwise, false.
+         * @returns bool True if some link is pinned to the system; otherwise, false.
          */
         bool systemPinned(uint32_t netId, uint32_t sysId) const;
         /**
@@ -308,16 +315,20 @@ namespace network
         static bool parseGroupId(const std::string& text, uint32_t& value);
         /**
          * @brief Parses system.p25RoamingPeerSystems: a sequence of entries, each with peerId (decimal, 1 - 999999999)
-         *  and netId and sysId (hexadecimal strings naming another system).
+         *  and netId and sysId (hexadecimal strings naming another system), an optional upstream flag (true or false)
+         *  and an optional behind sequence of netId and sysId entries.
          * @param node p25RoamingPeerSystems node (absent or an empty sequence pins no peer).
          * @param[out] systems Parsed entries; written only on success.
          * @returns bool True if every entry is well formed; false for a malformed entry, a WACN ID in BEE00 - BEEFF, this
-         *  system's own identity, or a peer ID listed twice.
+         *  system's own identity, a peer ID listed twice in the same direction, or a system listed twice behind one
+         *  entry.
          */
         bool parsePeerSystems(yaml::Node& node, std::vector<P25RoamingPeerSystem>& systems) const;
         /**
-         * @brief Validates pinned peers: each peer ID 1 - 999999999 listed once, each system assigned, outside BEE00 -
-         *  BEEFF and not this system.
+         * @brief Validates pinned peers: each peer ID 1 - 999999999 listed once per direction, each system (pinned or
+         *  behind) assigned, outside BEE00 - BEEFF and not this system, and no system listed twice behind one entry. A
+         *  behind entry naming the entry's own pinned system is accepted (redundant: a link always speaks for its own
+         *  system).
          * @param systems Pinned peers.
          * @returns bool True if every entry is valid; otherwise, false.
          */

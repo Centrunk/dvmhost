@@ -39,6 +39,7 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_random(),
     m_groupSystems(),
     m_pinnedSystems(),
+    m_linkPins(),
     m_groupHome(),
     m_groupServing(),
     m_groupTransit(),
@@ -102,17 +103,24 @@ bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
 
     // A downstream FNE's system identity is self-declared, so a system is held by the first link that is up and claims
     //  it; a later claim by another link is refused until the holder goes down. The same link logging in again replaces
-    //  its own claim. A system pinned to downstream peers is never held over an upstream link.
+    //  its own claim. A pinned system is held over an upstream link only when that upstream connection is the one pinned
+    //  to it, and an upstream connection pinned to a system holds no other (the downstream pins are applied at login).
     const uint32_t claimKey = SUID::systemKey(netId, sysId);
     if (capable && fne && netId != 0U && sysId != 0U) {
         auto held = m_systems.find(claimKey);
+        auto pin = m_linkPins.find(link.key());
         if (held != m_systems.end() && !(held->second == link) && m_links.find(held->second.key()) != m_links.end()) {
             LogWarning(LOG_MASTER, "P25 ROAMING, %s %u claims netId = $%05X, sysId = $%03X already held by %s %u, link is not roaming capable",
                 linkName(link), link.peerId, netId, sysId, linkName(held->second), held->second.peerId);
             capable = false;
         }
-        else if (link.upstream && m_pinnedSystems.find(claimKey) != m_pinnedSystems.end()) {
-            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u claims netId = $%05X, sysId = $%03X pinned to downstream peers, link is not roaming capable",
+        else if (link.upstream && pin != m_linkPins.end() && (pin->second.netId != netId || pin->second.sysId != sysId)) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u claims netId = $%05X, sysId = $%03X but is pinned to netId = $%05X, sysId = $%03X, link is not roaming capable",
+                linkName(link), link.peerId, netId, sysId, pin->second.netId, pin->second.sysId);
+            capable = false;
+        }
+        else if (link.upstream && pin == m_linkPins.end() && m_pinnedSystems.find(claimKey) != m_pinnedSystems.end()) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u claims netId = $%05X, sysId = $%03X pinned to other links, link is not roaming capable",
                 linkName(link), link.peerId, netId, sysId);
             capable = false;
         }
@@ -742,15 +750,45 @@ void P25RoamingService::setGroupSystems(const std::vector<P25RoamingGroupSystem>
     }
 }
 
-/* Sets the systems pinned to downstream FNE peers. */
+/* Sets the systems pinned to FNE links and the systems behind each. */
 
 void P25RoamingService::setPinnedSystems(const std::vector<P25RoamingPeerSystem>& systems)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_pinnedSystems.clear();
+    m_linkPins.clear();
     for (const P25RoamingPeerSystem& system : systems) {
         m_pinnedSystems.insert(SUID::systemKey(system.netId, system.sysId));
+
+        P25RoamingLink link;
+        link.peerId = system.peerId;
+        link.upstream = system.upstream;
+
+        LinkPin pin;
+        pin.netId = system.netId;
+        pin.sysId = system.sysId;
+        for (const RfssIdentity& other : system.behind) {
+            pin.behind.insert(SUID::systemKey(other.netId, other.sysId));
+        }
+
+        m_linkPins[link.key()] = pin;
     }
+}
+
+/* Checks whether a link may speak for a P25 system. */
+
+bool P25RoamingService::linkMaySpeakFor(const P25RoamingLink& link, uint32_t netId, uint32_t sysId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return linkMaySpeakForLocked(link, netId, sysId);
+}
+
+/* Applies linkMaySpeakFor() to a message and queues the warning for a refusal. */
+
+bool P25RoamingService::admitLinkClaim(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, uint32_t netId, uint32_t sysId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return admitLinkClaimLocked(actions, link, subFunc, netId, sysId);
 }
 
 /* Sets the per-link record cap. */
@@ -1085,6 +1123,67 @@ void P25RoamingService::queueCapWarning(ActionList& actions, const P25RoamingLin
     });
 }
 
+/* The one decision behind linkMaySpeakFor(). */
+
+bool P25RoamingService::linkMaySpeakForLocked(const P25RoamingLink& link, uint32_t netId, uint32_t sysId) const
+{
+    // a link not up, or up without roaming, has presented nothing it could speak for
+    auto it = m_links.find(link.key());
+    if (it == m_links.end() || !it->second.capable) {
+        return false;
+    }
+
+    // a site host is an RFSS of this system and never relays
+    const LinkState& state = it->second;
+    if (!state.fne) {
+        return isOwnSystem(netId, sysId);
+    }
+
+    // an FNE link always names another system (linkUp() refuses this system's identity), and never speaks for this one
+    if (isOwnSystem(netId, sysId) || !SUID::validIdentity(netId, sysId) || !SUID::validIdentity(state.netId, state.sysId) ||
+        isOwnSystem(state.netId, state.sysId)) {
+        return false;
+    }
+
+    // the system the far end presented at login
+    if (netId == state.netId && sysId == state.sysId) {
+        return true;
+    }
+
+    // a system configured behind the link, while the link presents the system its entry is pinned to
+    auto pin = m_linkPins.find(link.key());
+    return pin != m_linkPins.end() && pin->second.netId == state.netId && pin->second.sysId == state.sysId &&
+        pin->second.behind.find(SUID::systemKey(netId, sysId)) != pin->second.behind.end();
+}
+
+/* admitLinkClaim() for a caller that holds m_mutex. */
+
+bool P25RoamingService::admitLinkClaimLocked(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, uint32_t netId, uint32_t sysId) const
+{
+    if (linkMaySpeakForLocked(link, netId, sysId)) {
+        return true;
+    }
+
+    uint32_t linkNetId = 0U, linkSysId = 0U;
+    auto it = m_links.find(link.key());
+    if (it != m_links.end()) {
+        linkNetId = it->second.netId;
+        linkSysId = it->second.sysId;
+    }
+
+    // the limiter takes a TrafficNetwork lock, so it runs after the service locks are released
+    P25RoamingServiceHost* host = m_host;
+    actions.push_back([host, link, subFunc, netId, sysId, linkNetId, linkSysId]() {
+        uint32_t suppressed = 0U;
+        if (host->ingressDropWarn(link.peerId, suppressed)) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X names system netId = $%05X, sysId = $%03X, link system netId = $%05X, sysId = $%03X, not this link's system or behind it, refused (%u similar suppressed)",
+                linkName(link), link.peerId, subFunc, netId, sysId, linkNetId, linkSysId, suppressed);
+        }
+    });
+
+    return false;
+}
+
 /* Queues the response to a request with a result. */
 
 void P25RoamingService::queueReply(ActionList& actions, const P25RoamingLink& link, const RoamingMessage& request, uint8_t result) const
@@ -1143,12 +1242,32 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
 
     // A unit Serving Registration or Deregistration names the serving RFSS that sent it. A site host is an RFSS of this
     //  system and never relays, so it names this system; one from another FNE naming this system is a loop or a forgery.
+    //  Another FNE names the system it presented at login, or a system configured behind its link; any other system is
+    //  refused here, at every FNE the request reaches (home or transit), before anything is recorded or relayed.
     if (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG || msg.subFunc == NET_SUBFUNC::ROAM_SERVING_DEREG) {
         const bool servingOwn = isOwnSystem(msg.serving.netId, msg.serving.sysId);
         if (linkIsFne(ingress) == servingOwn) {
             LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X names serving RFSS $%05X.$%03X RFSS $%02X, which this link cannot speak for, suid = $%05X.$%03X.$%06X, txnId = %08X, dropped",
                 linkName(ingress), ingress.peerId, msg.subFunc, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.suid.netId,
                 msg.suid.sysId, msg.suid.unitId, msg.txnId);
+            return;
+        }
+
+        // a registration is refused as from a serving system the home has not authorized (registration disallowed); a
+        //  deregistration as from an RFSS the object is not registered at, the answer a home already gives one
+        if (!admitLinkClaimLocked(actions, ingress, msg.subFunc, msg.serving.netId, msg.serving.sysId)) {
+            queueReply(actions, ingress, msg, (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG) ? RoamResult::MME_SU_REG_DISALLOWED :
+                RoamResult::MME_OBJ_NOT_REG_AT_SERV);
+            return;
+        }
+    }
+
+    // a group Serving Registration or Deregistration names its serving RFSS the same way (group requests arrive only on
+    //  FNE links); refused as above, with the group registration disallowed cause
+    if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG || msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) {
+        if (!admitLinkClaimLocked(actions, ingress, msg.subFunc, msg.serving.netId, msg.serving.sysId)) {
+            queueReply(actions, ingress, msg, (msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG) ? RoamResult::MME_SG_REG_DISALLOWED :
+                RoamResult::MME_OBJ_NOT_REG_AT_SERV);
             return;
         }
     }
