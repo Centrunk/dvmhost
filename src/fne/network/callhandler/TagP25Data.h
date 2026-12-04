@@ -447,6 +447,24 @@ namespace network
              */
             bool isForeignSystemLink(uint32_t peerId, bool upstream, uint32_t& netId, uint32_t& sysId) const;
             /**
+             * @brief Helper to determine if a radio inhibit or uninhibit trunking block is accepted from a link. From a
+             *  link to another system that negotiated P25 roaming, one naming a unit of this system is accepted only
+             *  when the requesting system (the source's home, or the link's system for a source that is a system
+             *  address) is listed in system.p25RoamingInhibitSystems and the block arrived on the link toward it; one
+             *  naming a roamer of another system is accepted only from the link toward the roamer's home. From any
+             *  other link the block is accepted as before.
+             * @param peerId Peer ID the block arrived from.
+             * @param fromUpstream Flag indicating the block is from an upstream master.
+             * @param roamingSrc Flag indicating the source is named by its home identity (after naming from the link).
+             * @param roamingDst Flag indicating the destination is named by its home identity (after naming from the link).
+             * @param netId Header WACN ID (home system of the party named by home identity).
+             * @param sysId Header System ID (home system of the party named by home identity).
+             * @param srcId Source ID.
+             * @returns bool True, if the block is accepted, otherwise false.
+             */
+            bool isInhibitFromLinkAccepted(uint32_t peerId, bool fromUpstream, bool roamingSrc, bool roamingDst, uint32_t netId,
+                uint32_t sysId, uint32_t srcId) const;
+            /**
              * @brief Helper to name the parties of a message arriving from a link as this system sees them. An
              *  unflagged unit party is a unit of the sending system and is flagged with it unless that is this system;
              *  a party flagged with this system's identity is one of our own units and is unflagged.

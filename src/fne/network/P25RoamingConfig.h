@@ -49,8 +49,10 @@ namespace network
             INVALID_GROUP_SYSTEMS = 5U,                 //!< P25 roaming enabled with a malformed p25RoamingGroupSystems entry;
                                                         //!<  startup must fail
             UNIT_CALL_INVALID = 6U,                     //!< p25RoamingUnitCall outside 0 - 3; startup must fail
-            INVALID_PEER_SYSTEMS = 7U                   //!< P25 roaming enabled with a malformed p25RoamingPeerSystems entry;
+            INVALID_PEER_SYSTEMS = 7U,                  //!< P25 roaming enabled with a malformed p25RoamingPeerSystems entry;
                                                         //!<  startup must fail
+            INVALID_INHIBIT_SYSTEMS = 8U                //!< P25 roaming enabled with a malformed p25RoamingInhibitSystems
+                                                        //!<  entry; startup must fail
         };
     }
 
@@ -104,6 +106,20 @@ namespace network
     };
 
     // ---------------------------------------------------------------------------
+    //  Structure Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Another P25 system whose requests to inhibit or uninhibit this system's units are accepted
+     *  (system.p25RoamingInhibitSystems).
+     * @ingroup fne_network
+     */
+    struct HOST_SW_API P25RoamingInhibitSystem {
+        uint32_t netId = 0U;                            //!< WACN ID of the requesting system (1 - FFFFF).
+        uint32_t sysId = 0U;                            //!< System ID of the requesting system (1 - FFF).
+    };
+
+    // ---------------------------------------------------------------------------
     //  Class Declaration
     // ---------------------------------------------------------------------------
 
@@ -122,6 +138,7 @@ namespace network
          * @brief Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId,
          *  system.p25RoamingExpires, system.p25RoamingUnitCall, system.p25RoamingUnitSecure and, while roaming is
          *  enabled, system.p25RoamingGroupSystems and system.p25RoamingPeerSystems.
+         *  While roaming is enabled it also loads system.p25RoamingInhibitSystems.
          * @param systemConf FNE system configuration node.
          * @returns RoamingConfigLoad::E Load result; roaming is enabled only on OK with enforcement on and a
          *  non-zero System ID.
@@ -208,6 +225,28 @@ namespace network
         void setUnitProfile(const roaming::UnitProfile& profile);
 
         /**
+         * @brief Gets the other systems whose requests to inhibit or uninhibit this system's units are accepted (empty
+         *  accepts no other system). An entry naming this system is kept but has no effect.
+         * @returns const std::vector<P25RoamingInhibitSystem>& Accepted requesting systems.
+         */
+        const std::vector<P25RoamingInhibitSystem>& inhibitSystems() const { return m_inhibitSystems; }
+        /**
+         * @brief Sets the accepted inhibit requesting systems directly (used by tests and harnesses); applies the same
+         *  validation as load().
+         * @param systems Accepted requesting systems.
+         * @returns bool True if every entry is valid and roaming is enabled (the list is taken); otherwise, false (the
+         *  list is left unchanged).
+         */
+        bool setInhibitSystems(const std::vector<P25RoamingInhibitSystem>& systems);
+        /**
+         * @brief Checks whether another system's requests to inhibit or uninhibit this system's units are accepted.
+         * @param netId WACN ID of the requesting system.
+         * @param sysId System ID of the requesting system.
+         * @returns bool True if the system is listed and is not this system; otherwise, false.
+         */
+        bool inhibitSystemAllowed(uint32_t netId, uint32_t sysId) const;
+
+        /**
          * @brief Evaluates the p25Roaming object of an RPTC configuration.
          * @param peerConfig RPTC configuration JSON.
          * @param neighbor Flag indicating the peer is a downstream FNE (expected to be another system; one offering this
@@ -249,6 +288,7 @@ namespace network
         std::vector<P25RoamingGroupSystem> m_groupSystems;
         roaming::UnitProfile m_unitProfile;
         std::vector<P25RoamingPeerSystem> m_peerSystems;   //!< Downstream FNE peers pinned to one system each.
+        std::vector<P25RoamingInhibitSystem> m_inhibitSystems; //!< Systems whose inhibit and uninhibit requests are accepted.
 
         /**
          * @brief Parses system.p25RoamingGroupSystems: a sequence of entries, each with netId and sysId (hexadecimal
@@ -282,6 +322,22 @@ namespace network
          * @returns bool True if every entry is valid; otherwise, false.
          */
         bool validPeerSystems(const std::vector<P25RoamingPeerSystem>& systems) const;
+        /**
+         * @brief Parses system.p25RoamingInhibitSystems: a sequence of entries, each with netId and sysId (hexadecimal
+         *  strings).
+         * @param node p25RoamingInhibitSystems node (absent or an empty sequence accepts no other system).
+         * @param[out] systems Parsed entries; written only on success.
+         * @returns bool True if every entry is well formed; false for a malformed entry, a WACN ID or System ID of 0 or
+         *  out of range, a WACN ID in BEE00 - BEEFF, or a system listed twice.
+         */
+        bool parseInhibitSystems(yaml::Node& node, std::vector<P25RoamingInhibitSystem>& systems) const;
+        /**
+         * @brief Validates accepted inhibit requesting systems: each system assigned (WACN ID 1 - FFFFF, System ID 1 -
+         *  FFF), outside BEE00 - BEEFF and listed once. This system's own identity is accepted and has no effect.
+         * @param systems Accepted requesting systems.
+         * @returns bool True if every entry is valid; otherwise, false.
+         */
+        bool validInhibitSystems(const std::vector<P25RoamingInhibitSystem>& systems) const;
     };
 } // namespace network
 

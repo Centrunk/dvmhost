@@ -29,14 +29,15 @@ P25RoamingConfig::P25RoamingConfig() :
     m_expires(ROAM_DEFAULT_EXPIRES),
     m_groupSystems(),
     m_unitProfile(),
-    m_peerSystems()
+    m_peerSystems(),
+    m_inhibitSystems()
 {
     /* stub */
 }
 
 /* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId, system.p25RoamingExpires,
    system.p25RoamingUnitCall, system.p25RoamingUnitSecure, system.p25RoamingGroupSystems and
-   system.p25RoamingPeerSystems. */
+   system.p25RoamingPeerSystems; and system.p25RoamingInhibitSystems. */
 
 RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
 {
@@ -46,6 +47,7 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
     m_sysId = 0U;
     m_groupSystems.clear();
     m_peerSystems.clear();
+    m_inhibitSystems.clear();
     m_expires = systemConf["p25RoamingExpires"].as<uint32_t>(ROAM_DEFAULT_EXPIRES);
 
     // BACA gives no permissive default for u-ucall (3.8.2.5: absent means no unit-to-unit permission), so the home
@@ -116,8 +118,15 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
         return RoamingConfigLoad::INVALID_PEER_SYSTEMS;
     }
 
+    // a malformed entry fails startup rather than silently accepting or refusing another system's inhibit requests
+    std::vector<P25RoamingInhibitSystem> inhibitSystems;
+    if (!parseInhibitSystems(systemConf["p25RoamingInhibitSystems"], inhibitSystems)) {
+        return RoamingConfigLoad::INVALID_INHIBIT_SYSTEMS;
+    }
+
     m_groupSystems = groupSystems;
     m_peerSystems = peerSystems;
+    m_inhibitSystems = inhibitSystems;
     m_enabled = true;
     return RoamingConfigLoad::OK;
 }
@@ -133,6 +142,7 @@ bool P25RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
     m_expires = expires;
     m_groupSystems.clear();
     m_peerSystems.clear();
+    m_inhibitSystems.clear();
 
     if (!SUID::validIdentity(netId, sysId) || expires <= ROAM_MIN_EXPIRES ||
         (netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END)) {
@@ -188,6 +198,36 @@ bool P25RoamingConfig::systemPinned(uint32_t netId, uint32_t sysId) const
 {
     for (const P25RoamingPeerSystem& pin : m_peerSystems) {
         if (pin.netId == netId && pin.sysId == sysId) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Sets the accepted inhibit requesting systems directly. */
+
+bool P25RoamingConfig::setInhibitSystems(const std::vector<P25RoamingInhibitSystem>& systems)
+{
+    if (!m_enabled || !validInhibitSystems(systems)) {
+        return false;
+    }
+
+    m_inhibitSystems = systems;
+    return true;
+}
+
+/* Checks whether another system's requests to inhibit or uninhibit this system's units are accepted. */
+
+bool P25RoamingConfig::inhibitSystemAllowed(uint32_t netId, uint32_t sysId) const
+{
+    // this system is never another system; an entry naming it is kept but grants nothing
+    if (netId == m_netId && sysId == m_sysId) {
+        return false;
+    }
+
+    for (const P25RoamingInhibitSystem& system : m_inhibitSystems) {
+        if (system.netId == netId && system.sysId == sysId) {
             return true;
         }
     }
@@ -427,6 +467,71 @@ bool P25RoamingConfig::validPeerSystems(const std::vector<P25RoamingPeerSystem>&
         // a peer is pinned to one system
         for (size_t j = 0U; j < i; j++) {
             if (systems[j].peerId == system.peerId) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+/* Parses system.p25RoamingInhibitSystems. */
+
+bool P25RoamingConfig::parseInhibitSystems(yaml::Node& node, std::vector<P25RoamingInhibitSystem>& systems) const
+{
+    std::vector<P25RoamingInhibitSystem> out;
+
+    // an absent key accepts no other system's inhibit or uninhibit request
+    if (node.isNone()) {
+        systems.swap(out);
+        return true;
+    }
+
+    if (!node.isSequence()) {
+        return false;
+    }
+
+    for (size_t i = 0U; i < node.size(); i++) {
+        yaml::Node& entry = node[i];
+        if (!entry.isMap()) {
+            return false;
+        }
+
+        P25RoamingInhibitSystem system;
+        if (!parseHex(entry["netId"].as<std::string>(""), ROAM_MAX_WACN, system.netId) ||
+            !parseHex(entry["sysId"].as<std::string>(""), ROAM_MAX_SYSID, system.sysId)) {
+            return false;
+        }
+
+        out.push_back(system);
+    }
+
+    if (!validInhibitSystems(out)) {
+        return false;
+    }
+
+    systems.swap(out);
+    return true;
+}
+
+/* Validates accepted inhibit requesting systems. */
+
+bool P25RoamingConfig::validInhibitSystems(const std::vector<P25RoamingInhibitSystem>& systems) const
+{
+    for (size_t i = 0U; i < systems.size(); i++) {
+        const P25RoamingInhibitSystem& system = systems[i];
+        if (!SUID::validIdentity(system.netId, system.sysId)) {
+            return false;
+        }
+
+        // the protected range is refused here as everywhere else (see AGENTS.md)
+        if (system.netId >= ROAM_WACN_PROTECTED_START && system.netId <= ROAM_WACN_PROTECTED_END) {
+            return false;
+        }
+
+        // a system is listed once
+        for (size_t j = 0U; j < i; j++) {
+            if (systems[j].netId == system.netId && systems[j].sysId == system.sysId) {
                 return false;
             }
         }

@@ -1,0 +1,1101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Digital Voice Modem - Test Suite
+ * GPLv2 Open Source. Use is subject to license terms.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ *  Copyright (C) 2026 David Andrzejewski
+ *
+ */
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "fne/FNETestHooks.h"
+#include "fne/HostFNE.h"
+#include "fne/network/P25RoamingConfig.h"
+#include "fne/network/P25RoamingService.h"
+#include "fne/network/P25RoamingSuppDataService.h"
+#include "common/BitManipulation.h"
+#include "common/lookups/PeerListLookup.h"
+#include "common/lookups/RadioIdLookup.h"
+#include "common/lookups/TalkgroupRulesLookup.h"
+#include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingSuppData.h"
+#include "common/network/RTPFNEHeader.h"
+#include "common/p25/P25Utils.h"
+#include "common/p25/Sync.h"
+#include "common/p25/lc/tsbk/IOSP_EXT_FNCT.h"
+#include "common/yaml/Yaml.h"
+
+#include <cstring>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace network;
+using namespace network::roaming;
+
+// The radio inhibit and uninhibit policy of P25 roaming: the destination home refuses r-inh and r-uinh of its own units
+//  from another system unless system.p25RoamingInhibitSystems lists it, the destination serving delivers them for a
+//  roamer only from the roamer's home, and inhibit trunking blocks across a roaming link follow the same rules.
+
+namespace {
+    /** @brief Shared harness clock in milliseconds. */
+    uint64_t g_now = 0U;
+    /** @brief Next Serving Registration transaction ID. */
+    uint32_t g_txnId = 0x2000U;
+
+    /** @brief Delivery function for one link direction. */
+    typedef std::function<void(uint8_t, const uint8_t*, uint32_t)> Delivery;
+
+    /** @brief WACN ID of every system in these tests. */
+    const uint32_t WACN = 0xDEE00U;
+    /** @brief Roaming SU X of system $911 (served at $13B). */
+    const SUID X = { WACN, 0x911U, 0x0F4240U };
+    /** @brief Roaming SU Y of system $222 (served at $333). */
+    const SUID Y = { WACN, 0x222U, 0x00002AU };
+    /** @brief SU Z of system $222, at its home site. */
+    const SUID Z = { WACN, 0x222U, 0x00002BU };
+    /** @brief Octet of the result in an encoded SD_RSP (TN.1000 SD Result, octet 41). */
+    const uint32_t SD_RESULT_OCTET = 41U;
+    /** @brief Wire value of SDE_CALLED_NOT_AUTH (TIA-102.BACD-B Table 6). */
+    const uint8_t WIRE_CALLED_NOT_AUTH = 0x17U;
+    /** @brief Wire value of SDE_SU_NR_AT_SERVING (TIA-102.BACD-B Table 6). */
+    const uint8_t WIRE_SU_NR_AT_SERVING = 0x23U;
+
+    // ---------------------------------------------------------------------------
+    //  Structure Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief One message a fake endpoint received.
+     */
+    struct Received {
+        uint8_t subFunc;                                //!< ROAMING sub-function.
+        std::vector<uint8_t> data;                      //!< Message bytes.
+    };
+
+    /**
+     * @brief Decodes the supplementary data messages of one sub-function from a capture.
+     * @param rx Capture.
+     * @param subFunc Sub-function.
+     * @returns std::vector<SuppDataMessage> Messages.
+     */
+    std::vector<SuppDataMessage> decodeAll(const std::vector<Received>& rx, uint8_t subFunc)
+    {
+        std::vector<SuppDataMessage> out;
+        for (const Received& r : rx) {
+            SuppDataMessage msg;
+            if (r.subFunc == subFunc && P25RoamingSuppData::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), msg) == RoamDecode::OK)
+                out.push_back(msg);
+        }
+        return out;
+    }
+
+    /**
+     * @brief Gets the raw result octet of the single SD_RSP in a capture.
+     * @param rx Capture.
+     * @returns uint8_t Result octet (REQUIREs exactly one SD_RSP).
+     */
+    uint8_t rawResult(const std::vector<Received>& rx)
+    {
+        std::vector<const Received*> rsp;
+        for (const Received& r : rx) {
+            if (r.subFunc == NET_SUBFUNC::ROAM_SD_RSP)
+                rsp.push_back(&r);
+        }
+        REQUIRE(rsp.size() == 1U);
+        REQUIRE(rsp[0U]->data.size() > SD_RESULT_OCTET);
+        return rsp[0U]->data[SD_RESULT_OCTET];
+    }
+
+    // ---------------------------------------------------------------------------
+    //  Class Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief One FNE: production mobility and supplementary data services whose sends are delivered synchronously.
+     */
+    class SdFne : public P25RoamingServiceHost, public P25RoamingSuppDataHost {
+    public:
+        /**
+         * @brief Initializes a new instance of the SdFne class.
+         * @param net System WACN ID.
+         * @param sys System ID.
+         */
+        SdFne(uint32_t net, uint32_t sys) :
+            netId(net),
+            sysId(sys),
+            mobility(this),
+            sd(&mobility, this, this),
+            authorized(),
+            localPeers(),
+            links(),
+            warnings(0U)
+        {
+            mobility.setIdentity(net, sys, ROAM_DEFAULT_EXPIRES);
+        }
+        SdFne(const SdFne&) = delete;
+        SdFne& operator=(const SdFne&) = delete;
+
+        /**
+         * @brief Delivers a send to the far end of the link.
+         * @param link Link.
+         * @param subFunc ROAMING sub-function.
+         * @param data Encoded message.
+         * @param length Message length.
+         * @returns bool True if the link is wired.
+         */
+        bool sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
+        {
+            auto it = links.find(link.key());
+            if (it == links.end()) {
+                return false;
+            }
+
+            it->second(subFunc, data, length);
+            return true;
+        }
+        /**
+         * @brief Answers from the authorized set.
+         * @param unitId Unit ID.
+         * @returns bool True if authorized.
+         */
+        bool isHomeUnitAuthorized(uint32_t unitId) override { return authorized.count(unitId) > 0U; }
+        /**
+         * @brief Answers from the home-site registration map.
+         * @param unitId Unit ID.
+         * @returns uint32_t Home site peer ID or 0.
+         */
+        uint32_t findLocalUnitPeer(uint32_t unitId) override
+        {
+            auto it = localPeers.find(unitId);
+            return (it == localPeers.end()) ? 0U : it->second;
+        }
+        /**
+         * @brief Removes a home-site registration.
+         * @param peerId Home site peer ID.
+         * @param unitId Unit ID.
+         */
+        void removeLocalUnitRegistration(uint32_t peerId, uint32_t unitId) override
+        {
+            (void)peerId;
+            localPeers.erase(unitId);
+        }
+        /**
+         * @brief Ignores SUID routes.
+         * @param suid SUID.
+         * @param link Link.
+         */
+        void setUnitRoute(const SUID& suid, const P25RoamingLink& link) override { (void)suid; (void)link; }
+        /**
+         * @brief Ignores SUID routes.
+         * @param suid SUID.
+         * @param link Link.
+         */
+        void eraseUnitRoute(const SUID& suid, const P25RoamingLink& link) override { (void)suid; (void)link; }
+        /**
+         * @brief Homes no group.
+         * @param groupId Group ID.
+         * @param profile Profile (left at defaults).
+         * @returns bool False.
+         */
+        bool findHomeGroup(uint32_t groupId, GroupServiceProfile& profile) override
+        {
+            (void)groupId;
+            (void)profile;
+            return false;
+        }
+        /**
+         * @brief Counts the rate-limiter calls (every warning is logged).
+         * @param peerId Peer ID.
+         * @param suppressed Suppressed count (always 0).
+         * @returns bool True.
+         */
+        bool ingressDropWarn(uint32_t peerId, uint32_t& suppressed) override
+        {
+            (void)peerId;
+            suppressed = 0U;
+            warnings++;
+            return true;
+        }
+        /**
+         * @brief Holds no local affiliation.
+         * @param peerId Host peer ID.
+         * @param suid Unit.
+         * @param own Flag indicating an own unit.
+         * @returns uint32_t 0.
+         */
+        uint32_t localGroupAffiliation(uint32_t peerId, const SUID& suid, bool own) override
+        {
+            (void)peerId;
+            (void)suid;
+            (void)own;
+            return 0U;
+        }
+        /**
+         * @brief Holds no local group peer.
+         * @param groupId Talkgroup.
+         * @returns std::vector<uint32_t> Empty.
+         */
+        std::vector<uint32_t> localGroupPeers(uint32_t groupId) override
+        {
+            (void)groupId;
+            return std::vector<uint32_t>();
+        }
+        /**
+         * @brief Ignores group emergencies.
+         * @param msg Request.
+         * @param hostPeers Host peers holding the group.
+         */
+        void groupEmergency(const SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) override
+        {
+            (void)msg;
+            (void)hostPeers;
+        }
+
+        /**
+         * @brief Dispatches a received ROAMING message as the FNE does.
+         * @param link Ingress link.
+         * @param subFunc ROAMING sub-function.
+         * @param data Message bytes.
+         * @param length Message length.
+         */
+        void receive(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
+        {
+            if (P25RoamingSuppData::isSuppDataMessage(subFunc, data, length))
+                sd.process(link, subFunc, data, length, g_now);
+            else
+                mobility.process(link, subFunc, data, length, g_now);
+        }
+
+        uint32_t netId;
+        uint32_t sysId;
+        P25RoamingService mobility;
+        P25RoamingSuppDataService sd;
+        std::set<uint32_t> authorized;
+        std::map<uint32_t, uint32_t> localPeers;
+        std::map<uint64_t, Delivery> links;
+        uint32_t warnings;
+    };
+
+    // ---------------------------------------------------------------------------
+    //  Class Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief One dvmhost site seen from its FNE: it records what the FNE sends and sends what a test tells it to.
+     */
+    class FakeHost {
+    public:
+        /**
+         * @brief Initializes a new instance of the FakeHost class.
+         * @param owner FNE the host logs in to.
+         * @param peerId Host peer ID.
+         */
+        FakeHost(SdFne& owner, uint32_t peerId) :
+            fne(owner),
+            link({ peerId, false }),
+            rfss({ owner.netId, owner.sysId, 1U }),
+            rx(),
+            seq(0U)
+        {
+            fne.mobility.linkUp(link, true, false, fne.netId, fne.sysId, false);
+            fne.links[link.key()] = [this](uint8_t s, const uint8_t* d, uint32_t l) { rx.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
+        }
+        FakeHost(const FakeHost&) = delete;
+        FakeHost& operator=(const FakeHost&) = delete;
+
+        /**
+         * @brief Registers a roamer with its home through the FNE.
+         * @param suid Roamer.
+         * @returns bool True if the home answered success.
+         */
+        bool registerRoamer(const SUID& suid)
+        {
+            RoamingMessage reg;
+            reg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG;
+            reg.txnId = ++g_txnId;
+            reg.suid = suid;
+            reg.serving = rfss;
+            reg.presence = RoamPresence::CONFIRMED;
+            uint8_t buffer[MSG_ROAM_MAX_LEN];
+            const uint32_t len = P25Roaming::encode(reg, buffer, sizeof(buffer));
+            rx.clear();
+            fne.receive(link, reg.subFunc, buffer, len);
+
+            bool ok = false;
+            for (const Received& r : rx) {
+                RoamingMessage rsp;
+                if (r.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP &&
+                    P25Roaming::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), rsp) == RoamDecode::OK) {
+                    ok = rsp.result == RoamResult::SUCCESS;
+                }
+            }
+
+            rx.clear();
+            return ok;
+        }
+        /**
+         * @brief Builds a calling serving request from this host.
+         * @param function Function.
+         * @param source Source SU.
+         * @param destUnit Destination SU.
+         * @returns SuppDataMessage Request.
+         */
+        SuppDataMessage request(uint8_t function, const SUID& source, const SUID& destUnit)
+        {
+            SuppDataMessage msg;
+            msg.subFunc = NET_SUBFUNC::ROAM_SD_REQ;
+            msg.txnId = 0x700U + (++seq);
+            msg.tagSeq = seq;
+            msg.tagRfss = rfss;
+            msg.source = source;
+            msg.destUnit = destUnit;
+            msg.function = function;
+            msg.targetRole = SuppDataRole::CALLING_SERVING;
+            return msg;
+        }
+        /**
+         * @brief Sends a supplementary data message to the FNE.
+         * @param msg Message.
+         */
+        void send(const SuppDataMessage& msg)
+        {
+            uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
+            const uint32_t len = P25RoamingSuppData::encode(msg, buffer, sizeof(buffer));
+            REQUIRE(len > 0U);
+            fne.receive(link, msg.subFunc, buffer, len);
+        }
+        /**
+         * @brief Answers a request this host received.
+         * @param req Received request.
+         * @param result Result.
+         * @param params Response parameter octets.
+         */
+        void answer(const SuppDataMessage& req, uint8_t result, const std::vector<uint8_t>& params = std::vector<uint8_t>())
+        {
+            SuppDataMessage rsp = req;
+            rsp.subFunc = NET_SUBFUNC::ROAM_SD_RSP;
+            rsp.targetRole = 0U;
+            rsp.serving = RfssIdentity();
+            rsp.result = result;
+            rsp.paramLen = (uint8_t)params.size();
+            if (!params.empty()) {
+                ::memcpy(rsp.params, params.data(), params.size());
+            }
+            send(rsp);
+        }
+        /**
+         * @brief Gets the supplementary data messages of one sub-function received so far.
+         * @param subFunc Sub-function.
+         * @returns std::vector<SuppDataMessage> Messages.
+         */
+        std::vector<SuppDataMessage> received(uint8_t subFunc) const { return decodeAll(rx, subFunc); }
+        /**
+         * @brief Gets the single message of one sub-function received so far.
+         * @param subFunc Sub-function.
+         * @returns SuppDataMessage Message (REQUIREs exactly one).
+         */
+        SuppDataMessage only(uint8_t subFunc) const
+        {
+            const std::vector<SuppDataMessage> msgs = received(subFunc);
+            REQUIRE(msgs.size() == 1U);
+            return msgs[0U];
+        }
+
+        SdFne& fne;
+        P25RoamingLink link;
+        RfssIdentity rfss;
+        std::vector<Received> rx;
+        uint32_t seq;
+    };
+
+    // ---------------------------------------------------------------------------
+    //  Class Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief A roaming capable FNE link of another system into one FNE whose sends the test records and through which
+     *  the test injects requests as that system would send them.
+     */
+    class Probe {
+    public:
+        /**
+         * @brief Initializes a new instance of the Probe class.
+         * @param owner FNE the link reaches.
+         * @param peerId Link peer ID.
+         * @param net WACN ID the far end claims.
+         * @param sys System ID the far end claims.
+         */
+        Probe(SdFne& owner, uint32_t peerId, uint32_t net, uint32_t sys) :
+            fne(owner),
+            link({ peerId, false }),
+            rx(),
+            seq(0U)
+        {
+            fne.mobility.linkUp(link, true, true, net, sys, false);
+            fne.links[link.key()] = [this](uint8_t s, const uint8_t* d, uint32_t l) { rx.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
+        }
+        Probe(const Probe&) = delete;
+        Probe& operator=(const Probe&) = delete;
+
+        /**
+         * @brief Sends a request asking the FNE for a role, tagged with a serving RFSS of another system.
+         * @param function Function.
+         * @param role Target role asked of the FNE.
+         * @param source Source SU.
+         * @param destUnit Destination SU.
+         */
+        void inject(uint8_t function, uint8_t role, const SUID& source, const SUID& destUnit);
+
+        SdFne& fne;
+        P25RoamingLink link;
+        std::vector<Received> rx;
+        uint32_t seq;
+    };
+
+    /**
+     * @brief Sends a request to an FNE as if it arrived on one of its links, tagged with a serving RFSS of another system.
+     * @param fne FNE.
+     * @param link Arrival link.
+     * @param txnId Hop transaction ID and tag sequence.
+     * @param function Function.
+     * @param role Target role asked of the FNE.
+     * @param source Source SU.
+     * @param destUnit Destination SU.
+     */
+    void injectOn(SdFne& fne, const P25RoamingLink& link, uint32_t txnId, uint8_t function, uint8_t role, const SUID& source,
+        const SUID& destUnit)
+    {
+        SuppDataMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_SD_REQ;
+        msg.txnId = txnId;
+        msg.tagSeq = txnId;
+        msg.tagRfss = { WACN, 0x13BU, 1U };
+        msg.source = source;
+        msg.destUnit = destUnit;
+        msg.function = function;
+        msg.targetRole = role;
+
+        uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
+        const uint32_t len = P25RoamingSuppData::encode(msg, buffer, sizeof(buffer));
+        REQUIRE(len > 0U);
+        fne.receive(link, msg.subFunc, buffer, len);
+    }
+
+    /* Sends a request asking the FNE for a role. */
+
+    void Probe::inject(uint8_t function, uint8_t role, const SUID& source, const SUID& destUnit)
+    {
+        injectOn(fne, link, 0x900U + (++seq), function, role, source, destUnit);
+    }
+
+    /**
+     * @brief Wires an FNE link: the master sees the other side as a downstream FNE peer, the other side an upstream link.
+     * @param master Master FNE.
+     * @param peer Peer FNE.
+     * @param peerId Peer ID of the link.
+     */
+    void connect(SdFne& master, SdFne& peer, uint32_t peerId)
+    {
+        const P25RoamingLink down = { peerId, false };
+        const P25RoamingLink up = { peerId, true };
+        master.mobility.linkUp(down, true, true, peer.netId, peer.sysId, false);
+        peer.mobility.linkUp(up, true, true, master.netId, master.sysId, false);
+        master.links[down.key()] = [&peer, up](uint8_t s, const uint8_t* d, uint32_t l) { peer.receive(up, s, d, l); };
+        peer.links[up.key()] = [&master, down](uint8_t s, const uint8_t* d, uint32_t l) { master.receive(down, s, d, l); };
+    }
+
+    // ---------------------------------------------------------------------------
+    //  Class Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Four systems in a line: S1 ($13B, serving X) - H1 ($911, home of X) - H2 ($222, home of Y and Z) - S2
+     *  ($333, serving Y). H1 is the master of S1 and H2; H2 is the master of S2. Z is at H2's own site.
+     */
+    class Chain {
+    public:
+        /**
+         * @brief Initializes a new instance of the Chain class and registers X at S1 and Y at S2.
+         */
+        Chain() :
+            s1(WACN, 0x13BU),
+            h1(WACN, 0x911U),
+            h2(WACN, 0x222U),
+            s2(WACN, 0x333U),
+            hostS1(s1, 1001U),
+            hostH2(h2, 3001U),
+            hostS2(s2, 4001U)
+        {
+            g_now = 1000U;
+            connect(h1, s1, 5001U);
+            connect(h1, h2, 5002U);
+            connect(h2, s2, 5003U);
+            h1.authorized.insert(X.unitId);
+            h2.authorized.insert(Y.unitId);
+            h2.authorized.insert(Z.unitId);
+            h2.localPeers[Z.unitId] = hostH2.link.peerId;
+            REQUIRE(hostS1.registerRoamer(X));
+            REQUIRE(hostS2.registerRoamer(Y));
+        }
+
+        /**
+         * @brief Clears every host's received messages.
+         */
+        void clear()
+        {
+            hostS1.rx.clear();
+            hostH2.rx.clear();
+            hostS2.rx.clear();
+        }
+        /**
+         * @brief Gets the number of transactions open at the destination home and serving FNEs.
+         * @returns size_t Transaction count.
+         */
+        size_t destinationTransactions() const { return FNETestHooks::sdTransactionCount(h2.sd) + FNETestHooks::sdTransactionCount(s2.sd); }
+
+        SdFne s1;
+        SdFne h1;
+        SdFne h2;
+        SdFne s2;
+        FakeHost hostS1;
+        FakeHost hostH2;
+        FakeHost hostS2;
+    };
+
+    /**
+     * @brief Builds an inhibit requesting system entry.
+     * @param netId WACN ID.
+     * @param sysId System ID.
+     * @returns P25RoamingInhibitSystem Entry.
+     */
+    P25RoamingInhibitSystem inhibitSystem(uint32_t netId, uint32_t sysId)
+    {
+        P25RoamingInhibitSystem system;
+        system.netId = netId;
+        system.sysId = sysId;
+        return system;
+    }
+
+    /**
+     * @brief Loads a system section with an enforced, roaming capable identity of DEE00.222 plus further keys.
+     * @param extra Further system keys (YAML).
+     * @param[out] config Configuration to load.
+     * @returns RoamingConfigLoad::E Load result.
+     */
+    RoamingConfigLoad::E loadWith(const std::string& extra, P25RoamingConfig& config)
+    {
+        yaml::Node root;
+        REQUIRE(yaml::Parse(root, "systemIdentityEnforcement: true\np25NetId: \"DEE00\"\np25SysId: \"222\"\n" + extra));
+        return config.load(root);
+    }
+
+    /** @brief Both functions the policy covers. */
+    const uint8_t INHIBIT_FUNCTIONS[] = { SuppDataFunction::RADIO_INHIBIT, SuppDataFunction::RADIO_UNINHIBIT };
+} // namespace
+
+TEST_CASE("P25 roaming inhibit: a foreign system's inhibit and uninhibit of a home unit are refused by default and accepted when listed",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    for (uint8_t function : INHIBIT_FUNCTIONS) {
+        Chain chain;
+
+        // default: X's home ($911) is not listed at Y's home ($222); refused there with SDE_CALLED_NOT_AUTH, nothing
+        //  reaches Y's serving system or its site
+        chain.hostS1.send(chain.hostS1.request(function, X, Y));
+        const SuppDataMessage refused = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(refused.result == SuppDataResult::SDE_CALLED_NOT_AUTH);
+        CHECK(refused.function == function);
+        CHECK(rawResult(chain.hostS1.rx) == WIRE_CALLED_NOT_AUTH);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+        CHECK(FNETestHooks::sdTransactionCount(chain.s2.sd) == 0U);
+        CHECK(chain.h2.warnings == 1U);
+
+        // positive control, differing only in the list: $911 listed at H2, the same request reaches Y's site and the
+        //  site's acknowledgement returns to X
+        chain.clear();
+        chain.h2.sd.setInhibitSystems({ inhibitSystem(WACN, 0x911U) });
+        chain.hostS1.send(chain.hostS1.request(function, X, Y));
+        const SuppDataMessage delivered = chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ);
+        CHECK(delivered.function == function);
+        CHECK(delivered.targetRole == SuppDataRole::CALLED_SERVING);
+        CHECK(delivered.source == X);
+        CHECK(delivered.destUnit == Y);
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_RSP).empty());
+        chain.hostS2.answer(delivered, SuppDataResult::SUCCESS);
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+        CHECK(chain.h2.warnings == 1U);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: listing another system does not accept this one", "[p25][fne][roaming][sd][inhibit]")
+{
+    for (uint8_t function : INHIBIT_FUNCTIONS) {
+        Chain chain;
+
+        // $13B (X's serving system, reached over the same link) and $444 are listed, X's home $911 is not
+        chain.h2.sd.setInhibitSystems({ inhibitSystem(WACN, 0x13BU), inhibitSystem(WACN, 0x444U) });
+        chain.hostS1.send(chain.hostS1.request(function, X, Y));
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_CALLED_NOT_AUTH);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+
+        // positive control: adding $911 to the same list accepts it
+        chain.clear();
+        chain.h2.sd.setInhibitSystems({ inhibitSystem(WACN, 0x13BU), inhibitSystem(WACN, 0x444U), inhibitSystem(WACN, 0x911U) });
+        chain.hostS1.send(chain.hostS1.request(function, X, Y));
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ).function == function);
+
+        // a later empty list refuses again
+        chain.clear();
+        chain.h2.sd.setInhibitSystems({});
+        chain.hostS1.send(chain.hostS1.request(function, X, Y));
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_CALLED_NOT_AUTH);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: a listed system is accepted only on the link toward it", "[p25][fne][roaming][sd][inhibit]")
+{
+    for (uint8_t function : INHIBIT_FUNCTIONS) {
+        Chain chain;
+        chain.h2.sd.setInhibitSystems({ inhibitSystem(WACN, 0x911U) });
+
+        // a link of system $444 claims a requester of the listed system $911; H2's link toward $911 is the one to H1
+        Probe rogue(chain.h2, 5009U, WACN, 0x444U);
+        rogue.inject(function, SuppDataRole::CALLED_HOME, X, Y);
+        const std::vector<SuppDataMessage> refused = decodeAll(rogue.rx, NET_SUBFUNC::ROAM_SD_RSP);
+        REQUIRE(refused.size() == 1U);
+        CHECK(refused[0U].result == SuppDataResult::SDE_CALLED_NOT_AUTH);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+
+        // positive control, differing only in the arrival link: the same request on H2's link toward $911 (to H1) is
+        //  forwarded to Y's site
+        injectOn(chain.h2, P25RoamingLink{ 5002U, true }, 0xB01U, function, SuppDataRole::CALLED_HOME, X, Y);
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ).function == function);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: a request naming a home unit as its source but skipping its calling home is refused",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    Chain chain;
+    chain.h2.sd.setInhibitSystems({ inhibitSystem(WACN, 0x911U), inhibitSystem(WACN, 0x222U) });
+    Probe probe(chain.h2, 5010U, WACN, 0x444U);
+
+    // another system names Z (a unit of $222) as the source and asks H2 directly for the destination home role;
+    //  listing $222 itself grants nothing
+    probe.inject(SuppDataFunction::RADIO_INHIBIT, SuppDataRole::CALLED_HOME, Z, Y);
+    const std::vector<SuppDataMessage> refused = decodeAll(probe.rx, NET_SUBFUNC::ROAM_SD_RSP);
+    REQUIRE(refused.size() == 1U);
+    CHECK(refused[0U].result == SuppDataResult::SDE_CALLED_NOT_AUTH);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+
+    // positive control, differing only in the function: a call alert of the same shape is forwarded
+    probe.rx.clear();
+    probe.inject(SuppDataFunction::CALL_ALERT, SuppDataRole::CALLED_HOME, Z, Y);
+    CHECK(decodeAll(probe.rx, NET_SUBFUNC::ROAM_SD_RSP).empty());
+    CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ).function == SuppDataFunction::CALL_ALERT);
+}
+
+TEST_CASE("P25 roaming inhibit: an own unit's inhibit and uninhibit are unaffected with and without the list",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    for (uint8_t function : INHIBIT_FUNCTIONS) {
+        for (bool listed : { false, true }) {
+            Chain chain;
+            if (listed) {
+                chain.h2.sd.setInhibitSystems({ inhibitSystem(WACN, 0x911U) });
+            }
+
+            // Z at its home site (system $222) inhibits Y, a unit of the same system roaming at $333
+            chain.hostH2.send(chain.hostH2.request(function, Z, Y));
+            const SuppDataMessage delivered = chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ);
+            CHECK(delivered.function == function);
+            CHECK(delivered.source == Z);
+            chain.hostS2.answer(delivered, SuppDataResult::SUCCESS);
+            CHECK(chain.hostH2.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+            CHECK(chain.h2.warnings == 0U);
+        }
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: other unit functions from a foreign system are unaffected", "[p25][fne][roaming][sd][inhibit]")
+{
+    struct Case {
+        uint8_t function;
+        std::vector<uint8_t> req;
+        std::vector<uint8_t> rsp;
+    };
+    const std::vector<Case> cases = {
+        { SuppDataFunction::CALL_ALERT, {}, {} },
+        { SuppDataFunction::STATUS_UPDATE, { 0x12U, 0x34U }, {} },
+        { SuppDataFunction::STATUS_QUERY, {}, { 0x05U, 0x06U } },
+        { SuppDataFunction::SHORT_MESSAGE, { 0x00U, 0x2AU }, {} },
+        { SuppDataFunction::RADIO_CHECK, {}, {} }
+    };
+
+    // no list: the inhibit policy refuses X's inhibit, but every other function from X reaches Y and is answered
+    Chain chain;
+    for (const Case& c : cases) {
+        chain.clear();
+        SuppDataMessage req = chain.hostS1.request(c.function, X, Y);
+        req.paramLen = (uint8_t)c.req.size();
+        if (!c.req.empty()) {
+            ::memcpy(req.params, c.req.data(), c.req.size());
+        }
+        chain.hostS1.send(req);
+        const SuppDataMessage delivered = chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ);
+        CHECK(delivered.function == c.function);
+        chain.hostS2.answer(delivered, SuppDataResult::SUCCESS, c.rsp);
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+    }
+
+    CHECK(chain.h2.warnings == 0U);
+}
+
+TEST_CASE("P25 roaming inhibit: the serving system delivers a roamer's inhibit and uninhibit only from its home",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    for (uint8_t function : INHIBIT_FUNCTIONS) {
+        Chain chain;
+
+        // a link of system $911 (not Y's home) asks S2 for the destination serving role of Y
+        Probe other(chain.s2, 5011U, WACN, 0x911U);
+        other.inject(function, SuppDataRole::CALLED_SERVING, X, Y);
+        const std::vector<SuppDataMessage> refused = decodeAll(other.rx, NET_SUBFUNC::ROAM_SD_RSP);
+        REQUIRE(refused.size() == 1U);
+        CHECK(refused[0U].result == SuppDataResult::SDE_SU_NR_AT_SERVING);
+        CHECK(rawResult(other.rx) == WIRE_SU_NR_AT_SERVING);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+        CHECK(FNETestHooks::sdTransactionCount(chain.s2.sd) == 0U);
+        CHECK(chain.s2.warnings == 1U);
+
+        // positive control, differing only in the arrival link: the same request on S2's link to H2 (Y's home, where
+        //  Y's Serving Registration went) is delivered to Y's site
+        injectOn(chain.s2, P25RoamingLink{ 5003U, true }, 0xA01U, function, SuppDataRole::CALLED_SERVING, X, Y);
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ).function == function);
+        CHECK(chain.s2.warnings == 1U);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: the serving system still delivers other functions for a roamer from any link",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    // unchanged behaviour recorded: only r-inh and r-uinh are bound to the roamer's home link
+    Chain chain;
+    Probe other(chain.s2, 5011U, WACN, 0x911U);
+    other.inject(SuppDataFunction::RADIO_CHECK, SuppDataRole::CALLED_SERVING, X, Y);
+    CHECK(decodeAll(other.rx, NET_SUBFUNC::ROAM_SD_RSP).empty());
+    CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ).function == SuppDataFunction::RADIO_CHECK);
+    CHECK(chain.s2.warnings == 0U);
+}
+
+TEST_CASE("P25 roaming inhibit: the configuration loader validates p25RoamingInhibitSystems", "[p25][fne][roaming][config][inhibit]")
+{
+    SECTION("Valid") {
+        P25RoamingConfig config;
+        REQUIRE(loadWith("p25RoamingInhibitSystems:\n  - netId: \"DEE00\"\n    sysId: \"911\"\n  - netId: \"0x1\"\n    sysId: \"FFF\"\n"
+            "  - netId: \"DEE00\"\n    sysId: \"222\"\n", config) == RoamingConfigLoad::OK);
+        REQUIRE(config.inhibitSystems().size() == 3U);
+        CHECK(config.inhibitSystems()[0U].netId == 0xDEE00U);
+        CHECK(config.inhibitSystems()[0U].sysId == 0x911U);
+        CHECK(config.inhibitSystems()[1U].netId == 0x1U);
+        CHECK(config.inhibitSystems()[1U].sysId == 0xFFFU);
+        CHECK(config.inhibitSystemAllowed(0xDEE00U, 0x911U));
+        CHECK(config.inhibitSystemAllowed(0x1U, 0xFFFU));
+        CHECK_FALSE(config.inhibitSystemAllowed(0xDEE00U, 0x912U));
+
+        // this system listed: accepted, but grants nothing
+        CHECK_FALSE(config.inhibitSystemAllowed(0xDEE00U, 0x222U));
+    }
+
+    SECTION("Absent") {
+        P25RoamingConfig config;
+        REQUIRE(loadWith("", config) == RoamingConfigLoad::OK);
+        CHECK(config.inhibitSystems().empty());
+        CHECK_FALSE(config.inhibitSystemAllowed(0xDEE00U, 0x911U));
+    }
+
+    SECTION("Out_Of_Range_Or_Malformed") {
+        // positive control for each entry below: one well formed entry loads
+        P25RoamingConfig control;
+        REQUIRE(loadWith("p25RoamingInhibitSystems:\n  - netId: \"FFFFF\"\n    sysId: \"1\"\n", control) == RoamingConfigLoad::OK);
+
+        const char* entries[] = {
+            "  - netId: \"100000\"\n    sysId: \"1\"\n",               // WACN ID wider than 20 bits
+            "  - netId: \"FFFFF\"\n    sysId: \"1000\"\n",             // System ID wider than 12 bits
+            "  - netId: \"0\"\n    sysId: \"1\"\n",                    // WACN ID 0
+            "  - netId: \"FFFFF\"\n    sysId: \"0\"\n",                // System ID 0
+            "  - netId: \"BEE10\"\n    sysId: \"1\"\n",                // protected WACN range
+            "  - netId: \"DEEZZ\"\n    sysId: \"1\"\n",                // not hexadecimal
+            "  - netId: \"FFFFF\"\n",                                  // System ID missing
+            "  - \"FFFFF.001\"\n"                                      // entry not a map
+        };
+        for (const char* entry : entries) {
+            P25RoamingConfig config;
+            CHECK(loadWith(std::string("p25RoamingInhibitSystems:\n") + entry, config) == RoamingConfigLoad::INVALID_INHIBIT_SYSTEMS);
+            CHECK(config.inhibitSystems().empty());
+            CHECK_FALSE(config.enabled());
+        }
+
+        P25RoamingConfig scalar;
+        CHECK(loadWith("p25RoamingInhibitSystems: \"DEE00.911\"\n", scalar) == RoamingConfigLoad::INVALID_INHIBIT_SYSTEMS);
+    }
+
+    SECTION("Duplicate") {
+        P25RoamingConfig config;
+        CHECK(loadWith("p25RoamingInhibitSystems:\n  - netId: \"DEE00\"\n    sysId: \"911\"\n  - netId: \"0xDEE00\"\n    sysId: \"911\"\n",
+            config) == RoamingConfigLoad::INVALID_INHIBIT_SYSTEMS);
+
+        // positive control: two different systems
+        P25RoamingConfig control;
+        CHECK(loadWith("p25RoamingInhibitSystems:\n  - netId: \"DEE00\"\n    sysId: \"911\"\n  - netId: \"DEE00\"\n    sysId: \"912\"\n",
+            control) == RoamingConfigLoad::OK);
+    }
+
+    SECTION("Not_Read_Without_Roaming") {
+        // a System ID of 0 disables roaming; the key is then not read, as the other roaming lists
+        yaml::Node root;
+        REQUIRE(yaml::Parse(root, std::string("systemIdentityEnforcement: true\np25NetId: \"DEE00\"\np25SysId: \"0\"\n"
+            "p25RoamingInhibitSystems:\n  - netId: \"0\"\n    sysId: \"0\"\n")));
+        P25RoamingConfig config;
+        CHECK(config.load(root) == RoamingConfigLoad::OK);
+        CHECK(config.inhibitSystems().empty());
+    }
+
+    SECTION("Direct_Setter") {
+        P25RoamingConfig config;
+        CHECK_FALSE(config.setInhibitSystems({ inhibitSystem(WACN, 0x911U) }));         // roaming not enabled
+        REQUIRE(config.set(WACN, 0x222U, ROAM_DEFAULT_EXPIRES));
+        CHECK(config.setInhibitSystems({ inhibitSystem(WACN, 0x911U) }));
+        CHECK_FALSE(config.setInhibitSystems({ inhibitSystem(WACN, 0x911U), inhibitSystem(WACN, 0x911U) }));
+        CHECK_FALSE(config.setInhibitSystems({ inhibitSystem(0xBEE00U, 0x1U) }));
+        CHECK_FALSE(config.setInhibitSystems({ inhibitSystem(WACN, 0x0U) }));
+        REQUIRE(config.inhibitSystems().size() == 1U);
+        CHECK(config.inhibitSystemAllowed(WACN, 0x911U));
+
+        // set() starts a fresh configuration
+        REQUIRE(config.set(WACN, 0x222U, ROAM_DEFAULT_EXPIRES));
+        CHECK(config.inhibitSystems().empty());
+    }
+}
+
+// ---------------------------------------------------------------------------
+//  Inhibit trunking blocks across a roaming link (TagP25Data)
+// ---------------------------------------------------------------------------
+
+namespace {
+    const uint32_t TSDU_SITE_A = 1001U;                                             // roaming-capable host
+    const uint32_t TSDU_SITE_B = 1002U;                                             // roaming-capable host
+    const uint32_t TSDU_LINK_911 = 3001U;                                           // FNE link to DEE00.911
+    const uint32_t TSDU_LINK_912 = 3002U;                                           // FNE link to DEE00.912
+    const uint32_t TSDU_OWN = 2001U;                                                // unit of DEE00.13B, at site B
+    const uint32_t TSDU_ROAMER = 0x00235BU;                                         // unit of DEE00.911, at site A
+    const uint32_t TSDU_FOREIGN = 0x002400U;                                        // unit of the sending system
+
+    // ---------------------------------------------------------------------------
+    //  Class Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Socket-free FNE of DEE00.13B with two roaming-capable sites and FNE links to DEE00.911 and DEE00.912.
+     */
+    class TsduFne {
+    public:
+        /**
+         * @brief Initializes a new instance of the TsduFne class.
+         * @param inhibitSystems Systems listed in p25RoamingInhibitSystems.
+         */
+        explicit TsduFne(const std::vector<P25RoamingInhibitSystem>& inhibitSystems) :
+            configFile("fne-test.yml"),
+            host(configFile),
+            radios("", 0U, true, false),
+            talkgroups("", 0U, true, false),
+            peers("", 0U, true, false),
+            traffic(&host, "127.0.0.1", 62041U, 999999U, "test-password", "test-fne",
+                false, false, false, false, true, true, true, true, true,
+                0U, false, true, true, true, 5U, 10U, 2U),
+            metadata(&host, &traffic, "127.0.0.1", 62042U, 2U)
+        {
+            traffic.setLookups(&radios, nullptr, &talkgroups, &peers, nullptr, nullptr);
+
+            P25RoamingConfig config;
+            REQUIRE(config.set(WACN, 0x13BU, ROAM_DEFAULT_EXPIRES));
+            REQUIRE(config.setInhibitSystems(inhibitSystems));
+            traffic.setP25RoamingConfig(config);
+
+            FNETestHooks::addPeer(traffic, TSDU_SITE_A, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+            FNETestHooks::addPeer(traffic, TSDU_SITE_B, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+            FNETestHooks::addPeer(traffic, TSDU_LINK_911, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+            FNETestHooks::addPeer(traffic, TSDU_LINK_912, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+            FNETestHooks::roamingLinkUp(traffic, TSDU_SITE_A, false, false, WACN, 0x13BU);
+            FNETestHooks::roamingLinkUp(traffic, TSDU_SITE_B, false, false, WACN, 0x13BU);
+            FNETestHooks::roamingLinkUp(traffic, TSDU_LINK_911, false, true, WACN, 0x911U);
+            FNETestHooks::roamingLinkUp(traffic, TSDU_LINK_912, false, true, WACN, 0x912U);
+            radios.addEntry(TSDU_OWN, true, "own unit");
+            FNETestHooks::registerP25Unit(traffic, TSDU_SITE_B, TSDU_OWN);
+            FNETestHooks::registerSuidUnit(traffic, TSDU_SITE_A, SUID{ WACN, 0x911U, TSDU_ROAMER });
+        }
+        /**
+         * @brief Finalizes a instance of the TsduFne class.
+         */
+        ~TsduFne()
+        {
+            FNETestHooks::clearPeerWriteCapture(traffic);
+            FNETestHooks::clearPeers(traffic);
+        }
+        TsduFne(const TsduFne&) = delete;
+        TsduFne& operator=(const TsduFne&) = delete;
+
+        /**
+         * @brief Processes a P25 network message from a peer and lists the peers it was written to.
+         * @param message Message bytes.
+         * @param peerId Arrival peer ID.
+         * @param streamId Stream ID.
+         * @returns std::set<uint32_t> Peers sent a P25 message.
+         */
+        std::set<uint32_t> run(const std::vector<uint8_t>& message, uint32_t peerId, uint32_t streamId)
+        {
+            std::vector<FNETestHooks::PeerWrite> writes;
+            FNETestHooks::capturePeerWriteData(traffic, writes);
+            FNETestHooks::processP25Frame(traffic, message, peerId, streamId);
+            FNETestHooks::clearPeerWriteCapture(traffic);
+
+            std::set<uint32_t> out;
+            for (const FNETestHooks::PeerWrite& write : writes) {
+                if (write.data.size() >= 24U && ::memcmp(write.data.data(), "P25D", 4U) == 0)
+                    out.insert(write.peerId);
+            }
+            return out;
+        }
+
+        std::string configFile;
+        HostFNE host;
+        lookups::RadioIdLookup radios;
+        lookups::TalkgroupRulesLookup talkgroups;
+        lookups::PeerListLookup peers;
+        network::TrafficNetwork traffic;
+        network::MetadataNetwork metadata;
+    };
+
+    /**
+     * @brief Builds a P25 network TSDU message carrying an extended function trunking block.
+     * @param function Extended function.
+     * @param srcId Source (argument) address.
+     * @param dstId Target address.
+     * @param netId Header WACN ID.
+     * @param sysId Header System ID.
+     * @param partyFlags Source/destination home identity flags.
+     * @returns std::vector<uint8_t> Message bytes.
+     */
+    std::vector<uint8_t> extFunction(uint32_t function, uint32_t srcId, uint32_t dstId, uint32_t netId, uint32_t sysId, uint8_t partyFlags)
+    {
+        using namespace p25::defines;
+
+        p25::lc::tsbk::IOSP_EXT_FNCT tsbk;
+        tsbk.setExtendedFunction(function);
+        tsbk.setSrcId(srcId);
+        tsbk.setDstId(dstId);
+        tsbk.setLastBlock(true);
+
+        uint8_t data[P25_TSDU_FRAME_LENGTH_BYTES];
+        ::memset(data, 0x00U, P25_TSDU_FRAME_LENGTH_BYTES);
+        p25::Sync::addP25Sync(data);
+        tsbk.encode(data);
+        p25::P25Utils::addStatusBits(data, P25_TSDU_FRAME_LENGTH_BYTES, false, true);
+        p25::P25Utils::setStatusBitsStartIdle(data);
+
+        std::vector<uint8_t> message(24U + P25_TSDU_FRAME_LENGTH_BYTES, 0x00U);
+        ::memcpy(message.data(), "P25D", 4U);
+        message[4U] = tsbk.getLCO();
+        SET_UINT24(srcId, message.data(), 5U);
+        SET_UINT24(dstId, message.data(), 8U);
+        SET_UINT16(sysId, message.data(), 11U);
+        message[14U] = partyFlags;
+        message[15U] = tsbk.getMFId();
+        SET_UINT24(netId, message.data(), 16U);
+        message[22U] = DUID::TSDU;
+        message[23U] = P25_TSDU_FRAME_LENGTH_BYTES;
+        ::memcpy(message.data() + 24U, data, P25_TSDU_FRAME_LENGTH_BYTES);
+        return message;
+    }
+
+    /** @brief Both extended functions the policy covers. */
+    const uint32_t INHIBIT_EXT_FUNCTIONS[] = { p25::defines::ExtendedFunctions::INHIBIT, p25::defines::ExtendedFunctions::UNINHIBIT };
+} // namespace
+
+TEST_CASE("P25 roaming inhibit: an inhibit block from another system naming an own unit reaches the sites only when listed",
+    "[p25][fne][roaming][traffic][inhibit]")
+{
+    using namespace p25::defines;
+
+    for (uint32_t function : INHIBIT_EXT_FUNCTIONS) {
+        uint32_t stream = 0x3100U + function;
+
+        // a unit of $911 (unflagged from its own link) inhibits our unit (flagged with this system's identity)
+        const std::vector<uint8_t> fromUnit = extFunction(function, TSDU_FOREIGN, TSDU_OWN, WACN, 0x13BU, network::NET_CTRL_DST_SUID);
+        // a console of $911 named by a system address
+        const std::vector<uint8_t> fromConsole = extFunction(function, WUID_FNE, TSDU_OWN, WACN, 0x13BU, network::NET_CTRL_DST_SUID);
+
+        {
+            // default: dropped, not repeated to any site
+            TsduFne fne({});
+            CHECK(fne.run(fromUnit, TSDU_LINK_911, ++stream).empty());
+            CHECK(fne.run(fromConsole, TSDU_LINK_911, ++stream).empty());
+        }
+
+        {
+            // listed: delivered to the unit's site (positive control differing only in the list)
+            TsduFne fne({ inhibitSystem(WACN, 0x911U) });
+            CHECK(fne.run(fromUnit, TSDU_LINK_911, ++stream).count(TSDU_SITE_B) == 1U);
+            CHECK(fne.run(fromConsole, TSDU_LINK_911, ++stream).count(TSDU_SITE_B) == 1U);
+
+            // another listed system's link does not carry $911's acceptance: from $912 the requester is $912
+            CHECK(fne.run(fromUnit, TSDU_LINK_912, ++stream).empty());
+
+            // a unit address naming one of our units cannot come from another system
+            const std::vector<uint8_t> spoofed = extFunction(function, TSDU_OWN + 1U, TSDU_OWN, WACN, 0x13BU,
+                network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID);
+            CHECK(fne.run(spoofed, TSDU_LINK_911, ++stream).empty());
+        }
+
+        {
+            // listing only $912 does not accept $911
+            TsduFne fne({ inhibitSystem(WACN, 0x912U) });
+            CHECK(fne.run(fromUnit, TSDU_LINK_911, ++stream).empty());
+            CHECK(fne.run(fromUnit, TSDU_LINK_912, ++stream).count(TSDU_SITE_B) == 1U);
+        }
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: an inhibit block from an own site is unaffected", "[p25][fne][roaming][traffic][inhibit]")
+{
+    for (uint32_t function : INHIBIT_EXT_FUNCTIONS) {
+        uint32_t stream = 0x3200U + function;
+        const std::vector<uint8_t> local = extFunction(function, p25::defines::WUID_FNE, TSDU_OWN, WACN, 0x13BU, 0U);
+
+        TsduFne unlisted({});
+        CHECK(unlisted.run(local, TSDU_SITE_A, ++stream).count(TSDU_SITE_B) == 1U);
+        TsduFne listed({ inhibitSystem(WACN, 0x911U) });
+        CHECK(listed.run(local, TSDU_SITE_A, ++stream).count(TSDU_SITE_B) == 1U);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: an inhibit block for a roamer is delivered only from the roamer's home link",
+    "[p25][fne][roaming][traffic][inhibit]")
+{
+    for (uint32_t function : INHIBIT_EXT_FUNCTIONS) {
+        uint32_t stream = 0x3300U + function;
+        TsduFne fne({});
+
+        // a console of another system ($912) names the roamer of $911 served at site A
+        const std::vector<uint8_t> block = extFunction(function, p25::defines::WUID_FNE, TSDU_ROAMER, WACN, 0x911U, network::NET_CTRL_DST_SUID);
+        CHECK(fne.run(block, TSDU_LINK_912, ++stream).empty());
+
+        // positive control, differing only in the arrival link: from the roamer's home ($911) it reaches site A
+        CHECK(fne.run(block, TSDU_LINK_911, ++stream).count(TSDU_SITE_A) == 1U);
+    }
+}
