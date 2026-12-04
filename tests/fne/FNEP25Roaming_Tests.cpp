@@ -194,7 +194,7 @@ namespace {
     }
 } // namespace
 
-TEST_CASE("FNE P25 roaming configuration loads and validates the system identity", "[fne][roaming][config]")
+TEST_CASE("FNE P25 roaming configuration loads and validates the system identity", "[p25][fne][roaming][config]")
 {
     P25RoamingConfig config;
     const std::string on = "systemIdentityEnforcement: true\n";
@@ -282,7 +282,7 @@ TEST_CASE("FNE P25 roaming configuration loads and validates the system identity
     CHECK_FALSE(P25RoamingConfig::parseHex("123456789", 0xFFFFFFFFU, value));
 }
 
-TEST_CASE("FNE P25 roaming configuration loads the systems allowed to register this system's talkgroups", "[fne][roaming][config][group]")
+TEST_CASE("FNE P25 roaming configuration loads the systems allowed to register this system's talkgroups", "[p25][fne][roaming][config][group]")
 {
     P25RoamingConfig config;
     const std::string base = "systemIdentityEnforcement: true\np25NetId: DEE00\np25SysId: 911\n";
@@ -342,7 +342,7 @@ TEST_CASE("FNE P25 roaming configuration loads the systems allowed to register t
     CHECK(loadFrom(key + "  - 4001\n", config) == RoamingConfigLoad::OK);
 }
 
-TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[fne][roaming][login]")
+TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[p25][fne][roaming][login]")
 {
     const P25RoamingConfig config = configFor(0xDEE00U, 0x13BU);
     RoamingPeerConfig peer;
@@ -397,7 +397,7 @@ TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[fne][roami
     CHECK(payload[0U] == 0x80U);
 }
 
-TEST_CASE("FNE enforcing a WACN ID without a System ID accepts any System ID and never negotiates roaming", "[fne][roaming][login]")
+TEST_CASE("FNE enforcing a WACN ID without a System ID accepts any System ID and never negotiates roaming", "[p25][fne][roaming][login]")
 {
     P25RoamingConfig config;
     REQUIRE(loadFrom("systemIdentityEnforcement: true\np25NetId: DEE00\n", config) == RoamingConfigLoad::OK);
@@ -444,7 +444,7 @@ TEST_CASE("FNE enforcing a WACN ID without a System ID accepts any System ID and
     CHECK(payload[0U] == 0x80U);
 }
 
-TEST_CASE("FNE without a P25 identity accepts any host identity as not roaming capable", "[fne][roaming][login]")
+TEST_CASE("FNE without a P25 identity accepts any host identity as not roaming capable", "[p25][fne][roaming][login]")
 {
     RoamingFNEHarness harness;
     REQUIRE_FALSE(harness.traffic.p25RoamingConfig().enabled());
@@ -457,7 +457,7 @@ TEST_CASE("FNE without a P25 identity accepts any host identity as not roaming c
     CHECK_FALSE(host.p25RoamingCapable());
 }
 
-TEST_CASE("FNE decides the neighbor exemption with the same precedence as the peer class", "[fne][roaming][login]")
+TEST_CASE("FNE decides the neighbor exemption with the same precedence as the peer class", "[p25][fne][roaming][login]")
 {
     const std::string foreign = "\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 2321, \"rfssId\": 1}";
 
@@ -526,7 +526,7 @@ namespace {
     }
 } // namespace
 
-TEST_CASE("FNE grant requests honor the source system fields", "[fne][roaming][grant]")
+TEST_CASE("FNE grant requests honor the source system fields", "[p25][fne][roaming][grant]")
 {
     constexpr uint32_t SOURCE_PEER = 1001U;
     constexpr uint32_t TARGET_PEER = 1002U;
@@ -573,7 +573,7 @@ TEST_CASE("FNE grant requests honor the source system fields", "[fne][roaming][g
     CHECK(run(truncated) == std::vector<uint32_t>({ SOURCE_PEER }));
 }
 
-TEST_CASE("FNE grants a group call to a roaming source named by its home identity", "[fne][roaming][grant]")
+TEST_CASE("FNE grants a group call to a roaming source named by its home identity", "[p25][fne][roaming][grant]")
 {
     constexpr uint32_t SOURCE_PEER = 1001U;
     constexpr uint32_t TALKGROUP = 500U;
@@ -632,7 +632,7 @@ TEST_CASE("FNE grants a group call to a roaming source named by its home identit
     CHECK(run(true, true, 0xDEE00U, 0x911U).empty());
 }
 
-TEST_CASE("FNE releases the group grant of a roaming source named by its home identity", "[fne][roaming][grant]")
+TEST_CASE("FNE releases the group grant of a roaming source named by its home identity", "[p25][fne][roaming][grant]")
 {
     constexpr uint32_t SOURCE_PEER = 1001U;
     constexpr uint32_t TALKGROUP = 500U;
@@ -682,7 +682,7 @@ TEST_CASE("FNE releases the group grant of a roaming source named by its home id
     CHECK(run(true, release(UNIT_ID, 0xDEE00U, 0x911U, true)));
 }
 
-TEST_CASE("FNE grants a roaming source only while its home accepted the registration through this FNE from the requesting link", "[fne][roaming][grant][admission]")
+TEST_CASE("FNE grants a roaming source only while its home accepted the registration through this FNE from the requesting link", "[p25][fne][roaming][grant][admission]")
 {
     constexpr uint32_t SITE_A = 1001U;
     constexpr uint32_t SITE_B = 1002U;
@@ -733,7 +733,7 @@ TEST_CASE("FNE grants a roaming source only while its home accepted the registra
     CHECK_FALSE(run(SITE_A, SITE_A, 0U, 0U));
 }
 
-TEST_CASE("FNE repeats a roaming source's voice from a site only while its home accepted the registration through this FNE from that site", "[fne][roaming][traffic][admission]")
+TEST_CASE("FNE repeats a roaming source's voice from a site only while its home accepted the registration through this FNE from that site", "[p25][fne][roaming][traffic][admission]")
 {
     constexpr uint32_t SITE_A = 1001U;
     constexpr uint32_t VC_A = 1011U;                                                // voice channel of SITE_A
@@ -807,7 +807,7 @@ TEST_CASE("FNE repeats a roaming source's voice from a site only while its home 
     CHECK(repeated(0U, HOME_FNE, ldu1(0x00U, 0U, 0U)));
 }
 
-TEST_CASE("FNE names traffic sources by home identity across a link to another system", "[fne][roaming][traffic]")
+TEST_CASE("FNE names traffic sources by home identity across a link to another system", "[p25][fne][roaming][traffic]")
 {
     constexpr uint32_t SITE_PEER = 1001U;
     constexpr uint32_t PLAIN_PEER = 1002U;
@@ -927,7 +927,7 @@ TEST_CASE("FNE names traffic sources by home identity across a link to another s
     }
 }
 
-TEST_CASE("FNE names parties per link on TSDUs and parrot playback sent to every peer", "[fne][roaming][traffic]")
+TEST_CASE("FNE names parties per link on TSDUs and parrot playback sent to every peer", "[p25][fne][roaming][traffic]")
 {
     constexpr uint32_t SITE_PEER = 1001U;
     constexpr uint32_t NEIGHBOR_PEER = 3001U;
@@ -1034,7 +1034,7 @@ TEST_CASE("FNE names parties per link on TSDUs and parrot playback sent to every
     }
 }
 
-TEST_CASE("FNE accepts SUID announcements only from roaming-capable peers", "[fne][roaming][suid][announce]")
+TEST_CASE("FNE accepts SUID announcements only from roaming-capable peers", "[p25][fne][roaming][suid][announce]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
@@ -1135,7 +1135,7 @@ TEST_CASE("FNE accepts SUID announcements only from roaming-capable peers", "[fn
     CHECK_FALSE(table.registerUnit(SUID{ 0x100000U, 0x911U, 1U }, 2001U));
 }
 
-TEST_CASE("FNE drops a foreign SU's route behind its old peer when another peer's affiliation takes the SU over", "[fne][roaming][suid][announce]")
+TEST_CASE("FNE drops a foreign SU's route behind its old peer when another peer's affiliation takes the SU over", "[p25][fne][roaming][suid][announce]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
@@ -1192,7 +1192,7 @@ TEST_CASE("FNE drops a foreign SU's route behind its old peer when another peer'
     CHECK(FNETestHooks::findSuidRoute(harness.traffic, roamer) == 2001U);
 }
 
-TEST_CASE("FNE dispatches ROAMING frames to the mobility service on negotiated links", "[fne][roaming][dispatch]")
+TEST_CASE("FNE dispatches ROAMING frames to the mobility service on negotiated links", "[p25][fne][roaming][dispatch]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));                 // this FNE is the home of $911
@@ -1242,7 +1242,7 @@ TEST_CASE("FNE dispatches ROAMING frames to the mobility service on negotiated l
     CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(fne13B));
 }
 
-TEST_CASE("FNE homes a group from its talkgroup rules and maps only the strapping into the group service profile", "[fne][roaming][dispatch][group]")
+TEST_CASE("FNE homes a group from its talkgroup rules and maps only the strapping into the group service profile", "[p25][fne][roaming][dispatch][group]")
 {
     RoamingFNEHarness harness;
     P25RoamingConfig config;
@@ -1315,7 +1315,7 @@ TEST_CASE("FNE homes a group from its talkgroup rules and maps only the strappin
     CHECK(harness.traffic.roaming()->groupHomeRecords().size() == 2U);
 }
 
-TEST_CASE("FNE registers a group a site host reports with the group home on an inbound FNE link and pushes the outcome", "[fne][roaming][dispatch][group][hostgroup]")
+TEST_CASE("FNE registers a group a site host reports with the group home on an inbound FNE link and pushes the outcome", "[p25][fne][roaming][dispatch][group][hostgroup]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));                 // this FNE serves $13B
@@ -1388,7 +1388,7 @@ TEST_CASE("FNE registers a group a site host reports with the group home on an i
     CHECK(harness.traffic.roaming()->hostGroupReports().empty());
 }
 
-TEST_CASE("FNE ignores unit registrations from a neighbor FNE for the home-site deregistration", "[fne][roaming][dispatch]")
+TEST_CASE("FNE ignores unit registrations from a neighbor FNE for the home-site deregistration", "[p25][fne][roaming][dispatch]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));
@@ -1415,7 +1415,7 @@ TEST_CASE("FNE ignores unit registrations from a neighbor FNE for the home-site 
     CHECK(harness.traffic.roaming()->homeRecords().size() == 1U);
 }
 
-TEST_CASE("FNE does not record unit routes for registrations arriving from an upstream link", "[fne][roaming][dispatch]")
+TEST_CASE("FNE does not record unit routes for registrations arriving from an upstream link", "[p25][fne][roaming][dispatch]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));                 // this FNE is the home of $911
@@ -1440,7 +1440,7 @@ TEST_CASE("FNE does not record unit routes for registrations arriving from an up
     CHECK(FNETestHooks::findSuidRoute(harness.traffic, SUID{ 0xDEE00U, 0x911U, 0x0F4240U }) == 0U);
 }
 
-TEST_CASE("FNE keeps a roamed home unit's route SUID-only so bare Unit ID lookups never pick the neighbor link", "[fne][roaming][route]")
+TEST_CASE("FNE keeps a roamed home unit's route SUID-only so bare Unit ID lookups never pick the neighbor link", "[p25][fne][roaming][route]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));                 // this FNE is the home of $911
@@ -1476,7 +1476,7 @@ TEST_CASE("FNE keeps a roamed home unit's route SUID-only so bare Unit ID lookup
     CHECK(harness.traffic.roaming()->homeRecords().empty());
 }
 
-TEST_CASE("FNE does not treat a traffic-learned unit route as a home-site registration", "[fne][roaming][dispatch]")
+TEST_CASE("FNE does not treat a traffic-learned unit route as a home-site registration", "[p25][fne][roaming][dispatch]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));                 // this FNE is the home of $911
@@ -1507,7 +1507,7 @@ TEST_CASE("FNE does not treat a traffic-learned unit route as a home-site regist
     CHECK(harness.traffic.roaming()->homeRecords().size() == 1U);
 }
 
-TEST_CASE("FNE keeps a P25 registration through traffic on other peers so the home site registration is released on roaming", "[fne][roaming][dispatch][route]")
+TEST_CASE("FNE keeps a P25 registration through traffic on other peers so the home site registration is released on roaming", "[p25][fne][roaming][dispatch][route]")
 {
     constexpr uint32_t CC_PEER = 501U;
     constexpr uint32_t VC_PEER = 502U;                                              // voice channel of CC_PEER's site
@@ -1556,7 +1556,7 @@ TEST_CASE("FNE keeps a P25 registration through traffic on other peers so the ho
     CHECK(FNETestHooks::findUnitRoute(harness.traffic, HOME_UNIT) == 0U);
 }
 
-TEST_CASE("FNE releases a roamed home unit only on a P25-tagged unit registration from a host", "[fne][roaming][dispatch][announce]")
+TEST_CASE("FNE releases a roamed home unit only on a P25-tagged unit registration from a host", "[p25][fne][roaming][dispatch][announce]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));                 // this FNE is the home of $911
@@ -1612,7 +1612,7 @@ TEST_CASE("FNE releases a roamed home unit only on a P25-tagged unit registratio
     CHECK(harness.traffic.roaming()->homeRecords().empty());
 }
 
-TEST_CASE("FNE serving registration leaves a DMR registration of the same Unit ID at a home site", "[fne][roaming][dispatch]")
+TEST_CASE("FNE serving registration leaves a DMR registration of the same Unit ID at a home site", "[p25][fne][roaming][dispatch]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x911U));                 // this FNE is the home of $911
@@ -1660,7 +1660,7 @@ TEST_CASE("FNE serving registration leaves a DMR registration of the same Unit I
     }
 }
 
-TEST_CASE("FNE treats a downstream FNE offering this system's own identity as not roaming capable", "[fne][roaming][login]")
+TEST_CASE("FNE treats a downstream FNE offering this system's own identity as not roaming capable", "[p25][fne][roaming][login]")
 {
     // exactly one FNE per system (WACN + System ID) holds the identity: the home (one Home RFSS per SU)
     RoamingFNEHarness harness;
@@ -1677,7 +1677,7 @@ TEST_CASE("FNE treats a downstream FNE offering this system's own identity as no
     CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(P25RoamingLink{ 1001U, false }));
 }
 
-TEST_CASE("FNE rejects a downstream FNE offering a protected BEE00 - BEEFF WACN", "[fne][roaming][login]")
+TEST_CASE("FNE rejects a downstream FNE offering a protected BEE00 - BEEFF WACN", "[p25][fne][roaming][login]")
 {
     // the same protection as this FNE's own p25NetId: subscribers must never roam onto a BEExx system
     RoamingFNEHarness harness;
@@ -1700,7 +1700,7 @@ TEST_CASE("FNE rejects a downstream FNE offering a protected BEE00 - BEEFF WACN"
     CHECK(next.p25RoamingCapable());
 }
 
-TEST_CASE("FNE RPTC handler answers with the exact roaming ACK and identity-mismatch NAK bytes", "[fne][roaming][login]")
+TEST_CASE("FNE RPTC handler answers with the exact roaming ACK and identity-mismatch NAK bytes", "[p25][fne][roaming][login]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
@@ -1890,7 +1890,7 @@ namespace {
     }
 } // namespace
 
-TEST_CASE("FNE decodes grant request party flags apart from the slot and leaves unit-to-unit calls with a roaming party to call control", "[fne][roaming][grant][u2u]")
+TEST_CASE("FNE decodes grant request party flags apart from the slot and leaves unit-to-unit calls with a roaming party to call control", "[p25][fne][roaming][grant][u2u]")
 {
     RoamingFNEHarness harness;
     setUpUnitToUnit(harness);
@@ -1947,7 +1947,7 @@ TEST_CASE("FNE decodes grant request party flags apart from the slot and leaves 
     }
 }
 
-TEST_CASE("FNE hands a group grant request naming a group of another system to roaming group call control", "[fne][roaming][grant][grpcall]")
+TEST_CASE("FNE hands a group grant request naming a group of another system to roaming group call control", "[p25][fne][roaming][grant][grpcall]")
 {
     RoamingFNEHarness harness;
     setUpUnitToUnit(harness);
@@ -2008,7 +2008,7 @@ TEST_CASE("FNE hands a group grant request naming a group of another system to r
     }
 }
 
-TEST_CASE("FNE sends a floor denial on a group homed elsewhere to the site's voice channels as well", "[fne][roaming][grant][grpcall]")
+TEST_CASE("FNE sends a floor denial on a group homed elsewhere to the site's voice channels as well", "[p25][fne][roaming][grant][grpcall]")
 {
     constexpr uint32_t VC_A = 1101U;
     constexpr uint32_t VC_A_OLD = 1102U;
@@ -2047,7 +2047,7 @@ TEST_CASE("FNE sends a floor denial on a group homed elsewhere to the site's voi
     }
 }
 
-TEST_CASE("FNE carries a host's group grant request to the group home on an inbound FNE link and the granted voice to the other host", "[fne][roaming][grant][grpcall][hostgroup]")
+TEST_CASE("FNE carries a host's group grant request to the group home on an inbound FNE link and the granted voice to the other host", "[p25][fne][roaming][grant][grpcall][hostgroup]")
 {
     constexpr uint32_t SITE_A = 1001U;
     constexpr uint32_t SITE_B = 1002U;
@@ -2183,7 +2183,7 @@ TEST_CASE("FNE carries a host's group grant request to the group home on an inbo
     CHECK(std::vector<uint8_t>(denials[0U].data.begin(), denials[0U].data.begin() + 24U) == expected);
 }
 
-TEST_CASE("FNE drops unit-to-unit voice and blocks with a roaming party that belong to no roaming call", "[fne][roaming][traffic][u2u]")
+TEST_CASE("FNE drops unit-to-unit voice and blocks with a roaming party that belong to no roaming call", "[p25][fne][roaming][traffic][u2u]")
 {
     RoamingFNEHarness harness;
     setUpUnitToUnit(harness);
@@ -2296,7 +2296,7 @@ TEST_CASE("FNE drops unit-to-unit voice and blocks with a roaming party that bel
     }
 }
 
-TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call", "[fne][roaming][traffic][u2u][call]")
+TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call", "[p25][fne][roaming][traffic][u2u][call]")
 {
     RoamingFNEHarness harness;
     setUpUnitToUnit(harness);
@@ -2435,7 +2435,7 @@ TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call
     CHECK_FALSE(frames.empty());
 }
 
-TEST_CASE("FNE names both parties across links to other systems", "[fne][roaming][traffic][link]")
+TEST_CASE("FNE names both parties across links to other systems", "[p25][fne][roaming][traffic][link]")
 {
     RoamingFNEHarness harness;
     setUpUnitToUnit(harness);
@@ -2543,7 +2543,7 @@ TEST_CASE("FNE names both parties across links to other systems", "[fne][roaming
     }
 }
 
-TEST_CASE("FNE as group home carries a group with a foreign serving only on its call segments", "[fne][roaming][traffic][grpcall]")
+TEST_CASE("FNE as group home carries a group with a foreign serving only on its call segments", "[p25][fne][roaming][traffic][grpcall]")
 {
     constexpr uint32_t SITE_PEER = 1001U;
     constexpr uint32_t PLAIN_PEER = 1002U;
@@ -2670,7 +2670,7 @@ TEST_CASE("FNE as group home carries a group with a foreign serving only on its 
     }
 }
 
-TEST_CASE("FNE keeps supplementary data blocks with a roaming party off other systems' links", "[fne][roaming][traffic][sd]")
+TEST_CASE("FNE keeps supplementary data blocks with a roaming party off other systems' links", "[p25][fne][roaming][traffic][sd]")
 {
     RoamingFNEHarness harness;
     setUpUnitToUnit(harness);
@@ -2781,7 +2781,7 @@ namespace {
 } // namespace
 
 TEST_CASE("FNE shows an emergency alarm with a roaming party to its own peers once and keeps it off other systems' links",
-    "[fne][roaming][traffic][sd][emergency]")
+    "[p25][fne][roaming][traffic][sd][emergency]")
 {
     RoamingFNEHarness harness;
     setUpEmergency(harness);
@@ -2865,7 +2865,7 @@ TEST_CASE("FNE shows an emergency alarm with a roaming party to its own peers on
 }
 
 TEST_CASE("FNE relays an own unit's emergency alarm on an own talkgroup byte for byte with roaming unconfigured",
-    "[fne][roaming][traffic][emergency][compat]")
+    "[p25][fne][roaming][traffic][emergency][compat]")
 {
     RoamingFNEHarness harness;
     FNETestHooks::addPeer(harness.traffic, U2U_SITE_A, network::NET_STAT_RUNNING, true);
@@ -2909,7 +2909,7 @@ TEST_CASE("FNE relays an own unit's emergency alarm on an own talkgroup byte for
 }
 
 TEST_CASE("FNE as group home shows an emergency alarm from another system to the sites holding the group and its consoles",
-    "[fne][roaming][traffic][sd][emergency]")
+    "[p25][fne][roaming][traffic][sd][emergency]")
 {
     RoamingFNEHarness harness;
     setUpEmergency(harness);
@@ -3008,7 +3008,7 @@ TEST_CASE("FNE as group home shows an emergency alarm from another system to the
 }
 
 TEST_CASE("FNE as an interested serving names a group homed elsewhere by its home in a shown emergency alarm",
-    "[fne][roaming][traffic][sd][emergency]")
+    "[p25][fne][roaming][traffic][sd][emergency]")
 {
     RoamingFNEHarness harness;
     setUpEmergency(harness);
@@ -3054,7 +3054,7 @@ TEST_CASE("FNE as an interested serving names a group homed elsewhere by its hom
 //  Mixed-Version (Older Peer) Compatibility
 // ---------------------------------------------------------------------------
 
-TEST_CASE("FNE answers the login of an older host or FNE with the base configuration ACK", "[fne][roaming][compat][login]")
+TEST_CASE("FNE answers the login of an older host or FNE with the base configuration ACK", "[p25][fne][roaming][compat][login]")
 {
     RoamingFNEHarness harness;
     harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
@@ -3093,7 +3093,7 @@ TEST_CASE("FNE answers the login of an older host or FNE with the base configura
             0x00U, 0x00U, 0x00U, 0x00U }));
 }
 
-TEST_CASE("FNE never sends P25 roaming traffic to an older host or FNE and repeats own-system traffic to them unchanged", "[fne][roaming][compat][traffic]")
+TEST_CASE("FNE never sends P25 roaming traffic to an older host or FNE and repeats own-system traffic to them unchanged", "[p25][fne][roaming][compat][traffic]")
 {
     constexpr uint32_t SITE_PEER = 1001U;                                           // roaming-capable host
     constexpr uint32_t OLD_HOST = 1002U;                                            // older host
@@ -3227,7 +3227,7 @@ TEST_CASE("FNE never sends P25 roaming traffic to an older host or FNE and repea
     }
 }
 
-TEST_CASE("FNE sends a party named by home identity upstream only on a link that negotiated P25 roaming", "[fne][roaming][compat][upstream]")
+TEST_CASE("FNE sends a party named by home identity upstream only on a link that negotiated P25 roaming", "[p25][fne][roaming][compat][upstream]")
 {
     network::PeerNetwork upstream("127.0.0.1", 62041U, 0U, 888888U,
         "test-password", true, false, true, true, true, true, true, true,

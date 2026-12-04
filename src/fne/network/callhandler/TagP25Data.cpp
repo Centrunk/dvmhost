@@ -146,7 +146,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
             srcId = GET_UINT24(buffer, 5U);
             dstId = GET_UINT24(buffer, 8U);
             controlByte = buffer[14U];
-            sysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+            sysId = GET_UINT16(buffer, 11U);
             netId = GET_UINT24(buffer, 16U);
         }
     }
@@ -174,7 +174,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         }
 
         controlByte = buffer[14U];
-        sysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+        sysId = GET_UINT16(buffer, 11U);
         netId = GET_UINT24(buffer, 16U);
     }
 
@@ -2300,7 +2300,7 @@ bool TagP25Data::namePartiesFromLink(uint8_t* buffer, bool unitDst, uint32_t fro
     const uint8_t controlByte = buffer[14U];
     const uint32_t srcId = GET_UINT24(buffer, 5U);
     const uint32_t dstId = GET_UINT24(buffer, 8U);
-    const uint32_t hdrSysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+    const uint32_t hdrSysId = GET_UINT16(buffer, 11U);
     const uint32_t hdrNetId = GET_UINT24(buffer, 16U);
 
     const bool srcFlagged = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
@@ -2354,7 +2354,7 @@ bool TagP25Data::namePartiesForLink(uint8_t* buffer, uint32_t peerId, bool upstr
     const uint8_t controlByte = buffer[14U];
     const uint32_t srcId = GET_UINT24(buffer, 5U);
     const uint32_t dstId = GET_UINT24(buffer, 8U);
-    const uint32_t hdrSysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+    const uint32_t hdrSysId = GET_UINT16(buffer, 11U);
     const uint32_t hdrNetId = GET_UINT24(buffer, 16U);
 
     const bool srcFlagged = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
@@ -2543,7 +2543,7 @@ bool TagP25Data::routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_
 {
     const uint32_t srcId = GET_UINT24(buffer, 5U);
     const uint32_t dstId = GET_UINT24(buffer, 8U);
-    const uint32_t sysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+    const uint32_t sysId = GET_UINT16(buffer, 11U);
     const uint32_t netId = GET_UINT24(buffer, 16U);
     const bool logged = (duid == DUID::LDU1 || duid == DUID::TSDU);
 
@@ -2627,7 +2627,7 @@ bool TagP25Data::routeRoamingCallVoice(const uint8_t* buffer, uint32_t len, uint
     const uint32_t srcId = GET_UINT24(buffer, 5U);
     const uint32_t dstId = GET_UINT24(buffer, 8U);
     const uint8_t controlByte = buffer[14U];
-    const uint32_t sysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+    const uint32_t sysId = GET_UINT16(buffer, 11U);
     const uint32_t netId = GET_UINT24(buffer, 16U);
 
     // a voice channel carries the calls of its site, which call control knows by the control channel host
@@ -2692,8 +2692,7 @@ bool TagP25Data::writeRoamingCallVoice(const uint8_t* buffer, uint32_t len, uint
 
     SET_UINT24(hop.talker.unitId, outboundPeerBuffer, 5U);
     SET_UINT24(hop.listener.unitId, outboundPeerBuffer, 8U);
-    outboundPeerBuffer[11U] = (uint8_t)((sysId >> 8) & 0xFFU);
-    outboundPeerBuffer[12U] = (uint8_t)(sysId & 0xFFU);
+    SET_UINT16(sysId, outboundPeerBuffer, 11U);
     outboundPeerBuffer[14U] = controlByte;
     SET_UINT24(netId, outboundPeerBuffer, 16U);
 

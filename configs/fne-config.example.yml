@@ -467,10 +467,10 @@ system:
     # P25 WACN ID of this system (hexadecimal string, 1 - FFFFF). Required while systemIdentityEnforcement is
     #   enabled; the FNE will not start without it. WACN IDs BEE00 - BEEFF are refused and stop the FNE from
     #   starting.
-    p25NetId: 0
+    p25NetId: "0"
     # P25 System ID of this system (hexadecimal string, 0 - FFF). 0 accepts hosts with any System ID in the WACN,
     #   but disables P25 roaming, which requires a single System ID.
-    p25SysId: 0
+    p25SysId: "0"
     # Lifetime (seconds) of a home registration this system grants to one of its SUs roaming on another system,
     #   and of a group registration it grants another system for one of its talkgroups (TIA-102.BACA-B 5.5.1); the
     #   serving system refreshes it at 80 %. Must be greater than 14400 while P25 roaming is available; a smaller

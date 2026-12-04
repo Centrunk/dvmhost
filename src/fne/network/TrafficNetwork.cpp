@@ -1475,6 +1475,20 @@ void TrafficNetwork::setPeerReplica(bool replica)
     }
 }
 
+/* Processes a ROAMING message received from an upstream master. */
+
+void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, const uint8_t* data, uint32_t length)
+{
+    // the link may have negotiated since the last clock pass
+    updateUpstreamRoamingLinks();
+
+    P25RoamingLink link;
+    link.peerId = peerId;
+    link.upstream = true;
+    const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    dispatchRoaming(link, subFunc, data, length, now);
+}
+
 // ---------------------------------------------------------------------------
 //  Private Class Members
 // ---------------------------------------------------------------------------
@@ -2345,20 +2359,6 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
             roamingLinkDown(link);
         }
     }
-}
-
-/* Processes a ROAMING message received from an upstream master. */
-
-void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, const uint8_t* data, uint32_t length)
-{
-    // the link may have negotiated since the last clock pass
-    updateUpstreamRoamingLinks();
-
-    P25RoamingLink link;
-    link.peerId = peerId;
-    link.upstream = true;
-    const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    dispatchRoaming(link, subFunc, data, length, now);
 }
 
 /* Sends an encoded ROAMING message on a downstream peer or upstream link. */

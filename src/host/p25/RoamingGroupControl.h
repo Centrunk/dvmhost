@@ -25,6 +25,21 @@
 namespace p25
 {
     // ---------------------------------------------------------------------------
+    //  Constants
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @addtogroup host_p25
+     * @{
+     */
+
+    /** @brief Internal (never on air) result of a group affiliation whose answer waits for the FNE; it is not a
+     *  ResponseCode value. */
+    const uint8_t GRP_AFF_RSP_PENDING = 0xFFU;
+
+    /** @} */
+
+    // ---------------------------------------------------------------------------
     //  Class Prototypes
     // ---------------------------------------------------------------------------
 

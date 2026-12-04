@@ -432,8 +432,7 @@ bool SuppDataControl::processUnitRequest(lc::TSBK* tsbk, uint32_t srcId, uint32_
         // the 16-bit message code (BACD 3.9.6 Table 9)
         msg.function = SuppDataFunction::SHORT_MESSAGE;
         msg.paramLen = 2U;
-        msg.params[0U] = (uint8_t)(message >> 8);
-        msg.params[1U] = (uint8_t)(message & 0xFFU);
+        SET_UINT16(message, msg.params, 0U);
         break;
     }
     case TSBKO::IOSP_STS_UPDT:
@@ -449,8 +448,7 @@ bool SuppDataControl::processUnitRequest(lc::TSBK* tsbk, uint32_t srcId, uint32_
         // user status (upper octet) and unit status (lower octet), as the air interface carries them
         msg.function = SuppDataFunction::STATUS_UPDATE;
         msg.paramLen = 2U;
-        msg.params[0U] = (uint8_t)(status >> 8);
-        msg.params[1U] = (uint8_t)(status & 0xFFU);
+        SET_UINT16(status, msg.params, 0U);
         break;
     }
     case TSBKO::IOSP_RAD_MON:
@@ -894,7 +892,8 @@ bool SuppDataControl::airDelivery(const Delivery& delivery)
         std::unique_ptr<IOSP_MSG_UPDT> osp = std::make_unique<IOSP_MSG_UPDT>();
         osp->setSrcId(delivery.srcAddress);
         osp->setDstId(delivery.dstAddress);
-        osp->setMessage((uint16_t)((msg.params[0U] << 8) | msg.params[1U]));
+        const uint16_t message = GET_UINT16(msg.params, 0U);
+        osp->setMessage(message);
         control->writeRF_TSDU_SBF_Imm(osp.get(), true);
         return true;
     }
@@ -903,7 +902,8 @@ bool SuppDataControl::airDelivery(const Delivery& delivery)
         std::unique_ptr<IOSP_STS_UPDT> osp = std::make_unique<IOSP_STS_UPDT>();
         osp->setSrcId(delivery.srcAddress);
         osp->setDstId(delivery.dstAddress);
-        osp->setStatus((uint16_t)((msg.params[0U] << 8) | msg.params[1U]));
+        const uint16_t status = GET_UINT16(msg.params, 0U);
+        osp->setStatus(status);
         control->writeRF_TSDU_SBF_Imm(osp.get(), true);
         return true;
     }
@@ -985,7 +985,8 @@ bool SuppDataControl::processAcknowledgement(ActionList& actions, lc::TSBK* tsbk
 
             // user status and unit status, the s-qry response parameters (BACD 3.9.6 Table 9)
             const uint16_t status = rsp->getStatus();
-            const uint8_t params[2U] = { (uint8_t)(status >> 8), (uint8_t)(status & 0xFFU) };
+            uint8_t params[2U];
+            SET_UINT16(status, params, 0U);
             answerDelivery(actions, delivery, SuppDataResult::SUCCESS, params, 2U);
             return true;
         }

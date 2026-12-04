@@ -264,19 +264,6 @@ bool Network::isP25RoamingActive() const
     return m_p25RoamingActive && m_status == NET_STAT_RUNNING;
 }
 
-/* Appends the p25Roaming object to an RPTC configuration. */
-
-void Network::appendP25RoamingConfig(json::object& config) const
-{
-    if (!m_p25RoamingConfigured) {
-        return;
-    }
-
-    json::object roam = roaming::Roaming::buildConfig(m_p25RoamingNetId, m_p25RoamingSysId, m_p25RoamingRfssId, m_p25RoamingOffered,
-        m_p25RoamingUnitCall);
-    config["p25Roaming"].set<json::object>(roam);
-}
-
 /* Writes a P25 ROAMING mobility message to the master. */
 
 bool Network::writeRoaming(NET_SUBFUNC::ENUM subFunc, const uint8_t* data, uint32_t length)
@@ -356,27 +343,6 @@ bool Network::announceAffiliationUpdateSUID(const std::vector<roaming::SuidAnnou
 
     return writeMaster({ NET_FUNC::ANNOUNCE, NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID }, payload.data(), (uint32_t)payload.size(),
         RTP_END_OF_CALL_SEQ, 0U, true);
-}
-
-/* Encodes and writes a single SUID announcement when roaming is negotiated. */
-
-bool Network::writeSuidAnnouncement(NET_SUBFUNC::ENUM subFunc, const roaming::SUID& suid, uint32_t talkgroup)
-{
-    if (!isP25RoamingActive()) {
-        return false;
-    }
-
-    roaming::SuidAnnouncement entry;
-    entry.suid = suid;
-    entry.talkgroup = talkgroup;
-
-    uint8_t buffer[roaming::MSG_ANNC_GRP_AFFIL_SUID_LEN];
-    const uint32_t length = roaming::Roaming::encodeSuidAnnouncement(subFunc, entry, buffer, sizeof(buffer));
-    if (length == 0U) {
-        return false;
-    }
-
-    return writeMaster({ NET_FUNC::ANNOUNCE, subFunc }, buffer, length, RTP_END_OF_CALL_SEQ, 0U, true);
 }
 
 /* Sets metadata configuration settings from the modem. */
@@ -890,6 +856,40 @@ bool Network::writeConfig()
     }
 
     return writeMaster({ NET_FUNC::RPTC, NET_SUBFUNC::NOP }, (uint8_t*)buffer, json.length() + 8U, RTP_END_OF_CALL_SEQ, m_loginStreamId);
+}
+
+/* Appends the p25Roaming object to an RPTC configuration. */
+
+void Network::appendP25RoamingConfig(json::object& config) const
+{
+    if (!m_p25RoamingConfigured) {
+        return;
+    }
+
+    json::object roam = roaming::Roaming::buildConfig(m_p25RoamingNetId, m_p25RoamingSysId, m_p25RoamingRfssId, m_p25RoamingOffered,
+        m_p25RoamingUnitCall);
+    config["p25Roaming"].set<json::object>(roam);
+}
+
+/* Encodes and writes a single SUID announcement when roaming is negotiated. */
+
+bool Network::writeSuidAnnouncement(NET_SUBFUNC::ENUM subFunc, const roaming::SUID& suid, uint32_t talkgroup)
+{
+    if (!isP25RoamingActive()) {
+        return false;
+    }
+
+    roaming::SuidAnnouncement entry;
+    entry.suid = suid;
+    entry.talkgroup = talkgroup;
+
+    uint8_t buffer[roaming::MSG_ANNC_GRP_AFFIL_SUID_LEN];
+    const uint32_t length = roaming::Roaming::encodeSuidAnnouncement(subFunc, entry, buffer, sizeof(buffer));
+    if (length == 0U) {
+        return false;
+    }
+
+    return writeMaster({ NET_FUNC::ANNOUNCE, subFunc }, buffer, length, RTP_END_OF_CALL_SEQ, 0U, true);
 }
 
 /* Writes a network stay-alive ping. */

@@ -41,10 +41,6 @@ const uint32_t UNIT_CALL_RF_WAIT_TIMEOUT = 10U;
 const uint32_t UNIT_CALL_GRANT_TIMEOUT = 15U;
 /** @brief Lifetime of the voice channel a called serving host reserves until CALL_CONFIRM arrives, in seconds. */
 const uint32_t UNIT_CALL_RESERVE_TIMEOUT = ROAM_CALL_CONFIRM_TIMEOUT_MS / 1000U;
-/** @brief Service options protection (encryption) bit. */
-const uint8_t SVC_OPT_PROTECTED = 0x40U;
-/** @brief Service options emergency bit. */
-const uint8_t SVC_OPT_EMERGENCY = 0x80U;
 /** @brief Service options priority field. */
 const uint8_t SVC_OPT_PRIORITY = 0x07U;
 /** @brief Lifetime of a pending availability transaction between own units, in seconds. */
@@ -154,7 +150,7 @@ void UnitCallControl::processRequest(const UnitParty& caller, const UnitParty& c
         return;
     }
 
-    const bool protectedAudio = (serviceOptions & SVC_OPT_PROTECTED) != 0U;
+    const bool protectedAudio = (serviceOptions & LC_SVC_OPT_ENCRYPTION) != 0U;
     if (held && profile.hasUnitProfile && protectedAudio && !profile.unitProfile.secure) {
         LogWarning(LOG_RF, "P25 ROAMING CALL, protected unit-to-unit request from a roamer whose profile has no secure operation, srcId = %u",
             caller.address);
@@ -200,7 +196,7 @@ void UnitCallControl::processRequest(const UnitParty& caller, const UnitParty& c
     call.caller = caller;
     call.called = called;
     call.flags = (uint8_t)((direct ? ROAM_CALL_FLAG_DIRECT : 0U) | (protectedAudio ? ROAM_CALL_FLAG_PROTECTED : 0U) |
-        (((serviceOptions & SVC_OPT_EMERGENCY) != 0U) ? ROAM_CALL_FLAG_EMERGENCY : 0U));
+        (((serviceOptions & LC_SVC_OPT_EMERGENCY) != 0U) ? ROAM_CALL_FLAG_EMERGENCY : 0U));
     call.priority = priority;
     call.serviceOptions = serviceOptions;
 
@@ -1079,8 +1075,8 @@ void UnitCallControl::handleSetup(ActionList& actions, const CallMessage& msg)
     call.called = called;
     call.flags = msg.flags;
     call.priority = msg.priority;
-    call.serviceOptions = (uint8_t)((msg.serviceOptions & ~SVC_OPT_PROTECTED) |
-        (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? SVC_OPT_PROTECTED : 0U));
+    call.serviceOptions = (uint8_t)((msg.serviceOptions & ~LC_SVC_OPT_ENCRYPTION) |
+        (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? LC_SVC_OPT_ENCRYPTION : 0U));
     call.initialTx = (msg.initialTx == CallInitialTx::CALLED) ? CallInitialTx::CALLED : CallInitialTx::CALLING;
 
     LogInfoEx(LOG_NET, "P25 ROAMING CALL, called serving setup, callId = %08X, calling = $%05X.$%03X.%u (address %u), called address = %u, direct = %u",
@@ -1170,8 +1166,8 @@ void UnitCallControl::handleInCallSetup(ActionList& actions, const CallMessage& 
     call.called = calling ? other : moving;
     call.flags = msg.flags;
     call.priority = msg.priority;
-    call.serviceOptions = (uint8_t)((msg.serviceOptions & ~SVC_OPT_PROTECTED) |
-        (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? SVC_OPT_PROTECTED : 0U));
+    call.serviceOptions = (uint8_t)((msg.serviceOptions & ~LC_SVC_OPT_ENCRYPTION) |
+        (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? LC_SVC_OPT_ENCRYPTION : 0U));
     call.initialTx = (msg.initialTx == CallInitialTx::CALLED) ? CallInitialTx::CALLED : CallInitialTx::CALLING;
 
     LogInfoEx(LOG_NET, "P25 ROAMING CALL, in-call roaming setup, %s serving, callId = %08X, %s unit address = %u, initialTx = %u",
@@ -1270,8 +1266,8 @@ void UnitCallControl::handleResult(ActionList& actions, const CallMessage& msg)
     // honour the protection and initial transmitter the called home chose; the grant is half duplex
     it->flags = msg.flags;
     it->initialTx = (msg.initialTx == CallInitialTx::CALLED) ? CallInitialTx::CALLED : CallInitialTx::CALLING;
-    it->serviceOptions = (uint8_t)((it->serviceOptions & ~SVC_OPT_PROTECTED) |
-        (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? SVC_OPT_PROTECTED : 0U));
+    it->serviceOptions = (uint8_t)((it->serviceOptions & ~LC_SVC_OPT_ENCRYPTION) |
+        (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? LC_SVC_OPT_ENCRYPTION : 0U));
     advanceRf(actions, it);
 }
 

@@ -119,8 +119,9 @@ bool BaseNetwork::writeGrantReq(const uint8_t mode, const uint32_t srcId, const 
     // the party flags only have a meaning beside a system in bytes 4-8, and leave the slot number intact
     const uint8_t partyFlags = roaming::ROAM_GRANT_REQ_DST | roaming::ROAM_GRANT_REQ_SRC_OWN;
     if ((roamFlags & ~partyFlags) != 0U || (roamFlags != 0U && srcNetId == 0U && srcSysId == 0U) ||
-        (roamFlags == roaming::ROAM_GRANT_REQ_SRC_OWN) || (slot & (partyFlags | 0x80U)) != 0U)
+        (roamFlags == roaming::ROAM_GRANT_REQ_SRC_OWN) || (slot & (partyFlags | 0x80U)) != 0U) {
         return false;
+    }
 
     uint8_t buffer[MSG_HDR_SIZE];
     ::memset(buffer, 0x00U, MSG_HDR_SIZE);
@@ -1529,14 +1530,14 @@ void BaseNetwork::createP25_MessageHdr(uint8_t* buffer, p25::defines::DUID::E du
     //  when both are flagged they are units of the one system
     const bool srcSuid = (controlByte & (NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID)) != 0U;
 
-    uint16_t sysId = srcSuid ? (uint16_t)(control.getSysId() & 0xFFFU) : control.getSiteData().sysId(); // System ID
+    uint16_t sysId = srcSuid ? (uint16_t)(control.getSysId() & roaming::ROAM_MAX_SYSID) : control.getSiteData().sysId(); // System ID
     SET_UINT16(sysId, buffer, 11U);
 
     buffer[14U] = controlByte;                                                      // Control Bits
 
     buffer[15U] = control.getMFId();                                                // MFId
 
-    uint32_t netId = srcSuid ? (control.getNetId() & 0xFFFFFU) : control.getSiteData().netId(); // Network ID
+    uint32_t netId = srcSuid ? (control.getNetId() & roaming::ROAM_MAX_WACN) : control.getSiteData().netId(); // Network ID
     SET_UINT24(netId, buffer, 16U);
 
     buffer[20U] = lsd.getLSD1();                                                    // LSD 1

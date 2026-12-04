@@ -32,6 +32,10 @@
 
 namespace network
 {
+    // ---------------------------------------------------------------------------
+    //  Constants
+    // ---------------------------------------------------------------------------
+
     /**
      * @brief Group Serving Registration state of a group homed in another system, held by the serving FNE
      *  (TIA-102.BACA-B 5.4, 5.5.1).
@@ -199,7 +203,7 @@ namespace network
         struct HomeRecord {
             roaming::SUID suid;                         //!< Home SU.
             roaming::RfssIdentity serving;              //!< Serving RFSS identity.
-            P25RoamingLink link;                           //!< Link toward the serving RFSS.
+            P25RoamingLink link;                        //!< Link toward the serving RFSS.
             uint64_t expiresAtMs = 0U;                  //!< Record expiry time in milliseconds.
             uint32_t lastTxnId = 0U;                    //!< Transaction ID of the registration that created or refreshed the record.
             roaming::UnitProfile profile;               //!< Unit service profile given with the registration.
@@ -211,7 +215,7 @@ namespace network
          */
         struct ServingRecord {
             roaming::SUID suid;                         //!< Roaming SU.
-            P25RoamingLink link;                           //!< Link toward the serving host.
+            P25RoamingLink link;                        //!< Link toward the serving host.
             uint64_t requestSeq = 0U;                   //!< Arrival order of the Serving Registration that created the record.
             roaming::RfssIdentity serving;              //!< Serving RFSS identity the Serving Registration named.
             bool hasProfile = false;                    //!< Flag indicating the home gave a unit service profile.
@@ -226,7 +230,7 @@ namespace network
         struct GroupHomeRecord {
             roaming::SGID sgid;                         //!< Group homed in this system.
             roaming::RfssIdentity serving;              //!< Registered serving RFSS.
-            P25RoamingLink link;                           //!< Link toward the serving RFSS.
+            P25RoamingLink link;                        //!< Link toward the serving RFSS.
             uint64_t expiresAtMs = 0U;                  //!< Record expiry time in milliseconds.
             uint32_t lastTxnId = 0U;                    //!< Transaction ID of the registration that created or refreshed the record.
         };
@@ -239,7 +243,7 @@ namespace network
         struct GroupServingRecord {
             roaming::SGID sgid;                         //!< Group homed in another system.
             uint8_t state = GroupRegState::REGISTERING; //!< Registration state (GroupRegState::E).
-            P25RoamingLink link;                           //!< Link toward the group home the last Serving Registration used.
+            P25RoamingLink link;                        //!< Link toward the group home the last Serving Registration used.
             uint32_t txnId = 0U;                        //!< Transaction ID of the open Serving Registration, or 0.
             uint64_t expiresAtMs = 0U;                  //!< Expiry of the group home's registration in milliseconds (REGISTERED).
             uint64_t refreshAtMs = 0U;                  //!< Time of the next refresh in milliseconds (REGISTERED).
@@ -260,7 +264,7 @@ namespace network
         struct GroupTransitRecord {
             roaming::SGID sgid;                         //!< Group homed in another system.
             roaming::RfssIdentity serving;              //!< Registered serving RFSS.
-            P25RoamingLink link;                           //!< Link toward the serving RFSS.
+            P25RoamingLink link;                        //!< Link toward the serving RFSS.
             uint64_t expiresAtMs = 0U;                  //!< Expiry of the relayed registration in milliseconds.
         };
 
@@ -530,7 +534,7 @@ namespace network
          * @ingroup fne_network
          */
         struct LinkState {
-            P25RoamingLink link;                           //!< Link.
+            P25RoamingLink link;                        //!< Link.
             bool capable = false;                       //!< P25 roaming negotiated.
             bool fne = false;                           //!< Far end is an FNE.
             uint32_t netId = 0U;                        //!< Far-end WACN ID.
@@ -543,8 +547,8 @@ namespace network
          * @ingroup fne_network
          */
         struct Pending {
-            P25RoamingLink ingress;                        //!< Link to relay the response to (invalid when originated here).
-            P25RoamingLink egress;                         //!< Link the request was sent on.
+            P25RoamingLink ingress;                     //!< Link to relay the response to (invalid when originated here).
+            P25RoamingLink egress;                      //!< Link the request was sent on.
             uint8_t subFunc = 0U;                       //!< Request sub-function.
             uint64_t suid = 0U;                         //!< Packed subject: the SUID, or the SGID of a group request.
             uint64_t startedMs = 0U;                    //!< Time the request was sent.

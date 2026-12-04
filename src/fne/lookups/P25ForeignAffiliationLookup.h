@@ -42,7 +42,7 @@ namespace fne_lookups
          * @ingroup fne_lookups
          */
         struct Entry {
-            network::roaming::SUID suid;                         //!< Foreign SUID.
+            network::roaming::SUID suid;                //!< Foreign SUID.
             uint32_t peerId = 0U;                       //!< Peer that announced the SU.
             uint32_t talkgroup = 0U;                    //!< Affiliated local talkgroup (0 = none).
             bool registered = false;                    //!< True while the SU is registered behind the peer.
@@ -52,6 +52,17 @@ namespace fne_lookups
          * @brief Initializes a new instance of the P25ForeignAffiliationLookup class.
          */
         P25ForeignAffiliationLookup();
+        /**
+         * @brief Copy construction is disabled; the instance owns a mutex and the state it guards.
+         * @param other Instance that would be copied.
+         */
+        P25ForeignAffiliationLookup(const P25ForeignAffiliationLookup& other) = delete;
+        /**
+         * @brief Copy assignment is disabled; the instance owns a mutex and the state it guards.
+         * @param other Instance that would be copied.
+         * @returns P25ForeignAffiliationLookup& Not applicable; the operator is deleted.
+         */
+        P25ForeignAffiliationLookup& operator=(const P25ForeignAffiliationLookup& other) = delete;
 
         /**
          * @brief Registers a foreign SU behind a peer (moving it from any other peer).

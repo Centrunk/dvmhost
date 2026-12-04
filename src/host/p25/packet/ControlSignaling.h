@@ -399,6 +399,7 @@ namespace p25
              * @brief Helper to write a grant packet.
              * @param srcId Source Radio ID.
              * @param dstId Destination ID.
+             * @param serviceOptions Service Options for the grant.
              * @param grp Flag indicating the destination ID is a talkgroup.
              * @param net Flag indicating this grant is coming from network traffic.
              * @param skip Flag indicating normal grant checking is skipped.

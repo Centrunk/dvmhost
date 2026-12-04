@@ -26,6 +26,10 @@
 #include <mutex>
 #include <vector>
 
+// ---------------------------------------------------------------------------
+//  Class Prototypes
+// ---------------------------------------------------------------------------
+
 class HostTestHooks;
 
 namespace p25
@@ -66,8 +70,10 @@ namespace p25
      *  their addresses (the existing unit-to-unit path). They are not guarded by the mutex, exactly as when they
      *  were held by ControlSignaling: processAvailabilityRequest(), processAvailabilityAnswer() for an answer from
      *  RF and cancelU2UAvailabilityTransactions() run on the modem RF frame thread; processAvailabilityAnswer() for
-     *  an answer from the network, startU2UAvailabilityTransaction() and clockU2UAvailabilityTransactions() run on
-     *  the host main loop; resetU2UAvailabilityTransactions() runs wherever Control::reset() runs (the main loop or
+     *  an answer from the network and clockU2UAvailabilityTransactions() run on the host main loop;
+     *  startU2UAvailabilityTransaction() runs on the modem RF frame thread when called from
+     *  processAvailabilityRequest() and on the host main loop for a request from the network;
+     *  resetU2UAvailabilityTransactions() runs wherever Control::reset() runs (the main loop or
      *  the modem thread). handleSetup() and busyOutsideCall() read them under the mutex, which does not guard them.
      *  None of these methods takes the mutex, so their air and network writes and grants run without it.
      * @ingroup host_p25
@@ -89,6 +95,17 @@ namespace p25
          * @param p25 Instance of the Control class.
          */
         explicit UnitCallControl(Control* p25);
+        /**
+         * @brief Copy construction is disabled; the instance owns a mutex and the state it guards.
+         * @param other Instance that would be copied.
+         */
+        UnitCallControl(const UnitCallControl& other) = delete;
+        /**
+         * @brief Copy assignment is disabled; the instance owns a mutex and the state it guards.
+         * @param other Instance that would be copied.
+         * @returns UnitCallControl& Not applicable; the operator is deleted.
+         */
+        UnitCallControl& operator=(const UnitCallControl& other) = delete;
 
         /**
          * @brief Processes a unit-to-unit voice service request from RF whose parties run call control

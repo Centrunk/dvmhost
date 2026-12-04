@@ -308,7 +308,7 @@ namespace {
     };
 } // namespace
 
-TEST_CASE("Group home answers a group Serving Registration with the known-answer profile bytes", "[fne][roaming][group][home]")
+TEST_CASE("Group home answers a group Serving Registration with the known-answer profile bytes", "[p25][fne][roaming][group][home]")
 {
     GroupPair pair;
 
@@ -340,7 +340,7 @@ TEST_CASE("Group home answers a group Serving Registration with the known-answer
     CHECK(pair.homeHost.sent.empty());
 }
 
-TEST_CASE("Serving FNE registers a group on first affiliation and stores the returned profile", "[fne][roaming][group][serving]")
+TEST_CASE("Serving FNE registers a group on first affiliation and stores the returned profile", "[p25][fne][roaming][group][serving]")
 {
     GroupPair pair;
 
@@ -371,7 +371,7 @@ TEST_CASE("Serving FNE registers a group on first affiliation and stores the ret
     CHECK(pair.servingHost.sent.empty());
 }
 
-TEST_CASE("Group home answers MME_SG_REG_DISALLOWED to a serving system not allowed for the group", "[fne][roaming][group][home]")
+TEST_CASE("Group home answers MME_SG_REG_DISALLOWED to a serving system not allowed for the group", "[p25][fne][roaming][group][home]")
 {
     GroupPair pair;
     pair.home.linkUp(FNE_B, true, true, 0xDEE00U, 0x222U);
@@ -406,7 +406,7 @@ TEST_CASE("Group home answers MME_SG_REG_DISALLOWED to a serving system not allo
     CHECK(stateOf(pair.serving, SG) == GroupRegState::REGISTERING);
 }
 
-TEST_CASE("Group home answers MME_SG_UNKNOWN for a group it does not home and the serving FNE stops trying", "[fne][roaming][group][home]")
+TEST_CASE("Group home answers MME_SG_UNKNOWN for a group it does not home and the serving FNE stops trying", "[p25][fne][roaming][group][home]")
 {
     GroupPair pair;
 
@@ -430,7 +430,7 @@ TEST_CASE("Group home answers MME_SG_UNKNOWN for a group it does not home and th
     CHECK(lastSent(pair.homeHost, FNE_A, NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP).result == RoamResult::MME_SG_UNKNOWN);
 }
 
-TEST_CASE("Serving FNE counts affiliations across peers and deregisters on the last one", "[fne][roaming][group][serving]")
+TEST_CASE("Serving FNE counts affiliations across peers and deregisters on the last one", "[p25][fne][roaming][group][serving]")
 {
     GroupPair pair;
 
@@ -473,7 +473,7 @@ TEST_CASE("Serving FNE counts affiliations across peers and deregisters on the l
     CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) == 1U);
 }
 
-TEST_CASE("Serving FNE refreshes a group registration before expiry and the group home expires it otherwise", "[fne][roaming][group][timers]")
+TEST_CASE("Serving FNE refreshes a group registration before expiry and the group home expires it otherwise", "[p25][fne][roaming][group][timers]")
 {
     GroupPair pair;
 
@@ -502,7 +502,7 @@ TEST_CASE("Serving FNE refreshes a group registration before expiry and the grou
     CHECK(pair.home.groupHomeRecords().empty());
 }
 
-TEST_CASE("Group home answers a group Serving Deregistration from an RFSS that holds no registration", "[fne][roaming][group][home]")
+TEST_CASE("Group home answers a group Serving Deregistration from an RFSS that holds no registration", "[p25][fne][roaming][group][home]")
 {
     GroupPair pair;
     pair.home.linkUp(FNE_B, true, true, 0xDEE00U, 0x222U);
@@ -522,7 +522,7 @@ TEST_CASE("Group home answers a group Serving Deregistration from an RFSS that h
     CHECK(pair.home.groupHomeRecords().empty());
 }
 
-TEST_CASE("Group Home Query variants are answered from the serving FNE's affiliations", "[fne][roaming][group][query]")
+TEST_CASE("Group Home Query variants are answered from the serving FNE's affiliations", "[p25][fne][roaming][group][query]")
 {
     GroupPair pair;
     REQUIRE(pair.serving.groupAffiliation(SG, 101U, 0x001234U, 0U));
@@ -572,7 +572,7 @@ TEST_CASE("Group Home Query variants are answered from the serving FNE's affilia
     }
 }
 
-TEST_CASE("Group home deregisters a serving RFSS, and the serving FNE waits for a new trigger", "[fne][roaming][group][homedereg]")
+TEST_CASE("Group home deregisters a serving RFSS, and the serving FNE waits for a new trigger", "[p25][fne][roaming][group][homedereg]")
 {
     GroupPair pair;
     REQUIRE(pair.serving.groupAffiliation(SG, 101U, 0x001234U, 0U));
@@ -621,7 +621,7 @@ TEST_CASE("Group home deregisters a serving RFSS, and the serving FNE waits for 
     CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
 }
 
-TEST_CASE("Serving FNE registers the announcement group its group's profile names", "[fne][roaming][group][announcement]")
+TEST_CASE("Serving FNE registers the announcement group its group's profile names", "[p25][fne][roaming][group][announcement]")
 {
     GroupPair pair;
     GroupServiceProfile withAgroup;
@@ -694,7 +694,7 @@ TEST_CASE("Serving FNE registers the announcement group its group's profile name
     }
 }
 
-TEST_CASE("Serving FNE treats an unreachable group home as a timeout and retries no sooner than RetryTime", "[fne][roaming][group][retry]")
+TEST_CASE("Serving FNE treats an unreachable group home as a timeout and retries no sooner than RetryTime", "[p25][fne][roaming][group][retry]")
 {
     GroupFakeHost host;
     P25RoamingService serving(&host);
@@ -735,7 +735,7 @@ TEST_CASE("Serving FNE treats an unreachable group home as a timeout and retries
     CHECK(host.sent.empty());
 }
 
-TEST_CASE("Serving FNE stops on GEN_PROC_UNSUPPORTED from a link without group mobility", "[fne][roaming][group][capability]")
+TEST_CASE("Serving FNE stops on GEN_PROC_UNSUPPORTED from a link without group mobility", "[p25][fne][roaming][group][capability]")
 {
     GroupPair pair;
 
@@ -759,7 +759,7 @@ TEST_CASE("Serving FNE stops on GEN_PROC_UNSUPPORTED from a link without group m
     CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_REG) == 1U);
 }
 
-TEST_CASE("Transit FNE relays group mobility and routes the group home's requests back to the serving RFSS", "[fne][roaming][group][transit]")
+TEST_CASE("Transit FNE relays group mobility and routes the group home's requests back to the serving RFSS", "[p25][fne][roaming][group][transit]")
 {
     // serving $13B --UPSTREAM/FNE_A-- transit $555 --UPSTREAM/FNE_B-- group home $911
     GroupFakeHost servingHost;
@@ -896,7 +896,7 @@ namespace {
     };
 } // namespace
 
-TEST_CASE("Serving FNE registers a group a site host reports and pushes the outcome", "[fne][roaming][group][hostgroup]")
+TEST_CASE("Serving FNE registers a group a site host reports and pushes the outcome", "[p25][fne][roaming][group][hostgroup]")
 {
     HostGroupPair pair;
 
@@ -949,7 +949,7 @@ TEST_CASE("Serving FNE registers a group a site host reports and pushes the outc
     CHECK(dereg.profile.present == 0U);
 }
 
-TEST_CASE("Serving FNE counts host-reported affiliations across host peers", "[fne][roaming][group][hostgroup]")
+TEST_CASE("Serving FNE counts host-reported affiliations across host peers", "[p25][fne][roaming][group][hostgroup]")
 {
     HostGroupPair pair;
     deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
@@ -980,7 +980,7 @@ TEST_CASE("Serving FNE counts host-reported affiliations across host peers", "[f
     CHECK(countSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP) == 0U);
 }
 
-TEST_CASE("Serving FNE moves a host-reported unit to the group it reports next", "[fne][roaming][group][hostgroup]")
+TEST_CASE("Serving FNE moves a host-reported unit to the group it reports next", "[p25][fne][roaming][group][hostgroup]")
 {
     HostGroupPair pair;
     deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
@@ -1001,7 +1001,7 @@ TEST_CASE("Serving FNE moves a host-reported unit to the group it reports next",
     CHECK(lastSent(pair.servingHost, HOST_LINK, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP).sgid == SG_AGROUP);
 }
 
-TEST_CASE("Serving FNE expires host group reports that are not repeated", "[fne][roaming][group][hostgroup]")
+TEST_CASE("Serving FNE expires host group reports that are not repeated", "[p25][fne][roaming][group][hostgroup]")
 {
     HostGroupPair pair;
     deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
@@ -1025,7 +1025,7 @@ TEST_CASE("Serving FNE expires host group reports that are not repeated", "[fne]
     CHECK(countSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) == 1U);
 }
 
-TEST_CASE("Serving FNE drops a host's group reports when the host logs in again or goes away", "[fne][roaming][group][hostgroup]")
+TEST_CASE("Serving FNE drops a host's group reports when the host logs in again or goes away", "[p25][fne][roaming][group][hostgroup]")
 {
     HostGroupPair pair;
     deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);
@@ -1064,7 +1064,7 @@ TEST_CASE("Serving FNE drops a host's group reports when the host logs in again 
     }
 }
 
-TEST_CASE("Serving FNE refuses host group exchanges it cannot serve", "[fne][roaming][group][hostgroup]")
+TEST_CASE("Serving FNE refuses host group exchanges it cannot serve", "[p25][fne][roaming][group][hostgroup]")
 {
     HostGroupPair pair;
 
@@ -1101,7 +1101,7 @@ TEST_CASE("Serving FNE refuses host group exchanges it cannot serve", "[fne][roa
     }
 }
 
-TEST_CASE("Serving FNE pushes an unreachable group home and holds the next registration for RetryTime", "[fne][roaming][group][hostgroup]")
+TEST_CASE("Serving FNE pushes an unreachable group home and holds the next registration for RetryTime", "[p25][fne][roaming][group][hostgroup]")
 {
     HostGroupPair pair;
     deliver(pair.serving, HOST_LINK, hostReport(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, SG, UNIT_A, 0x0101U), 0U);

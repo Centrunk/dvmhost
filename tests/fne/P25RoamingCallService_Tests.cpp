@@ -546,7 +546,7 @@ namespace {
     }
 } // namespace
 
-TEST_CASE("Roaming call control carries a call over four FNEs with an availability check", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control carries a call over four FNEs with an availability check", "[p25][fne][roaming][call][harness]")
 {
     Chain chain;
     const CallMessage setup = hostSetup(chain.hostS1, X, Y, ROAM_CALL_FLAG_FULL_DUPLEX);
@@ -597,7 +597,7 @@ TEST_CASE("Roaming call control carries a call over four FNEs with an availabili
     CHECK(other.records() == 0U);
 }
 
-TEST_CASE("Roaming call control lets the called home choose direct call, duplex and protection", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control lets the called home choose direct call, duplex and protection", "[p25][fne][roaming][call][harness]")
 {
     SECTION("Direct_Call_Kept_When_The_Called_SU_Supports_It") {
         Chain chain;
@@ -655,7 +655,7 @@ TEST_CASE("Roaming call control lets the called home choose direct call, duplex 
     }
 }
 
-TEST_CASE("Roaming call control delivers each home check failure to the calling host", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control delivers each home check failure to the calling host", "[p25][fne][roaming][call][harness]")
 {
     Chain chain;
     auto attempt = [&](const SUID& calling, const SUID& called, uint32_t segmentId) {
@@ -727,7 +727,7 @@ TEST_CASE("Roaming call control delivers each home check failure to the calling 
     }
 }
 
-TEST_CASE("Roaming homes act on a party found radio inhibited during a call", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming homes act on a party found radio inhibited during a call", "[p25][fne][roaming][call][harness]")
 {
     SECTION("Called_SU_Inhibited_During_Setup") {
         Chain chain;
@@ -771,7 +771,7 @@ TEST_CASE("Roaming homes act on a party found radio inhibited during a call", "[
     }
 }
 
-TEST_CASE("Roaming calling home checks that the calling serving holds the registration", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming calling home checks that the calling serving holds the registration", "[p25][fne][roaming][call][harness]")
 {
     g_now = 0U;
     CallFne home(WACN, 0x911U);
@@ -824,7 +824,7 @@ TEST_CASE("Roaming calling home checks that the calling serving holds the regist
     CHECK(home.calls.callCount() == 0U);
 }
 
-TEST_CASE("Roaming called serving answers for registrations it does not hold", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming called serving answers for registrations it does not hold", "[p25][fne][roaming][call][harness]")
 {
     Chain chain;
 
@@ -862,7 +862,7 @@ TEST_CASE("Roaming called serving answers for registrations it does not hold", "
     }
 }
 
-TEST_CASE("Roaming call control relays a failure from the called host and turns a success without RF into no RF", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control relays a failure from the called host and turns a success without RF into no RF", "[p25][fne][roaming][call][harness]")
 {
     // every failure code takes the same relay path; busy stands for them all
     {
@@ -895,7 +895,7 @@ TEST_CASE("Roaming call control relays a failure from the called host and turns 
     CHECK(chain.records() == 0U);
 }
 
-TEST_CASE("Roaming call control cancels a setup and releases from each role", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control cancels a setup and releases from each role", "[p25][fne][roaming][call][harness]")
 {
     SECTION("Cancel_During_Setup") {
         Chain chain;
@@ -971,7 +971,7 @@ TEST_CASE("Roaming call control cancels a setup and releases from each role", "[
     }
 }
 
-TEST_CASE("Roaming call control resolves colliding calls by priority, then calling SUID", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control resolves colliding calls by priority, then calling SUID", "[p25][fne][roaming][call][harness]")
 {
     SECTION("Equal_Priority_Greater_Calling_SUID_Wins") {
         Chain chain;
@@ -1011,7 +1011,7 @@ TEST_CASE("Roaming call control resolves colliding calls by priority, then calli
     }
 }
 
-TEST_CASE("Roaming call control serves two roamers of different homes at one serving FNE", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control serves two roamers of different homes at one serving FNE", "[p25][fne][roaming][call][harness]")
 {
     // S1 serves X (home $911) and Z (home $222); the call still passes through both homes and back to S1
     g_now = 0U;
@@ -1058,7 +1058,7 @@ TEST_CASE("Roaming call control serves two roamers of different homes at one ser
     CHECK_FALSE(hop.linkIsFne);
 }
 
-TEST_CASE("Roaming call control collapses co-located roles", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control collapses co-located roles", "[p25][fne][roaming][call][harness]")
 {
     SECTION("Caller_At_Home") {
         Chain chain;
@@ -1110,7 +1110,7 @@ TEST_CASE("Roaming call control collapses co-located roles", "[fne][roaming][cal
     }
 }
 
-TEST_CASE("Roaming call control passes a transit FNE in the middle", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control passes a transit FNE in the middle", "[p25][fne][roaming][call][harness]")
 {
     // S1 reaches X's home $911 only through T ($500), which forwards toward the home system
     g_now = 0U;
@@ -1142,7 +1142,7 @@ TEST_CASE("Roaming call control passes a transit FNE in the middle", "[fne][roam
     CHECK(hop.link == (P25RoamingLink{ 5001U, false }));
 }
 
-TEST_CASE("Roaming call control gives up on a neighbour that never answers", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control gives up on a neighbour that never answers", "[p25][fne][roaming][call][harness]")
 {
     SECTION("Setup_Timeout") {
         Chain chain;
@@ -1225,7 +1225,7 @@ TEST_CASE("Roaming call control gives up on a neighbour that never answers", "[f
     }
 }
 
-TEST_CASE("Roaming call control forwards voice only along the call and drops voice with no call", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control forwards voice only along the call and drops voice with no call", "[p25][fne][roaming][call][harness]")
 {
     Chain chain;
     const CallMessage setup = hostSetup(chain.hostS1, X, Y);
@@ -1253,7 +1253,7 @@ TEST_CASE("Roaming call control forwards voice only along the call and drops voi
     CHECK(chain.h1.calls.routeVoice(chain.hostH1.link, 0x000001U, 0x000002U, false, false, 0U, 0U, 0x46U, g_now, hop) == CallVoiceRoute::NOT_CALL_CONTROLLED);
 }
 
-TEST_CASE("Roaming in-call roaming moves the call to the called SU's new serving FNE", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming in-call roaming moves the call to the called SU's new serving FNE", "[p25][fne][roaming][call][harness]")
 {
     // S3 ($444) is the master of H2, so the called home is an inbound FNE link at the new serving FNE
     Chain chain;
@@ -1329,7 +1329,7 @@ TEST_CASE("Roaming in-call roaming moves the call to the called SU's new serving
     CHECK(s3.calls.callCount() == 0U);
 }
 
-TEST_CASE("Roaming in-call roaming moves the call to the calling SU's new serving FNE", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming in-call roaming moves the call to the calling SU's new serving FNE", "[p25][fne][roaming][call][harness]")
 {
     Chain chain;
     CallFne s3(WACN, 0x444U);
@@ -1402,7 +1402,7 @@ TEST_CASE("Roaming in-call roaming moves the call to the calling SU's new servin
     CHECK(t.calls.callCount() == 0U);
 }
 
-TEST_CASE("Roaming in-call roaming with one home for both parties", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming in-call roaming with one home for both parties", "[p25][fne][roaming][call][harness]")
 {
     g_now = 0U;
     const SUID x2 = { WACN, 0x911U, 0x0F4241U };
@@ -1465,7 +1465,7 @@ TEST_CASE("Roaming in-call roaming with one home for both parties", "[fne][roami
     CHECK(hop.link == hostS3.link);
 }
 
-TEST_CASE("Roaming in-call roaming to a system without unit call control ends the call", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming in-call roaming to a system without unit call control ends the call", "[p25][fne][roaming][call][harness]")
 {
     Chain chain;
     CallFne s3(WACN, 0x444U);
@@ -1484,7 +1484,7 @@ TEST_CASE("Roaming in-call roaming to a system without unit call control ends th
     CHECK(chain.records() == 0U);
 }
 
-TEST_CASE("Roaming in-call roaming ends the call when the new segment fails", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming in-call roaming ends the call when the new segment fails", "[p25][fne][roaming][call][harness]")
 {
     Chain chain;
     CallFne s3(WACN, 0x444U);
@@ -1538,7 +1538,7 @@ TEST_CASE("Roaming in-call roaming ends the call when the new segment fails", "[
     CHECK(s3.calls.callCount() == 0U);
 }
 
-TEST_CASE("Roaming call control ends a call whose party roams before it is established", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control ends a call whose party roams before it is established", "[p25][fne][roaming][call][harness]")
 {
     Chain chain;
     CallFne s3(WACN, 0x444U);
@@ -1569,7 +1569,7 @@ TEST_CASE("Roaming call control ends a call whose party roams before it is estab
     CHECK(chain.records() == 0U);
 }
 
-TEST_CASE("Roaming call control refuses in-call roaming setups it cannot take", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming call control refuses in-call roaming setups it cannot take", "[p25][fne][roaming][call][harness]")
 {
     Chain chain;
     REQUIRE(chain.hostS1.registerRoamer(X));
@@ -1616,7 +1616,7 @@ TEST_CASE("Roaming call control refuses in-call roaming setups it cannot take", 
     CHECK(chain.records() == 0U);
 }
 
-TEST_CASE("Roaming home carries the unit service profile in the registration response", "[fne][roaming][call][harness]")
+TEST_CASE("Roaming home carries the unit service profile in the registration response", "[p25][fne][roaming][call][harness]")
 {
     // registers X at the serving FNE behind a link to its home and captures the home's response on that link
     auto registerThroughHome = [](bool unitCall, std::vector<uint8_t>& rsp, P25RoamingService::ServingRecord& serving) {

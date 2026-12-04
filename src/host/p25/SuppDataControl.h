@@ -26,6 +26,10 @@
 #include <mutex>
 #include <vector>
 
+// ---------------------------------------------------------------------------
+//  Class Prototypes
+// ---------------------------------------------------------------------------
+
 class HostTestHooks;
 
 namespace p25
@@ -65,6 +69,17 @@ namespace p25
          * @param p25 Instance of the Control class (not owned).
          */
         explicit SuppDataControl(Control* p25);
+        /**
+         * @brief Copy construction is disabled; the instance owns a mutex and the state it guards.
+         * @param other Instance that would be copied.
+         */
+        SuppDataControl(const SuppDataControl& other) = delete;
+        /**
+         * @brief Copy assignment is disabled; the instance owns a mutex and the state it guards.
+         * @param other Instance that would be copied.
+         * @returns SuppDataControl& Not applicable; the operator is deleted.
+         */
+        SuppDataControl& operator=(const SuppDataControl& other) = delete;
 
         /**
          * @brief Processes an inbound TSBK from RF before the local service path: a supplementary data request

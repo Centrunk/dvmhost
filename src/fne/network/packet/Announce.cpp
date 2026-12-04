@@ -633,7 +633,7 @@ void MetadataNetwork::PacketHandler::announce(TrafficNetwork* network, MetadataN
     case NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID:         // Announce Update All Foreign Affiliations (SUID)
         {
             TrafficNetwork::PeerConnectionPtr connection = network->findPeer(peerId);
-            if (peerId > 0 && connection != nullptr) {
+            if (peerId > 0U && connection != nullptr) {
                 std::string ip = udp::Socket::address(req->address);
 
                 // validate peer (simple validation really); roaming capability is checked by the network

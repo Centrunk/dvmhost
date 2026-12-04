@@ -27,6 +27,10 @@
 
 namespace network
 {
+    // ---------------------------------------------------------------------------
+    //  Constants
+    // ---------------------------------------------------------------------------
+
     /**
      * @brief Result of loading the FNE P25 roaming configuration.
      * @ingroup fne_network
@@ -48,21 +52,6 @@ namespace network
         };
     }
 
-    // ---------------------------------------------------------------------------
-    //  Structure Declaration
-    // ---------------------------------------------------------------------------
-
-    /**
-     * @brief Another P25 system this system, as group home, allows to register some of its talkgroups
-     *  (system.p25RoamingGroupSystems; TIA-102.BACA-B 2.1.3.1.2).
-     * @ingroup fne_network
-     */
-    struct HOST_SW_API P25RoamingGroupSystem {
-        uint32_t netId = 0U;                            //!< WACN ID of the serving system.
-        uint32_t sysId = 0U;                            //!< System ID of the serving system.
-        std::vector<uint32_t> talkgroups;               //!< Group IDs of this system the serving system may register.
-    };
-
     /**
      * @brief Result of evaluating a peer's P25 identity at login.
      * @ingroup fne_network
@@ -79,6 +68,21 @@ namespace network
             REJECT_PROTECTED_WACN = 4U                  //!< Reject: the offered WACN ID lies in the protected BEE00 - BEEFF range
         };
     }
+
+    // ---------------------------------------------------------------------------
+    //  Structure Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Another P25 system this system, as group home, allows to register some of its talkgroups
+     *  (system.p25RoamingGroupSystems; TIA-102.BACA-B 2.1.3.1.2).
+     * @ingroup fne_network
+     */
+    struct HOST_SW_API P25RoamingGroupSystem {
+        uint32_t netId = 0U;                            //!< WACN ID of the serving system.
+        uint32_t sysId = 0U;                            //!< System ID of the serving system.
+        std::vector<uint32_t> talkgroups;               //!< Group IDs of this system the serving system may register.
+    };
 
     // ---------------------------------------------------------------------------
     //  Class Declaration

@@ -371,12 +371,12 @@ uint32_t Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bu
         buffer[19U] = msg.access;                                                   // Access
         buffer[20U] = msg.flags;                                                    // Flags
         if (withProfile) {
-            buffer[21U] = msg.unitProfile.unitCall;                                     // u-ucall
-            buffer[22U] = msg.unitProfile.priority;                                     // u-upri
-            buffer[23U] = msg.unitProfile.fullDuplex ? 1U : 0U;                         // u-dup
-            buffer[24U] = msg.unitProfile.secure ? 1U : 0U;                             // u-sec
-            buffer[25U] = msg.unitProfile.availCheck;                                   // u-availcheck
-            buffer[26U] = msg.unitProfile.prefSetup;                                    // u-prefsetup
+            buffer[21U] = msg.unitProfile.unitCall;                                 // u-ucall
+            buffer[22U] = msg.unitProfile.priority;                                 // u-upri
+            buffer[23U] = msg.unitProfile.fullDuplex ? 1U : 0U;                     // u-dup
+            buffer[24U] = msg.unitProfile.secure ? 1U : 0U;                         // u-sec
+            buffer[25U] = msg.unitProfile.availCheck;                               // u-availcheck
+            buffer[26U] = msg.unitProfile.prefSetup;                                // u-prefsetup
         }
         break;
     case NET_SUBFUNC::ROAM_SERVING_DEREG:
@@ -897,6 +897,37 @@ bool Roaming::decodeGrantSource(const uint8_t* buffer, uint32_t length, uint32_t
     return true;
 }
 
+/* Reads an untrusted JSON number as an exact unsigned integer. */
+
+bool Roaming::readConfigNumber(const json::object& object, const char* key, bool required, uint32_t& value)
+{
+    auto it = object.find(key);
+    if (it == object.end()) {
+        value = 0U;
+        return !required;
+    }
+
+    // a value already typed as an integer (locally built objects) is exact
+    if (!it->second.is<double>()) {
+        if (!it->second.is<uint32_t>()) {
+            return false;
+        }
+
+        value = it->second.get<uint32_t>();
+        return true;
+    }
+
+    // validate the double before any integer conversion; the conversion of an out-of-range double is undefined
+
+    const double number = it->second.get<double>();
+    if (!(number >= 0.0) || number != std::floor(number) || number > (double)UINT32_MAX) {
+        return false;
+    }
+
+    value = (uint32_t)number;
+    return true;
+}
+
 /* Writes a SUID field group. */
 
 void Roaming::writeSUID(const SUID& suid, uint8_t* buffer, uint32_t offset)
@@ -1132,36 +1163,5 @@ bool Roaming::readAnnouncementEntry(bool withTalkgroup, const uint8_t* buffer, u
     entry.suid.sysId = sysId;
     entry.suid.unitId = unitId;
     entry.talkgroup = talkgroup;
-    return true;
-}
-
-/* Reads an untrusted JSON number as an exact unsigned integer. */
-
-bool Roaming::readConfigNumber(const json::object& object, const char* key, bool required, uint32_t& value)
-{
-    auto it = object.find(key);
-    if (it == object.end()) {
-        value = 0U;
-        return !required;
-    }
-
-    // a value already typed as an integer (locally built objects) is exact
-    if (!it->second.is<double>()) {
-        if (!it->second.is<uint32_t>()) {
-            return false;
-        }
-
-        value = it->second.get<uint32_t>();
-        return true;
-    }
-
-    // validate the double before any integer conversion; the conversion of an out-of-range double is undefined
-
-    const double number = it->second.get<double>();
-    if (!(number >= 0.0) || number != std::floor(number) || number > 4294967295.0) {
-        return false;
-    }
-
-    value = (uint32_t)number;
     return true;
 }

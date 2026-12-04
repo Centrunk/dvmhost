@@ -290,7 +290,7 @@ namespace {
     }
 } // namespace
 
-TEST_CASE("P25RoamingService treats an FNE link carrying this system's own identity as not roaming capable", "[fne][roaming][service][link]")
+TEST_CASE("P25RoamingService treats an FNE link carrying this system's own identity as not roaming capable", "[p25][fne][roaming][service][link]")
 {
     // exactly one FNE per system holds the identity; a second FNE of the same system on either side of a link is ignored
     FakeRoamingHost host;
@@ -312,7 +312,7 @@ TEST_CASE("P25RoamingService treats an FNE link carrying this system's own ident
     CHECK(service.isLinkCapable(HOST_LINK));
 }
 
-TEST_CASE("P25RoamingService names the link toward another system as a home request would be forwarded", "[fne][roaming][service][routing]")
+TEST_CASE("P25RoamingService names the link toward another system as a home request would be forwarded", "[p25][fne][roaming][service][routing]")
 {
     FakeRoamingHost host;
     P25RoamingService service(&host);
@@ -346,7 +346,7 @@ TEST_CASE("P25RoamingService names the link toward another system as a home requ
     CHECK_FALSE(service.systemLink(0xDEE00U, 0x911U, link));
 }
 
-TEST_CASE("P25RoamingService routes Serving Registration toward the home system", "[fne][roaming][service][routing]")
+TEST_CASE("P25RoamingService routes Serving Registration toward the home system", "[p25][fne][roaming][service][routing]")
 {
     FakeRoamingHost host;
     P25RoamingService service(&host);
@@ -416,7 +416,7 @@ TEST_CASE("P25RoamingService routes Serving Registration toward the home system"
     }
 }
 
-TEST_CASE("P25RoamingService relays responses and records served roamers", "[fne][roaming][service][routing]")
+TEST_CASE("P25RoamingService relays responses and records served roamers", "[p25][fne][roaming][service][routing]")
 {
     FakeRoamingHost host;
     P25RoamingService service(&host);
@@ -481,7 +481,7 @@ TEST_CASE("P25RoamingService relays responses and records served roamers", "[fne
     }
 }
 
-TEST_CASE("P25RoamingService answers unknown requests and drops malformed messages", "[fne][roaming][service][malformed]")
+TEST_CASE("P25RoamingService answers unknown requests and drops malformed messages", "[p25][fne][roaming][service][malformed]")
 {
     FakeRoamingHost host;
     P25RoamingService service(&host);
@@ -511,7 +511,7 @@ TEST_CASE("P25RoamingService answers unknown requests and drops malformed messag
     CHECK(service.pendingCount() == 0U);
 }
 
-TEST_CASE("P25RoamingService home procedures", "[fne][roaming][service][home]")
+TEST_CASE("P25RoamingService home procedures", "[p25][fne][roaming][service][home]")
 {
     FakeRoamingHost host;
     P25RoamingService home(&host);
@@ -713,7 +713,7 @@ TEST_CASE("P25RoamingService home procedures", "[fne][roaming][service][home]")
     }
 }
 
-TEST_CASE("P25RoamingService forwards Home Deregistration and Query to the serving host", "[fne][roaming][service][serving]")
+TEST_CASE("P25RoamingService forwards Home Deregistration and Query to the serving host", "[p25][fne][roaming][service][serving]")
 {
     FakeRoamingHost host;
     P25RoamingService service(&host);
@@ -779,7 +779,7 @@ TEST_CASE("P25RoamingService forwards Home Deregistration and Query to the servi
     }
 }
 
-TEST_CASE("P25RoamingService completes a dropped link's transactions as FAILED", "[fne][roaming][service][link]")
+TEST_CASE("P25RoamingService completes a dropped link's transactions as FAILED", "[p25][fne][roaming][service][link]")
 {
     FakeRoamingHost host;
     P25RoamingService service(&host);
@@ -840,7 +840,7 @@ TEST_CASE("P25RoamingService completes a dropped link's transactions as FAILED",
     }
 }
 
-TEST_CASE("P25RoamingService serving FNE deregisters a previous serving RFSS behind the same home link", "[fne][roaming][service][chain]")
+TEST_CASE("P25RoamingService serving FNE deregisters a previous serving RFSS behind the same home link", "[p25][fne][roaming][service][chain]")
 {
     // home H ($911) reaches serving FNE U ($13B) over one link; U serves hosts A and B, two RFSSs of system $13B
     const P25RoamingLink H_TO_U = { 2001U, false };
@@ -900,7 +900,7 @@ TEST_CASE("P25RoamingService serving FNE deregisters a previous serving RFSS beh
     CHECK(serving.servingRecords()[0U].link == HOST_B);
 }
 
-TEST_CASE("P25RoamingService serving FNE keeps the later of two in-flight Serving Registrations when the answers arrive reversed", "[fne][roaming][service][chain]")
+TEST_CASE("P25RoamingService serving FNE keeps the later of two in-flight Serving Registrations when the answers arrive reversed", "[p25][fne][roaming][service][chain]")
 {
     // serving FNE U ($13B) reaches the home ($911) upstream; hosts A and B both register the roamer before either
     // answer returns
@@ -953,7 +953,7 @@ TEST_CASE("P25RoamingService serving FNE keeps the later of two in-flight Servin
     CHECK(serving.servingRecords()[0U].link == HOST_B);
 }
 
-TEST_CASE("P25RoamingService home deregisters a previous serving RFSS behind another link in either delivery order", "[fne][roaming][service][chain]")
+TEST_CASE("P25RoamingService home deregisters a previous serving RFSS behind another link in either delivery order", "[p25][fne][roaming][service][chain]")
 {
     // home H ($911) reaches serving FNE U1 ($13B, host A) and serving FNE U2 ($222, host B) on separate links
     const P25RoamingLink H_TO_U1 = { 2001U, false };
@@ -1021,7 +1021,7 @@ TEST_CASE("P25RoamingService home deregisters a previous serving RFSS behind ano
     CHECK(homeHost.sent.empty());
 }
 
-TEST_CASE("P25RoamingService late Home Deregistration Response does not release a moved roamer", "[fne][roaming][service][chain]")
+TEST_CASE("P25RoamingService late Home Deregistration Response does not release a moved roamer", "[p25][fne][roaming][service][chain]")
 {
     const P25RoamingLink HOST_A = { 1001U, false };
     const P25RoamingLink HOST_B = { 1002U, false };
