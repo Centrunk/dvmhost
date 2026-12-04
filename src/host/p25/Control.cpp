@@ -331,6 +331,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_roamingClient->setSender([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
         return m_network != nullptr && m_network->writeRoaming((network::NET_SUBFUNC::ENUM)subFunc, data, length);
     });
+    m_roamingClient->setVersionProvider([this]() { return roamingVersion(); });
     m_roamingClient->setOutcomeCallback([this](const network::roaming::SUID& suid, RoamingClient::Outcome outcome,
         const RoamingClient::Profile& profile, bool onAir) {
         return m_roamingUnit->processOutcome(suid, outcome, profile, onAir);
@@ -347,6 +348,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_roamingGroupClient->setSender([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
         return m_network != nullptr && m_network->writeRoaming((network::NET_SUBFUNC::ENUM)subFunc, data, length);
     });
+    m_roamingGroupClient->setVersionProvider([this]() { return roamingVersion(); });
     m_roamingGroupClient->setOutcomeCallback([this](uint32_t wuid, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t status,
         const network::roaming::GroupServiceProfile& profile) {
         return m_roamingGroup->processOutcome(wuid, wgid, sgid, status, profile);
@@ -3566,6 +3568,18 @@ bool Control::roamingContext(network::roaming::RfssIdentity& serving) const
 
     // a standalone host or an FNE link without roaming cannot reach a home system
     return m_network != nullptr && m_network->isP25RoamingActive();
+}
+
+/* Gets the ROAMING protocol version the FNE link uses. */
+
+uint8_t Control::roamingVersion() const
+{
+    if (m_network == nullptr) {
+        return network::roaming::ROAM_VERSION;
+    }
+
+    const uint8_t version = m_network->getMasterP25Version();
+    return network::roaming::P25Roaming::knownVersion(version) ? version : network::roaming::ROAM_VERSION;
 }
 
 /* Applies a Home Deregistration. */

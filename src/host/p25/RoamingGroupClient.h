@@ -86,6 +86,12 @@ namespace p25
          */
         void setSender(std::function<bool(uint8_t, const uint8_t*, uint32_t)>&& sender);
         /**
+         * @brief Sets the callback that gets the ROAMING protocol version negotiated with the FNE at login.
+         * @param provider Returns the version every message is encoded with; a version this build does not implement,
+         *  or no provider, selects network::roaming::ROAM_VERSION.
+         */
+        void setVersionProvider(std::function<uint8_t()>&& provider);
+        /**
          * @brief Sets the callback that answers a pending affiliation on air. It is called without the client's lock.
          * @param callback Callback taking the WUID, local talkgroup, SGID, group status
          *  (network::roaming::RoamGroupStatus::E) and group service profile (all defaults unless REGISTERED); returns
@@ -231,6 +237,7 @@ namespace p25
         std::mt19937 m_random;
         std::function<bool(network::roaming::RfssIdentity&)> m_provider;
         std::function<bool(uint8_t, const uint8_t*, uint32_t)> m_sender;
+        std::function<uint8_t()> m_versionProvider;
         std::function<bool(uint32_t, uint32_t, const network::roaming::SGID&, uint8_t, const network::roaming::GroupServiceProfile&)> m_outcome;
         std::function<void(uint32_t, uint32_t, const network::roaming::SGID&, uint8_t)> m_lost;
         std::function<bool(uint32_t, uint32_t, const network::roaming::SUID&)> m_holds;

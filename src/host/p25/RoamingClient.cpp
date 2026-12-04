@@ -32,6 +32,7 @@ RoamingClient::RoamingClient(uint32_t homeTimeoutMs) :
     m_random(),
     m_provider(nullptr),
     m_sender(nullptr),
+    m_versionProvider(nullptr),
     m_outcome(nullptr),
     m_homeDereg(nullptr),
     m_regCmd(nullptr),
@@ -69,6 +70,13 @@ void RoamingClient::setContextProvider(std::function<bool(RfssIdentity&)>&& prov
 void RoamingClient::setSender(std::function<bool(uint8_t, const uint8_t*, uint32_t)>&& sender)
 {
     m_sender = sender;
+}
+
+/* Sets the callback that gets the ROAMING protocol version negotiated with the FNE at login. */
+
+void RoamingClient::setVersionProvider(std::function<uint8_t()>&& provider)
+{
+    m_versionProvider = provider;
 }
 
 /* Sets the callback that applies a Serving Registration outcome on air. */
@@ -284,13 +292,31 @@ void RoamingClient::processMessage(uint8_t subFunc, const uint8_t* data, uint32_
         return;
     }
 
+    // a version this build does not implement: a request is answered GEN_PROC_UNSUPPORTED, a response is dropped
+    if (!P25Roaming::knownVersion(data[0U])) {
+        uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
+        const uint32_t len = P25Roaming::encodeVersionReject(subFunc, data, length, buffer, sizeof(buffer));
+        if (len > 0U) {
+            LogWarning(LOG_P25, "P25 ROAMING, unsupported version = %u, subFunc = $%02X, answered GEN_PROC_UNSUPPORTED", (uint32_t)data[0U], subFunc);
+
+            const std::function<bool(uint8_t, const uint8_t*, uint32_t)> sender = m_sender;
+            if (sender != nullptr) {
+                sender(NET_SUBFUNC::ROAM_GEN_RSP, buffer, len);
+            }
+        }
+        else {
+            LogWarning(LOG_P25, "P25 ROAMING, unsupported version = %u, subFunc = $%02X, length = %u, dropped", (uint32_t)data[0U], subFunc, length);
+        }
+
+        return;
+    }
+
     // an unknown request is answered GEN_PROC_UNSUPPORTED; an unknown response is dropped (BACA 5.5 Gen Req 4-5)
     if (P25Roaming::messageLength(subFunc) == 0U) {
         uint8_t version = 0U;
         uint8_t hopCount = 0U;
         uint32_t txnId = 0U;
-        if (P25Roaming::isRequest(subFunc) && P25Roaming::decodeHeader(data, length, version, hopCount, txnId) == RoamDecode::OK &&
-            version == ROAM_VERSION) {
+        if (P25Roaming::isRequest(subFunc) && P25Roaming::decodeHeader(data, length, version, hopCount, txnId) == RoamDecode::OK) {
             RoamingMessage rsp;
             rsp.subFunc = NET_SUBFUNC::ROAM_GEN_RSP;
             rsp.txnId = txnId;
@@ -468,8 +494,13 @@ uint32_t RoamingClient::refreshPeriodMs(uint32_t expires)
 
 void RoamingClient::queueSend(ActionList& actions, const RoamingMessage& msg) const
 {
+    // encoded in the version negotiated on the link
+    RoamingMessage out = msg;
+    const uint8_t version = (m_versionProvider != nullptr) ? m_versionProvider() : ROAM_VERSION;
+    out.version = P25Roaming::knownVersion(version) ? version : ROAM_VERSION;
+
     uint8_t buffer[MSG_ROAM_MAX_LEN];
-    const uint32_t length = P25Roaming::encode(msg, buffer, sizeof(buffer));
+    const uint32_t length = P25Roaming::encode(out, buffer, sizeof(buffer));
     if (length == 0U) {
         LogError(LOG_P25, "P25 ROAMING, failed to encode subFunc = $%02X, txnId = %08X", msg.subFunc, msg.txnId);
         return;

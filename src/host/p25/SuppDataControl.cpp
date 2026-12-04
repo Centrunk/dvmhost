@@ -166,6 +166,23 @@ void SuppDataControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
         return;
     }
 
+    // a version this build does not implement: a request is answered GEN_PROC_UNSUPPORTED, a response is dropped
+    if (!P25Roaming::knownVersion(data[0U])) {
+        uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
+        const uint32_t len = P25Roaming::encodeVersionReject(subFunc, data, length, buffer, sizeof(buffer));
+        if (len > 0U) {
+            LogWarning(LOG_NET, "P25 ROAMING SD, unsupported version = %u, subFunc = $%02X, answered GEN_PROC_UNSUPPORTED", (uint32_t)data[0U], subFunc);
+            if (m_p25->m_network != nullptr) {
+                m_p25->m_network->writeRoaming(NET_SUBFUNC::ROAM_GEN_RSP, buffer, len);
+            }
+        }
+        else {
+            LogWarning(LOG_NET, "P25 ROAMING SD, unsupported version = %u, subFunc = $%02X, len = %u, dropped", (uint32_t)data[0U], subFunc, length);
+        }
+
+        return;
+    }
+
     // a general response rejecting a request this host sent
     if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         RoamingMessage gen;
@@ -330,8 +347,12 @@ bool SuppDataControl::send(const SuppDataMessage& msg)
         return false;
     }
 
+    // encoded in the version negotiated on the link
+    SuppDataMessage out = msg;
+    out.version = m_p25->roamingVersion();
+
     uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-    const uint32_t len = P25RoamingSuppData::encode(msg, buffer, MSG_ROAM_SD_MAX_LEN);
+    const uint32_t len = P25RoamingSuppData::encode(out, buffer, MSG_ROAM_SD_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_NET, "P25 ROAMING SD, subFunc = $%02X could not be encoded, %s, txnId = %08X", msg.subFunc,
             P25RoamingSuppData::functionName(msg.function), msg.txnId);

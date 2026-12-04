@@ -41,6 +41,7 @@ RoamingGroupClient::RoamingGroupClient(uint32_t timeoutMs) :
     m_random(),
     m_provider(nullptr),
     m_sender(nullptr),
+    m_versionProvider(nullptr),
     m_outcome(nullptr),
     m_lost(nullptr),
     m_holds(nullptr)
@@ -69,6 +70,13 @@ void RoamingGroupClient::setContextProvider(std::function<bool(RfssIdentity&)>&&
 void RoamingGroupClient::setSender(std::function<bool(uint8_t, const uint8_t*, uint32_t)>&& sender)
 {
     m_sender = sender;
+}
+
+/* Sets the callback that gets the ROAMING protocol version negotiated with the FNE at login. */
+
+void RoamingGroupClient::setVersionProvider(std::function<uint8_t()>&& provider)
+{
+    m_versionProvider = provider;
 }
 
 /* Sets the callback that answers a pending affiliation on air. */
@@ -275,6 +283,25 @@ void RoamingGroupClient::processMessage(uint8_t subFunc, const uint8_t* data, ui
 {
     if (data == nullptr || length == 0U) {
         LogWarning(LOG_P25, "P25 ROAMING, malformed host group message, subFunc = $%02X, dropped", subFunc);
+        return;
+    }
+
+    // a version this build does not implement: a request is answered GEN_PROC_UNSUPPORTED, a response is dropped
+    if (!P25Roaming::knownVersion(data[0U])) {
+        uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
+        const uint32_t len = P25Roaming::encodeVersionReject(subFunc, data, length, buffer, sizeof(buffer));
+        if (len > 0U) {
+            LogWarning(LOG_P25, "P25 ROAMING, unsupported version = %u, subFunc = $%02X, answered GEN_PROC_UNSUPPORTED", (uint32_t)data[0U], subFunc);
+
+            const std::function<bool(uint8_t, const uint8_t*, uint32_t)> sender = m_sender;
+            if (sender != nullptr) {
+                sender(NET_SUBFUNC::ROAM_GEN_RSP, buffer, len);
+            }
+        }
+        else {
+            LogWarning(LOG_P25, "P25 ROAMING, unsupported version = %u, subFunc = $%02X, length = %u, dropped", (uint32_t)data[0U], subFunc, length);
+        }
+
         return;
     }
 
@@ -506,6 +533,10 @@ void RoamingGroupClient::queueReport(ActionList& actions, uint8_t subFunc, Unit&
         unit.txnId = msg.txnId;
         unit.elapsedMs = 0U;
     }
+
+    // encoded in the version negotiated on the link
+    const uint8_t version = (m_versionProvider != nullptr) ? m_versionProvider() : ROAM_VERSION;
+    msg.version = P25Roaming::knownVersion(version) ? version : ROAM_VERSION;
 
     uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
     const uint32_t length = P25Roaming::encode(msg, buffer, sizeof(buffer));

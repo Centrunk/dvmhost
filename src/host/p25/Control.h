@@ -762,6 +762,12 @@ namespace p25
          */
         bool roamingContext(network::roaming::RfssIdentity& serving) const;
         /**
+         * @brief Gets the ROAMING protocol version the FNE link uses, for encoding every ROAMING message this host sends.
+         * @returns uint8_t Version negotiated with the FNE at login; ROAM_VERSION for a standalone host or when the
+         *  network reports no implemented version.
+         */
+        uint8_t roamingVersion() const;
+        /**
          * @brief Finds the registration identity an on-air unit's group affiliation is reported to the FNE by: the
          *  home identity of a roaming SU, or this system's identity and the unit's address for any other unit.
          * @param srcId On-air unit address.

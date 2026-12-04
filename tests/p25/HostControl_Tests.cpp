@@ -1399,6 +1399,12 @@ public:
     void activateUnitCallForTest() { m_masterP25UnitCall = true; }
 
     /**
+     * @brief Sets the ROAMING protocol version the master negotiated, without the limit login puts on it.
+     * @param version ROAMING protocol version.
+     */
+    void setMasterP25VersionForTest(uint8_t version) { m_masterP25Version = version; }
+
+    /**
      * @brief Gets whether this peer offers unit call control with its roaming offer.
      * @returns bool True if unit call control is offered; otherwise, false.
      */
@@ -10336,6 +10342,94 @@ TEST_CASE("P25 host without control treats an emergency alarm shown for a mapped
         CHECK(deliver(cc, 1001U, 0x01F4U, 0xBB800U, 0x002U, network::NET_CTRL_DST_SUID).empty());
         CHECK(deliver(cc, 2001U, 0x01F4U, 0xBB800U, 0x002U, network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID).empty());
         CHECK(cc.network()->tsduWriteCount() == tsduBefore);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 host answers a ROAMING request of an unknown version from every receiver and drops a response", "[p25][host][roaming][version]")
+{
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+    harness.network()->activateUnitCallForTest();
+
+    // a request names its transaction at bytes 2 - 5 of the common header; version 2 is not implemented
+    const std::vector<uint8_t> header = { 0x02U, 0x08U, 0x00U, 0x00U, 0x00U, 0x42U };
+    const uint8_t requests[] = {
+        network::NET_SUBFUNC::ROAM_HOME_DEREG,      // serving client
+        network::NET_SUBFUNC::ROAM_QUERY,           // serving client
+        network::NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL,// host group client
+        network::NET_SUBFUNC::ROAM_CALL_SETUP,      // unit call control
+        network::NET_SUBFUNC::ROAM_CALL_RELEASE,    // unit call control
+        network::NET_SUBFUNC::ROAM_SD_REQ,          // supplementary data control
+        network::NET_SUBFUNC::ROAM_SD_INTEREST_REG, // supplementary data control
+    };
+    for (const uint8_t subFunc : requests) {
+        INFO("request $" << std::hex << (uint32_t)subFunc);
+        const size_t before = harness.network()->roamingWrites().size();
+        harness.network()->injectRoamingForTest(subFunc, header);
+
+        // exactly one answer, in the implemented version, naming the request
+        const auto& writes = harness.network()->roamingWrites();
+        REQUIRE(writes.size() == before + 1U);
+        CHECK(writes.back().subFunc == network::NET_SUBFUNC::ROAM_GEN_RSP);
+        CHECK(writes.back().data == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x42U, subFunc, 0x1CU }));
+    }
+
+    // a response of an unknown version is dropped by whichever receiver it is routed to
+    const uint8_t responses[] = {
+        network::NET_SUBFUNC::ROAM_SERVING_REG_RSP,
+        network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP,
+        network::NET_SUBFUNC::ROAM_HOST_GRP_STATUS,
+        network::NET_SUBFUNC::ROAM_CALL_RESULT,
+        network::NET_SUBFUNC::ROAM_SD_RSP,
+        network::NET_SUBFUNC::ROAM_GEN_RSP,
+    };
+    for (const uint8_t subFunc : responses) {
+        INFO("response $" << std::hex << (uint32_t)subFunc);
+        const size_t before = harness.network()->roamingWrites().size();
+        harness.network()->injectRoamingForTest(subFunc, header);
+        CHECK(harness.network()->roamingWrites().size() == before);
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 host encodes its ROAMING messages in the version the FNE link negotiated", "[p25][host][roaming][version]")
+{
+    using namespace network::roaming;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+
+    SECTION("Standalone_Host") {
+        P25HostHarness harness(true, false);
+        CHECK(HostTestHooks::p25RoamingVersion(*harness.m_control) == ROAM_VERSION);
+    }
+
+    SECTION("Negotiated_Version") {
+        P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+        prepareSuppData(harness);
+        CHECK(HostTestHooks::p25RoamingVersion(*harness.m_control) == 1U);
+
+        // a version the master reports that this build does not implement is never used to encode
+        for (const uint8_t version : { 0x00U, 0x05U }) {
+            harness.network()->setMasterP25VersionForTest(version);
+            CHECK(HostTestHooks::p25RoamingVersion(*harness.m_control) == ROAM_VERSION);
+        }
+
+        harness.network()->setMasterP25VersionForTest(1U);
+        CHECK(HostTestHooks::p25RoamingVersion(*harness.m_control) == 1U);
+
+        // the messages the host sent while registering its roamer carry it, byte for byte as before
+        const auto& writes = harness.network()->roamingWrites();
+        REQUIRE_FALSE(writes.empty());
+        for (const auto& write : writes) {
+            INFO("subFunc $" << std::hex << (uint32_t)write.subFunc);
+            CHECK(write.data[0U] == 1U);
+        }
     }
 
     p25::lc::TSBK::setSiteData(previous);

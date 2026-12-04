@@ -489,6 +489,12 @@ public:
      */
     static p25::RoamingClient* p25RoamingClient(p25::Control& control);
     /**
+     * @brief Gets the ROAMING protocol version the host encodes its messages with.
+     * @param control P25 controller.
+     * @returns uint8_t Negotiated version, or the implemented one without a network or a usable version.
+     */
+    static uint8_t p25RoamingVersion(const p25::Control& control);
+    /**
      * @brief Gets the P25 roaming group client.
      * @param control P25 controller.
      * @returns p25::RoamingGroupClient* Roaming group client.
