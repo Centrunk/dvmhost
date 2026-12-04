@@ -90,7 +90,8 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
                     LogWarning(LOG_NET, "PEER %u RPTC ACK, malformed P25 roaming payload, roaming not negotiated", network->m_peerId);
                 }
                 else if (network->m_p25RoamingOffered) {
-                    LogInfoEx(LOG_NET, "PEER %u RPTC ACK, master is not P25 roaming capable", network->m_peerId);
+                    LogWarning(LOG_NET, "PEER %u RPTC ACK, master is not P25 roaming capable, roamer registrations will fail until the FNE enables P25 roaming",
+                        network->m_peerId);
                 }
             }
 

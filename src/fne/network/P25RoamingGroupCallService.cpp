@@ -341,7 +341,7 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
                     drop.push_back(seg.first);
                 }
                 else if (seg.second.state == SETTING_UP && seg.second.invited && nowMs >= seg.second.deadlineMs) {
-                    LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, invitation of serving RFSS $%05X.$%03X RFSS $%02X unanswered, sgid = $%05X.$%03X.$%04X",
+                    LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, invitation of serving RFSS $%05X.$%03X RFSS $%02X unanswered, sgid = $%05X.$%03X.$%04X",
                         seg.second.serving.netId, seg.second.serving.sysId, seg.second.serving.rfssId, call.sgid.netId, call.sgid.sysId,
                         call.sgid.groupId);
                     call.retryAtMs[seg.first] = nowMs + ROAM_RETRY_TIME_MS;

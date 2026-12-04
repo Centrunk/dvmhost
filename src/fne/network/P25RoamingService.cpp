@@ -1247,8 +1247,8 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
     }
 
     if (!authorized) {
-        LogWarning(LOG_MASTER, "P25 ROAMING, Serving Registration denied, home unit not in the RID ACL or disabled, suid = $%05X.$%03X.$%06X, txnId = %08X",
-            msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u Serving Registration denied, home unit not in the RID ACL or disabled, suid = $%05X.$%03X.$%06X, txnId = %08X",
+            linkName(ingress), ingress.peerId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
         queueReply(actions, ingress, msg, RoamResult::MME_SU_UNKNOWN);
         return;
     }
@@ -1257,7 +1257,7 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
     // different serving RFSS must confirm presence; the record stays, so a serving RFSS that missed its Home
     // Deregistration cannot take the SU back from the RFSS that holds it (BACA 5.5.1(2b)).
     if (existing != m_home.end() && msg.presence == RoamPresence::NOT_CONFIRMED && !(existing->second.serving == msg.serving)) {
-        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u Serving Registration presence Not Confirmed from $%05X.$%03X RFSS $%02X, served by $%05X.$%03X RFSS $%02X, suid = $%05X.$%03X.$%06X, txnId = %08X, answered MME_MUST_CONFIRM_SU_PRESENCE",
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u Serving Registration presence Not Confirmed from $%05X.$%03X RFSS $%02X, served by $%05X.$%03X RFSS $%02X, suid = $%05X.$%03X.$%06X, txnId = %08X, answered MME_MUST_CONFIRM_SU_PRESENCE",
             linkName(ingress), ingress.peerId, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, existing->second.serving.netId,
             existing->second.serving.sysId, existing->second.serving.rfssId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
         queueReply(actions, ingress, msg, RoamResult::MME_MUST_CONFIRM_SU_PRESENCE);
@@ -1402,7 +1402,8 @@ void P25RoamingService::forwardTowardServing(ActionList& actions, const P25Roami
 void P25RoamingService::forward(ActionList& actions, const P25RoamingLink& ingress, const P25RoamingLink& egress, const RoamingMessage& msg, uint64_t nowMs)
 {
     if (msg.hopCount <= 1U) {
-        LogWarning(LOG_MASTER, "P25 ROAMING, hop count exhausted forwarding subFunc = $%02X, txnId = %08X, dropped", msg.subFunc, msg.txnId);
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u hop count exhausted forwarding subFunc = $%02X, txnId = %08X, dropped", linkName(ingress),
+            ingress.peerId, msg.subFunc, msg.txnId);
         return;
     }
 
@@ -1514,7 +1515,7 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
 
     // a response that cannot be relayed leaves the served-roamer table untouched; the host times out as FAILED
     if (msg.hopCount <= 1U) {
-        LogWarning(LOG_MASTER, "P25 ROAMING, hop count exhausted relaying txnId = %08X, dropped", msg.txnId);
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u hop count exhausted relaying txnId = %08X, dropped", linkName(from), from.peerId, msg.txnId);
         return;
     }
 

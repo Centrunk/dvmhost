@@ -230,7 +230,7 @@ bool RoamingUnitControl::processDeregistration(lc::TSBK* tsbk, uint32_t srcId)
             control->writeRF_TSDU_U_Dereg_Ack(wuid);
         }
         else {
-            LogWarning(LOG_RF, P25_TSDU_STR ", %s, unregistered roaming unit, netId = $%05X, sysId = $%03X, unitId = %u",
+            LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, unregistered roaming unit, netId = $%05X, sysId = $%03X, unitId = %u",
                 tsbk->toString(true).c_str(), suid.netId, suid.sysId, suid.unitId);
         }
         return true;

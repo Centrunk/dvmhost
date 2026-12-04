@@ -493,7 +493,7 @@ system:
     #   a peer by peerId (decimal, 1 - 999999999, each peer listed once) and the system it may claim by netId and
     #   sysId (hexadecimal strings, outside BEE00 - BEEFF and not this system). A pinned peer claiming another
     #   system, or an unpinned peer claiming a pinned system, still logs in but without P25 roaming, and one warning
-    #   names the peer and both identities. Absent, no peer is pinned; a system is then held by the first link that
+    #   names the peer and the system it claimed (for a pinned peer also the system it is pinned to). Absent, no peer is pinned; a system is then held by the first link that
     #   claims it while that link is up. A malformed entry stops the FNE from starting. Read only while P25 roaming
     #   is available. Restart required.
     #p25RoamingPeerSystems:
@@ -504,7 +504,8 @@ system:
     #   systems: 0 = none, 1 = receive only, 2 = initiate only, 3 = initiate and receive. The home sends it in
     #   the Serving Registration response and checks it on every unit-to-unit call it controls. Valid range
     #   0 - 3; another value stops the FNE from starting. 0 (the default) means roaming SUs of this system
-    #   have no unit-to-unit service on other systems. Restart required.
+    #   have no unit-to-unit service on other systems. Unit-to-unit calls are routed only while
+    #   privateCallRouting.enable is true, so a value above 0 needs it. Restart required.
     p25RoamingUnitCall: 0
     # Flag indicating this system's SUs roaming on other systems can take protected (encrypted) unit-to-unit
     #   calls (u-sec). A call asking for protected audio to an SU without this capability is refused.

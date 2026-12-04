@@ -2025,8 +2025,8 @@ X-DVM-Auth-Token: {token}
 ```
 
 **Error Responses:**
-- `400 Bad Request`: `netId`, `sysId` or `unitId` is missing, not an integer, or out of range
-- `400 Bad Request`: The SUID has no home location record
+- JSON `status` 400 (inside an HTTP 200 response, as for every FNE endpoint): `netId`, `sysId` or `unitId` is missing, not an integer, or out of range
+- JSON `status` 400 (inside an HTTP 200 response): The SUID has no home location record
 
 ---
 
@@ -2055,7 +2055,7 @@ Data-returning endpoints add additional fields based on the endpoint (e.g., `ver
 
 ### 11.2 Standard Error Response
 
-Error responses include HTTP status code and JSON error object:
+Error responses carry the error code in the `status` field of the JSON object. The HTTP response itself is 200 OK, as for every FNE endpoint:
 
 ```json
 {
@@ -2064,7 +2064,7 @@ Error responses include HTTP status code and JSON error object:
 }
 ```
 
-**HTTP Status Codes:**
+**Status Codes (the JSON `status` field; the HTTP response is always 200 OK):**
 - `200 OK`: Request successful
 - `400 Bad Request`: Invalid request format or parameters
 - `401 Unauthorized`: Missing or invalid authentication token
