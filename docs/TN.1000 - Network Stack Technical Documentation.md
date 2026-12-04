@@ -1631,6 +1631,15 @@ named party is accepted from the sending peer (a site that negotiated P25 roamin
 announced, or an FNE link to another system); the drop warning is logged once per peer per minute with
 the count of warnings suppressed since.
 
+A standard peer that logs in without `p25HomeIdentity` and with an RPTC `software` identifier starting
+`BRIDGE_R` or `PATCH_R` (every `dvmbridge` and `dvmpatch` build) is served P25 group voice of a talker
+named by home identity in local form instead of not at all: in the copy of an LDU1, LDU2, TDU or TDULC
+written to that peer, the source becomes `WUID_FNE` (`$FFFFFC`), `NET_CTRL_SRC_SUID` is cleared, the
+header System ID and WACN ID become the FNE's own, and for an LDU1 with a standard MFId the link control
+source in voice frame 5 and the RS (24,12,13) parity in voice frames 6-8 are rewritten to match. A frame
+with `NET_CTRL_DST_SUID` or `NET_CTRL_U2U` set, and every TSDU, is left flagged and so is still not sent
+to such a peer. SysView decodes both flags itself and shows a flagged party by its full identity.
+
 **Home identity in `GRANT_REQ` and `GRANT_REL`.** Bytes 4-6 and 7-8 carry a WACN ID and System ID;
 zero means the receiver's own system, which is what a request for an own unit carries. Byte 19 holds
 the slot, the unit-to-unit flag (`0x80`) and two party flags:

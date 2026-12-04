@@ -1641,3 +1641,11 @@ P25RoamingSuppDataService* FNETestHooks::roamingSuppData(TrafficNetwork& network
 {
     return network.m_roamingSuppData;
 }
+
+/* Names the talker of a P25 network message for a bridge or patch application peer as the P25 call handler does. */
+
+bool FNETestHooks::nameP25TalkerForLocalPeer(TrafficNetwork& network, std::vector<uint8_t>& message, uint8_t duid)
+{
+    return network.m_tagP25->nameTalkerForLocalPeer(message.data(), static_cast<uint32_t>(message.size()),
+        static_cast<p25::defines::DUID::E>(duid));
+}
