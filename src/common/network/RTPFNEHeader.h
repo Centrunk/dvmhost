@@ -130,7 +130,7 @@ namespace network
             ANNC_SUBFUNC_UNIT_REG_SUID = 0x04U,     //!< Announce Foreign Unit Registration (SUID)
             ANNC_SUBFUNC_UNIT_DEREG_SUID = 0x05U,   //!< Announce Foreign Unit Deregistration (SUID)
             ANNC_SUBFUNC_GRP_AFFIL_SUID = 0x06U,    //!< Announce Foreign Group Affiliation (SUID)
-            ANNC_SUBFUNC_GRP_UNAFFIL_SUID = 0x07U,  //!< Announce Foreign Group Affiliation Removal (SUID)
+            // ANNOUNCE 0x07 is reserved (roaming::ROAM_ANNC_SUBFUNC_RESERVED): never sent and never handled
             ANNC_SUBFUNC_AFFILS = 0x90U,            //!< Update All Affiliations
             ANNC_SUBFUNC_UNIT_REGS = 0x91U,         //!< Update All Unit Registrations
             ANNC_SUBFUNC_UNIT_REGS_SUID = 0x92U,    //!< Update All Foreign Unit Registrations (SUID)

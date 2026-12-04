@@ -869,6 +869,24 @@ TEST_CASE("BaseNetwork emits announcement frames with the expected payloads whil
         REQUIRE(payload.size() == MSG_ANNC_UNIT_REG_PROTO);
         CHECK(payload == expected);
     }
+
+    // an FNE relaying a 3 byte announcement passes NOP: the relay keeps the 3 byte form, as does any protocol that is
+    //  not DMR, P25 or NXDN; the protocol byte is never invented
+    for (NET_SUBFUNC::ENUM protocol : { NET_SUBFUNC::NOP, NET_SUBFUNC::PROTOCOL_SUBFUNC_ANALOG }) {
+        const std::string expected = { '\x11', '\x22', '\x33' };
+
+        REQUIRE(network.announceUnitRegistration(0x112233U, protocol));
+        REQUIRE(waitForFrameMessage(metadataReceiverQueue, payload, rtpHeader, fneHeader));
+        REQUIRE(fneHeader.getSubFunction() == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG);
+        REQUIRE(payload.size() == MSG_ANNC_UNIT_REG);
+        CHECK(payload == expected);
+
+        REQUIRE(network.announceUnitDeregistration(0x112233U, protocol));
+        REQUIRE(waitForFrameMessage(metadataReceiverQueue, payload, rtpHeader, fneHeader));
+        REQUIRE(fneHeader.getSubFunction() == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG);
+        REQUIRE(payload.size() == MSG_ANNC_UNIT_REG);
+        CHECK(payload == expected);
+    }
     network.setMasterP25CapableForTest(false);
 
     std::unordered_map<uint32_t, uint32_t> affs = { {0x111111U, 0x222222U}, {0x333333U, 0x444444U} };
@@ -1147,6 +1165,20 @@ TEST_CASE("Network negotiates P25 roaming from the config ack", "[network][loopb
     CHECK(network.getMasterP25NetId() == 0xDEE00U);
     CHECK(network.getMasterP25SysId() == 0x13BU);
     CHECK_FALSE(network.isMasterP25UnitCall());
+    // a master built before the version byte (zero byte 6, the frame trailer) negotiated version 1
+    CHECK(network.getMasterP25Version() == 1U);
+
+    // a current master states the version at byte 6; a later one is held to the version this build implements
+    const std::vector<uint8_t> versionAck = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U };
+    sendConfigAck(versionAck);
+    CHECK(network.isP25RoamingActive());
+    CHECK(network.getMasterP25Version() == 1U);
+    std::vector<uint8_t> laterAck = versionAck;
+    laterAck[12U] = 0x05U;
+    sendConfigAck(laterAck);
+    CHECK(network.isP25RoamingActive());
+    CHECK(network.getMasterP25Version() == roaming::ROAM_VERSION);
 
     // unit call control needs the master's flag bit 5 ($E0) and this peer's offer
     const std::vector<uint8_t> unitCallAck = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
@@ -1540,6 +1572,8 @@ TEST_CASE("BaseNetwork classifies the P25 roaming content of a message", "[netwo
 
     // the ROAMING function and the SUID announcements; the base announcements are not roaming content
     CHECK(classify({ NET_FUNC::ROAMING, NET_SUBFUNC::ROAM_SERVING_REG }, grant) == P25_ROAMING_CONTENT::NEGOTIATED);
+    // 0x07 has no enumerator but stays reserved and classified (roaming::ROAM_ANNC_SUBFUNC_RESERVED)
+    CHECK(roaming::ROAM_ANNC_SUBFUNC_RESERVED == 0x07U);
     for (uint8_t subFunc : { 0x04U, 0x05U, 0x06U, 0x07U, 0x92U, 0x93U }) {
         INFO("subFunc " << (uint32_t)subFunc);
         CHECK(classify({ NET_FUNC::ANNOUNCE, (NET_SUBFUNC::ENUM)subFunc }, grant) == P25_ROAMING_CONTENT::NEGOTIATED);

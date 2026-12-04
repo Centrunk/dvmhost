@@ -131,12 +131,14 @@ namespace network
         }
 
         /**
-         * @brief CALL_PROGRESS values (BACA 6.5.2.4(8-9)).
+         * @brief CALL_PROGRESS values (BACA 6.5.2.4(8-9)). Progress is informational: the decoder reads an undefined value
+         *  as UNSPECIFIED, so a progress indication from a newer peer still restarts the setup timer.
          * @ingroup network_core
          */
         namespace CallProgress {
             /** @brief Progress */
             enum E : uint8_t {
+                UNSPECIFIED = 0U,                       //!< The call progresses in a way not stated (or an undefined value)
                 RINGING = 1U,                           //!< Called SU alerted (SIP 180)
                 NO_RF_AT_CALLED_SERV = 2U               //!< RF temporarily unavailable at the called site (VCE_NO_RF_AT_CALLED_SERV, 183)
             };
@@ -168,7 +170,8 @@ namespace network
         }
 
         /**
-         * @brief CALL_RELEASE reasons (DVM; BACA SIP CANCEL and BYE carry no reason).
+         * @brief CALL_RELEASE reasons (DVM; BACA SIP CANCEL and BYE carry no reason). The reason is informational: the
+         *  decoder reads an undefined value as NORMAL, so a release from a newer peer still ends the call.
          * @ingroup network_core
          */
         namespace CallReleaseReason {

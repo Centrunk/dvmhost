@@ -169,6 +169,21 @@ std::vector<P25ForeignAffiliationLookup::Entry> P25ForeignAffiliationLookup::rep
     return moved;
 }
 
+/* Gets the number of foreign SUs held behind a peer. */
+
+size_t P25ForeignAffiliationLookup::peerCount(uint32_t peerId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    size_t count = 0U;
+    for (const auto& entry : m_entries) {
+        if (entry.second.peerId == peerId) {
+            ++count;
+        }
+    }
+
+    return count;
+}
+
 /* Removes every foreign SU behind a peer. */
 
 std::vector<SUID> P25ForeignAffiliationLookup::erasePeer(uint32_t peerId)

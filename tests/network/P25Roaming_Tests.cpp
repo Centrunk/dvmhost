@@ -473,7 +473,7 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
 
         const char* rejected[5U] = {
             "{\"identity\": \"no roaming\"}",
-            "{\"p25Roaming\": { \"version\": 2, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1 }}",
+            "{\"p25Roaming\": { \"version\": 0, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1 }}",
             "{\"p25Roaming\": { \"version\": 1, \"netId\": 1048576, \"sysId\": 315, \"rfssId\": 1 }}",
             "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 0, \"rfssId\": 1 }}",
             "{\"p25Roaming\": { \"version\": 1, \"netId\": \"DEE00\", \"sysId\": 315 }}"
@@ -564,11 +564,17 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
 
     SECTION("RPTC_ACK_Payload") {
         uint8_t payload[CONFIG_ACK_ROAMING_LEN];
-        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU) == 6U);
-        CHECK(std::vector<uint8_t>(payload, payload + 6U) == std::vector<uint8_t>({ 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU }));
+        // flags, WACN ID, System ID, then the negotiated version at byte 6
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU) == 7U);
+        CHECK(std::vector<uint8_t>(payload, payload + 7U) == std::vector<uint8_t>({ 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U }));
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, true, 1U) == 7U);
+        CHECK(std::vector<uint8_t>(payload, payload + 7U) == std::vector<uint8_t>({ 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U }));
         REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), false, 0xDEE00U, 0x13BU) == 1U);
         CHECK(payload[0U] == 0x80U);
-        CHECK(P25Roaming::encodeConfigAck(payload, 5U, true, 0xDEE00U, 0x13BU) == 0U);
+        CHECK(P25Roaming::encodeConfigAck(payload, 6U, true, 0xDEE00U, 0x13BU) == 0U);
+        // a version this build does not implement is never stated
+        CHECK(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, true, 0U) == 0U);
+        CHECK(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, true, 2U) == 0U);
 
         bool capable = true;
         uint32_t netId = 1U;
@@ -602,6 +608,84 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
 
         CHECK(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0U, 0x13BU) == 0U);
         CHECK(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0U) == 0U);
+    }
+
+    SECTION("RPTC_ACK_Version") {
+        bool capable = false;
+        uint32_t netId = 0U;
+        uint32_t sysId = 0U;
+        bool unitCall = false;
+        uint8_t version = 0xFFU;
+
+        // a 6 byte payload from a master built before the version octet negotiates version 1
+        const uint8_t v1[6U] = { 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU };
+        REQUIRE(P25Roaming::decodeConfigAck(v1, sizeof(v1), capable, netId, sysId, &unitCall, &version));
+        CHECK(capable);
+        CHECK(unitCall);
+        CHECK(version == 1U);
+
+        // the same master's ACK frame as received: the payload followed by the frame's 4 zero bytes
+        const uint8_t v1Padded[10U] = { 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x00U, 0x00U, 0x00U };
+        version = 0xFFU;
+        REQUIRE(P25Roaming::decodeConfigAck(v1Padded, sizeof(v1Padded), capable, netId, sysId, &unitCall, &version));
+        CHECK(version == 1U);
+
+        const uint8_t v1Explicit[11U] = { 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U };
+        version = 0xFFU;
+        REQUIRE(P25Roaming::decodeConfigAck(v1Explicit, sizeof(v1Explicit), capable, netId, sysId, &unitCall, &version));
+        CHECK(version == 1U);
+
+        // a master stating a later version is held to the highest version this build implements
+        const uint8_t v2[7U] = { 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x02U };
+        version = 0xFFU;
+        REQUIRE(P25Roaming::decodeConfigAck(v2, sizeof(v2), capable, netId, sysId, &unitCall, &version));
+        CHECK(version == ROAM_VERSION);
+
+        // a peer offering a later version (and unit call version) negotiates the one this build implements
+        json::value v;
+        RoamingPeerConfig peer;
+        REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 2, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"unitCall\": 2 }}")).empty());
+        REQUIRE(P25Roaming::parseConfig(v.get<json::object>(), peer));
+        CHECK(peer.roaming);
+        CHECK(peer.unitCall);
+        CHECK(peer.version == 1U);
+
+        RoamingPeerConfig zero;
+        REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 0, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1 }}")).empty());
+        CHECK_FALSE(P25Roaming::parseConfig(v.get<json::object>(), zero));
+    }
+
+    SECTION("Unknown_Version_Request_Answered") {
+        // a SERVING_REG stating version 2: the request is answered GEN_RSP 0x1C naming it, with its transaction ID
+        uint8_t request[MSG_ROAM_SERVING_REG_LEN];
+        ::memset(request, 0x00U, sizeof(request));
+        request[0U] = 0x02U;
+        request[1U] = 0x08U;
+        SET_UINT32(0x01020304U, request, 2U);
+
+        uint8_t rsp[MSG_ROAM_MAX_LEN];
+        REQUIRE(P25Roaming::encodeVersionReject(NET_SUBFUNC::ROAM_SERVING_REG, request, sizeof(request), rsp, sizeof(rsp)) == 8U);
+        CHECK(std::vector<uint8_t>(rsp, rsp + 8U) == std::vector<uint8_t>({ 0x01U, 0x08U, 0x01U, 0x02U, 0x03U, 0x04U, 0x00U, 0x1CU }));
+
+        // a response, a short header and a known version are not answered
+        CHECK(P25Roaming::encodeVersionReject(NET_SUBFUNC::ROAM_SERVING_REG_RSP, request, sizeof(request), rsp, sizeof(rsp)) == 0U);
+        CHECK(P25Roaming::encodeVersionReject(NET_SUBFUNC::ROAM_SERVING_REG, request, ROAM_HEADER_LEN - 1U, rsp, sizeof(rsp)) == 0U);
+        request[0U] = ROAM_VERSION;
+        CHECK(P25Roaming::encodeVersionReject(NET_SUBFUNC::ROAM_SERVING_REG, request, sizeof(request), rsp, sizeof(rsp)) == 0U);
+
+        // the decoders stay strict: a version they do not implement is dropped, and encoders refuse one
+        request[0U] = 0x02U;
+        RoamingMessage msg;
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG, request, sizeof(request), msg) == RoamDecode::BAD_VERSION);
+        RoamingMessage out;
+        out.subFunc = NET_SUBFUNC::ROAM_GEN_RSP;
+        out.txnId = 1U;
+        out.rejectedSubFunc = NET_SUBFUNC::ROAM_SERVING_REG;
+        out.result = RoamResult::GEN_PROC_UNSUPPORTED;
+        out.version = 2U;
+        CHECK(P25Roaming::encode(out, rsp, sizeof(rsp)) == 0U);
+        out.version = 0U;
+        CHECK(P25Roaming::encode(out, rsp, sizeof(rsp)) == 0U);
     }
 
     SECTION("Grant_Request_Source_System") {
@@ -1116,5 +1200,103 @@ TEST_CASE("P25 roaming host group report and status codec", "[p25][network][roam
         msg.subFunc = NET_SUBFUNC::ROAM_HOST_GRP_AFFIL;
         msg.suid.netId = 0x100000U;
         CHECK(P25Roaming::encode(msg, buffer, sizeof(buffer)) == 0U);
+    }
+}
+
+TEST_CASE("P25 roaming presence, unit Home Deregistration qualifier and interested are range checked", "[p25][network][roaming][range]")
+{
+    // header (version 1, hop count 8, transaction ID $01020304), then SUID $DEE00.$911.$000001
+    const std::vector<uint8_t> head = { 0x01U, 0x08U, 0x01U, 0x02U, 0x03U, 0x04U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x00U, 0x00U, 0x01U };
+    const SUID suid = { 0xDEE00U, 0x911U, 0x000001U };
+
+    auto bytesOf = [&](std::initializer_list<uint8_t> body) {
+        std::vector<uint8_t> bytes = head;
+        bytes.insert(bytes.end(), body);
+        return bytes;
+    };
+    auto encoded = [](const RoamingMessage& msg) {
+        uint8_t buffer[MSG_ROAM_MAX_LEN];
+        const uint32_t length = P25Roaming::encode(msg, buffer, sizeof(buffer));
+        return std::vector<uint8_t>(buffer, buffer + length);
+    };
+
+    SECTION("Serving_Registration_Presence") {
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG;
+        msg.txnId = 0x01020304U;
+        msg.suid = suid;
+        msg.serving = RfssIdentity{ 0xDEE00U, 0x13BU, 0x01U };
+
+        // serving RFSS $DEE00.$13B RFSS $01, then presence at byte 20
+        for (uint8_t presence : { (uint8_t)RoamPresence::NOT_CONFIRMED, (uint8_t)RoamPresence::CONFIRMED }) {
+            const std::vector<uint8_t> bytes = bytesOf({ 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, presence });
+            msg.presence = presence;
+            CHECK(encoded(msg) == bytes);
+            RoamingMessage out;
+            REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG, bytes.data(), (uint32_t)bytes.size(), out) == RoamDecode::OK);
+            CHECK(out.presence == presence);
+        }
+
+        const std::vector<uint8_t> past = bytesOf({ 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, 0x02U });
+        RoamingMessage untouched;
+        untouched.txnId = 0x55U;
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG, past.data(), (uint32_t)past.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(untouched.txnId == 0x55U);
+        msg.presence = 0x02U;
+        CHECK(encoded(msg).empty());
+    }
+
+    SECTION("Unit_Home_Deregistration_Qualifier") {
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_HOME_DEREG;
+        msg.txnId = 0x01020304U;
+        msg.suid = suid;
+
+        for (uint8_t qualifier : { (uint8_t)RoamQualifier::ROAMED, (uint8_t)RoamQualifier::NON_ROAMED }) {
+            const std::vector<uint8_t> bytes = bytesOf({ qualifier });
+            msg.qualifier = qualifier;
+            CHECK(encoded(msg) == bytes);
+            RoamingMessage out;
+            REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, bytes.data(), (uint32_t)bytes.size(), out) == RoamDecode::OK);
+            CHECK(out.qualifier == qualifier);
+        }
+
+        const std::vector<uint8_t> past = bytesOf({ 0x02U });
+        RoamingMessage out;
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, past.data(), (uint32_t)past.size(), out) == RoamDecode::OUT_OF_RANGE);
+        msg.qualifier = 0x02U;
+        CHECK(encoded(msg).empty());
+    }
+
+    SECTION("Query_Response_Interested") {
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_QUERY_RSP;
+        msg.txnId = 0x01020304U;
+        msg.suid = suid;
+        msg.result = RoamResult::SUCCESS;
+
+        // result at byte 14, interested at byte 15
+        for (uint8_t interested : { (uint8_t)0U, (uint8_t)ROAM_INTERESTED }) {
+            const std::vector<uint8_t> bytes = bytesOf({ 0x00U, interested });
+            msg.interested = interested;
+            CHECK(encoded(msg) == bytes);
+            RoamingMessage out;
+            REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_QUERY_RSP, bytes.data(), (uint32_t)bytes.size(), out) == RoamDecode::OK);
+            CHECK(out.interested == interested);
+        }
+
+        const std::vector<uint8_t> past = bytesOf({ 0x00U, 0x02U });
+        RoamingMessage out;
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_QUERY_RSP, past.data(), (uint32_t)past.size(), out) == RoamDecode::OUT_OF_RANGE);
+        msg.interested = 0x02U;
+        CHECK(encoded(msg).empty());
+    }
+
+    SECTION("Result_Codes_Are_Not_Range_Checked") {
+        // an undefined result reads as a failure rather than dropping the response
+        const std::vector<uint8_t> bytes = bytesOf({ 0x7EU, 0x00U });
+        RoamingMessage out;
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_QUERY_RSP, bytes.data(), (uint32_t)bytes.size(), out) == RoamDecode::OK);
+        CHECK(out.result == 0x7EU);
     }
 }

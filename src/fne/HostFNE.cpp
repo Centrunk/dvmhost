@@ -707,6 +707,9 @@ bool HostFNE::createMasterNetwork()
     case network::RoamingConfigLoad::INVALID_GROUP_SYSTEMS:
         identityError = "system.p25RoamingGroupSystems entries require netId and sysId (hexadecimal) naming another system, outside BEE00 - BEEFF and listed once, and a non-empty talkgroups list (1 - 65535)";
         break;
+    case network::RoamingConfigLoad::INVALID_PEER_SYSTEMS:
+        identityError = "system.p25RoamingPeerSystems entries require peerId (decimal, 1 - 999999999, listed once) and netId and sysId (hexadecimal) naming another system, outside BEE00 - BEEFF";
+        break;
     default:
         break;
     }
@@ -734,6 +737,9 @@ bool HostFNE::createMasterNetwork()
         LogInfo("    P25 Roaming Expires: %us", roamingConfig.expires());
         for (const network::P25RoamingGroupSystem& system : roamingConfig.groupSystems()) {
             LogInfo("    P25 Roaming Group System: $%05X.$%03X, %u talkgroup(s)", system.netId, system.sysId, (uint32_t)system.talkgroups.size());
+        }
+        for (const network::P25RoamingPeerSystem& system : roamingConfig.peerSystems()) {
+            LogInfo("    P25 Roaming Peer System: PEER %u may claim only $%05X.$%03X", system.peerId, system.netId, system.sysId);
         }
         LogInfo("    P25 Roaming Unit-to-Unit Permission (u-ucall): %u", roamingConfig.unitProfile().unitCall);
         LogInfo("    P25 Roaming Unit Secure Capable (u-sec): %s", roamingConfig.unitProfile().secure ? "yes" : "no");

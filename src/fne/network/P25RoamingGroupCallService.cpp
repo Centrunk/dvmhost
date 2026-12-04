@@ -66,6 +66,23 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
 
     ActionList actions;
 
+
+    // a version this build does not implement: a request is answered GEN_PROC_UNSUPPORTED, a response is dropped
+    if (data != nullptr && length > 0U && !P25Roaming::knownVersion(data[0U])) {
+        uint8_t buffer[MSG_ROAM_MAX_LEN];
+        const uint32_t len = P25Roaming::encodeVersionReject(subFunc, data, length, buffer, MSG_ROAM_MAX_LEN);
+        if (len > 0U) {
+            LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u unsupported version = %u, subFunc = $%02X, answered GEN_PROC_UNSUPPORTED",
+                linkName(ingress), ingress.peerId, (uint32_t)data[0U], subFunc);
+            m_host->sendRoaming(ingress, NET_SUBFUNC::ROAM_GEN_RSP, buffer, len);
+        }
+        else {
+            LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u unsupported version = %u, subFunc = $%02X, len = %u, dropped",
+                linkName(ingress), ingress.peerId, (uint32_t)data[0U], subFunc, length);
+        }
+        return;
+    }
+
     // a general response rejecting one of our group call requests
     if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         RoamingMessage gen;
@@ -716,7 +733,10 @@ void P25RoamingGroupCallService::warnVoice(const GroupVoiceFrame& frame, uint64_
 void P25RoamingGroupCallService::queueSend(ActionList& actions, const P25RoamingLink& link, const GroupCallMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
-    const uint32_t len = P25RoamingGroupCall::encode(msg, buffer, MSG_ROAM_GRP_CALL_MAX_LEN);
+    // encoded in the version negotiated on the link
+    GroupCallMessage out = msg;
+    out.version = m_roaming->linkVersion(link);
+    const uint32_t len = P25RoamingGroupCall::encode(out, buffer, MSG_ROAM_GRP_CALL_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING GROUP CALL, failed to encode subFunc = $%02X, callId = %08X", msg.subFunc, msg.callId);
         return;

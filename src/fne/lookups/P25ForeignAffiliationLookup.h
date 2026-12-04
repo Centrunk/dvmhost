@@ -17,6 +17,7 @@
 #define __FNE_P25_FOREIGN_AFFILIATION_LOOKUP_H__
 
 #include "fne/Defines.h"
+#include "common/network/RawFrameQueue.h"
 #include "common/network/roaming/P25Roaming.h"
 
 #include <cstdint>
@@ -26,6 +27,19 @@
 
 namespace fne_lookups
 {
+    // ---------------------------------------------------------------------------
+    //  Constants
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Most foreign SUs one peer may hold. A peer's complete state is the bulk UNIT_REGS_SUID snapshot it sends
+     *  after a reconnect, which carries at most (DATA_PACKET_LENGTH - 4) / 8 = 2047 entries; an SU past that could never
+     *  be restored, so a single announcement of a new SU beyond it is refused.
+     * @ingroup fne_lookups
+     */
+    const uint32_t FOREIGN_MAX_SUIDS_PER_PEER = (network::DATA_PACKET_LENGTH - network::roaming::MSG_ANNC_SUID_BULK_HDR_LEN) /
+        network::roaming::MSG_ANNC_UNIT_REG_SUID_LEN;
+
     // ---------------------------------------------------------------------------
     //  Class Declaration
     // ---------------------------------------------------------------------------
@@ -121,6 +135,12 @@ namespace fne_lookups
          * @returns std::vector<Entry> Entries.
          */
         std::vector<Entry> snapshot() const;
+        /**
+         * @brief Gets the number of foreign SUs held behind a peer.
+         * @param peerId Peer ID.
+         * @returns size_t Entries owned by the peer.
+         */
+        size_t peerCount(uint32_t peerId) const;
 
     private:
         mutable std::mutex m_mutex;

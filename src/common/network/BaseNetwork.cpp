@@ -422,8 +422,10 @@ bool BaseNetwork::announceUnitRegistration(uint32_t srcId, NET_SUBFUNC::ENUM pro
     SET_UINT24(srcId, buffer, 0U);
     buffer[3U] = protocol;                                                      // Protocol (optional for older FNEs)
 
-    // an older master gets the 3 byte form it always had
-    const uint32_t length = masterAcceptsP25Roaming(P25_ROAMING_CONTENT::PROTOCOL_TAG) ? MSG_ANNC_UNIT_REG_PROTO : MSG_ANNC_UNIT_REG;
+    // an older master gets the 3 byte form it always had, as does a registration whose protocol is not known (an FNE
+    //  relaying a 3 byte announcement passes NOP); the protocol byte carries only a defined protocol
+    const uint32_t length = (knownUnitRegProtocol(protocol) && masterAcceptsP25Roaming(P25_ROAMING_CONTENT::PROTOCOL_TAG)) ?
+        MSG_ANNC_UNIT_REG_PROTO : MSG_ANNC_UNIT_REG;
     return writeMaster({ NET_FUNC::ANNOUNCE, NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG }, buffer, length, RTP_END_OF_CALL_SEQ, 0U, true);
 }
 
@@ -439,9 +441,19 @@ bool BaseNetwork::announceUnitDeregistration(uint32_t srcId, NET_SUBFUNC::ENUM p
     SET_UINT24(srcId, buffer, 0U);
     buffer[3U] = protocol;                                                      // Protocol (optional for older FNEs)
 
-    // an older master gets the 3 byte form it always had
-    const uint32_t length = masterAcceptsP25Roaming(P25_ROAMING_CONTENT::PROTOCOL_TAG) ? MSG_ANNC_UNIT_REG_PROTO : MSG_ANNC_UNIT_REG;
+    // an older master gets the 3 byte form it always had, as does a registration whose protocol is not known (an FNE
+    //  relaying a 3 byte announcement passes NOP); the protocol byte carries only a defined protocol
+    const uint32_t length = (knownUnitRegProtocol(protocol) && masterAcceptsP25Roaming(P25_ROAMING_CONTENT::PROTOCOL_TAG)) ?
+        MSG_ANNC_UNIT_REG_PROTO : MSG_ANNC_UNIT_REG;
     return writeMaster({ NET_FUNC::ANNOUNCE, NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG }, buffer, length, RTP_END_OF_CALL_SEQ, 0U, true);
+}
+
+/* Checks whether a protocol may be carried in the protocol byte of a unit registration announcement. */
+
+bool BaseNetwork::knownUnitRegProtocol(NET_SUBFUNC::ENUM protocol)
+{
+    return protocol == NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR || protocol == NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 ||
+        protocol == NET_SUBFUNC::PROTOCOL_SUBFUNC_NXDN;
 }
 
 /* Writes a complete update of the peer affiliation list to the network. */
@@ -672,7 +684,7 @@ P25_ROAMING_CONTENT::ENUM BaseNetwork::p25RoamingContent(FrameQueue::OpcodePair 
         case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID:
         case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID:
         case NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID:
-        case NET_SUBFUNC::ANNC_SUBFUNC_GRP_UNAFFIL_SUID:
+        case roaming::ROAM_ANNC_SUBFUNC_RESERVED:
         case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID:
         case NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID:
             return P25_ROAMING_CONTENT::NEGOTIATED;

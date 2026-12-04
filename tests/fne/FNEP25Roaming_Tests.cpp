@@ -171,11 +171,15 @@ namespace {
             traffic.roaming()->process(from, msg.subFunc, buffer, length, 0U);
         };
 
+        // a host names this system as serving; a downstream FNE relays a registration of its own system
+        uint32_t servingNetId = netId, servingSysId = sysId;
+        traffic.roaming()->foreignSystem(site, servingNetId, servingSysId);
+
         RoamingMessage reg;
         reg.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG;
         reg.txnId = txnId;
         reg.suid = suid;
-        reg.serving = RfssIdentity{ netId, sysId, 0x01U };
+        reg.serving = RfssIdentity{ servingNetId, servingSysId, 0x01U };
         reg.presence = RoamPresence::CONFIRMED;
         deliver(site, reg);
 
@@ -357,7 +361,11 @@ TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[p25][fne][
     CHECK(peer.sysId == 0x911U);
 
     CHECK(config.evaluateLogin(parseObject("{\"identity\": \"old host\"}"), false, peer) == RoamingLogin::NOT_CAPABLE);
-    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 2, \"netId\": 912896, \"sysId\": 2321}}"), false, peer) ==
+    // a later version is accepted and negotiated down to version 1; version 0 offers nothing
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 2, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1}}"), false, peer) ==
+        RoamingLogin::CAPABLE);
+    CHECK(peer.version == 1U);
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 0, \"netId\": 912896, \"sysId\": 2321, \"rfssId\": 1}}"), false, peer) ==
         RoamingLogin::NOT_CAPABLE);
 
     // a downstream FNE is another system and may carry any identity
@@ -391,10 +399,70 @@ TEST_CASE("FNE P25 roaming login evaluation and configuration ACK", "[p25][fne][
         false, peer) == RoamingLogin::NOT_CAPABLE);
 
     uint8_t payload[CONFIG_ACK_ROAMING_LEN];
-    REQUIRE(config.buildConfigAck(payload, sizeof(payload)) == 6U);
-    CHECK(std::vector<uint8_t>(payload, payload + 6U) == std::vector<uint8_t>({ 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU }));
+    REQUIRE(config.buildConfigAck(payload, sizeof(payload)) == 7U);
+    CHECK(std::vector<uint8_t>(payload, payload + 7U) == std::vector<uint8_t>({ 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U }));
     REQUIRE(disabled.buildConfigAck(payload, sizeof(payload)) == 1U);
     CHECK(payload[0U] == 0x80U);
+
+    // a refused claim gets the payload a peer without roaming gets
+    REQUIRE(config.buildConfigAck(payload, sizeof(payload), true) == 1U);
+    CHECK(payload[0U] == 0x80U);
+}
+
+TEST_CASE("FNE P25 roaming peer system pins", "[p25][fne][roaming][login][pin]")
+{
+    P25RoamingConfig config;
+    const std::string base = "systemIdentityEnforcement: true\np25NetId: DEE00\np25SysId: 13B\n";
+    REQUIRE(loadFrom(base + "p25RoamingPeerSystems:\n  - peerId: 9119001\n    netId: \"DEE00\"\n    sysId: \"911\"\n", config) ==
+        RoamingConfigLoad::OK);
+    REQUIRE(config.peerSystems().size() == 1U);
+    CHECK(config.peerSystems()[0U].peerId == 9119001U);
+    CHECK(config.peerSystems()[0U].netId == 0xDEE00U);
+    CHECK(config.peerSystems()[0U].sysId == 0x911U);
+
+    RoamingPeerConfig peer;
+    const json::object claim911 = parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 2321, \"rfssId\": 0}}");
+    const json::object claim222 = parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 546, \"rfssId\": 0}}");
+
+    // pin match, pin mismatch, a pinned system claimed by another peer, and an unpinned peer and system
+    CHECK(config.evaluateLogin(claim911, true, peer, 9119001U) == RoamingLogin::CAPABLE);
+    CHECK(config.evaluateLogin(claim222, true, peer, 9119001U) == RoamingLogin::PIN_REFUSED);
+    CHECK(peer.sysId == 0x222U);
+    CHECK(config.evaluateLogin(claim911, true, peer, 9119002U) == RoamingLogin::PIN_REFUSED);
+    CHECK(config.evaluateLogin(claim222, true, peer, 9119002U) == RoamingLogin::CAPABLE);
+
+    // pins apply to downstream FNE claims only; a host is held to this system's identity
+    CHECK(config.evaluateLogin(parseObject("{\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1}}"),
+        false, peer, 9119001U) == RoamingLogin::CAPABLE);
+
+    // no pin configured: any downstream claim is capable, as before
+    const P25RoamingConfig unpinned = configFor(0xDEE00U, 0x13BU);
+    CHECK(unpinned.peerSystems().empty());
+    CHECK(unpinned.evaluateLogin(claim911, true, peer, 9119002U) == RoamingLogin::CAPABLE);
+
+    // malformed entries stop the FNE: a missing or non-decimal peer ID, a peer listed twice, this system, the protected
+    //  range, an unassigned identity, or a value that is not a sequence
+    const std::string key = "p25RoamingPeerSystems:\n";
+    CHECK(loadFrom(base + key + "  - netId: \"DEE00\"\n    sysId: \"911\"\n", config) == RoamingConfigLoad::INVALID_PEER_SYSTEMS);
+    CHECK(loadFrom(base + key + "  - peerId: 91a\n    netId: \"DEE00\"\n    sysId: \"911\"\n", config) == RoamingConfigLoad::INVALID_PEER_SYSTEMS);
+    CHECK(loadFrom(base + key + "  - peerId: 0\n    netId: \"DEE00\"\n    sysId: \"911\"\n", config) == RoamingConfigLoad::INVALID_PEER_SYSTEMS);
+    CHECK(loadFrom(base + key + "  - peerId: 1000000000\n    netId: \"DEE00\"\n    sysId: \"911\"\n", config) ==
+        RoamingConfigLoad::INVALID_PEER_SYSTEMS);
+    CHECK(loadFrom(base + key + "  - peerId: 1\n    netId: \"DEE00\"\n    sysId: \"911\"\n"
+        "  - peerId: 1\n    netId: \"DEE00\"\n    sysId: \"222\"\n", config) == RoamingConfigLoad::INVALID_PEER_SYSTEMS);
+    CHECK(loadFrom(base + key + "  - peerId: 1\n    netId: \"DEE00\"\n    sysId: \"13B\"\n", config) == RoamingConfigLoad::INVALID_PEER_SYSTEMS);
+    CHECK(loadFrom(base + key + "  - peerId: 1\n    netId: \"BEE00\"\n    sysId: \"911\"\n", config) == RoamingConfigLoad::INVALID_PEER_SYSTEMS);
+    CHECK(loadFrom(base + key + "  - peerId: 1\n    netId: \"DEE00\"\n    sysId: \"0\"\n", config) == RoamingConfigLoad::INVALID_PEER_SYSTEMS);
+    CHECK(loadFrom(base + key + "  peerId: 1\n", config) == RoamingConfigLoad::INVALID_PEER_SYSTEMS);
+
+    // two peers may be pinned to the same system
+    REQUIRE(loadFrom(base + key + "  - peerId: 1\n    netId: \"DEE00\"\n    sysId: \"911\"\n"
+        "  - peerId: 2\n    netId: \"DEE00\"\n    sysId: \"911\"\n", config) == RoamingConfigLoad::OK);
+    CHECK(config.evaluateLogin(claim911, true, peer, 2U) == RoamingLogin::CAPABLE);
+
+    // ignored while roaming is disabled
+    CHECK(loadFrom("systemIdentityEnforcement: true\np25NetId: DEE00\n" + key + "  - peerId: 0\n", config) == RoamingConfigLoad::OK);
+    CHECK(config.peerSystems().empty());
 }
 
 TEST_CASE("FNE enforcing a WACN ID without a System ID accepts any System ID and never negotiates roaming", "[p25][fne][roaming][login]")
@@ -1917,7 +1985,7 @@ TEST_CASE("FNE RPTC handler answers with the exact roaming ACK and identity-mism
     }
     REQUIRE(ack != nullptr);
     CHECK(ack->data == std::vector<uint8_t>({ 0x00U, 0x00U, 0x03U, 0xE9U, 0x00U, 0x00U,
-        0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x00U, 0x00U, 0x00U }));
+        0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U }));
 
     // NAK: 6 zero bytes, peer ID (4), reason NET_CONN_NAK_INVALID_CONFIG_DATA (2)
     writes.clear();
@@ -3288,7 +3356,7 @@ TEST_CASE("FNE answers the login of an older host or FNE with the base configura
     // a current host without a P25 identity (conventional, DVRS, voice channel) learns that this FNE is capable
     CHECK(login(1003U, "{\"identity\": \"CONVSITE\", \"peerClass\": 2, \"p25HomeIdentity\": true}") ==
         std::vector<uint8_t>({ 0x00U, 0x00U, 0x03U, 0xEBU, 0x00U, 0x00U, 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU,
-            0x00U, 0x00U, 0x00U, 0x00U }));
+            0x01U, 0x00U, 0x00U, 0x00U, 0x00U }));
 }
 
 TEST_CASE("FNE never sends P25 roaming traffic to an older host or FNE and repeats own-system traffic to them unchanged", "[p25][fne][roaming][compat][traffic]")
@@ -3454,4 +3522,128 @@ TEST_CASE("FNE sends a party named by home identity upstream only on a link that
     CHECK(accepts(network::P25_ROAMING_CONTENT::PROTOCOL_TAG));
     CHECK(accepts(network::P25_ROAMING_CONTENT::HOME_IDENTITY));
     CHECK(accepts(network::P25_ROAMING_CONTENT::NEGOTIATED));
+}
+
+TEST_CASE("FNE refuses roaming to a downstream FNE claiming a pinned or held system with the base ACK", "[p25][fne][roaming][login][pin]")
+{
+    RoamingFNEHarness harness;
+    P25RoamingConfig config;
+    REQUIRE(loadFrom("systemIdentityEnforcement: true\np25NetId: DEE00\np25SysId: 13B\np25RoamingPeerSystems:\n"
+        "  - peerId: 4001\n    netId: \"DEE00\"\n    sysId: \"911\"\n", config) == RoamingConfigLoad::OK);
+    harness.traffic.setP25RoamingConfig(config);
+    std::vector<FNETestHooks::PeerWrite> writes;
+    FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+
+    auto login = [&](uint32_t peerId, const std::string& json) {
+        writes.clear();
+        FNETestHooks::addPeer(harness.traffic, peerId, network::NET_STAT_WAITING_CONFIG);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, peerId, rptcPacket(json));
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == peerId && write.function == network::NET_FUNC::ACK) {
+                return write.data;
+            }
+        }
+        return std::vector<uint8_t>();
+    };
+    // peer ID (4), 2 zero bytes, payload, 4-byte zero trailer
+    auto ackOf = [](uint32_t peerId, std::initializer_list<uint8_t> payload) {
+        std::vector<uint8_t> ack = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+        SET_UINT32(peerId, ack.data(), 0U);
+        ack.insert(ack.end(), payload);
+        ack.insert(ack.end(), { 0x00U, 0x00U, 0x00U, 0x00U });
+        return ack;
+    };
+    const std::string claim911 = "\"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 2321, \"rfssId\": 0, \"unitCall\": 1}";
+    const std::string claim222 = "\"p25Roaming\": {\"version\": 2, \"netId\": 912896, \"sysId\": 546, \"rfssId\": 0, \"unitCall\": 1}";
+    const P25RoamingLink link4001 = { 4001U, false };
+    const P25RoamingLink link4002 = { 4002U, false };
+    const P25RoamingLink link4003 = { 4003U, false };
+
+    // a peer pinned to another system, and an unpinned peer claiming the pinned system, log in without roaming
+    CHECK(login(4001U, "{\"identity\": \"FNE4001\", \"externalPeer\": true, " + claim222 + "}") == ackOf(4001U, { 0x80U }));
+    CHECK(FNETestHooks::peerState(harness.traffic, 4001U) == network::NET_STAT_RUNNING);
+    CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(link4001));
+    CHECK(login(4002U, "{\"identity\": \"FNE4002\", \"externalPeer\": true, " + claim911 + "}") == ackOf(4002U, { 0x80U }));
+    CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(link4002));
+
+    // the pinned peer claiming its system negotiates roaming
+    std::vector<uint8_t> expected = ackOf(4001U, { 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U });
+    CHECK(login(4001U, "{\"identity\": \"FNE4001\", \"externalPeer\": true, " + claim911 + "}") == expected);
+    CHECK(harness.traffic.roaming()->isLinkCapable(link4001));
+
+    // an unpinned system goes to the first peer that claims it (offering version 2, negotiated to 1); a second
+    //  claim while that link is up gets the base ACK
+    CHECK(login(4002U, "{\"identity\": \"FNE4002\", \"externalPeer\": true, " + claim222 + "}") ==
+        ackOf(4002U, { 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U }));
+    CHECK(harness.traffic.roaming()->linkVersion(link4002) == 1U);
+    CHECK(login(4003U, "{\"identity\": \"FNE4003\", \"externalPeer\": true, " + claim222 + "}") == ackOf(4003U, { 0x80U }));
+    CHECK(FNETestHooks::peerState(harness.traffic, 4003U) == network::NET_STAT_RUNNING);
+    CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(link4003));
+
+    // the holder logging in again keeps its claim; once it goes down the system is free
+    CHECK(login(4002U, "{\"identity\": \"FNE4002\", \"externalPeer\": true, " + claim222 + "}") ==
+        ackOf(4002U, { 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U }));
+    harness.traffic.roaming()->linkDown(link4002);
+    CHECK(login(4003U, "{\"identity\": \"FNE4003\", \"externalPeer\": true, " + claim222 + "}") ==
+        ackOf(4003U, { 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U }));
+    CHECK(harness.traffic.roaming()->isLinkCapable(link4003));
+}
+
+TEST_CASE("FNE caps the foreign SUs one peer may announce at what its bulk snapshot holds", "[p25][fne][roaming][suid][announce][caps]")
+{
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+    FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    FNETestHooks::addPeer(harness.traffic, 2002U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    auto announce = [&](uint32_t peerId, network::NET_SUBFUNC::ENUM subFunc, const std::vector<uint8_t>& payload) {
+        FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata, network::NET_FUNC::ANNOUNCE, subFunc, peerId, payload);
+    };
+    auto unitBytes = [](uint32_t unitId) {
+        std::vector<uint8_t> bytes = { 0x00U, 0x00U, 0x00U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
+        SET_UINT24(unitId, bytes.data(), 0U);
+        return bytes;
+    };
+    auto roamer = [](uint32_t unitId) { return SUID{ 0xDEE00U, 0x911U, unitId }; };
+    fne_lookups::P25ForeignAffiliationLookup::Entry entry;
+
+    // (16384 - 4) / 8
+    REQUIRE(fne_lookups::FOREIGN_MAX_SUIDS_PER_PEER == 2047U);
+
+    // at the cap: a full bulk snapshot
+    std::vector<SuidAnnouncement> entries;
+    for (uint32_t unit = 1U; unit <= fne_lookups::FOREIGN_MAX_SUIDS_PER_PEER; unit++) {
+        SuidAnnouncement a;
+        a.suid = roamer(unit);
+        entries.push_back(a);
+    }
+    const std::vector<uint8_t> bulk = P25Roaming::encodeSuidBulk(network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, entries);
+    REQUIRE_FALSE(bulk.empty());
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, bulk);
+    REQUIRE(FNETestHooks::findSuidRegistration(harness.traffic, roamer(fne_lookups::FOREIGN_MAX_SUIDS_PER_PEER), entry));
+
+    // cap + 1: a new SU is dropped, by registration or by affiliation
+    const uint32_t extra = fne_lookups::FOREIGN_MAX_SUIDS_PER_PEER + 1U;
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes(extra));
+    CHECK_FALSE(FNETestHooks::findSuidRegistration(harness.traffic, roamer(extra), entry));
+    std::vector<uint8_t> affil = { 0x00U, 0x00U, 0x00U, 0x00U, 0x0FU, 0xA1U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
+    SET_UINT24(extra, affil.data(), 0U);
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affil);
+    CHECK_FALSE(FNETestHooks::findSuidRegistration(harness.traffic, roamer(extra), entry));
+
+    // an SU the peer already holds is still updated, and another peer is not affected
+    SET_UINT24(1U, affil.data(), 0U);
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affil);
+    REQUIRE(FNETestHooks::findSuidRegistration(harness.traffic, roamer(1U), entry));
+    CHECK(entry.talkgroup == 0x0FA1U);
+    announce(2002U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes(extra));
+    REQUIRE(FNETestHooks::findSuidRegistration(harness.traffic, roamer(extra), entry));
+    CHECK(entry.peerId == 2002U);
+
+    // a deregistration frees room
+    const uint32_t another = extra + 1U;
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID, unitBytes(2U));
+    CHECK_FALSE(FNETestHooks::findSuidRegistration(harness.traffic, roamer(2U), entry));
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes(another));
+    REQUIRE(FNETestHooks::findSuidRegistration(harness.traffic, roamer(another), entry));
+    CHECK(entry.peerId == 2001U);
 }

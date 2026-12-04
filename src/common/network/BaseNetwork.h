@@ -732,10 +732,12 @@ namespace network
          *
          *  Protocol is a NET_SUBFUNC::PROTOCOL_SUBFUNC_* value (0x00 DMR, 0x01 P25, 0x02 NXDN). Older hosts send
          *  the 3 byte form (MSG_ANNC_UNIT_REG) without it; a receiver decides presence by length, never by value.
-         *  The 3 byte form is also sent to a master that did not answer P25 roaming capable in the RPTC ACK.
+         *  The 3 byte form is also sent to a master that did not answer P25 roaming capable in the RPTC ACK, and
+         *  whenever the protocol is not one of those three (an FNE relaying a 3 byte announcement passes NOP).
          * \endcode
          * @param srcId Source Radio ID.
-         * @param protocol Protocol the unit registration occurred on (NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR, _P25 or _NXDN).
+         * @param protocol Protocol the unit registration occurred on (NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR, _P25 or _NXDN),
+         *  or NET_SUBFUNC::NOP when it is not known.
          * @returns bool True, if unit registration announcement was sent, otherwise false. 
          */
         virtual bool announceUnitRegistration(uint32_t srcId, NET_SUBFUNC::ENUM protocol);
@@ -753,10 +755,12 @@ namespace network
          *
          *  Protocol is a NET_SUBFUNC::PROTOCOL_SUBFUNC_* value (0x00 DMR, 0x01 P25, 0x02 NXDN). Older hosts send
          *  the 3 byte form (MSG_ANNC_UNIT_REG) without it; a receiver decides presence by length, never by value.
-         *  The 3 byte form is also sent to a master that did not answer P25 roaming capable in the RPTC ACK.
+         *  The 3 byte form is also sent to a master that did not answer P25 roaming capable in the RPTC ACK, and
+         *  whenever the protocol is not one of those three (an FNE relaying a 3 byte announcement passes NOP).
          * \endcode
          * @param srcId Source Radio ID.
-         * @param protocol Protocol the unit deregistration occurred on (NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR, _P25 or _NXDN).
+         * @param protocol Protocol the unit deregistration occurred on (NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR, _P25 or _NXDN),
+         *  or NET_SUBFUNC::NOP when it is not known.
          * @returns bool True, if unit deregistration announcement was sent, otherwise false. 
          */
         virtual bool announceUnitDeregistration(uint32_t srcId, NET_SUBFUNC::ENUM protocol);
@@ -1188,6 +1192,13 @@ namespace network
          * @returns bool True, if the master accepts the content; the default accepts only NONE.
          */
         virtual bool masterAcceptsP25Roaming(P25_ROAMING_CONTENT::ENUM content) const { return content == P25_ROAMING_CONTENT::NONE; }
+        /**
+         * @brief Checks whether a protocol may be carried in the protocol byte of a unit (de)registration announcement.
+         * @param protocol Protocol of the (de)registration.
+         * @returns bool True for NET_SUBFUNC::PROTOCOL_SUBFUNC_DMR, _P25 or _NXDN; otherwise, false (the announcement is
+         *  sent in its 3 byte form).
+         */
+        static bool knownUnitRegProtocol(NET_SUBFUNC::ENUM protocol);
 
         /**
          * @brief Creates an DMR frame message.
