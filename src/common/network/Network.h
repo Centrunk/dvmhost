@@ -493,6 +493,15 @@ namespace network
          * @returns bool True if this peer offered unit call control and the master's RPTC ACK confirmed it; otherwise, false.
          */
         bool isMasterP25UnitCall() const { return m_masterP25UnitCall; }
+        /**
+         * @brief Gets whether the master this peer is logged in to answered P25 roaming capable, that is whether it
+         *  understands P25 parties named by their home identity (NET_CTRL_SRC_SUID / NET_CTRL_DST_SUID and the home
+         *  system of a grant request or release), whether or not this peer offered roaming. The same rule decides
+         *  whether such a message is sent to the master.
+         * @returns bool True if the RPTC ACK carried the P25 roaming capability bit and the link is running; false for
+         *  an older master or while not logged in.
+         */
+        bool isMasterP25Capable() const { return masterAcceptsP25Roaming(P25_ROAMING_CONTENT::HOME_IDENTITY); }
 
         /**
          * @brief Helper to set the P25 roaming message callback (invoked for NET_FUNC::ROAMING from the master).

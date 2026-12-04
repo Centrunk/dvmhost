@@ -55,8 +55,11 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
                  srcSysId == network->m_roamingConfig.sysId());
             // a roaming source is accepted only from a site that negotiated P25 roaming on this link
             if (!ownSystem && (!network->m_roamingConfig.enabled() || !connection->p25RoamingCapable())) {
-                LogWarning(LOG_MASTER, "PEER %u (%s) grant request for a roaming source ($%05X.$%03X) on a link without P25 roaming, dropped",
-                    peerId, connection->identWithQualifier().c_str(), srcNetId, srcSysId);
+                uint32_t suppressed = 0U;
+                if (network->roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_MASTER, "PEER %u (%s) grant request for a roaming source ($%05X.$%03X) on a link without P25 roaming, dropped, suppressed = %u",
+                        peerId, connection->identWithQualifier().c_str(), srcNetId, srcSysId, suppressed);
+                }
                 return;
             }
 
@@ -85,8 +88,11 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
             //  valid with it
             const bool homeSystem = srcNetId != 0U || srcSysId != 0U;
             if (roamFlags != 0U && (!homeSystem || state != STATE_P25 || roamFlags == roaming::ROAM_GRANT_REQ_SRC_OWN)) {
-                LogWarning(LOG_MASTER, "PEER %u (%s) malformed grant request party flags, flags = $%02X, srcId = %u, dstId = %u, dropped",
-                    peerId, connection->identWithQualifier().c_str(), roamFlags, srcId, dstId);
+                uint32_t suppressed = 0U;
+                if (network->roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_MASTER, "PEER %u (%s) malformed grant request party flags, flags = $%02X, srcId = %u, dstId = %u, dropped, suppressed = %u",
+                        peerId, connection->identWithQualifier().c_str(), roamFlags, srcId, dstId, suppressed);
+                }
                 return;
             }
 
@@ -175,8 +181,11 @@ void TrafficNetwork::PacketHandler::grantRelease(TrafficNetwork* network, NetPac
     if (!ownSystem) {
         // only a group grant is ever stored for a roaming source, and only from a link that negotiated P25 roaming
         if (!network->m_roamingConfig.enabled() || !connection->p25RoamingCapable() || unitToUnit) {
-            LogWarning(LOG_MASTER, "PEER %u (%s) grant release for a roaming source ($%05X.$%03X) not held, dropped, srcId = %u, dstId = %u, u2u = %u",
-                peerId, connection->identWithQualifier().c_str(), srcNetId, srcSysId, srcId, dstId, unitToUnit);
+            uint32_t suppressed = 0U;
+            if (network->roamingIngressDropWarn(peerId, suppressed)) {
+                LogWarning(LOG_MASTER, "PEER %u (%s) grant release for a roaming source ($%05X.$%03X) not held, dropped, srcId = %u, dstId = %u, u2u = %u, suppressed = %u",
+                    peerId, connection->identWithQualifier().c_str(), srcNetId, srcSysId, srcId, dstId, unitToUnit, suppressed);
+            }
             return;
         }
     }

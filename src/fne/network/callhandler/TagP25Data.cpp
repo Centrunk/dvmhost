@@ -183,9 +183,10 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
     const bool roamingSrc = (controlByte & NET_CTRL_SRC_SUID) == NET_CTRL_SRC_SUID;
     const bool roamingDst = (controlByte & NET_CTRL_DST_SUID) == NET_CTRL_DST_SUID;
     if (roamingSrc && !groupCallLocal && !isRoamingSourcePermitted(peerId, netId, sysId, srcId, fromUpstream)) {
-        if (duid == DUID::LDU1 || duid == DUID::TSDU) {
-            LogWarning(LOG_P25, "PEER %u roaming source $%05X.$%03X.$%06X not accepted from this peer, dropped, dstId = %u",
-                peerId, netId, sysId, srcId, dstId);
+        uint32_t suppressed = 0U;
+        if ((duid == DUID::LDU1 || duid == DUID::TSDU) && m_network->roamingIngressDropWarn(peerId, suppressed)) {
+            LogWarning(LOG_P25, "PEER %u roaming source $%05X.$%03X.$%06X not accepted from this peer, dropped, dstId = %u, suppressed = %u",
+                peerId, netId, sysId, srcId, dstId, suppressed);
         }
         return false;
     }
@@ -208,16 +209,19 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
     if (roamingDst) {
         // a destination named by home identity is a unit; group voice never carries it
         if ((duid == DUID::LDU1 || duid == DUID::LDU2) && (controlByte & NET_CTRL_U2U) != NET_CTRL_U2U) {
-            if (duid == DUID::LDU1) {
-                LogWarning(LOG_P25, "PEER %u destination flag on group voice, dropped, srcId = %u, dstId = %u", peerId, srcId, dstId);
+            uint32_t suppressed = 0U;
+            if (duid == DUID::LDU1 && m_network->roamingIngressDropWarn(peerId, suppressed)) {
+                LogWarning(LOG_P25, "PEER %u destination flag on group voice, dropped, srcId = %u, dstId = %u, suppressed = %u", peerId, srcId, dstId,
+                    suppressed);
             }
             return false;
         }
 
         if (!isRoamingSourcePermitted(peerId, netId, sysId, dstId, fromUpstream)) {
-            if (duid == DUID::LDU1 || duid == DUID::TSDU) {
-                LogWarning(LOG_P25, "PEER %u roaming destination $%05X.$%03X.$%06X not accepted from this peer, dropped, srcId = %u",
-                    peerId, netId, sysId, dstId, srcId);
+            uint32_t suppressed = 0U;
+            if ((duid == DUID::LDU1 || duid == DUID::TSDU) && m_network->roamingIngressDropWarn(peerId, suppressed)) {
+                LogWarning(LOG_P25, "PEER %u roaming destination $%05X.$%03X.$%06X not accepted from this peer, dropped, srcId = %u, suppressed = %u",
+                    peerId, netId, sysId, dstId, srcId, suppressed);
             }
             return false;
         }
