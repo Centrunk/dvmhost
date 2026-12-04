@@ -432,6 +432,7 @@ namespace network
         std::function<void(uint32_t, FrameQueue::OpcodePair, const uint8_t*, uint32_t)> m_testPeerWriteHandler;
         std::function<bool(FrameQueue::OpcodePair, const uint8_t*, uint32_t)> m_testSubscriberOperationProxyWriteHandler;
         std::function<void(uint32_t, FrameQueue::OpcodePair, const uint8_t*, uint32_t)> m_testPeerPayloadWriteHandler;
+        std::function<void(uint32_t)> m_testSuidAnnouncementHandler;         //!< Runs with the peer ID once a SUID announcement's peer was found.
 #endif
         friend class MetadataNetwork;
         friend class callhandler::TagDMRData;
@@ -549,13 +550,15 @@ namespace network
              */
             void removeLocalUnitRegistration(uint32_t peerId, uint32_t unitId) override;
             /**
-             * @brief Points the SUID route at a link.
+             * @brief Points the SUID route at a link. Runs with the P25RoamingService mutex held, so it touches only
+             *  the UnitRouteRegistry (a leaf lock).
              * @param suid Subscriber SUID.
              * @param link Next-hop link.
              */
             void setUnitRoute(const roaming::SUID& suid, const P25RoamingLink& link) override;
             /**
-             * @brief Removes the SUID route when it uses the link.
+             * @brief Removes the SUID route when it uses the link. Runs with the P25RoamingService mutex held, so it
+             *  touches only the UnitRouteRegistry (a leaf lock).
              * @param suid Subscriber SUID.
              * @param link Next-hop link.
              */

@@ -1283,6 +1283,113 @@ TEST_CASE("FNE drops a foreign SU's route behind its old peer when another peer'
     CHECK(FNETestHooks::findSuidRoute(harness.traffic, roamer) == 2001U);
 }
 
+TEST_CASE("FNE keeps a foreign SU's registration and route on one peer after each SUID announcement", "[p25][fne][roaming][suid][announce]")
+{
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+    FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+    FNETestHooks::addPeer(harness.traffic, 2003U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+
+    const SUID roamer = { 0xDEE00U, 0x911U, 0x0F4240U };
+    const std::vector<uint8_t> unitBytes = { 0x0FU, 0x42U, 0x40U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
+    const std::vector<uint8_t> affilBytes = { 0x0FU, 0x42U, 0x40U, 0x00U, 0x0FU, 0xA1U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
+    auto announce = [&](uint32_t peerId, network::NET_SUBFUNC::ENUM subFunc, const std::vector<uint8_t>& payload) {
+        FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata, network::NET_FUNC::ANNOUNCE, subFunc, peerId, payload);
+    };
+
+    // the route names the peer the SU is registered behind, and no route exists without a registration
+    auto agrees = [&](uint32_t expectedPeer) {
+        fne_lookups::P25ForeignAffiliationLookup::Entry entry;
+        const bool found = FNETestHooks::findSuidRegistration(harness.traffic, roamer, entry);
+        const uint32_t route = FNETestHooks::findSuidRoute(harness.traffic, roamer);
+        if (found && entry.registered) {
+            CHECK(entry.peerId == expectedPeer);
+            CHECK(route == entry.peerId);
+        }
+        else {
+            CHECK(expectedPeer == 0U);
+            CHECK(route == 0U);
+        }
+    };
+
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes);
+    agrees(2001U);
+    announce(2003U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes);
+    agrees(2003U);
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affilBytes);
+    agrees(0U);
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes);
+    agrees(2001U);
+    announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID, unitBytes);
+    agrees(0U);
+}
+
+TEST_CASE("FNE adds nothing from a SUID announcement still in flight when its peer is erased", "[p25][fne][roaming][suid][announce]")
+{
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+    FNETestHooks::addPeer(harness.traffic, 2001U, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+
+    const SUID roamer = { 0xDEE00U, 0x911U, 0x0F4240U };
+    const std::vector<uint8_t> unitBytes = { 0x0FU, 0x42U, 0x40U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
+    const std::vector<uint8_t> affilBytes = { 0x0FU, 0x42U, 0x40U, 0x00U, 0x0FU, 0xA1U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
+    std::vector<uint8_t> regs = { 0x00U, 0x00U, 0x00U, 0x01U };
+    regs.insert(regs.end(), unitBytes.begin(), unitBytes.end());
+    std::vector<uint8_t> affs = { 0x00U, 0x00U, 0x00U, 0x01U };
+    affs.insert(affs.end(), affilBytes.begin(), affilBytes.end());
+
+    // the peer is erased after the announcement found it and before the SUID tables change; with relogin, the same
+    //  peer ID logs in again at once on a new connection
+    bool relogin = false;
+    bool erased = false;
+    FNETestHooks::setSuidAnnouncementHandler(harness.traffic, [&](uint32_t peerId) {
+        if (!erased) {
+            erased = true;
+            FNETestHooks::teardownPeer(harness.traffic, peerId);
+            if (relogin) {
+                FNETestHooks::addPeer(harness.traffic, peerId, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+            }
+        }
+    });
+
+    auto inFlight = [&](network::NET_SUBFUNC::ENUM subFunc, const std::vector<uint8_t>& payload) {
+        FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata, network::NET_FUNC::ANNOUNCE, subFunc, 2001U, payload);
+        REQUIRE(erased);
+
+        fne_lookups::P25ForeignAffiliationLookup::Entry entry;
+        CHECK_FALSE(FNETestHooks::findSuidRegistration(harness.traffic, roamer, entry));
+        CHECK(FNETestHooks::findSuidRoute(harness.traffic, roamer) == 0U);
+    };
+
+    SECTION("Unit_Registration") {
+        inFlight(network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes);
+    }
+
+    SECTION("Affiliation") {
+        inFlight(network::NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affilBytes);
+    }
+
+    SECTION("Registration_Snapshot") {
+        inFlight(network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, regs);
+    }
+
+    SECTION("Affiliation_Snapshot") {
+        inFlight(network::NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID, affs);
+    }
+
+    SECTION("Unit_Registration_With_Relogin") {
+        relogin = true;
+        inFlight(network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes);
+
+        // the new connection's own announcement is taken
+        FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata, network::NET_FUNC::ANNOUNCE,
+            network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, 2001U, unitBytes);
+        CHECK(FNETestHooks::findSuidRoute(harness.traffic, roamer) == 2001U);
+    }
+
+    FNETestHooks::setSuidAnnouncementHandler(harness.traffic, nullptr);
+}
+
 TEST_CASE("FNE dispatches ROAMING frames to the mobility service on negotiated links", "[p25][fne][roaming][dispatch]")
 {
     RoamingFNEHarness harness;

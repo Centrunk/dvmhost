@@ -349,6 +349,15 @@ namespace network
          */
         roaming::SGID affiliatedGroup(uint32_t peerId, const roaming::SUID& source, bool own, uint32_t netId, uint32_t sysId) const;
         /**
+         * @brief Checks that a link negotiated P25 roaming and logs a message dropped on one that did not. Called before
+         *  the service lock is taken and again under it, as the link may go down in between (the P25RoamingService
+         *  mutex is taken after m_mutex, never the reverse).
+         * @param ingress Link the message arrived on.
+         * @param subFunc ROAMING sub-function of the message.
+         * @returns bool True if the link negotiated P25 roaming; otherwise, false.
+         */
+        bool ingressCapable(const P25RoamingLink& ingress, uint8_t subFunc) const;
+        /**
          * @brief Gets whether the far end of a link is a foreign FNE (rather than a site host).
          * @param link Link.
          * @returns bool True for an FNE link; otherwise, false.

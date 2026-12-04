@@ -366,6 +366,16 @@ namespace network
         static const Hop& outHop(const Call& call);
 
         /**
+         * @brief Checks that a link negotiated unit call control and logs a message dropped on one that did not. Called
+         *  before the service lock is taken and again under it, as the link may go down in between (the
+         *  P25RoamingService mutex is taken after m_mutex, never the reverse).
+         * @param ingress Link the message arrived on.
+         * @param subFunc ROAMING sub-function of the message.
+         * @param[out] ingressFne Flag indicating the far end of the link is an FNE.
+         * @returns bool True if the link negotiated unit call control; otherwise, false.
+         */
+        bool ingressCapable(const P25RoamingLink& ingress, uint8_t subFunc, bool& ingressFne) const;
+        /**
          * @brief Makes the host-side lookups for a party (called without the service lock).
          * @param suid Party.
          * @param netId This system's WACN ID.

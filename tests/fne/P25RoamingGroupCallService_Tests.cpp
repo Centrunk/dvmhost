@@ -17,6 +17,7 @@
 #include "common/network/RTPFNEHeader.h"
 
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -122,13 +123,17 @@ namespace {
          */
         void eraseUnitRoute(const SUID& suid, const P25RoamingLink& link) override { (void)suid; (void)link; }
         /**
-         * @brief Answers from the group table.
+         * @brief Runs the in-window hook, then answers from the group table.
          * @param groupId Group ID.
          * @param[out] profile Profile.
          * @returns bool True if homed here.
          */
         bool findHomeGroup(uint32_t groupId, GroupServiceProfile& profile) override
         {
+            if (inFindGroup) {
+                inFindGroup(groupId);
+            }
+
             auto it = groups.find(groupId);
             if (it == groups.end()) {
                 return false;
@@ -177,6 +182,8 @@ namespace {
         std::vector<Sent> sent;
         std::vector<FloorAnswer> denials;
         std::vector<FloorAnswer> grants;
+        //! Called with the Group ID from findHomeGroup(), which group call control calls without its lock.
+        std::function<void(uint32_t)> inFindGroup;
     };
 
     // ---------------------------------------------------------------------------
@@ -1081,4 +1088,26 @@ TEST_CASE("Group call control refuses links without call control between FNEs an
     uint8_t unknown[MSG_ROAM_GRP_CALL_RELEASE_LEN] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x09U };
     star.home.calls.process(star.homeToS1, 0x5AU, unknown, sizeof(unknown), star.net.now);
     CHECK(count(star.home, NET_SUBFUNC::ROAM_GEN_RSP, star.homeToS1) == 1U);
+}
+
+TEST_CASE("Group home creates no call for a link that went down while the group lookups ran", "[p25][fne][roaming][grpcall]")
+{
+    Star star;
+    star.join(star.s1);
+
+    // the link toward the serving drops between the unlocked capability check and the locked block that would create
+    //  the call
+    bool dropped = false;
+    star.home.inFindGroup = [&star, &dropped](uint32_t) {
+        if (!dropped) {
+            dropped = true;
+            star.home.mobility.linkDown(star.homeToS1);
+            star.home.calls.linkDown(star.homeToS1);
+        }
+    };
+    star.s1Talks();
+    REQUIRE(dropped);
+    CHECK(star.home.calls.homeCallCount() == 0U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 0U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.homeToS1) == 0U);
 }

@@ -89,7 +89,8 @@ namespace {
             groupPeers(),
             localAff(),
             links(),
-            shown()
+            shown(),
+            inAuthorize()
         {
             mobility.setIdentity(net, sys, ROAM_DEFAULT_EXPIRES);
         }
@@ -115,11 +116,18 @@ namespace {
             return true;
         }
         /**
-         * @brief Answers from the authorized set.
+         * @brief Runs the in-window hook, then answers from the authorized set.
          * @param unitId Unit ID.
          * @returns bool True if authorized.
          */
-        bool isHomeUnitAuthorized(uint32_t unitId) override { return authorized.count(unitId) > 0U; }
+        bool isHomeUnitAuthorized(uint32_t unitId) override
+        {
+            if (inAuthorize) {
+                inAuthorize(unitId);
+            }
+
+            return authorized.count(unitId) > 0U;
+        }
         /**
          * @brief Answers from the home-site registration map.
          * @param unitId Unit ID.
@@ -230,6 +238,8 @@ namespace {
         std::map<std::pair<uint32_t, uint32_t>, uint32_t> localAff;
         std::map<uint64_t, Delivery> links;
         std::vector<std::pair<SuppDataMessage, std::vector<uint32_t>>> shown;
+        //! Called with the Unit ID from isHomeUnitAuthorized(), which supplementary data calls without its lock.
+        std::function<void(uint32_t)> inAuthorize;
     };
 
     // ---------------------------------------------------------------------------
@@ -981,4 +991,30 @@ TEST_CASE("Roaming calling serving fills the affiliated group from the local aff
     chain.hostS1.send(chain.hostS1.request(SuppDataFunction::CALL_ALERT, X, Y));
     const SuppDataMessage delivered = chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ);
     CHECK(delivered.affGroup == SGID{ WACN, 0x13BU, 0x0042U });
+}
+
+TEST_CASE("Roaming supplementary data creates no transaction for a link that went down while the unit lookups ran", "[p25][fne][roaming][sd][harness]")
+{
+    Chain chain;
+    chain.registerRoamers();
+    chain.h1.localPeers[X2.unitId] = chain.hostH1.link.peerId;
+
+    // the requesting host's link drops between the unlocked capability check and the locked block that would store the
+    //  transaction
+    const P25RoamingLink requester = chain.hostH1.link;
+    bool dropped = false;
+    chain.h1.inAuthorize = [&chain, &dropped, requester](uint32_t) {
+        if (!dropped) {
+            dropped = true;
+            chain.h1.mobility.linkDown(requester);
+            chain.h1.sd.linkDown(requester);
+        }
+    };
+
+    SuppDataMessage req = chain.hostH1.request(SuppDataFunction::SHORT_MESSAGE, X2, Y);
+    setParams(req, { 0x00U, 0x2AU });
+    chain.hostH1.send(req);
+    REQUIRE(dropped);
+    CHECK(FNETestHooks::sdTransactionCount(chain.h1.sd) == 0U);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
 }

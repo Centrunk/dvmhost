@@ -2106,6 +2106,12 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
         return false;
     }
 
+#if defined(CATCH2_TEST_COMPILATION)
+    if (m_testSuidAnnouncementHandler) {
+        m_testSuidAnnouncementHandler(peerId);
+    }
+#endif
+
     const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     auto foreign = [this](const roaming::SUID& suid) {
         return !(m_roamingConfig.enabled() && suid.netId == m_roamingConfig.netId() && suid.sysId == m_roamingConfig.sysId());
@@ -2128,23 +2134,31 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
                 return false;
             }
 
-            if (subFunc == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID) {
-                m_foreignAffiliations.registerUnit(entry.suid, peerId);
-                m_unitRouteRegistry.updateSuid(entry.suid, peerId, ssrc, now);
-            }
-            else if (subFunc == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID) {
-                if (m_foreignAffiliations.deregisterUnit(entry.suid, peerId)) {
-                    m_unitRouteRegistry.eraseSuid(entry.suid, peerId);
+            // the foreign lookup and the SUID route change together, as a unit's registration and route are paired
+            //  under the same mutex; an announcement still in flight when its peer was erased adds nothing
+            {
+                std::lock_guard<std::mutex> updateLock(m_affiliationUpdateMutex);
+                if (findPeer(peerId) != connection)
+                    return false;
+
+                if (subFunc == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID) {
+                    m_foreignAffiliations.registerUnit(entry.suid, peerId);
+                    m_unitRouteRegistry.updateSuid(entry.suid, peerId, ssrc, now);
                 }
-            }
-            else {
-                // an affiliation behind another peer moves the SU there and ends its registration behind the old
-                //  peer; that peer's route goes with it, as the old peer can no longer deregister an SU it no
-                //  longer owns
-                uint32_t previousPeerId = 0U;
-                m_foreignAffiliations.affiliate(entry.suid, peerId, entry.talkgroup, previousPeerId);
-                if (previousPeerId != 0U) {
-                    m_unitRouteRegistry.eraseSuid(entry.suid, previousPeerId);
+                else if (subFunc == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID) {
+                    if (m_foreignAffiliations.deregisterUnit(entry.suid, peerId)) {
+                        m_unitRouteRegistry.eraseSuid(entry.suid, peerId);
+                    }
+                }
+                else {
+                    // an affiliation behind another peer moves the SU there and ends its registration behind the old
+                    //  peer; that peer's route goes with it, as the old peer can no longer deregister an SU it no
+                    //  longer owns
+                    uint32_t previousPeerId = 0U;
+                    m_foreignAffiliations.affiliate(entry.suid, peerId, entry.talkgroup, previousPeerId);
+                    if (previousPeerId != 0U) {
+                        m_unitRouteRegistry.eraseSuid(entry.suid, previousPeerId);
+                    }
                 }
             }
 
@@ -2171,13 +2185,20 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
                 }
             }
 
-            const std::vector<roaming::SUID> removed = m_foreignAffiliations.replacePeerRegistrations(peerId, regs);
-            for (const roaming::SUID& suid : removed) {
-                m_unitRouteRegistry.eraseSuid(suid, peerId);
-            }
+            // scope is intentional
+            {
+                std::lock_guard<std::mutex> updateLock(m_affiliationUpdateMutex);
+                if (findPeer(peerId) != connection)
+                    return false;
 
-            for (const roaming::SUID& suid : regs) {
-                m_unitRouteRegistry.updateSuid(suid, peerId, ssrc, now);
+                const std::vector<roaming::SUID> removed = m_foreignAffiliations.replacePeerRegistrations(peerId, regs);
+                for (const roaming::SUID& suid : removed) {
+                    m_unitRouteRegistry.eraseSuid(suid, peerId);
+                }
+
+                for (const roaming::SUID& suid : regs) {
+                    m_unitRouteRegistry.updateSuid(suid, peerId, ssrc, now);
+                }
             }
             return true;
         }
@@ -2199,9 +2220,15 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
             }
 
             // an SU the snapshot moved from another peer loses its registration and route behind that peer
-            const std::vector<fne_lookups::P25ForeignAffiliationLookup::Entry> moved = m_foreignAffiliations.replacePeerAffiliations(peerId, affs);
-            for (const fne_lookups::P25ForeignAffiliationLookup::Entry& previous : moved) {
-                m_unitRouteRegistry.eraseSuid(previous.suid, previous.peerId);
+            {
+                std::lock_guard<std::mutex> updateLock(m_affiliationUpdateMutex);
+                if (findPeer(peerId) != connection)
+                    return false;
+
+                const std::vector<fne_lookups::P25ForeignAffiliationLookup::Entry> moved = m_foreignAffiliations.replacePeerAffiliations(peerId, affs);
+                for (const fne_lookups::P25ForeignAffiliationLookup::Entry& previous : moved) {
+                    m_unitRouteRegistry.eraseSuid(previous.suid, previous.peerId);
+                }
             }
             return true;
         }
@@ -2290,10 +2317,14 @@ void TrafficNetwork::erasePeer(uint32_t peerId)
     }
 
     // cleanup foreign (SUID) registrations and their routes; erasePeerAffiliations() only removes this peer's own
-    // (bare Unit ID) routes, and only when the peer has an affiliation lookup
-    const std::vector<roaming::SUID> foreignUnits = m_foreignAffiliations.erasePeer(peerId);
-    for (const roaming::SUID& suid : foreignUnits) {
-        m_unitRouteRegistry.eraseSuid(suid, peerId);
+    // (bare Unit ID) routes, and only when the peer has an affiliation lookup. This runs under the same mutex as the
+    // SUID announcements, after the peer left the peer list, so an announcement still in flight adds nothing after it.
+    {
+        std::lock_guard<std::mutex> updateLock(m_affiliationUpdateMutex);
+        const std::vector<roaming::SUID> foreignUnits = m_foreignAffiliations.erasePeer(peerId);
+        for (const roaming::SUID& suid : foreignUnits) {
+            m_unitRouteRegistry.eraseSuid(suid, peerId);
+        }
     }
 
     // pending roaming transactions over this link complete as FAILED

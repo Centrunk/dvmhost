@@ -15,7 +15,10 @@
 #include "common/network/RTPFNEHeader.h"
 
 #include <cstring>
+#include <functional>
+#include <mutex>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -60,11 +63,18 @@ namespace {
             return true;
         }
         /**
-         * @brief Answers from the authorized set.
+         * @brief Runs the in-window hook, then answers from the authorized set.
          * @param unitId Home Unit ID.
          * @returns bool True if authorized.
          */
-        bool isHomeUnitAuthorized(uint32_t unitId) override { return authorized.count(unitId) > 0U; }
+        bool isHomeUnitAuthorized(uint32_t unitId) override
+        {
+            if (inAuthorize) {
+                inAuthorize(unitId);
+            }
+
+            return authorized.count(unitId) > 0U;
+        }
         /**
          * @brief Answers from the local registration map.
          * @param unitId Home Unit ID.
@@ -84,6 +94,19 @@ namespace {
         {
             removedLocal.push_back(std::make_pair(peerId, unitId));
             localPeers.erase(unitId);
+        }
+        /**
+         * @brief Runs the in-window hook, then answers the default profile.
+         * @param unitId Home Unit ID.
+         * @returns UnitProfile Default profile.
+         */
+        UnitProfile homeUnitProfile(uint32_t unitId) override
+        {
+            if (inProfile) {
+                inProfile(unitId);
+            }
+
+            return UnitProfile();
         }
         /**
          * @brief Records a route.
@@ -109,6 +132,100 @@ namespace {
         std::unordered_map<uint32_t, uint32_t> localPeers;
         std::vector<std::pair<uint32_t, uint32_t>> removedLocal;
         std::unordered_map<uint64_t, P25RoamingLink> routes;
+        //! Called with the Unit ID from isHomeUnitAuthorized(), which the service calls without its lock.
+        std::function<void(uint32_t)> inAuthorize;
+        //! Called with the Unit ID from homeUnitProfile(), after findLocalUnitPeer() and without the service lock.
+        std::function<void(uint32_t)> inProfile;
+    };
+
+    // ---------------------------------------------------------------------------
+    //  Class Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Host for calls from several threads: authorizes every unit, keeps only the routes and guards them with its
+     *  own mutex (a leaf, as the service calls the route methods with its mutex held).
+     */
+    class ThreadSafeRoamingHost : public P25RoamingServiceHost {
+    public:
+        /**
+         * @brief Discards a send.
+         * @param link Destination link.
+         * @param subFunc ROAMING sub-function.
+         * @param data Encoded message.
+         * @param length Message length.
+         * @returns bool Always true.
+         */
+        bool sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length) override
+        {
+            (void)link;
+            (void)subFunc;
+            (void)data;
+            (void)length;
+            return true;
+        }
+        /**
+         * @brief Authorizes every unit.
+         * @param unitId Home Unit ID.
+         * @returns bool Always true.
+         */
+        bool isHomeUnitAuthorized(uint32_t unitId) override { (void)unitId; return true; }
+        /**
+         * @brief Answers no home site registration.
+         * @param unitId Home Unit ID.
+         * @returns uint32_t Always 0.
+         */
+        uint32_t findLocalUnitPeer(uint32_t unitId) override { (void)unitId; return 0U; }
+        /**
+         * @brief Ignores a local registration removal.
+         * @param peerId Home site peer ID.
+         * @param unitId Home Unit ID.
+         */
+        void removeLocalUnitRegistration(uint32_t peerId, uint32_t unitId) override { (void)peerId; (void)unitId; }
+        /**
+         * @brief Records a route.
+         * @param suid Subscriber SUID.
+         * @param link Next-hop link.
+         */
+        void setUnitRoute(const SUID& suid, const P25RoamingLink& link) override
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_routes[suid.pack()] = link;
+        }
+        /**
+         * @brief Removes a route owned by the link.
+         * @param suid Subscriber SUID.
+         * @param link Next-hop link.
+         */
+        void eraseUnitRoute(const SUID& suid, const P25RoamingLink& link) override
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            auto it = m_routes.find(suid.pack());
+            if (it != m_routes.end() && it->second == link) {
+                m_routes.erase(it);
+            }
+        }
+        /**
+         * @brief Gets the route of a SUID.
+         * @param suid Subscriber SUID.
+         * @param[out] link Next-hop link.
+         * @returns bool True if a route exists; otherwise, false.
+         */
+        bool route(const SUID& suid, P25RoamingLink& link)
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            auto it = m_routes.find(suid.pack());
+            if (it == m_routes.end()) {
+                return false;
+            }
+
+            link = it->second;
+            return true;
+        }
+
+    private:
+        std::mutex m_mutex;
+        std::unordered_map<uint64_t, P25RoamingLink> m_routes;
     };
 
     // ---------------------------------------------------------------------------
@@ -1063,4 +1180,143 @@ TEST_CASE("P25RoamingService late Home Deregistration Response does not release 
     REQUIRE(service.servingRecords().size() == 1U);
     CHECK(service.servingRecords()[0U].link == HOST_B);
     CHECK(service.pendingCount() == 0U);
+}
+
+TEST_CASE("P25RoamingService creates no home record for a link that went down while the home lookups ran", "[p25][fne][roaming][service][link]")
+{
+    FakeRoamingHost host;
+    P25RoamingService home(&host);
+    home.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
+    home.linkUp(FNE_A, true, true, 0xDEE00U, 0x13BU);
+    home.linkUp(FNE_B, true, true, 0xDEE00U, 0x222U);
+    host.authorized.insert(0x0F4240U);
+
+    // the link drops between the unlocked capability check and the locked block that would record the roamer
+    host.inAuthorize = [&](uint32_t) { home.linkDown(FNE_A); };
+    deliver(home, FNE_A, servingReg(ROAMER, SERVING_13B, 0x2101U), 1000U);
+    CHECK(home.homeRecords().empty());
+    CHECK(host.routes.empty());
+    CHECK(countSent(host, FNE_A, NET_SUBFUNC::ROAM_SERVING_REG_RSP) == 0U);
+
+    // a link still up records the roamer as before
+    host.inAuthorize = nullptr;
+    deliver(home, FNE_B, servingReg(ROAMER, SERVING_222, 0x2102U), 1000U);
+    REQUIRE(home.homeRecords().size() == 1U);
+    CHECK(home.homeRecords()[0U].link == FNE_B);
+    REQUIRE(host.routes.count(ROAMER.pack()) == 1U);
+    CHECK(host.routes[ROAMER.pack()] == FNE_B);
+}
+
+TEST_CASE("P25RoamingService keeps a home site registration made while a Serving Registration looked the unit up", "[p25][fne][roaming][service][home]")
+{
+    FakeRoamingHost host;
+    P25RoamingService home(&host);
+    home.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
+    home.linkUp(FNE_A, true, true, 0xDEE00U, 0x13BU);
+    home.linkUp(HOME_SITE, true, false, 0xDEE00U, 0x911U);
+    host.authorized.insert(0x0F4240U);
+    host.localPeers[0x0F4240U] = HOME_SITE.peerId;
+
+    // the unit registers afresh at its home site after the lookup found its old registration there
+    host.inProfile = [&](uint32_t unitId) {
+        home.localRegistration(unitId, 1000U);
+        host.localPeers[unitId] = HOME_SITE.peerId;
+    };
+    deliver(home, FNE_A, servingReg(ROAMER, SERVING_13B, 0x2201U), 1000U);
+    CHECK(host.removedLocal.empty());
+    CHECK(countSent(host, HOME_SITE, NET_SUBFUNC::ROAM_HOME_DEREG) == 0U);
+    CHECK(host.localPeers.count(0x0F4240U) == 1U);
+    CHECK(countSent(host, FNE_A, NET_SUBFUNC::ROAM_SERVING_REG_RSP) == 1U);
+
+    // without a registration in the window, a later Serving Registration releases the home site registration as before
+    host.inProfile = nullptr;
+    deliver(home, FNE_A, servingReg(ROAMER, SERVING_13B, 0x2202U), 2000U);
+    REQUIRE(host.removedLocal.size() == 1U);
+    CHECK(host.removedLocal[0U].first == HOME_SITE.peerId);
+    CHECK(countSent(host, HOME_SITE, NET_SUBFUNC::ROAM_HOME_DEREG) == 1U);
+}
+
+TEST_CASE("P25RoamingService keeps a home SU's route on the link of its home record after each change", "[p25][fne][roaming][service][routing]")
+{
+    FakeRoamingHost host;
+    P25RoamingService home(&host);
+    home.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
+    home.linkUp(FNE_A, true, true, 0xDEE00U, 0x13BU);
+    home.linkUp(FNE_B, true, true, 0xDEE00U, 0x222U);
+    host.authorized.insert(0x0F4240U);
+
+    auto agrees = [&]() {
+        P25RoamingService::HomeRecord rec;
+        if (!home.homeRecord(ROAMER, rec)) {
+            CHECK(host.routes.count(ROAMER.pack()) == 0U);
+            return;
+        }
+
+        REQUIRE(host.routes.count(ROAMER.pack()) == 1U);
+        CHECK(host.routes[ROAMER.pack()] == rec.link);
+    };
+
+    deliver(home, FNE_A, servingReg(ROAMER, SERVING_13B, 0x2301U), 0U);
+    agrees();
+    CHECK(host.routes[ROAMER.pack()] == FNE_A);
+
+    deliver(home, FNE_B, servingReg(ROAMER, SERVING_222, 0x2302U), 0U);
+    agrees();
+    CHECK(host.routes[ROAMER.pack()] == FNE_B);
+
+    deliver(home, FNE_B, servingDereg(ROAMER, SERVING_222, 0x2303U), 0U);
+    agrees();
+    CHECK(host.routes.empty());
+
+    deliver(home, FNE_A, servingReg(ROAMER, SERVING_13B, 0x2304U), 0U);
+    agrees();
+    home.localRegistration(ROAMER.unitId, 0U);
+    agrees();
+    CHECK(host.routes.empty());
+
+    deliver(home, FNE_A, servingReg(ROAMER, SERVING_13B, 0x2305U), 0U);
+    agrees();
+    home.clock(ROAM_DEFAULT_EXPIRES * 1000U + 1U);
+    agrees();
+    CHECK(host.routes.empty());
+}
+
+TEST_CASE("P25RoamingService keeps a home SU's route on the link of its home record when two links register it at once", "[p25][fne][roaming][service][routing][concurrency]")
+{
+    const uint32_t ROUNDS = 20U;
+    const uint32_t ITERATIONS = 200U;
+
+    // encoded here, as Catch2 assertions are not made from the worker threads
+    std::vector<std::vector<uint8_t>> fromA;
+    std::vector<std::vector<uint8_t>> fromB;
+    for (uint32_t i = 0U; i < ITERATIONS; ++i) {
+        fromA.push_back(encode(servingReg(ROAMER, SERVING_13B, 0x10000U + i)));
+        fromB.push_back(encode(servingReg(ROAMER, SERVING_222, 0x20000U + i)));
+    }
+
+    for (uint32_t round = 0U; round < ROUNDS; ++round) {
+        ThreadSafeRoamingHost host;
+        P25RoamingService home(&host);
+        home.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
+        home.linkUp(FNE_A, true, true, 0xDEE00U, 0x13BU);
+        home.linkUp(FNE_B, true, true, 0xDEE00U, 0x222U);
+
+        auto run = [&home](const P25RoamingLink& link, const std::vector<std::vector<uint8_t>>& msgs) {
+            for (const std::vector<uint8_t>& bytes : msgs) {
+                home.process(link, NET_SUBFUNC::ROAM_SERVING_REG, bytes.data(), (uint32_t)bytes.size(), 0U);
+            }
+        };
+        std::thread a(run, FNE_A, std::cref(fromA));
+        std::thread b(run, FNE_B, std::cref(fromB));
+        a.join();
+        b.join();
+
+        // whichever link won, the route names the link of the home record
+        INFO("round " << round);
+        P25RoamingService::HomeRecord rec;
+        REQUIRE(home.homeRecord(ROAMER, rec));
+        P25RoamingLink route;
+        REQUIRE(host.route(ROAMER, route));
+        CHECK(route == rec.link);
+    }
 }

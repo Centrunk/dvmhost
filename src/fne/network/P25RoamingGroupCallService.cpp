@@ -55,10 +55,7 @@ P25RoamingGroupCallService::P25RoamingGroupCallService(P25RoamingService* roamin
 void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs)
 {
     // group call control runs only between FNEs of different systems that negotiated call control
-    bool ingressFne = false;
-    if (!m_roaming->linkCallControl(ingress, ingressFne) || !ingressFne) {
-        LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u subFunc = $%02X on a link without call control between FNEs, dropped",
-            linkName(ingress), ingress.peerId, subFunc);
+    if (!ingressCapable(ingress, subFunc)) {
         return;
     }
 
@@ -79,6 +76,12 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
 
         {
             std::lock_guard<std::mutex> lock(m_mutex);
+
+            // the link may have gone down since it was checked; nothing is changed for a link already cleared
+            if (!ingressCapable(ingress, subFunc)) {
+                return;
+            }
+
             handleRejected(actions, ingress, gen.txnId, gen.rejectedSubFunc, nowMs);
         }
 
@@ -122,13 +125,18 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
     const RfssIdentity own = ownRfss(netId, sysId);
 
     // registration and group lookups reach into the mobility service and the FNE tables, so they are made before
-    //  the lock is taken
+    //  the lock is taken; the link may go down meanwhile, so it is checked again under the lock and nothing is
+    //  created for a link already cleared
     if (msg.sgid.netId == netId && msg.sgid.sysId == sysId) {
         GroupServiceProfile profile;
         const bool known = m_host->findHomeGroup(msg.sgid.groupId, profile) && profile.valid();
         const std::vector<P25RoamingService::GroupHomeRecord> registered = m_roaming->groupServingLinks(msg.sgid);
 
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (!ingressCapable(ingress, subFunc)) {
+            return;
+        }
+
         handleHome(actions, ingress, msg, known, profile, registered, nowMs);
     }
     else if (msg.serving == own) {
@@ -136,6 +144,10 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
         const bool interest = m_roaming->groupRegistration(msg.sgid, reg);
 
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (!ingressCapable(ingress, subFunc)) {
+            return;
+        }
+
         handleServing(actions, ingress, msg, interest, nowMs);
     }
     else {
@@ -151,6 +163,10 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
         }
 
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (!ingressCapable(ingress, subFunc)) {
+            return;
+        }
+
         handleTransit(actions, ingress, msg, homeLink, hasHome, servingLink, hasServing, nowMs);
     }
 
@@ -654,6 +670,20 @@ const char* P25RoamingGroupCallService::admissionRefusal(bool hasReg, const P25R
     }
 
     return nullptr;
+}
+
+/* Checks that a link negotiated call control between FNEs and logs a message dropped on one that did not. */
+
+bool P25RoamingGroupCallService::ingressCapable(const P25RoamingLink& ingress, uint8_t subFunc) const
+{
+    bool ingressFne = false;
+    if (!m_roaming->linkCallControl(ingress, ingressFne) || !ingressFne) {
+        LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u subFunc = $%02X on a link without call control between FNEs, dropped",
+            linkName(ingress), ingress.peerId, subFunc);
+        return false;
+    }
+
+    return true;
 }
 
 /* Allocates a nonzero identifier. */

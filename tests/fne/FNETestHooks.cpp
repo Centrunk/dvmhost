@@ -1363,6 +1363,13 @@ uint32_t FNETestHooks::findSuidRoute(TrafficNetwork& network, const roaming::SUI
     return network.m_unitRouteRegistry.resolveSuid(suid).peerId;
 }
 
+/* Sets a callback run once a SUID announcement has found its peer. */
+
+void FNETestHooks::setSuidAnnouncementHandler(TrafficNetwork& network, std::function<void(uint32_t)> handler)
+{
+    network.m_testSuidAnnouncementHandler = handler;
+}
+
 /* Registers and affiliates a foreign SU behind a peer. */
 
 void FNETestHooks::addSuidAffiliation(TrafficNetwork& network, uint32_t peerId, const roaming::SUID& suid, uint32_t talkgroup)

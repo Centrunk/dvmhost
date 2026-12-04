@@ -45,7 +45,8 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_hostGroupReports(),
     m_nextReportMember(ROAM_MAX_UNIT_ID + 1U),
     m_groupRetryHold(),
-    m_groupStatusSent()
+    m_groupStatusSent(),
+    m_localRegWatch()
 {
     assert(host != nullptr);
 
@@ -304,6 +305,8 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
     // home authorization and group directory lookups take their own locks, so they run before the service lock
     bool authorized = false;
     uint32_t localPeer = 0U;
+    bool watchingLocalReg = false;
+    uint64_t localRegSerial = 0U;
     bool groupHomed = false;
     GroupServiceProfile groupProfile;
     UnitProfile unitProfile;
@@ -312,6 +315,14 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             own = isOwnSystem(msg.suid.netId, msg.suid.sysId);
+
+            // a home-site registration of the unit from here on may not be seen by the lookup of its home site below
+            if (own) {
+                LocalRegWatch& watch = m_localRegWatch[msg.suid.unitId];
+                ++watch.refs;
+                localRegSerial = watch.serial;
+                watchingLocalReg = true;
+            }
         }
 
         if (own) {
@@ -335,6 +346,30 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_lastNowMs = nowMs;
+
+        // the home site found before the lock is released only while no home-site registration of the unit has been
+        //  seen since: a registration seen in between may be a fresh one at that very site, and is left in place
+        if (watchingLocalReg) {
+            auto watch = m_localRegWatch.find(msg.suid.unitId);
+            if (watch != m_localRegWatch.end()) {
+                if (watch->second.serial != localRegSerial && localPeer != 0U) {
+                    LogWarning(LOG_MASTER, "P25 ROAMING, home unit registered on a home site while its Serving Registration was handled, home site registration at PEER %u kept, suid = $%05X.$%03X.$%06X, txnId = %08X",
+                        localPeer, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
+                    localPeer = 0U;
+                }
+
+                if (--watch->second.refs == 0U) {
+                    m_localRegWatch.erase(watch);
+                }
+            }
+        }
+
+        // the link may have gone down since it was checked; nothing is created for a link already cleared
+        if (m_netId == 0U || m_sysId == 0U || !linkCapableLocked(ingress)) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u did not negotiate P25 roaming, subFunc = $%02X, dropped", linkName(ingress),
+                ingress.peerId, subFunc);
+            return;
+        }
 
         // A site host reports its units' affiliations to its own FNE and learns the outcome; an FNE link never carries
         //  that exchange, and only the reports travel toward the FNE.
@@ -403,8 +438,7 @@ void P25RoamingService::clock(uint64_t nowMs)
                 const HomeRecord rec = it->second;
                 LogInfoEx(LOG_MASTER, "P25 ROAMING, home registration expired, suid = $%05X.$%03X.$%06X", rec.suid.netId, rec.suid.sysId,
                     rec.suid.unitId);
-                P25RoamingServiceHost* host = m_host;
-                actions.push_back([host, rec]() { host->eraseUnitRoute(rec.suid, rec.link); });
+                m_host->eraseUnitRoute(rec.suid, rec.link);
                 it = m_home.erase(it);
             }
             else {
@@ -515,8 +549,7 @@ void P25RoamingService::revalidateHomeRecords(uint64_t nowMs)
             LogWarning(LOG_MASTER, "P25 ROAMING, home unit no longer authorized, Non-Roamed Home Deregistration, suid = $%05X.$%03X.$%06X",
                 rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
             sendHomeDereg(actions, rec.link, rec.suid, RoamQualifier::NON_ROAMED, nowMs);
-            P25RoamingServiceHost* host = m_host;
-            actions.push_back([host, rec]() { host->eraseUnitRoute(rec.suid, rec.link); });
+            m_host->eraseUnitRoute(rec.suid, rec.link);
         }
     }
 
@@ -534,6 +567,13 @@ void P25RoamingService::localRegistration(uint32_t unitId, uint64_t nowMs)
     ActionList actions;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+
+        // a Serving Registration of the unit between its home site lookup and its locked handling sees this
+        auto watch = m_localRegWatch.find(unitId);
+        if (watch != m_localRegWatch.end()) {
+            ++watch->second.serial;
+        }
+
         if (m_netId == 0U || m_sysId == 0U) {
             return;
         }
@@ -552,8 +592,7 @@ void P25RoamingService::localRegistration(uint32_t unitId, uint64_t nowMs)
         LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit registered on a home site, Roamed Home Deregistration to $%05X.$%03X RFSS $%02X, suid = $%05X.$%03X.$%06X",
             rec.serving.netId, rec.serving.sysId, rec.serving.rfssId, rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
         sendHomeDereg(actions, rec.link, rec.suid, RoamQualifier::ROAMED, nowMs);
-        P25RoamingServiceHost* host = m_host;
-        actions.push_back([host, rec]() { host->eraseUnitRoute(rec.suid, rec.link); });
+        m_host->eraseUnitRoute(rec.suid, rec.link);
     }
 
     runActions(actions);
@@ -1122,9 +1161,7 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
         actions.push_back([host, localPeer, unitId]() { host->removeLocalUnitRegistration(localPeer, unitId); });
     }
 
-    P25RoamingServiceHost* host = m_host;
-    const SUID suid = msg.suid;
-    actions.push_back([host, suid, ingress]() { host->setUnitRoute(suid, ingress); });
+    m_host->setUnitRoute(msg.suid, ingress);
 }
 
 /* Home handling of a Serving Deregistration. */
@@ -1144,8 +1181,7 @@ void P25RoamingService::handleHomeServingDereg(ActionList& actions, const P25Roa
     const HomeRecord rec = it->second;
     m_home.erase(it);
 
-    P25RoamingServiceHost* host = m_host;
-    actions.push_back([host, rec]() { host->eraseUnitRoute(rec.suid, rec.link); });
+    m_host->eraseUnitRoute(rec.suid, rec.link);
     queueReply(actions, ingress, msg, RoamResult::SUCCESS);
 }
 
