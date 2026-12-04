@@ -166,9 +166,10 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         }
 
         if (!namePartiesFromLink(buffer, unitDst, fromNetId, fromSysId)) {
-            if (duid == DUID::LDU1 || duid == DUID::TSDU) {
-                LogWarning(LOG_P25, "PEER %u parties of two different foreign systems cannot be named, dropped, srcId = %u, dstId = %u, netId = $%05X, sysId = $%03X",
-                    peerId, srcId, dstId, netId, sysId);
+            uint32_t suppressed = 0U;
+            if ((duid == DUID::LDU1 || duid == DUID::TSDU) && m_network->roamingIngressDropWarn(peerId, suppressed)) {
+                LogWarning(LOG_P25, "PEER %u parties of two different foreign systems cannot be named, dropped, srcId = %u, dstId = %u, netId = $%05X, sysId = $%03X, suppressed = %u",
+                    peerId, srcId, dstId, netId, sysId, suppressed);
             }
             return false;
         }
@@ -198,9 +199,10 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         (duid == DUID::LDU1 || duid == DUID::LDU2 || duid == DUID::TDU || duid == DUID::TDULC)) {
         uint32_t linkNetId = 0U, linkSysId = 0U;
         if (!isForeignSystemLink(peerId, false, linkNetId, linkSysId) && !isRoamerRegisteredBehind(peerId, netId, sysId, srcId)) {
-            if (duid == DUID::LDU1) {
-                LogWarning(LOG_P25, "PEER %u roaming source $%05X.$%03X.$%06X not registered behind this peer, dropped, dstId = %u",
-                    peerId, netId, sysId, srcId, dstId);
+            uint32_t suppressed = 0U;
+            if (duid == DUID::LDU1 && m_network->roamingIngressDropWarn(peerId, suppressed)) {
+                LogWarning(LOG_P25, "PEER %u roaming source $%05X.$%03X.$%06X not registered behind this peer, dropped, dstId = %u, suppressed = %u",
+                    peerId, netId, sysId, srcId, dstId, suppressed);
             }
             return false;
         }
@@ -1027,9 +1029,11 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 
                     // name the parties by home identity when the traffic leaves for another system
                     if (!namePartiesForLink(outboundPeerBuffer, peer.first, false, unitDst)) {
-                        if (duid == DUID::LDU1 || duid == DUID::TSDU) {
-                            LogWarning(LOG_P25, "PEER %u parties would need two different systems at the far end, not repeated, srcId = %u, dstId = %u",
-                                peer.first, srcId, dstId);
+                        // keyed by the peer the frame came from, so the loop over destination peers logs once per interval
+                        uint32_t suppressed = 0U;
+                        if ((duid == DUID::LDU1 || duid == DUID::TSDU) && m_network->roamingIngressDropWarn(peerId, suppressed)) {
+                            LogWarning(LOG_P25, "PEER %u parties would need two different systems at the far end, not repeated, srcId = %u, dstId = %u, suppressed = %u",
+                                peer.first, srcId, dstId, suppressed);
                         }
                         continue;
                     }
@@ -1705,7 +1709,7 @@ void TagP25Data::writeGroupEmergency(const roaming::SuppDataMessage& msg, const 
         }
     }
 
-    LogWarning(LOG_P25, "P25 ROAMING SD, %s from $%05X.$%03X.$%06X for group $%05X.$%03X.$%04X shown to %u peer(s)",
+    LogInfoEx(LOG_P25, "P25 ROAMING SD, %s from $%05X.$%03X.$%06X for group $%05X.$%03X.$%04X shown to %u peer(s)",
         roaming::P25RoamingSuppData::functionName(msg.function), msg.source.netId, msg.source.sysId, msg.source.unitId,
         msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId, (uint32_t)peers.size());
     for (uint32_t peerId : peers) {
@@ -2553,9 +2557,10 @@ bool TagP25Data::routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_
 
     P25RoamingLink link;
     if (!findForeignUnitLink(netId, sysId, dstId, link)) {
-        if (logged) {
-            LogWarning(LOG_P25, "PEER %u no route toward foreign destination $%05X.$%03X.$%06X, dropped, srcId = %u",
-                peerId, netId, sysId, dstId, srcId);
+        uint32_t suppressed = 0U;
+        if (logged && m_network->roamingIngressDropWarn(peerId, suppressed)) {
+            LogWarning(LOG_P25, "PEER %u no route toward foreign destination $%05X.$%03X.$%06X, dropped, srcId = %u, suppressed = %u",
+                peerId, netId, sysId, dstId, srcId, suppressed);
         }
         return false;
     }
@@ -2570,9 +2575,10 @@ bool TagP25Data::routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_
 
     // name the parties by home identity when the traffic leaves for another system
     if (!namePartiesForLink(outboundPeerBuffer, link.peerId, link.upstream, true)) {
-        if (logged) {
-            LogWarning(LOG_P25, "%s %u parties would need two different systems at the far end, not repeated, srcId = %u, dstId = %u",
-                link.upstream ? "UPSTREAM" : "PEER", link.peerId, srcId, dstId);
+        uint32_t suppressed = 0U;
+        if (logged && m_network->roamingIngressDropWarn(peerId, suppressed)) {
+            LogWarning(LOG_P25, "%s %u parties would need two different systems at the far end, not repeated, srcId = %u, dstId = %u, suppressed = %u",
+                link.upstream ? "UPSTREAM" : "PEER", link.peerId, srcId, dstId, suppressed);
         }
         return false;
     }
@@ -3068,9 +3074,10 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
                 P25RoamingLink link;
                 routeAvailable = findForeignUnitLink(control.getNetId(), control.getSysId(), control.getDstId(), link) &&
                     (link.upstream || m_network->isUnitToUnitPeerAllowed(link.peerId));
-                if (!routeAvailable && duid == DUID::LDU1) {
-                    LogWarning(LOG_P25, "PEER %u no route toward foreign destination $%05X.$%03X.$%06X, dropped, srcId = %u",
-                        peerId, control.getNetId(), control.getSysId(), control.getDstId(), control.getSrcId());
+                uint32_t suppressed = 0U;
+                if (!routeAvailable && duid == DUID::LDU1 && m_network->roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_P25, "PEER %u no route toward foreign destination $%05X.$%03X.$%06X, dropped, srcId = %u, suppressed = %u",
+                        peerId, control.getNetId(), control.getSysId(), control.getDstId(), control.getSrcId(), suppressed);
                 }
             }
             else {

@@ -337,6 +337,8 @@ protocols:
         # Flag indicating whether SUs homed to other systems within this WACN may register here.
         #   Roaming SUs are assigned a WUID from the pool below. They are not LLA-authenticated,
         #   even when requireLLAForReg is enabled; admission relies on WACN and roamingSysIds.
+        #   The FNE this host logs in to must have systemIdentityEnforcement enabled and a p25SysId set
+        #   (see fne-config.example.yml); otherwise every roamer registration fails.
         allowRoaming: false
         # Home System IDs permitted to roam here (list of hex strings, e.g. "2A5"; $000 and this site's
         #   System ID are invalid). Empty ([]) permits any System ID in this WACN. Only used when
@@ -349,7 +351,7 @@ protocols:
         #   higher WUIDs are reserved). The pool size limits the number of simultaneously registered roaming SUs.
         roamingWuidEnd: 0
         # Flag indicating whether a roaming SU whose home system cannot be reached (timeout, no route, an FNE link
-        #   without P25 roaming, or no network) is admitted locally with REG_FAIL and a WUID instead of being denied
+        #   without P25 roaming, a lost FNE link, or no network) is admitted locally with REG_FAIL and a WUID instead of being denied
         #   with REG_DENY. Such SUs are not authorized by their home system. Only used when allowRoaming is enabled.
         roamingAllowUnverified: false
         # Groups homed in other systems that are served on a local talkgroup (list of WACN.SYSID.GROUPID=TGID
@@ -358,7 +360,8 @@ protocols:
         #   affiliation requests and to abbreviated requests from roaming SUs naming another System ID. On a host
         #   without a control channel (conventional or DVRS), a mapped talkgroup is sent to the network as its
         #   group and the host holds every mapped group at the FNE without an affiliated unit. An invalid list is
-        #   ignored whole.
+        #   ignored whole. Requires allowRoaming and a valid roaming WUID pool (roamingWuidStart and roamingWuidEnd);
+        #   without them the map is ignored.
         roamingGroupMap: []
         # Flag indicating whether an extended group affiliation request for a group that is neither homed in this
         #   system nor listed in roamingGroupMap is refused. When false, the group is served on the same-numbered local
@@ -366,6 +369,7 @@ protocols:
         #   its group home; without an FNE link that negotiated P25 roaming the request fails (AFF_FAIL).
         roamingStrictGroups: false
         # Time to wait for the home system's answer to a roaming Serving Registration (milliseconds, greater than 0).
+        #   The same time bounds the wait for the answer to a roaming group affiliation request.
         #   This is an engineering choice; the standards define no SU wait time for the response.
         roamingHomeTimeout: 5000
         # Flag indicating whether verbose dumping of P25 data packets is enabled.

@@ -682,6 +682,9 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
         LogError(LOG_P25, "roamingGroupMap ignored, entries must be unique WACN.SYSID.GROUPID=TGID values");
         m_roamingGroupMap.clear();
     }
+    if (!m_allowRoaming && !m_roamingGroupMap.empty()) {
+        LogWarning(LOG_P25, "roamingGroupMap ignored, roaming is not enabled (allowRoaming with a valid roaming WUID pool is required)");
+    }
     m_roamingStrictGroups = p25Protocol["roamingStrictGroups"].as<bool>(false);
     uint32_t roamingHomeTimeout = p25Protocol["roamingHomeTimeout"].as<uint32_t>(network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS);
     if (roamingHomeTimeout == 0U) {

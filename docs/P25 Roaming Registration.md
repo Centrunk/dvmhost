@@ -49,7 +49,7 @@ lies inside the pool is refused.
 | `p25SysId` | unset (example: `0`) | This system's System ID (hexadecimal, 0 - FFF). `0` or unset accepts hosts with any System ID in the WACN and disables roaming. |
 | `p25RoamingExpires` | `18000` | Seconds a home registration, or a group registration this system grants as group home, lasts. Must be greater than 14400 while roaming is available. |
 | `p25RoamingGroupSystems` | absent | Other systems allowed to register this system's talkgroups (see [Group mobility between FNEs](#group-mobility-between-fnes)). Absent allows none. Read only while roaming is available; a malformed entry stops the FNE from starting. |
-| `p25RoamingPeerSystems` | absent | Downstream FNE peers pinned to the one other system each may claim: a list of `peerId` (decimal) with `netId` and `sysId` (hexadecimal). A pinned peer claiming another system, or an unpinned peer claiming a pinned system, logs in without roaming (1 byte RPTC ACK) and one warning names the peer and both identities. Absent pins nothing. Read only while roaming is available; a malformed entry, a WACN ID in BEE00 - BEEFF, this system's own identity or a peer ID listed twice stops the FNE from starting. |
+| `p25RoamingPeerSystems` | absent | Downstream FNE peers pinned to the one other system each may claim: a list of `peerId` (decimal) with `netId` and `sysId` (hexadecimal). A pinned peer claiming another system, or an unpinned peer claiming a pinned system, logs in without roaming (1 byte RPTC ACK) and one warning names the peer and the system it claimed (for a pinned peer also the system it is pinned to). Absent pins nothing. Read only while roaming is available; a malformed entry, a WACN ID in BEE00 - BEEFF, this system's own identity or a peer ID listed twice stops the FNE from starting. |
 | `p25RoamingUnitCall` | `0` | Unit-to-unit permission (u-ucall) stated for this system's roaming SUs: `0` none, `1` receive, `2` initiate, `3` both. Another value stops the FNE from starting. |
 | `p25RoamingUnitSecure` | `false` | This system's roaming SUs can take protected unit-to-unit calls (u-sec). |
 
@@ -190,16 +190,22 @@ that registration and its route end until the new host announces the registratio
 
 ## Admission order
 
+With `allowRoaming` enabled, a unit registration request is admitted in this order:
+
 1. Different WACN ID: REG_DENY (extended format).
 2. Home SU: existing behavior (RID ACL, `requireLLAForReg`, automatic inhibit). A home Unit ID
    inside the roaming pool is answered with REG_REFUSED.
 3. Roaming SU:
-   - `allowRoaming` false: REG_DENY.
    - System ID `$000`: REG_DENY.
    - System ID not in a non-empty `roamingSysIds`: REG_DENY.
    - Pool exhausted: REG_DENY.
    - Otherwise the home system authorizes the SU (see Home authorization below) and the outcome
      is REG_ACCEPT with the SU's Home System ID, Unit ID, and assigned WUID, REG_DENY, or REG_FAIL.
+
+With `allowRoaming` disabled none of the above applies: the request is handled as before roaming
+existed and the SUID is not examined. A request presenting another WACN ID with this site's System
+ID is admitted as a home SU, and a request presenting another System ID is answered with REG_DENY
+by the original System ID check (no WUID is assigned).
 
 Roaming SUs are not checked against this site's RID ACL, are never automatically inhibited by this
 site's ACL, and are not LLA-authenticated even when `requireLLAForReg` is enabled. The local checks
@@ -1356,6 +1362,10 @@ not sent".
   replaced with an older one is still served on RF, but nothing about it reaches the network.
 - FNE to an older host, bridge, patch or downstream FNE: flagged headers, `ROAMING` messages and
   SUID announcements. SysView and console peers still receive flagged traffic, as before.
+- FNE to an older upstream FNE: the same, plus the protocol byte of the unit registration
+  announcement.
+- A neighbor FNE link that has not negotiated roaming receives no flagged header, even from a
+  current FNE. A current FNE would drop it on receipt anyway.
 
 **Known limitation: bridge, patch, SysView and consoles.** No release of `dvmbridge` or `dvmpatch`
 offers `p25Roaming` or `p25HomeIdentity`, so the drop above applies to every bridge and patch, not only
@@ -1363,10 +1373,6 @@ older ones: a call whose source or destination is a roamer, or a group of anothe
 bridged or patched. SysView (`dvmsysview`) and console peers receive flagged traffic but no build of them
 reads `NET_CTRL_SRC_SUID` or `NET_CTRL_DST_SUID`, so they show the party by its home Unit ID or Group ID
 as if it were one of this system's. This is a known limitation; no code change addresses it.
-- FNE to an older upstream FNE: the same, plus the protocol byte of the unit registration
-  announcement.
-- A neighbor FNE link that has not negotiated roaming receives no flagged header, even from a
-  current FNE. A current FNE would drop it on receipt anyway.
 
 ### Mixed-version matrix
 
