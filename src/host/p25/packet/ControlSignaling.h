@@ -124,8 +124,10 @@ namespace p25
             /**
              * @brief Helper to write a group affiliation query packet.
              * @param dstId Destination Radio ID.
+             * @param standardMFId Flag indicating the query and its retries always use the standard MFID and the first
+             *  query neither reads nor resets the last RF MFID.
              */
-            void writeRF_TSDU_Grp_Aff_Q(uint32_t dstId);
+            void writeRF_TSDU_Grp_Aff_Q(uint32_t dstId, bool standardMFId = false);
             /**
              * @brief Helper to write a unit registration command packet.
              * @param dstId Destination Radio ID.
@@ -466,8 +468,10 @@ namespace p25
              * @param grp Flag indicating the destination ID is a talkgroup.
              * @param aiv 
              * @param noNet Flag indicating the deny response must not be mirrored to the network.
+             * @param standardMFId Flag indicating the deny always uses the standard MFID and does not read the last RF MFID.
              */
-            void writeRF_TSDU_Deny(uint32_t srcId, uint32_t dstId, uint8_t reason, uint8_t service, bool grp = false, bool aiv = false, bool noNet = false);
+            void writeRF_TSDU_Deny(uint32_t srcId, uint32_t dstId, uint8_t reason, uint8_t service, bool grp = false, bool aiv = false, bool noNet = false,
+                bool standardMFId = false);
             /**
              * @brief Helper to write a group affiliation response packet.
              * @param srcId Source Radio ID.
@@ -479,10 +483,13 @@ namespace p25
              * @param[in] groupProfile Group service profile of a group homed elsewhere whose registration the FNE holds
              *  (not owned); nullptr when not registered, in which case such a group is reported to the FNE and answered
              *  when the FNE gives its status.
+             * @param standardMFId Flag indicating the response, and any deny it draws, always use the standard MFID and
+             *  do not read the last RF MFID; set for an answer sent off the RF thread, where the last RF MFID belongs
+             *  to whichever unit transmitted last.
              * @returns uint8_t Grant response code, or GRP_AFF_RSP_PENDING when the answer waits for the FNE.
              */
             uint8_t writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstId, uint32_t grpNetId = 0U, uint32_t grpSysId = 0U,
-                uint32_t groupId = 0U, const network::roaming::GroupServiceProfile* groupProfile = nullptr);
+                uint32_t groupId = 0U, const network::roaming::GroupServiceProfile* groupProfile = nullptr, bool standardMFId = false);
             /**
              * @brief Helper to write an extended format group affiliation response for a group homed in another system.
              * @param srcId Source Radio ID.

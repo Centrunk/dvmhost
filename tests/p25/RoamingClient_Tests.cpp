@@ -14,6 +14,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -64,7 +65,8 @@ namespace {
             outcomes(),
             homeDeregs(),
             regCmds(),
-            forcedExpired()
+            forcedExpired(),
+            inOutcome(nullptr)
         {
             client.setContextProvider([this](RfssIdentity& serving) {
                 serving = RfssIdentity{ 0xBB800U, 0x001U, 0x01U };
@@ -84,6 +86,9 @@ namespace {
                 call.profile = profile;
                 call.onAir = onAir;
                 outcomes.push_back(call);
+                if (inOutcome != nullptr) {
+                    inOutcome(suid);
+                }
                 return admit;
             });
             client.setHomeDeregCallback([this](const SUID& suid, uint8_t qualifier) {
@@ -203,6 +208,8 @@ namespace {
         std::vector<std::pair<SUID, uint8_t>> homeDeregs;
         std::vector<SUID> regCmds;
         std::vector<SUID> forcedExpired;
+        /** @brief Runs inside the outcome callback, while the client's mutex is released (nullptr = nothing). */
+        std::function<void(const SUID&)> inOutcome;
     };
 } // namespace
 
@@ -663,4 +670,49 @@ TEST_CASE("P25 roaming client Home Deregistration, Query and Serving Deregistrat
         rig.client.processMessage(NET_SUBFUNC::ROAM_SERVING_REG_RSP, shortRsp, sizeof(shortRsp));
         CHECK(rig.sends.empty());
     }
+}
+
+TEST_CASE("P25 roaming client does not hold a roamer deregistered while its outcome is delivered", "[p25][roaming][client]")
+{
+    ClientRig rig;
+
+    // the RF thread deregistering the unit while the outcome callback admits it (Control::processUnitDereg reports a
+    //  roamer it finds held to the home), reproduced on one thread by deregistering from inside the callback
+    const std::function<void(const SUID&)> deregister = [&rig](const SUID& suid) {
+        if (rig.client.isRoamer(suid)) {
+            rig.client.servingDeregistration(suid);
+        }
+    };
+
+    SECTION("First_Registration") {
+        rig.inOutcome = deregister;
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+        rig.respond(RoamResult::SUCCESS);
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].onAir);
+    }
+
+    SECTION("Timer_Refresh") {
+        rig.registerRoamer();
+        rig.outcomes.clear();
+        rig.inOutcome = deregister;
+        rig.client.clock(14400000U);
+        REQUIRE(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
+        rig.respond(RoamResult::SUCCESS);
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK_FALSE(rig.outcomes[0U].onAir);
+    }
+
+    // the home is told once, and the client neither holds the unit nor refreshes its registration afterwards
+    CHECK_FALSE(rig.client.isRoamer(ROAMER));
+    CHECK_FALSE(rig.client.isPending(ROAMER));
+    REQUIRE(rig.count(NET_SUBFUNC::ROAM_SERVING_DEREG) == 1U);
+    CHECK(rig.last(NET_SUBFUNC::ROAM_SERVING_DEREG).suid == ROAMER);
+
+    rig.inOutcome = nullptr;
+    const size_t regs = rig.count(NET_SUBFUNC::ROAM_SERVING_REG);
+    rig.client.clock(14400000U);
+    rig.client.clock(14400000U);
+    CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == regs);
+    CHECK_FALSE(rig.client.isRoamer(ROAMER));
 }
