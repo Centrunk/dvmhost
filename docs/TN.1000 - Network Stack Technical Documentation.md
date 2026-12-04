@@ -901,23 +901,27 @@ sub-function must follow that rule. Unassigned values inside the assigned ranges
 0x57, 0x59-0x5F, 0x62 and 0x68-0x6F. Free ranges: 0x14-0x3F and 0x70-0x7E (0x7F is ROAM_GEN_RSP), and
 0x80-0xFF. Sub-functions 0x40-0x4F, 0x50-0x5F and 0x60-0x6F are handled by
 unit call control, group call control and supplementary data respectively. Unit and group call control
-are used only on a link that also negotiated call control (`unitCall`); supplementary data needs only
-P25 roaming. The field layouts of these messages and of the host group reports are given in
-`docs/P25 Roaming Registration.md`.
+are used only on a link that also negotiated call control (`unitCall`), and group call control only on a
+link between FNEs; supplementary data needs only P25 roaming. The octet layouts of all of these messages,
+of the host group reports and of the service profiles follow in this section ("Octet layouts of the
+ROAMING messages"); `docs/P25 Roaming Registration.md` describes how the FNE and host use them.
 Host group reports (0x10-0x13) are used only between a host and its own FNE and never cross an FNE link.
 Supplementary data messages are the only ROAMING messages longer than 39 bytes (at most 60).
 
 Presence is 0 Not Confirmed or 1 Confirmed; access is 0 none, 1 full or 2 emergency only (only 1 and 2
-admit a roamer; an undefined access value or a flags value with bits other than bit 7 is rejected by
-the codec); interested is 1 or 0. A presence, a unit Home Deregistration qualifier or an interested
+admit a roamer; a decoder rejects an undefined access value or a flags value with bits other than bit 7,
+and the encoder does not check either, so a sender must not write them); interested is 1 or 0. A presence, a unit Home Deregistration qualifier or an interested
 value other than 0 or 1 is rejected on decode (the message is dropped) and refused on encode. Group status is 0 registering, 1 registered, 2 unreachable,
 3 disallowed, 4 unknown, 5 unsupported, 6 home deregistered or 7 rejected.
 
 Results: 0x00 success, 0x18 MME_SU_REG_DISALLOWED, 0x1A MME_SG_REG_DISALLOWED,
 0x1B MME_MUST_CONFIRM_SU_PRESENCE, 0x1C GEN_PROC_UNSUPPORTED, 0x21 MME_SG_UNKNOWN, 0x22 MME_SU_UNKNOWN
-(also Not Found), 0x2F MME_SU_AUTHEN_REQUIRED, 0x57 MME_OBJ_NOT_REG_AT_SERV. Call control and
-supplementary data use their own `VCE_*` and `SDE_*` result codes. A result code is not range-checked:
-an undefined one reads as a failure. In every range an unknown request (even sub-function) is answered
+(also Not Found), 0x2F MME_SU_AUTHEN_REQUIRED, 0x57 MME_OBJ_NOT_REG_AT_SERV. Call control, group call
+control and supplementary data use their own `VCE_*`, `SDE_*` and interest result codes. A mobility
+result code (sub-functions 0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F and 0x7F) is not range-checked:
+an undefined one reads as a failure. The result of a call result (0x43), a group call result (0x51), a
+supplementary data response (0x61, 0x63) or an interest response (0x65, 0x67) is checked against the
+codes defined for that message, and a message with another code is dropped. In every range an unknown request (even sub-function) is answered
 with ROAM_GEN_RSP and 0x1C and an unknown response is dropped. The same holds for a message whose
 version byte names a version the receiver does not implement: a request with a complete 6-byte header is
 answered ROAM_GEN_RSP 0x1C (sent in the link's version, naming the rejected sub-function and echoing
@@ -938,6 +942,657 @@ that did not negotiate roaming. FAILED (timeout, no route) is a local outcome an
 FNE with no route toward a home sends nothing to the requesting host (the host's
 `roamingHomeTimeout` then produces FAILED), but answers a request relayed by a neighboring FNE with
 0x22. Confirmed and Serving queries are answered ROAM_QUERY_RSP with 0x1C.
+
+**Octet layouts of the ROAMING messages.** The tables that follow give the octet layout of every ROAMING
+message. They are written from the codec in `src/common/network/roaming` (`P25Roaming`, `P25RoamingCall`,
+`P25RoamingGroupCall`, `P25RoamingSuppData`) and checked against its decoders and its exact-byte tests.
+Offsets are decimal, counted from the first octet of the ROAMING application payload (the payload after
+the RTP and FNE headers), and a range is inclusive. Every multi-octet integer is big-endian (`SET_UINT16`,
+`SET_UINT24`, `SET_UINT32`). A decoder checks the length first (exact, see the table below), then the
+version, then the fields, and writes its output only when every check passed; a message that fails any
+check is dropped. A reserved bit or octet is written as zero and a decoder rejects a message that sets
+one: no ROAMING reserved bit is ignored on receive. An encoder refuses to write a message its own decoder
+would reject, except where a table below says otherwise.
+
+| Sub-functions | Messages | Capability that gates them | Links | Length rule |
+|---------------|----------|----------------------------|-------|-------------|
+| 0x00-0x07, 0x7F | unit mobility, general response | P25 roaming (RPTC `p25Roaming` offer answered with RPTC ACK bit 6) | host links and FNE links | exact; 0x01 is 21 or 27 |
+| 0x08-0x0F | group mobility | P25 roaming; a peer that predates group mobility answers 0x7F with 0x1C | FNE links only (a group message from a host link is dropped) | exact |
+| 0x10-0x13 | host group reports | P25 roaming | host links only: 0x10 and 0x12 toward the FNE, 0x11 and 0x13 toward the host | exact |
+| 0x40-0x46 | unit call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | host links and FNE links that negotiated both | exact |
+| 0x50-0x58 | group call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | FNE links only | exact |
+| 0x60-0x67 | supplementary data and Group SD interest | P25 roaming | host links and FNE links | 0x60, 0x61, 0x63: 49 plus the parameter count in octet 48 (at most 60); 0x64-0x67: exact |
+
+A ROAM_GEN_RSP (0x7F) is handled by the family of the sub-function it rejects (octet 6). Decoders accept
+only message version 1; the link's negotiated version is the one every message on it carries. A peer's
+write of one ROAMING message to its master is limited to 39 octets (`MSG_ROAM_ANY_MAX_LEN`), and to 60
+octets for the supplementary data messages (`MSG_ROAM_SD_MAX_LEN`).
+
+**Common header.** The first 6 octets of every message except the call control, group call control and
+supplementary data transaction messages.
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0 | 1 | Version | ROAMING message version, 1 (`ROAM_VERSION`); any other value is rejected (BAD_VERSION) |
+| 1 | 1 | Hop Count | the originator writes 8 (`ROAM_DEFAULT_HOP_COUNT`), each forwarding FNE decrements it and drops the message at 0; the codec does not check it |
+| 2-5 | 4 | Transaction ID | chosen by the originator of a request and echoed in its response; no range check |
+
+Call control (0x40-0x46) and group call control (0x50-0x58) messages replace octets 2-5 with a Segment ID
+(the hop segment, chosen by the sender of that segment's setup) and add a Call ID at octets 6-9. The
+supplementary data transaction messages (0x60, 0x61, 0x63) carry a hop transaction ID at octets 2-5 and an
+SD tag sequence at octets 6-9. Their layouts follow.
+
+**Identity field groups.** Offsets in this table are relative to the first octet of the group. A WACN ID
+is 20 bits in a 3-octet field (the top 4 bits are zero) and a System ID is 12 bits in a 2-octet field (the
+top 4 bits are zero); a decoder rejects a larger value in any SUID, SGID or RFSS identity (OUT_OF_RANGE).
+
+| Group | Offset | Length | Field | Description |
+|-------|--------|--------|-------|-------------|
+| SUID (8) | +0-2 | 3 | WACN ID | home system WACN ID of the unit |
+| | +3-4 | 2 | System ID | home System ID of the unit |
+| | +5-7 | 3 | Unit ID | 24-bit unit ID |
+| SGID (7) | +0-2 | 3 | WACN ID | home system WACN ID of the group |
+| | +3-4 | 2 | System ID | home System ID of the group |
+| | +5-6 | 2 | Group ID | 16-bit group ID |
+| RFSS (6) | +0-2 | 3 | WACN ID | WACN ID of the RFSS |
+| | +3-4 | 2 | System ID | System ID of the RFSS |
+| | +5 | 1 | RFSS ID | RFSS ID; no range check |
+
+The unit and group mobility codec checks only the ranges above and accepts a zero WACN ID, System ID, Unit
+ID or Group ID (the FNE applies its own policy). The call control, group call control and supplementary
+data codecs additionally require assigned identities: a nonzero WACN ID and System ID in every SUID, SGID,
+originating RFSS, serving RFSS and SD tag RFSS (a field that may be all zero is marked below), a nonzero
+Unit ID in every named unit, and a nonzero Group ID in every named group. A group call message also needs a
+nonzero Segment ID and Call ID.
+
+**Group service profile (21 octets).** Carried at octets 18-38 of ROAM_GRP_SERVING_REG_RSP and at octets
+14-34 of ROAM_HOST_GRP_AFFIL_RSP and ROAM_HOST_GRP_STATUS. Offsets are relative to the first octet of the
+profile. The presence field says which attributes the sender states. Every other attribute is written as
+zero (all zero octets for g-agroup) and a decoder rejects a message in which an attribute that is not
+present is nonzero, so a profile with presence 0 is 21 zero octets and means "every default". A present
+attribute is range checked (the Description column) and an out-of-range one is rejected. A receiver takes
+the default for every attribute that is not present. An FNE sends an all-zero profile to a host when the
+group status is not 1 (registered).
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| +0-1 | 2 | Presence | attributes present, bit mask (below); a bit above 0x07FF is rejected |
+| +2 | 1 | g-access | 0x0001; 1 non-emergency calls may be placed, 0 they may not (default 1) |
+| +3-9 | 7 | g-agroup | 0x0002; announcement group SGID (WACN ID +3-5, System ID +6-7, Group ID +8-9), assigned and with a nonzero Group ID (default none) |
+| +10 | 1 | g-pri | 0x0004; group priority 1 (lowest) to 10 (highest); 0 is not valid when present (default 0, not stated: local policy) |
+| +11 | 1 | g-ecap | 0x0008; 1 emergency calls allowed, 0 not allowed (default 1) |
+| +12 | 1 | g-eprempt | 0x0010; 1 ruthless, 0 non-ruthless emergency preemption (default 0) |
+| +13-14 | 2 | g-rfhangt | 0x0020; RF hang time in tenths of a second, 0-32767; 0 is a trunked transmission (default 0) |
+| +15-16 | 2 | g-ccsetupT | 0x0040; 0 unconfirmed call; 1-32766 confirmed call with that setup time in tenths of a second; 32767 confirmed, infinite (default 0) |
+| +17 | 1 | g-intmode | 0x0080; interrupt mode: 0 never, 1 by SU priority, 2 always (default 0) |
+| +18 | 1 | g-sec | 0x0100; 1 clear mode calls only, 2 secure mode calls only, 3 clear and secure (default 3) |
+| +19 | 1 | g-ic | 0x0200; 1 PSTN-sourced calls allowed, 0 not allowed (default 0) |
+| +20 | 1 | g-icsecstart | 0x0400; 1 interconnect calls start secure, 0 start clear (default 0) |
+
+| Bit Mask | Name | Description |
+|----------|------|-------------|
+| `0x0001` | `ROAM_GSP_ACCESS` | g-access present |
+| `0x0002` | `ROAM_GSP_AGROUP` | g-agroup present |
+| `0x0004` | `ROAM_GSP_PRIORITY` | g-pri present |
+| `0x0008` | `ROAM_GSP_ECAP` | g-ecap present |
+| `0x0010` | `ROAM_GSP_EPREEMPT` | g-eprempt present |
+| `0x0020` | `ROAM_GSP_RFHANGT` | g-rfhangt present |
+| `0x0040` | `ROAM_GSP_CCSETUPT` | g-ccsetupT present |
+| `0x0080` | `ROAM_GSP_INTMODE` | g-intmode present |
+| `0x0100` | `ROAM_GSP_SEC` | g-sec present |
+| `0x0200` | `ROAM_GSP_IC` | g-ic present |
+| `0x0400` | `ROAM_GSP_ICSECSTART` | g-icsecstart present |
+| `0xF800` | (reserved) | zero on transmit, message rejected if set |
+
+**Unit service profile (6 octets).** Carried only at octets 21-26 of a ROAM_SERVING_REG_RSP that is 27
+octets long. The six octets are always all present (there are no presence bits); a response without the
+profile is 21 octets and means u-ucall 0, u-upri 0, u-dup 0, u-sec 0, u-availcheck 3 and u-prefsetup 0. A
+27-octet response is valid only with result 0x00, and an FNE sends it only toward a peer that negotiated
+unit call control. Offsets are relative to the first octet of the profile; any value outside the range
+shown is rejected.
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| +0 | 1 | u-ucall | unit-to-unit call permission: 0 none, 1 may receive, 2 may initiate, 3 both |
+| +1 | 1 | u-upri | unit-to-unit priority 1-10; 0 is not stated (serving local policy) |
+| +2 | 1 | u-dup | 1 full duplex unit, 0 half duplex; any other value is rejected |
+| +3 | 1 | u-sec | 1 capable of secure operation, 0 not; any other value is rejected |
+| +4 | 1 | u-availcheck | 1 availability check only, 2 direct call only, 3 both; 0 is rejected |
+| +5 | 1 | u-prefsetup | call set-up preference: 0 availability check, 1 direct call |
+
+**Unit mobility, 0x00-0x07.** Octets 0-5 are the common header and octets 6-13 the SUID of the unit (WACN
+ID 6-8, System ID 9-10, Unit ID 11-13) in every one of these messages.
+
+ROAM_SERVING_REG (0x00), 21 octets, serving to home:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID |
+| 6-13 | 8 | SUID | the roaming unit |
+| 14-19 | 6 | Serving RFSS | RFSS that serves the unit (WACN ID 14-16, System ID 17-18, RFSS ID 19) |
+| 20 | 1 | Presence | 0 Not Confirmed, 1 Confirmed; any other value is rejected |
+
+ROAM_SERVING_REG_RSP (0x01), 21 octets, or 27 octets with the unit service profile, home to serving:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID of the request |
+| 6-13 | 8 | SUID | the roaming unit |
+| 14 | 1 | Result | mobility result code (below); not range-checked |
+| 15-18 | 4 | Expires | home registration lifetime in seconds; meaningful with result 0x00, not checked by the codec |
+| 19 | 1 | Access | 0 none, 1 full, 2 emergency only; any other value is rejected on decode and not checked on encode |
+| 20 | 1 | Flags | bit 7 (`0x80`, `ROAM_FLAG_RADIO_INHIBITED`) radio inhibited; bits 6-0 are reserved, rejected on decode if set and not checked on encode |
+| 21-26 | 6 | Unit service profile | 27-octet form only; result must be 0x00 |
+
+ROAM_SERVING_DEREG (0x02), 20 octets, serving to home:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID |
+| 6-13 | 8 | SUID | the unit |
+| 14-19 | 6 | Serving RFSS | RFSS that is deregistering the unit |
+
+ROAM_SERVING_DEREG_RSP (0x03) and ROAM_HOME_DEREG_RSP (0x05), 15 octets (0x03 home to serving, 0x05 serving
+to home):
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID of the request |
+| 6-13 | 8 | SUID | the unit |
+| 14 | 1 | Result | mobility result code; not range-checked |
+
+ROAM_HOME_DEREG (0x04) and ROAM_QUERY (0x06), 15 octets, both home to serving:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID |
+| 6-13 | 8 | SUID | the unit |
+| 14 | 1 | Qualifier (0x04) or Query Type (0x06) | Qualifier: 0 Roamed, 1 Non-Roamed; any other value is rejected. Query Type: 0 Normal Home, 1 Forced, 2 Confirmed, 3 Serving; a decoder accepts any value and the serving side answers an undefined one 0x1C |
+
+ROAM_QUERY_RSP (0x07), 16 octets, serving to home:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID of the query |
+| 6-13 | 8 | SUID | the unit |
+| 14 | 1 | Result | mobility result code; not range-checked |
+| 15 | 1 | Interested | 1 the serving side still needs the unit registered, 0 it does not; any other value is rejected |
+
+**Group mobility, 0x08-0x0F.** Octets 0-5 are the common header and octets 6-12 the SGID of the group (WACN
+ID 6-8, System ID 9-10, Group ID 11-12) in every one of these messages. A group's serving function in an
+FNE system is named as RFSS ID 0.
+
+ROAM_GRP_SERVING_REG (0x08) and ROAM_GRP_SERVING_DEREG (0x0A), 19 octets, serving to group home:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID |
+| 6-12 | 7 | SGID | the group |
+| 13-18 | 6 | Serving RFSS | RFSS that registers or deregisters the group (WACN ID 13-15, System ID 16-17, RFSS ID 18) |
+
+ROAM_GRP_SERVING_REG_RSP (0x09), 39 octets, group home to serving:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID of the request |
+| 6-12 | 7 | SGID | the group |
+| 13 | 1 | Result | mobility result code; not range-checked |
+| 14-17 | 4 | Expires | home registration lifetime in seconds; an FNE sends 0 with a result other than 0x00, and the codec does not check it |
+| 18-38 | 21 | Group service profile | see Group service profile; an FNE sends it all zero with a result other than 0x00 |
+
+ROAM_GRP_SERVING_DEREG_RSP (0x0B), ROAM_GRP_HOME_DEREG_RSP (0x0D) and ROAM_GRP_QUERY_RSP (0x0F), 14 octets
+(0x0B group home to serving, 0x0D and 0x0F serving to group home):
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID of the request |
+| 6-12 | 7 | SGID | the group |
+| 13 | 1 | Result | mobility result code; not range-checked |
+
+ROAM_GRP_HOME_DEREG (0x0C) and ROAM_GRP_QUERY (0x0E), 20 octets, both group home to serving:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID |
+| 6-12 | 7 | SGID | the group |
+| 13-18 | 6 | Serving RFSS | serving RFSS the group home addresses |
+| 19 | 1 | Qualifier (0x0C) or Query Type (0x0E) | as for 0x04 and 0x06: Qualifier 0 Roamed, 1 Non-Roamed, any other value rejected; Query Type 0 Normal Home, 1 Forced, 2 Confirmed, 3 Serving, any value accepted by the decoder |
+
+**Host group reports, 0x10-0x13** (between a host and its own FNE; they never cross an FNE link). Octets
+0-5 are the common header and octets 6-12 the SGID of the group in every one of these messages.
+
+ROAM_HOST_GRP_AFFIL (0x10) and ROAM_HOST_GRP_UNAFFIL (0x12), 21 octets, host to FNE (0x12 is not
+answered):
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID |
+| 6-12 | 7 | SGID | the group, homed in another system |
+| 13-20 | 8 | SUID | registration identity of the unit: the home SUID of a roaming unit, otherwise this system's identity and the unit's address |
+
+ROAM_HOST_GRP_AFFIL_RSP (0x11, answers 0x10) and ROAM_HOST_GRP_STATUS (0x13, unsolicited), 35 octets, FNE to
+host:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID of the report (0x11); 0 as sent by an FNE (0x13, unsolicited) |
+| 6-12 | 7 | SGID | the group |
+| 13 | 1 | Group Status | 0-7 (below); any other value is rejected |
+| 14-34 | 21 | Group service profile | see Group service profile; all zero unless the status is 1 |
+
+**General response, ROAM_GEN_RSP (0x7F),** 8 octets, toward the sender of an unsupported request:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, and in octets 2-5 the transaction ID of the rejected request, echoed (a version-reject response carries hop count 8) |
+| 6 | 1 | Rejected Sub-function | the sub-function of the request that is rejected; not range-checked |
+| 7 | 1 | Result | mobility result code, 0x1C GEN_PROC_UNSUPPORTED when sent; not range-checked |
+
+**Mobility enumerations.** Result codes (octet 14 of 0x01, 0x03, 0x05 and 0x07, octet 13 of 0x09, 0x0B, 0x0D
+and 0x0F, octet 7 of 0x7F):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | SUCCESS | success |
+| 0x18 | MME_SU_REG_DISALLOWED | the serving system is not permitted to serve the unit |
+| 0x1A | MME_SG_REG_DISALLOWED | the serving system is not authorized for the group |
+| 0x1B | MME_MUST_CONFIRM_SU_PRESENCE | the home requires a confirmed presence (Presence 1) |
+| 0x1C | GEN_PROC_UNSUPPORTED | procedure not supported |
+| 0x21 | MME_SG_UNKNOWN | the group is not homed at the home, or is of no interest at the serving system |
+| 0x22 | MME_SU_UNKNOWN | the unit is unknown at the home (also Not Found) |
+| 0x2F | MME_SU_AUTHEN_REQUIRED | unit authentication required |
+| 0x57 | MME_OBJ_NOT_REG_AT_SERV | the object is not registered at the named serving RFSS |
+
+Group status (octet 13 of 0x11 and 0x13):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | REGISTERING | the FNE's Serving Registration of the group is unanswered |
+| 0x01 | REGISTERED | the group home accepted; the group service profile is valid |
+| 0x02 | UNREACHABLE | no answer or no link toward the group home, or the registration lapsed; the FNE retries no sooner than RetryTime |
+| 0x03 | DISALLOWED | the group home answered MME_SG_REG_DISALLOWED |
+| 0x04 | UNKNOWN | the group home answered MME_SG_UNKNOWN |
+| 0x05 | UNSUPPORTED | the group home, or a link toward it, has no group mobility |
+| 0x06 | HOME_DEREGISTERED | the group home deregistered the group |
+| 0x07 | REJECTED | the FNE did not take the report (a group of this system, or an invalid group or unit) |
+
+Presence, qualifier, query type, access and interested are listed with their octets above; the values are
+also given in the paragraph on presence at the head of this section.
+
+**Unit call control, 0x40-0x46.** Every message starts with the same 32 octets. A call is named by its Call
+ID together with the originating RFSS. A decoder requires an assigned originating RFSS (the RFSS ID has no
+range check) and assigned calling and called units with nonzero Unit IDs; unlike group call control it does
+not require a nonzero Segment ID or Call ID.
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0 | 1 | Version | 1 |
+| 1 | 1 | Hop Count | as in the common header |
+| 2-5 | 4 | Segment ID | hop segment, chosen by the sender of the segment's CALL_SETUP |
+| 6-9 | 4 | Call ID | chosen by the calling serving RFSS |
+| 10-15 | 6 | Originating RFSS | the calling serving RFSS (WACN ID 10-12, System ID 13-14, RFSS ID 15) |
+| 16-23 | 8 | Calling SUID | the calling unit |
+| 24-31 | 8 | Called SUID | the called unit |
+
+ROAM_CALL_SETUP (0x40), 37 octets, toward the called side:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-31 | 32 | Call identity | as above |
+| 32 | 1 | Target Role | role asked of the receiver: 0-3 (below); any other value is rejected |
+| 33 | 1 | Flags | setup flags (below); a reserved bit set is rejected |
+| 34 | 1 | Priority | unit-to-unit priority 1-10; 0 is not stated; above 10 is rejected |
+| 35 | 1 | Service Options | P25 service options of the call request; carried unchanged, any value is accepted |
+| 36 | 1 | Initial Transmitter | 0 not chosen, 1 calling, 2 called; 3 and above is rejected |
+
+ROAM_CALL_PROGRESS (0x41), 33 octets, toward the calling side:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-31 | 32 | Call identity | as above |
+| 32 | 1 | Progress | 0 unspecified, 1 ringing, 2 no RF at the called serving; an undefined value above 2 is read as 0 (informational) and the encoder refuses it |
+
+ROAM_CALL_RESULT (0x43), 35 octets, toward the calling side:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-31 | 32 | Call identity | as above |
+| 32 | 1 | Result | call result code (below); a code not in the table, including 0x50, is rejected |
+| 33 | 1 | Flags | result flags (below); a reserved bit set is rejected |
+| 34 | 1 | Initial Transmitter | 0, 1 or 2 as in the setup; with result 0x00 it must be 1 or 2 |
+
+With any result other than 0x00 the flags and the initial transmitter must both be 0, otherwise the
+message is rejected.
+
+ROAM_CALL_CONFIRM (0x44), 33 octets, toward the called side:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-31 | 32 | Call identity | as above |
+| 32 | 1 | Flags | confirm flags (below); a reserved bit set is rejected |
+
+ROAM_CALL_RELEASE (0x46), 34 octets, either direction:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-31 | 32 | Call identity | as above |
+| 32 | 1 | Direction | 0 from the calling side toward the called side, 1 from the called side toward the calling side; any other value is rejected |
+| 33 | 1 | Reason | release reason 0-6 (below); an undefined value above 6 is read as 0 (informational) and the encoder refuses it |
+
+| Bit Mask | Name | Description |
+|----------|------|-------------|
+| `0x80` | `ROAM_CALL_FLAG_DIRECT` | setup flags: the calling side prefers a direct call, clear prefers an availability check |
+| `0x40` | `ROAM_CALL_FLAG_FULL_DUPLEX` | setup and result flags: full duplex, clear is half duplex |
+| `0x20` | `ROAM_CALL_FLAG_PROTECTED` | setup and result flags: protected (encrypted) audio |
+| `0x10` | `ROAM_CALL_FLAG_EMERGENCY` | setup flags: emergency call |
+| `0x08` | `ROAM_CALL_FLAG_IN_CALL_ROAMING` | setup flags: the setup moves an established call to a new serving RFSS |
+| `0x07` | (reserved) | setup flags: zero on transmit, message rejected if set |
+| `0x80` | `ROAM_CALL_FLAG_RF_AVAILABLE` | result and confirm flags: an RF resource is available |
+| `0x1F` | (reserved) | result flags: zero on transmit, message rejected if set |
+| `0x7F` | (reserved) | confirm flags: zero on transmit, message rejected if set |
+
+Result flags use bits 7 (RF available), 6 (full duplex) and 5 (protected); a setup uses bits 7 to 3 as
+listed. The `0x80` of a setup is `ROAM_CALL_FLAG_DIRECT` and the `0x80` of a result or confirm is
+`ROAM_CALL_FLAG_RF_AVAILABLE`.
+
+Call enumerations. Target Role (CALL_SETUP octet 32):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | CALLING_SERVING | host to its FNE: complete the calling serving RFSS |
+| 0x01 | CALLING_HOME | home of the calling unit |
+| 0x02 | CALLED_HOME | home of the called unit |
+| 0x03 | CALLED_SERVING | serving RFSS of the called unit (the FNE, then its host) |
+
+Progress (CALL_PROGRESS octet 32):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | UNSPECIFIED | the call progresses in a way not stated (also an undefined value) |
+| 0x01 | RINGING | the called unit is alerted |
+| 0x02 | NO_RF_AT_CALLED_SERV | RF is temporarily unavailable at the called site (the provisional VCE_NO_RF_AT_CALLED_SERV) |
+
+Initial Transmitter (CALL_SETUP octet 36, CALL_RESULT octet 34):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | NONE | not chosen yet |
+| 0x01 | CALLING | the calling unit transmits first |
+| 0x02 | CALLED | the called unit transmits first |
+
+Release Direction (CALL_RELEASE octet 32):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | TOWARD_CALLED | from the calling side toward the called side |
+| 0x01 | TOWARD_CALLING | from the called side toward the calling side |
+
+Release Reason (CALL_RELEASE octet 33):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | NORMAL | a party ended the call (also an undefined value) |
+| 0x01 | CANCEL | the calling side cancelled the setup |
+| 0x02 | HANG_TIME | Tu2uhangtime expired at the called home |
+| 0x03 | NO_RESPONSE | a neighbour did not answer in time |
+| 0x04 | LINK_DOWN | connectivity to a neighbour was lost |
+| 0x05 | POLICY | released by local policy |
+| 0x06 | ROAMED | a party left the serving RFSS the call used |
+
+Call Result (CALL_RESULT octet 32); only these are valid in a result:
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | SUCCESS | success |
+| 0x0A | VCE_NO_RTP | no media resource |
+| 0x0B | VCE_NO_RF | RF not available within a reasonable time at the called site |
+| 0x0C | VCE_VOCODER_MODES_UNACCEPTED | no offered vocoder mode accepted |
+| 0x13 | VCE_CALLING_SU_INHIBITED | calling unit radio inhibited |
+| 0x14 | VCE_CALLING_SU_NOT_REG | calling unit not registered by the calling serving RFSS |
+| 0x15 | VCE_CALLED_SU_NOT_REG | called unit not registered |
+| 0x16 | VCE_CALLING_SU_NOT_AUTHOR | calling unit not authorized to make this call |
+| 0x17 | VCE_CALLED_SU_NOT_AUTHOR | called unit not authorized to receive this call |
+| 0x1C | GEN_PROC_UNSUPPORTED | procedure (or role) not supported |
+| 0x1D | VCE_CALLED_SU_INHIBITED | called unit radio inhibited |
+| 0x1E | VCE_CALLING_SU_UNKNOWN | calling SUID not known to its home |
+| 0x1F | VCE_CALLED_SU_UNKNOWN | called SUID not known to its home |
+| 0x20 | VCE_CALLED_HOME_UNKNOWN | called home RFSS unknown or unreachable |
+| 0x23 | VCE_SU_NOT_REG_BY_CALLED_SERV | called serving RFSS has not registered the called unit |
+| 0x28 | VCE_COLLIDING_CALL | colliding call in the opposite direction lost |
+| 0x29 | VCE_CALLED_SU_BUSY | called unit busy or not responding |
+| 0x2A | VCE_CALLED_SU_REFUSE_CALL | called unit refused the call |
+| 0x2B | VCE_CANNOT_PROTECT_AUDIO | called unit cannot take protected audio |
+| 0x2C | VCE_CANNOT_UNPROTECT_AUDIO | called unit cannot take clear audio |
+| 0x50 | VCE_NO_RF_AT_CALLED_SERV | provisional: sent as CALL_PROGRESS 2, never as a result; a CALL_RESULT carrying it is rejected |
+
+**Group call control, 0x50-0x58.** Every message starts with the same 23 octets. A decoder requires a
+nonzero Segment ID and Call ID, an assigned SGID with a nonzero Group ID, and an assigned serving RFSS
+(RFSS ID not range checked). The serving RFSS is the one at the far end of the segment from the group home.
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0 | 1 | Version | 1 |
+| 1 | 1 | Hop Count | as in the common header |
+| 2-5 | 4 | Segment ID | chosen by the sender of the segment's GRP_CALL_SETUP; nonzero |
+| 6-9 | 4 | Call ID | chosen by the RFSS that originated the call; nonzero |
+| 10-16 | 7 | SGID | the group of the call (WACN ID 10-12, System ID 13-14, Group ID 15-16) |
+| 17-22 | 6 | Serving RFSS | serving RFSS at the far end of the segment (WACN ID 17-19, System ID 20-21, RFSS ID 22) |
+
+ROAM_GRP_CALL_SETUP (0x50), 31 octets, serving to group home or group home to serving:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-22 | 23 | Group call identity | as above |
+| 23-28 | 6 | Originating RFSS | RFSS that originated the call; assigned identity |
+| 29 | 1 | Flags | setup flags (below); a reserved bit set is rejected |
+| 30 | 1 | Service Options | group service options (below); a reserved bit set is rejected |
+
+ROAM_GRP_CALL_RESULT (0x51), 31 octets, answers 0x50:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-22 | 23 | Group call identity | as above |
+| 23-28 | 6 | Originating RFSS | RFSS that originated the call; assigned identity |
+| 29 | 1 | Result | group call result code (below); a code not in the table is rejected |
+| 30 | 1 | Flags | result flags (below); a reserved bit set is rejected, and with a result other than 0x00 the flags must be 0 |
+
+ROAM_GRP_PTT_REQUEST (0x52, serving to group home, 36 octets), ROAM_GRP_PTT_GRANT (0x53, group home to
+serving, 35), ROAM_GRP_PTT_START (0x54, group home to the other servings, 36), ROAM_GRP_PTT_DENY (0x55,
+group home to serving, 36) and ROAM_GRP_PTT_END (0x56, either direction, 35):
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-22 | 23 | Group call identity | as above |
+| 23-30 | 8 | Talker SUID | the talker (WACN ID 23-25, System ID 26-27, Unit ID 28-30); assigned with a nonzero Unit ID, except that 0x54 and 0x56 may carry all eight octets zero when the talker is not known |
+| 31-34 | 4 | Stream ID | stream ID that the talk spurt's voice carries; nonzero |
+| 35 | 1 | Service Options (0x52, 0x54) or Reason (0x55) | 0x52 and 0x54: group service options (below), a reserved bit set is rejected. 0x55: floor denial reason 0-5 (below), an undefined value above 5 is read as 0 and the encoder refuses it. 0x53 and 0x56 have no octet 35 |
+
+ROAM_GRP_CALL_RELEASE (0x58), 25 octets, either direction:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-22 | 23 | Group call identity | as above |
+| 23 | 1 | Scope | 0 only the named segment ends, 1 the group home releases the whole call; any other value is rejected |
+| 24 | 1 | Reason | group call release reason 0-5 (below); an undefined value above 5 is read as 0 (informational) and the encoder refuses it |
+
+| Bit Mask | Name | Description |
+|----------|------|-------------|
+| `0x80` | `ROAM_GRP_CALL_FLAG_CONFIRMED` | setup flags: confirmed group call (from g-ccsetupT) |
+| `0x40` | `ROAM_GRP_CALL_FLAG_RF_AVAILABLE` | setup and result flags: an RF resource is available at the serving RFSS |
+| `0x3F` | (reserved) | setup flags: zero on transmit, message rejected if set |
+| `0x20` | `ROAM_GRP_CALL_FLAG_PROTECTED` | result flags: the call carries protected audio |
+| `0x9F` | (reserved) | result flags: zero on transmit, message rejected if set |
+| `0x80` | `ROAM_GRP_SVC_EMERGENCY` | service options: emergency |
+| `0x40` | `ROAM_GRP_SVC_PROTECTED` | service options: protected audio |
+| `0x38` | (reserved) | service options (duplex, mode and reserved bits): zero on transmit, message rejected if set |
+| `0x07` | `ROAM_GRP_SVC_PRIORITY_MASK` | service options: priority level 0-7 |
+
+Group call enumerations. Group Call Result (GRP_CALL_RESULT octet 29); only these are valid:
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | SUCCESS | segment established |
+| 0x0A | VCE_NO_RTP | no media resource |
+| 0x19 | VCE_SG_NOT_REG | the serving RFSS is not registered for the SGID |
+| 0x1C | GEN_PROC_UNSUPPORTED | procedure not supported |
+| 0x21 | VCE_SG_UNKNOWN | unknown target group |
+| 0x28 | VCE_COLLIDING_CALL | colliding setup in the opposite direction lost |
+| 0x2B | VCE_CANNOT_PROTECT_AUDIO | the group does not take protected audio |
+| 0x2C | VCE_CANNOT_UNPROTECT_AUDIO | the group does not take clear audio |
+
+PTT Deny Reason (GRP_PTT_DENY octet 35):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | UNSPECIFIED | the floor is denied for a reason not stated (also an undefined value) |
+| 0x01 | BUSY | another talker holds the floor and may not be interrupted |
+| 0x02 | PROTECTION | the protected state of the talk spurt is not allowed (g-sec) |
+| 0x03 | NOT_ALLOWED | the group service profile does not allow the talk spurt |
+| 0x04 | NO_SEGMENT | no established segment for the request |
+| 0x05 | PREEMPTED | a talker of higher precedence took the floor |
+
+Release Scope (GRP_CALL_RELEASE octet 23):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | SEGMENT | only the named segment ends |
+| 0x01 | CALL | the group home releases the whole call |
+
+Group Release Reason (GRP_CALL_RELEASE octet 24):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | NORMAL | ended normally (also an undefined value) |
+| 0x01 | HANG_TIME | Tgchhangtime expired at the group home |
+| 0x02 | NO_RESPONSE | a neighbour did not answer in time |
+| 0x03 | LINK_DOWN | connectivity to a neighbour was lost |
+| 0x04 | DEREGISTERED | the serving RFSS is no longer registered for the group |
+| 0x05 | NO_MEMBERS | the serving RFSS holds no affiliation to the group |
+
+**Supplementary data, 0x60-0x67.** ROAM_SD_REQ (0x60, toward the destination), ROAM_SD_RSP (0x61, toward
+the source) and ROAM_SD_SRSP (0x63, destination home to the destination servings) share one layout of 49
+octets followed by 0-11 parameter octets (at most 60 octets). A decoder needs at least 49 octets, reads the
+parameter count at octet 48 (at most 11) and requires a length of exactly 49 plus that count. The tag
+RFSS must be an assigned identity, the source an assigned unit with a nonzero Unit ID, the function one of
+the 14 below, and the destination addressable by that function (a group for 0x01, 0x02, 0x03, 0x05 and
+0x07; a unit for every function except 0x01, 0x02 and 0x03).
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0 | 1 | Version | 1 |
+| 1 | 1 | Hop Count | as in the common header |
+| 2-5 | 4 | Transaction ID | hop transaction ID, chosen by the sender of the hop's request |
+| 6-9 | 4 | SD Tag Sequence | sequence number chosen by the calling serving RFSS |
+| 10-15 | 6 | SD Tag RFSS | the calling serving RFSS (WACN ID 10-12, System ID 13-14, RFSS ID 15); with the sequence it identifies the SD transaction |
+| 16-23 | 8 | Source SUID | the source unit |
+| 24 | 1 | Destination Flags | bit 7 (`0x80`, `ROAM_SD_DEST_GROUP`) the destination is a group, clear a unit; bits 6-0 are reserved, rejected if set |
+| 25-32 | 8 | Destination | a unit: SUID (WACN ID 25-27, System ID 28-29, Unit ID 30-32). A group: WACN ID 25-27, System ID 28-29, octet 30 reserved (zero on transmit, rejected if set), Group ID 31-32, assigned and nonzero |
+| 33-39 | 7 | Affiliated Group | SGID of the group the source is affiliated to; all zero when it is not (otherwise assigned with a nonzero Group ID) |
+| 40 | 1 | Function | supplementary data function 0x01-0x0E (below); any other value is rejected |
+| 41 | 1 | Target Role (0x60) or Result (0x61, 0x63) | 0x60: role asked of the receiver, 0-3 (below), any other value is rejected. 0x61, 0x63: SD result code (below); a code not in the table is rejected |
+| 42-47 | 6 | Destination Serving RFSS | 0x60: all six octets zero, or an assigned identity (WACN ID 42-44, System ID 45-46, RFSS ID 47); by convention the destination serving RFSS a group-addressed request with Target Role 3 is sent to, and the codec does not tie it to the role or the destination type. 0x61 and 0x63: all six octets must be zero, otherwise rejected |
+| 48 | 1 | Parameter Count | number of parameter octets, 0-11 |
+| 49-59 | 0-11 | Parameters | parameter octets, copied unchanged at every hop and not interpreted by the codec; the count must suit the function (below) |
+
+Parameter count by function. A request is rejected when its count is not listed. A response with result
+0x00 must carry the listed response count; a response with any other result carries 0.
+
+| Function | Request octets | Response octets (result 0x00) |
+|----------|----------------|-------------------------------|
+| 0x01 EMERG_ALARM | 0 or 2 (special information 1 and 2) | 0 |
+| 0x02, 0x03, 0x04, 0x09, 0x0A, 0x0B, 0x0C, 0x0E | 0 | 0 |
+| 0x05 SHORT_MESSAGE, 0x07 STATUS_UPDATE | 2 | 0 |
+| 0x06 STATUS_QUERY | 0 | 2 |
+| 0x08 RADIO_UNIT_MONITOR | 1 (legacy), 2 or 11 (enhanced) | 0 |
+| 0x0D INDIV_REGROUP | 6 (fully qualified dynamic talkgroup) | 6 |
+
+ROAM_SD_INTEREST_REG (0x64) and ROAM_SD_INTEREST_DEREG (0x66), 19 octets, serving to group home:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID |
+| 6-12 | 7 | SGID | the group the interest is in; assigned with a nonzero Group ID |
+| 13-18 | 6 | Serving RFSS | the serving RFSS that expresses the interest; assigned identity |
+
+ROAM_SD_INTEREST_REG_RSP (0x65), 24 octets, and ROAM_SD_INTEREST_DEREG_RSP (0x67), 20 octets, group home to
+serving:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID of the request |
+| 6-12 | 7 | SGID | the group |
+| 13-18 | 6 | Serving RFSS | the serving RFSS of the request |
+| 19 | 1 | Result | interest result code (below) |
+| 20-23 | 4 | Expires | 0x65 only: registration lifetime in seconds; nonzero with result 0x00, zero with any other result |
+
+Interest results are checked by message. For 0x65 the valid results are 0x00 and, with Expires 0, 0x1C,
+0x2D and 0x2E. For 0x67 they are 0x00, 0x1C and 0x57.
+
+Supplementary data enumerations. Function (SD octet 40), named by the BACD function:
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x01 | EMERG_ALARM | e-alarm, Emergency Alarm (mobile unit to group) |
+| 0x02 | EMERG_ALARM_CANCEL | e-acan, Emergency Alarm Cancel (unit to group) |
+| 0x03 | GROUP_EMERG_CANCEL | e-gcan, Group Emergency Cancel (unit to group) |
+| 0x04 | CALL_ALERT | c-alert, Call Alert (unit to unit) |
+| 0x05 | SHORT_MESSAGE | msg, Short Message (unit to unit, or mobile unit to group) |
+| 0x06 | STATUS_QUERY | s-qry, Status Query (unit to mobile unit) |
+| 0x07 | STATUS_UPDATE | s-up, Status Update (mobile unit to unit or to group) |
+| 0x08 | RADIO_UNIT_MONITOR | r-um, Radio Unit Monitor |
+| 0x09 | RADIO_CHECK | r-chk, Radio Check |
+| 0x0A | RADIO_DETACH | r-det, Radio Detach |
+| 0x0B | RADIO_INHIBIT | r-inh, Radio Inhibit |
+| 0x0C | RADIO_UNINHIBIT | r-uinh, Radio Un-inhibit |
+| 0x0D | INDIV_REGROUP | i-rgrp, Individual Regroup |
+| 0x0E | INDIV_REGROUP_CANCEL | i-rcan, Individual Regroup Cancel |
+
+Target Role (SD_REQ octet 41):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | CALLING_SERVING | host to its FNE: complete the calling serving RFSS |
+| 0x01 | CALLING_HOME | home of the source unit |
+| 0x02 | CALLED_HOME | home of the destination unit or group |
+| 0x03 | CALLED_SERVING | serving RFSS of the destination (the FNE, then its hosts) |
+
+SD Result (SD_RSP and SD_SRSP octet 41); only these are valid. Results 0x00, 0x77 and 0x78 travel inside an
+SD response; every other code is a hop-level rejection carried in the same message:
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | SUCCESS | success |
+| 0x13 | SDE_CALLING_INHIBITED | calling unit radio inhibited |
+| 0x14 | SDE_CALLING_NR | calling unit not registered with its home |
+| 0x15 | SDE_CALLED_NR | called unit not registered |
+| 0x16 | SDE_CALLING_NOT_AUTH | calling unit not authorized for supplementary data |
+| 0x17 | SDE_CALLED_NOT_AUTH | called unit not authorized for supplementary data |
+| 0x1D | SDE_CALLED_INHIBITED | called unit radio inhibited |
+| 0x1E | SDE_CALLING_UNKNOWN | calling unit unknown to its home |
+| 0x1F | SDE_CALLED_UNKNOWN | called unit or General FNE address unknown |
+| 0x20 | SDE_HOME_RFSS_UNKNOWN | home of the called unit, group or General FNE unknown |
+| 0x21 | SDE_GROUP_UNKNOWN | group unknown at its home, or not registered at the serving |
+| 0x23 | SDE_SU_NR_AT_SERVING | serving RFSS has not registered the called unit |
+| 0x70 | SDE_REQUEST_UNKNOWN | response matches no request |
+| 0x71 | SDE_OBSOLETE_UNKNOWN_ROLE | obsolete; accepted |
+| 0x72 | SDE_OBSOLETE_GROUP_UNKNOWN | obsolete (use 0x21); accepted |
+| 0x73 | SDE_OBSOLETE_CALLED_UNKNOWN | obsolete (use 0x1F); accepted |
+| 0x74 | SDE_NULL_TARGET | no destination serving RFSS has interest |
+| 0x75 | SDE_TRANSPORT_FAILURE | no destination serving RFSS took the request |
+| 0x76 | SDE_PREVIOUS_RESPONDER | another destination serving RFSS already responded |
+| 0x77 | SDE_RESPONSE_TIMEOUT | no response within SD_CalledHome_Timeout |
+| 0x78 | SDE_UNSUCCESSFUL_FWD | no endpoint at the destination serving responded |
+| 0x79 | SDE_DOWNSTREAM_TIMEOUT | timeout or local-policy failure toward a downstream RFSS |
+
+Interest Result (SD_INTEREST_REG_RSP and SD_INTEREST_DEREG_RSP octet 19):
+
+| Code | Name | Purpose |
+|------|------|---------|
+| 0x00 | SUCCESS | registered or deregistered |
+| 0x1C | GEN_PROC_UNSUPPORTED | procedure not supported |
+| 0x2D | MME_OBJECT_UNKNOWN | the group is not homed at the receiving RFSS |
+| 0x2E | MME_OBJECT_REG_DISALLOWED | the group home disallows the registration |
+| 0x57 | MME_OBJ_NOT_REG_AT_SERV | no interest from the named serving RFSS is registered |
 
 **Home identity in the P25 traffic header.** Two control byte flags (offset 14) name a party by its
 home identity: `NET_CTRL_SRC_SUID` (`0x04`) for the source and `NET_CTRL_DST_SUID` (`0x02`) for the
