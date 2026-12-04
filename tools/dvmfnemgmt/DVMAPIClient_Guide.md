@@ -132,7 +132,8 @@ client.call("fne-reload-crypto")
 **Full list of simple commands:**
 ```
 version, status, voice-ch, fne-peerlist, fne-peercount, fne-tgidlist,
-fne-force-update, fne-unitregs, fne-affs, fne-grants, fne-reload-tgs,
+fne-force-update, fne-unitregs, fne-affs, fne-grants,
+fne-p25-roaming-locations, fne-p25-roaming-served, fne-reload-tgs,
 fne-reload-rids, fne-reload-peerlist, fne-reload-crypto, fne-rid-commit,
 fne-tgid-commit, fne-peer-commit, fne-stats, fne-reset-total-calls,
 fne-reset-active-calls, fne-reset-call-collisions, fne-spanning-tree
@@ -429,6 +430,7 @@ def get_peer_count():
 |--------|----------|----------|
 | PUT | `/p25/rid` | fne-p25-rid-* (page, check, inhibit, etc.) |
 | PUT | `/dmr/rid` | fne-dmr-rid-* (page, check, inhibit, uninhibit) |
+| PUT | `/p25/roaming/query` | fne-p25-roaming-query (netId, sysId, unitId) |
 
 ### Talkgroup Operations
 | Method | Endpoint | Commands |
@@ -443,6 +445,8 @@ def get_peer_count():
 | GET | `/report-unit-regs` | fne-unitregs |
 | GET | `/report-affiliations` | fne-affs |
 | GET | `/report-grants` | fne-grants |
+| GET | `/p25/roaming/locations` | fne-p25-roaming-locations |
+| GET | `/p25/roaming/served` | fne-p25-roaming-served |
 
 ### Configuration Management
 | Method | Endpoint | Command |

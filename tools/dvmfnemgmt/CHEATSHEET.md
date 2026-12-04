@@ -30,11 +30,14 @@ show spanning-tree          # Network topology (sorted by peer ID)
 # FNE reports and management (management requires enable)
 show fne version            # FNE version
 show fne peer-list          # List peers
+show fne roaming-locations  # P25 roaming home locations
+show fne roaming-served     # Roaming units served here
 fne force-update            # Force peer updates
 reload rids             # Reload radio IDs
 reload talkgroups              # Reload talkgroups
 reload peer-list         # Reload peer list
 fne reset-peer 10001        # Reset peer connection
+fne roaming-query 912896 2321 1000000   # P25 Forced query (WACN SYS RID, decimal)
 
 # Radio operations
 radio inhibit 1234567       # Inhibit radio

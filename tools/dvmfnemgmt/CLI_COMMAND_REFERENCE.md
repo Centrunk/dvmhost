@@ -220,11 +220,22 @@ show fne tgid-list
 show fne affiliations
 show fne unit-registrations     # alias: unit-regs
 show fne grants
+show fne roaming-locations     # P25 roaming home location table
+show fne roaming-served        # roaming units served by this FNE
 show fne health
 show radio-ids                 # configured system RID ACL entries
 ```
 
+`show fne affiliations` and `show fne unit-registrations` add WACN/System ID columns
+(and a by-SUID unit table) only when the FNE reports them (P25 roaming enabled).
+`show fne roaming-locations` and `show fne roaming-served` show the P25 roaming home
+location table and the roaming units registered behind this FNE.
+
 All `fne` commands are management operations and require enable mode.
+`fne roaming-query <netId> <sysId> <unitId>` sends a P25 roaming Forced query for one
+of this system's units to its serving system. IDs are decimal: WACN 0-1048575,
+System ID 0-4095, Unit ID 0-16777215. The FNE rejects units with no home location
+record.
 Read-only reports are available only under `show fne`. `show fne health` reports health
 and alarms for the configured FNE health targets.
 
