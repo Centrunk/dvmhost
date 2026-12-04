@@ -145,13 +145,15 @@ namespace network
          */
         virtual void removeLocalUnitRegistration(uint32_t peerId, uint32_t unitId) = 0;
         /**
-         * @brief Points the unit route for a SUID at a link.
+         * @brief Points the unit route for a SUID at a link. Called with the P25RoamingService mutex held: it must not
+         *  call back into a roaming service or take any lock other than a leaf lock.
          * @param suid Subscriber SUID.
          * @param link Next-hop link.
          */
         virtual void setUnitRoute(const roaming::SUID& suid, const P25RoamingLink& link) = 0;
         /**
-         * @brief Removes the unit route for a SUID when it uses the link.
+         * @brief Removes the unit route for a SUID when it uses the link. Called with the P25RoamingService mutex held:
+         *  it must not call back into a roaming service or take any lock other than a leaf lock.
          * @param suid Subscriber SUID.
          * @param link Next-hop link.
          */
@@ -192,6 +194,15 @@ namespace network
     /**
      * @brief Implements the FNE side of P25 unit mobility (TIA-102.BACA-B Home and Serving RFSS functions carried
      *  over DVM ROAMING messages): routing, transactions, home location and served-roamer tables.
+     *
+     *  Threads and lock order: any FNE thread may call in. One mutex guards all state; sends and host updates are
+     *  queued and run after it is released, so the service calls nothing that can reach another roaming service or
+     *  a TrafficNetwork lock while it holds the mutex. The one exception is the home-side SUID route
+     *  (P25RoamingServiceHost::setUnitRoute and eraseUnitRoute), changed while the mutex is held so that the route
+     *  always follows the order in which the home location table changed; the host implementation touches only the
+     *  UnitRouteRegistry, whose own mutex is a leaf. The order is P25RoamingService mutex -> UnitRouteRegistry mutex.
+     *  The call, group call and supplementary data services consult this service while holding their own mutex
+     *  (their mutex -> P25RoamingService mutex), never the reverse.
      * @ingroup fne_network
      */
     class HOST_SW_API P25RoamingService {
@@ -592,6 +603,17 @@ namespace network
             roaming::GroupServiceProfile profile;       //!< Group service profile sent with it.
         };
         std::unordered_map<uint64_t, GroupStatusSent> m_groupStatusSent;               //!< Keyed by packed SGID.
+
+        /**
+         * @brief Home-site registrations of a home unit seen while Serving Registrations of that unit are between the
+         *  unlocked lookup of its home site and their locked handling.
+         * @ingroup fne_network
+         */
+        struct LocalRegWatch {
+            uint32_t refs = 0U;                         //!< Serving Registrations of the unit inside that window.
+            uint64_t serial = 0U;                       //!< Home-site registrations of the unit seen since the entry was made.
+        };
+        std::unordered_map<uint32_t, LocalRegWatch> m_localRegWatch;                    //!< Keyed by home Unit ID.
 
         /**
          * @brief Checks a WACN ID and System ID against this system (caller holds m_mutex).

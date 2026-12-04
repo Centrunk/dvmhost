@@ -395,6 +395,15 @@ namespace network
          */
         static const char* admissionRefusal(bool hasReg, const P25RoamingService::GroupServingRecord& reg, bool talkerOk, uint8_t serviceOptions);
         /**
+         * @brief Checks that a link negotiated call control between FNEs and logs a message dropped on one that did
+         *  not. Called before the service lock is taken and again under it, as the link may go down in between (the
+         *  P25RoamingService mutex is taken after m_mutex, never the reverse).
+         * @param ingress Link the message arrived on.
+         * @param subFunc ROAMING sub-function of the message.
+         * @returns bool True if the link negotiated call control and its far end is an FNE; otherwise, false.
+         */
+        bool ingressCapable(const P25RoamingLink& ingress, uint8_t subFunc) const;
+        /**
          * @brief Allocates a nonzero identifier (segment ID, call ID or stream ID).
          * @returns uint32_t Identifier.
          */

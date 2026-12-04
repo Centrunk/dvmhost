@@ -54,9 +54,7 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
 {
     // call control runs only on links where both ends negotiated it, and only with a system identity
     bool ingressFne = false;
-    if (!m_roaming->linkCallControl(ingress, ingressFne)) {
-        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u subFunc = $%02X on a link without unit call control, dropped", linkName(ingress),
-            ingress.peerId, subFunc);
+    if (!ingressCapable(ingress, subFunc, ingressFne)) {
         return;
     }
 
@@ -77,6 +75,12 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
 
         {
             std::lock_guard<std::mutex> lock(m_mutex);
+
+            // the link may have gone down since it was checked; nothing is changed for a link already cleared
+            if (!ingressCapable(ingress, subFunc, ingressFne)) {
+                return;
+            }
+
             handleRejected(actions, ingress, gen.txnId, gen.rejectedSubFunc);
         }
 
@@ -127,6 +131,12 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+
+        // the link may have gone down since it was checked; nothing is created for a link already cleared
+        if (!ingressCapable(ingress, subFunc, ingressFne)) {
+            return;
+        }
+
         switch (subFunc) {
         case NET_SUBFUNC::ROAM_CALL_SETUP:
             handleSetup(actions, ingress, ingressFne, msg, calling, called, nowMs);
@@ -539,6 +549,19 @@ const P25RoamingCallService::Hop& P25RoamingCallService::inHop(const Call& call)
 const P25RoamingCallService::Hop& P25RoamingCallService::outHop(const Call& call)
 {
     return call.prev.sent ? call.prev : call.next;
+}
+
+/* Checks that a link negotiated unit call control and logs a message dropped on one that did not. */
+
+bool P25RoamingCallService::ingressCapable(const P25RoamingLink& ingress, uint8_t subFunc, bool& ingressFne) const
+{
+    if (!m_roaming->linkCallControl(ingress, ingressFne)) {
+        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u subFunc = $%02X on a link without unit call control, dropped", linkName(ingress),
+            ingress.peerId, subFunc);
+        return false;
+    }
+
+    return true;
 }
 
 /* Makes the host-side lookups for a party. */

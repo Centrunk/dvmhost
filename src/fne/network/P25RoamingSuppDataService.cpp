@@ -60,9 +60,7 @@ P25RoamingSuppDataService::P25RoamingSuppDataService(P25RoamingService* roaming,
 void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs)
 {
     // supplementary data runs only on roaming capable links, and only with a system identity
-    if (!m_roaming->isLinkCapable(ingress)) {
-        LogWarning(LOG_MASTER, "P25 ROAMING SD, %s %u subFunc = $%02X on a link that is not roaming capable, dropped", linkName(ingress),
-            ingress.peerId, subFunc);
+    if (!ingressCapable(ingress, subFunc)) {
         return;
     }
 
@@ -84,6 +82,12 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
 
         {
             std::lock_guard<std::mutex> lock(m_mutex);
+
+            // the link may have gone down since it was checked; nothing is changed for a link already cleared
+            if (!ingressCapable(ingress, subFunc)) {
+                return;
+            }
+
             handleRejected(actions, ingress, gen.txnId, gen.rejectedSubFunc, nowMs);
         }
 
@@ -109,6 +113,12 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
 
         {
             std::lock_guard<std::mutex> lock(m_mutex);
+
+            // the link may have gone down since it was checked; nothing is created for a link already cleared
+            if (!ingressCapable(ingress, subFunc)) {
+                return;
+            }
+
             handleInterest(actions, ingress, ingressFne, msg, groupHomed, nowMs);
         }
 
@@ -163,6 +173,12 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+
+        // the link may have gone down since it was checked; nothing is created for a link already cleared
+        if (!ingressCapable(ingress, subFunc)) {
+            return;
+        }
+
         switch (subFunc) {
         case NET_SUBFUNC::ROAM_SD_REQ:
             handleRequest(actions, ingress, ingressFne, msg, view, nowMs);
@@ -406,6 +422,19 @@ SGID P25RoamingSuppDataService::affiliatedGroup(uint32_t peerId, const SUID& sou
     }
 
     return sgid;
+}
+
+/* Checks that a link negotiated P25 roaming and logs a message dropped on one that did not. */
+
+bool P25RoamingSuppDataService::ingressCapable(const P25RoamingLink& ingress, uint8_t subFunc) const
+{
+    if (!m_roaming->isLinkCapable(ingress)) {
+        LogWarning(LOG_MASTER, "P25 ROAMING SD, %s %u subFunc = $%02X on a link that is not roaming capable, dropped", linkName(ingress),
+            ingress.peerId, subFunc);
+        return false;
+    }
+
+    return true;
 }
 
 /* Gets whether the far end of a link is a foreign FNE. */

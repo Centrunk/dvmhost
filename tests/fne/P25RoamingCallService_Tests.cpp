@@ -78,7 +78,8 @@ namespace {
             localPeers(),
             profile(),
             profiles(),
-            links()
+            links(),
+            inAuthorize()
         {
             mobility.setIdentity(net, sys, ROAM_DEFAULT_EXPIRES);
             profile.unitCall = RoamUnitCall::BOTH;
@@ -105,11 +106,18 @@ namespace {
             return true;
         }
         /**
-         * @brief Answers from the authorized set.
+         * @brief Runs the in-window hook, then answers from the authorized set.
          * @param unitId Unit ID.
          * @returns bool True if authorized.
          */
-        bool isHomeUnitAuthorized(uint32_t unitId) override { return authorized.count(unitId) > 0U; }
+        bool isHomeUnitAuthorized(uint32_t unitId) override
+        {
+            if (inAuthorize) {
+                inAuthorize(unitId);
+            }
+
+            return authorized.count(unitId) > 0U;
+        }
         /**
          * @brief Answers from the inhibited set.
          * @param unitId Unit ID.
@@ -192,6 +200,8 @@ namespace {
         UnitProfile profile;
         std::map<uint32_t, UnitProfile> profiles;
         std::map<uint64_t, Delivery> links;
+        //! Called with the Unit ID from isHomeUnitAuthorized(), which call control calls without its lock.
+        std::function<void(uint32_t)> inAuthorize;
     };
 
     // ---------------------------------------------------------------------------
@@ -1656,4 +1666,29 @@ TEST_CASE("Roaming home carries the unit service profile in the registration res
     CHECK(rsp.size() == MSG_ROAM_SERVING_REG_RSP_LEN);
     CHECK_FALSE(serving.hasProfile);
     CHECK(serving.profile.unitCall == RoamUnitCall::NONE);
+}
+
+TEST_CASE("Roaming call control creates no call for a link that went down while the party lookups ran", "[p25][fne][roaming][call][harness]")
+{
+    Chain chain;
+    FakeHost second(chain.h1, 2002U, 2U);
+    const SUID x2 = { WACN, 0x911U, 0x0F4241U };
+    chain.h1.authorized.insert(x2.unitId);
+    chain.h1.localPeers[X.unitId] = chain.hostH1.link.peerId;
+    chain.h1.localPeers[x2.unitId] = second.link.peerId;
+
+    // the calling host's link drops between the unlocked capability check and the locked block that would create the call
+    const P25RoamingLink calling = chain.hostH1.link;
+    bool dropped = false;
+    chain.h1.inAuthorize = [&chain, &dropped, calling](uint32_t) {
+        if (!dropped) {
+            dropped = true;
+            chain.h1.mobility.linkDown(calling);
+            chain.h1.calls.linkDown(calling);
+        }
+    };
+    chain.hostH1.send(hostSetup(chain.hostH1, X, x2));
+    REQUIRE(dropped);
+    CHECK(chain.h1.calls.callCount() == 0U);
+    CHECK(second.received(NET_SUBFUNC::ROAM_CALL_SETUP).empty());
 }

@@ -607,6 +607,13 @@ public:
      * @return Peer ID, or 0 when no route exists.
      */
     static uint32_t findSuidRoute(network::TrafficNetwork& network, const network::roaming::SUID& suid);
+    /**
+     * @brief Sets a callback run with the peer ID once a SUID announcement has found its peer, before the SUID tables
+     *  are changed (nullptr clears it).
+     * @param network The TrafficNetwork instance.
+     * @param handler Callback.
+     */
+    static void setSuidAnnouncementHandler(network::TrafficNetwork& network, std::function<void(uint32_t)> handler);
 
     /**
      * @brief Registers and affiliates a foreign SU behind a peer.
