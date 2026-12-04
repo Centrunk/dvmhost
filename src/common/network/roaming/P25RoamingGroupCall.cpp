@@ -271,7 +271,24 @@ bool RoamingGroupCall::validate(const GroupCallMessage& msg)
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
         return (zeroTalker || Roaming::validParty(msg.talker)) && msg.streamId != 0U;
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE:
-        return msg.scope <= GroupReleaseScope::CALL && msg.reason <= GroupReleaseReason::NO_MEMBERS;
+        return msg.scope <= GroupReleaseScope::CALL && validReleaseReason(msg.reason);
+    default:
+        return false;
+    }
+}
+
+/* Checks whether a reason is a defined release reason. */
+
+bool RoamingGroupCall::validReleaseReason(uint8_t reason)
+{
+    switch (reason) {
+    case GroupReleaseReason::NORMAL:
+    case GroupReleaseReason::HANG_TIME:
+    case GroupReleaseReason::NO_RESPONSE:
+    case GroupReleaseReason::LINK_DOWN:
+    case GroupReleaseReason::DEREGISTERED:
+    case GroupReleaseReason::NO_MEMBERS:
+        return true;
     default:
         return false;
     }

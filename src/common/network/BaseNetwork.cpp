@@ -127,7 +127,7 @@ bool BaseNetwork::writeGrantReq(const uint8_t mode, const uint32_t srcId, const 
     ::memset(buffer, 0x00U, MSG_HDR_SIZE);
 
     // bytes 4-8 carry the source radio's home WACN ID and System ID; zero means own system
-    if (!roaming::Roaming::encodeGrantSource(buffer, srcNetId, srcSysId)) {
+    if (!roaming::Roaming::encodeGrantSource(buffer, MSG_HDR_SIZE, srcNetId, srcSysId)) {
         return false;
     }
 
@@ -159,7 +159,7 @@ bool BaseNetwork::writeGrantRelease(const uint8_t mode, const uint32_t srcId, co
 
     // bytes 4-8 carry the source radio's home WACN ID and System ID as in the grant request; zero means own system
     //  (older peers ignore them)
-    if (!roaming::Roaming::encodeGrantSource(buffer, srcNetId, srcSysId)) {
+    if (!roaming::Roaming::encodeGrantSource(buffer, MSG_HDR_SIZE, srcNetId, srcSysId)) {
         return false;
     }
 

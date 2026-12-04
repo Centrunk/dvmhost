@@ -771,12 +771,14 @@ namespace network
                 bool* unitCall = nullptr);
             /**
              * @brief Writes the source WACN ID and System ID into a GRANT_REQ message (bytes 4-6 and 7-8).
-             * @param[in,out] buffer GRANT_REQ buffer of at least ROAM_GRANT_REQ_LEN bytes.
+             * @param[in,out] buffer GRANT_REQ buffer.
+             * @param length Buffer length in bytes; at least ROAM_GRANT_REQ_LEN.
              * @param netId Source WACN ID (0 = own system).
              * @param sysId Source System ID (0 = own system).
-             * @returns bool True if written; false if out of range (buffer unchanged).
+             * @returns bool True if written; false if the buffer is short or the identity is out of range (buffer
+             *  unchanged).
              */
-            static bool encodeGrantSource(uint8_t* buffer, uint32_t netId, uint32_t sysId);
+            static bool encodeGrantSource(uint8_t* buffer, uint32_t length, uint32_t netId, uint32_t sysId);
             /**
              * @brief Reads the source WACN ID and System ID from a GRANT_REQ message.
              * @param[in] buffer GRANT_REQ bytes.
@@ -798,51 +800,6 @@ namespace network
             static bool readConfigNumber(const json::object& object, const char* key, bool required, uint32_t& value);
 
             /**
-             * @brief Writes a SUID field group.
-             * @param suid SUID to write.
-             * @param[out] buffer Output buffer.
-             * @param offset Byte offset of the group.
-             */
-            static void writeSUID(const SUID& suid, uint8_t* buffer, uint32_t offset);
-            /**
-             * @brief Reads and range-checks a SUID field group.
-             * @param[in] buffer Input buffer (length already validated).
-             * @param offset Byte offset of the group.
-             * @param[out] suid Decoded SUID.
-             * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
-             */
-            static bool readSUID(const uint8_t* buffer, uint32_t offset, SUID& suid);
-            /**
-             * @brief Writes an RFSS identity field group.
-             * @param rfss RFSS identity to write.
-             * @param[out] buffer Output buffer.
-             * @param offset Byte offset of the group.
-             */
-            static void writeRfss(const RfssIdentity& rfss, uint8_t* buffer, uint32_t offset);
-            /**
-             * @brief Reads and range-checks an RFSS identity field group.
-             * @param[in] buffer Input buffer (length already validated).
-             * @param offset Byte offset of the group.
-             * @param[out] rfss Decoded RFSS identity.
-             * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
-             */
-            static bool readRfss(const uint8_t* buffer, uint32_t offset, RfssIdentity& rfss);
-            /**
-             * @brief Writes an SGID field group (WACN ID 3, System ID 2, Group ID 2).
-             * @param sgid SGID to write.
-             * @param[out] buffer Output buffer.
-             * @param offset Byte offset of the group.
-             */
-            static void writeSGID(const SGID& sgid, uint8_t* buffer, uint32_t offset);
-            /**
-             * @brief Reads and range-checks an SGID field group.
-             * @param[in] buffer Input buffer (length already validated).
-             * @param offset Byte offset of the group.
-             * @param[out] sgid Decoded SGID.
-             * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
-             */
-            static bool readSGID(const uint8_t* buffer, uint32_t offset, SGID& sgid);
-            /**
              * @brief Checks that a SUID names an assigned system and a nonzero Unit ID, as every party of a call or
              *  of a supplementary data transaction does.
              * @param suid SUID to check.
@@ -851,6 +808,60 @@ namespace network
             static bool validParty(const SUID& suid);
 
         private:
+            friend class RoamingCall;
+            friend class RoamingGroupCall;
+            friend class RoamingSuppData;
+
+            /**
+             * @brief Writes a SUID field group. The caller must have proven the buffer holds the 8-byte group at offset.
+             * @param suid SUID to write.
+             * @param[out] buffer Output buffer.
+             * @param offset Byte offset of the group.
+             */
+            static void writeSUID(const SUID& suid, uint8_t* buffer, uint32_t offset);
+            /**
+             * @brief Reads and range-checks a SUID field group. The caller must have proven the buffer holds the 8-byte
+             *  group at offset.
+             * @param[in] buffer Input buffer (length already validated).
+             * @param offset Byte offset of the group.
+             * @param[out] suid Decoded SUID.
+             * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
+             */
+            static bool readSUID(const uint8_t* buffer, uint32_t offset, SUID& suid);
+            /**
+             * @brief Writes an RFSS identity field group. The caller must have proven the buffer holds the 6-byte group
+             *  at offset.
+             * @param rfss RFSS identity to write.
+             * @param[out] buffer Output buffer.
+             * @param offset Byte offset of the group.
+             */
+            static void writeRfss(const RfssIdentity& rfss, uint8_t* buffer, uint32_t offset);
+            /**
+             * @brief Reads and range-checks an RFSS identity field group. The caller must have proven the buffer holds
+             *  the 6-byte group at offset.
+             * @param[in] buffer Input buffer (length already validated).
+             * @param offset Byte offset of the group.
+             * @param[out] rfss Decoded RFSS identity.
+             * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
+             */
+            static bool readRfss(const uint8_t* buffer, uint32_t offset, RfssIdentity& rfss);
+            /**
+             * @brief Writes an SGID field group (WACN ID 3, System ID 2, Group ID 2). The caller must have proven the
+             *  buffer holds the 7-byte group at offset.
+             * @param sgid SGID to write.
+             * @param[out] buffer Output buffer.
+             * @param offset Byte offset of the group.
+             */
+            static void writeSGID(const SGID& sgid, uint8_t* buffer, uint32_t offset);
+            /**
+             * @brief Reads and range-checks an SGID field group. The caller must have proven the buffer holds the 7-byte
+             *  group at offset.
+             * @param[in] buffer Input buffer (length already validated).
+             * @param offset Byte offset of the group.
+             * @param[out] sgid Decoded SGID.
+             * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
+             */
+            static bool readSGID(const uint8_t* buffer, uint32_t offset, SGID& sgid);
             /**
              * @brief Writes one SUID announcement entry.
              * @param withTalkgroup Flag indicating the GRP_AFFIL_SUID layout.

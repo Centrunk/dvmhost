@@ -330,6 +330,47 @@ TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[p25]
     }
 }
 
+TEST_CASE("Group call release accepts exactly the defined reasons", "[p25][network][roaming][grpcall]")
+{
+    // hand-assembled release: common 23 bytes, scope SEGMENT, then the reason byte under test
+    auto decodeReason = [](uint8_t reason) {
+        const std::vector<uint8_t> bytes = expected({ 0x00U, reason });
+        GroupCallMessage msg;
+        msg.callId = 0x55555555U;
+        const RoamDecode::E status = RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, bytes.data(), (uint32_t)bytes.size(), msg);
+        if (status == RoamDecode::OK) {
+            CHECK(msg.reason == reason);
+        }
+        else {
+            CHECK(msg.callId == 0x55555555U);
+        }
+        return status;
+    };
+
+    GroupCallMessage msg = base(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE);
+    msg.scope = GroupReleaseScope::SEGMENT;
+    uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
+
+    SECTION("Defined") {
+        for (uint8_t reason : { (uint8_t)GroupReleaseReason::NORMAL, (uint8_t)GroupReleaseReason::HANG_TIME,
+                (uint8_t)GroupReleaseReason::NO_RESPONSE, (uint8_t)GroupReleaseReason::LINK_DOWN,
+                (uint8_t)GroupReleaseReason::DEREGISTERED, (uint8_t)GroupReleaseReason::NO_MEMBERS }) {
+            CHECK(decodeReason(reason) == RoamDecode::OK);
+            msg.reason = reason;
+            CHECK(encode(msg) == expected({ 0x00U, reason }));
+        }
+    }
+
+    SECTION("Undefined") {
+        // 4 is unassigned, 7 is one past the last reason
+        for (uint8_t reason : { (uint8_t)0x04U, (uint8_t)0x07U, (uint8_t)0xFFU }) {
+            CHECK(decodeReason(reason) == RoamDecode::OUT_OF_RANGE);
+            msg.reason = reason;
+            CHECK(RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
+        }
+    }
+}
+
 TEST_CASE("Group call messages are told apart from other ROAMING messages", "[p25][network][roaming][grpcall]")
 {
     CHECK(RoamingGroupCall::isGroupCallSubFunc(0x50U));

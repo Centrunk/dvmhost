@@ -867,9 +867,9 @@ bool Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& cap
 
 /* Writes the source WACN ID and System ID into a GRANT_REQ message. */
 
-bool Roaming::encodeGrantSource(uint8_t* buffer, uint32_t netId, uint32_t sysId)
+bool Roaming::encodeGrantSource(uint8_t* buffer, uint32_t length, uint32_t netId, uint32_t sysId)
 {
-    if (buffer == nullptr || !SUID::validSystem(netId, sysId)) {
+    if (buffer == nullptr || length < ROAM_GRANT_REQ_LEN || !SUID::validSystem(netId, sysId)) {
         return false;
     }
 
@@ -927,6 +927,17 @@ bool Roaming::readConfigNumber(const json::object& object, const char* key, bool
     value = (uint32_t)number;
     return true;
 }
+
+/* Checks that a SUID names an assigned system and a nonzero Unit ID. */
+
+bool Roaming::validParty(const SUID& suid)
+{
+    return suid.valid() && suid.unitId != 0U && SUID::validIdentity(suid.netId, suid.sysId);
+}
+
+// ---------------------------------------------------------------------------
+//  Private Class Members
+// ---------------------------------------------------------------------------
 
 /* Writes a SUID field group. */
 
@@ -1004,17 +1015,6 @@ bool Roaming::readSGID(const uint8_t* buffer, uint32_t offset, SGID& sgid)
     sgid.groupId = groupId;
     return true;
 }
-
-/* Checks that a SUID names an assigned system and a nonzero Unit ID. */
-
-bool Roaming::validParty(const SUID& suid)
-{
-    return suid.valid() && suid.unitId != 0U && SUID::validIdentity(suid.netId, suid.sysId);
-}
-
-// ---------------------------------------------------------------------------
-//  Private Class Members
-// ---------------------------------------------------------------------------
 
 /* Writes a group service profile field group. */
 
