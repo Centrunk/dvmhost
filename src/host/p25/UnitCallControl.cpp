@@ -91,41 +91,12 @@ UnitCallControl::UnitCallControl(Control* p25) :
 
 void UnitCallControl::processRequest(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions)
 {
-    ActionList actions;
-    std::unique_lock<std::mutex> lock(m_mutex);
-
-    // a request between the parties of a call already held: a repeat during setup is acknowledged again, and a
-    //  request during an established call reuses its voice channel with the requesting unit talking
-    for (auto it = m_calls.begin(); it != m_calls.end(); ++it) {
-        const bool forward = it->caller.suid == caller.suid && it->called.suid == called.suid;
-        const bool reverse = it->caller.suid == called.suid && it->called.suid == caller.suid;
-        if (!forward && !reverse) {
-            continue;
-        }
-
-        if (it->state == State::CONNECTED && it->grantOwner != 0U && m_p25->m_affiliations->isGranted(it->grantOwner)) {
-            const UnitParty talker = caller;
-            const UnitParty other = forward ? it->called : it->caller;
-            const uint8_t grantOptions = it->serviceOptions;
-            lock.unlock();
-            m_p25->m_control->writeRF_TSDU_Grant(talker.address, other.address, grantOptions, false, true, false, 0U, false, 0U,
-                &talker, &other);
-            return;
-        }
-
-        if (forward && it->role == CallRole::CALLING_SERVING && it->state != State::CONNECTED) {
-            lock.unlock();
-            m_p25->m_control->writeRF_TSDU_ACK_FNE(caller.address, TSBKO::IOSP_UU_VCH, false, true);
-            return;
-        }
-
-        LogWarning(LOG_RF, "P25 ROAMING CALL, unit-to-unit request while a call between the units is being set up, srcId = %u, callId = %08X",
-            caller.address, it->callId);
-        denyCaller(actions, caller.address, ReasonCode::DENY_SVC_IN_USE);
-        lock.unlock();
-        runActions(actions);
+    if (processHeldRequest(caller, called)) {
         return;
     }
+
+    ActionList actions;
+    std::unique_lock<std::mutex> lock(m_mutex);
 
     // call control needs the FNE to have confirmed it for this link
     if (!negotiated()) {
@@ -512,6 +483,13 @@ void UnitCallControl::processAvailabilityRequest(const UnitParty& caller, const 
     const uint32_t srcId = caller.address;
     const uint32_t calledId = called.address;
 
+    // a roamer of this system and one of its units are both named here by their addresses; a request between them
+    //  during a call set up by unit call control belongs to that call, whose signalling between systems is carried
+    //  by call control, so it must not continue on the path below and go to the network as a trunking block
+    if (processHeldRequest(caller, called)) {
+        return;
+    }
+
     if (m_p25->m_affiliations->isU2UGranted(caller.address, called.address)) {
         // control-channel continuation of an active message-trunked U2U call;
         // address the existing assignment to the requesting SU and do not
@@ -533,7 +511,7 @@ void UnitCallControl::processAvailabilityRequest(const UnitParty& caller, const 
 
     if (m_p25->m_control->m_unitToUnitAvailCheck) {
         startU2UAvailabilityTransaction(caller, called, serviceOptions, true, true, mfId);
-        m_p25->m_control->writeRF_TSDU_UU_Ans_Req(caller, called, serviceOptions);
+        m_p25->m_control->writeRF_TSDU_UU_Ans_Req(caller, called, serviceOptions, false);
     }
     else {
         // some SUs use manual-answer signaling even when the FNE grants an unchecked
@@ -686,6 +664,49 @@ void UnitCallControl::resetU2UAvailabilityTransactions()
 bool UnitCallControl::negotiated() const
 {
     return m_p25->m_network != nullptr && m_p25->m_network->isP25RoamingActive() && m_p25->m_network->isMasterP25UnitCall();
+}
+
+/* Answers a unit-to-unit request between the parties of a call already held. */
+
+bool UnitCallControl::processHeldRequest(const UnitParty& caller, const UnitParty& called)
+{
+    ActionList actions;
+    std::unique_lock<std::mutex> lock(m_mutex);
+
+    // a repeat during setup is acknowledged again, and a request during an established call reuses its voice channel
+    //  with the requesting unit talking; the grant, acknowledgement and deny stay off the network
+    for (auto it = m_calls.begin(); it != m_calls.end(); ++it) {
+        const bool forward = it->caller.suid == caller.suid && it->called.suid == called.suid;
+        const bool reverse = it->caller.suid == called.suid && it->called.suid == caller.suid;
+        if (!forward && !reverse) {
+            continue;
+        }
+
+        if (it->state == State::CONNECTED && it->grantOwner != 0U && m_p25->m_affiliations->isGranted(it->grantOwner)) {
+            const UnitParty talker = caller;
+            const UnitParty other = forward ? it->called : it->caller;
+            const uint8_t grantOptions = it->serviceOptions;
+            lock.unlock();
+            m_p25->m_control->writeRF_TSDU_Grant(talker.address, other.address, grantOptions, false, true, false, 0U, false, 0U,
+                &talker, &other);
+            return true;
+        }
+
+        if (forward && it->role == CallRole::CALLING_SERVING && it->state != State::CONNECTED) {
+            lock.unlock();
+            m_p25->m_control->writeRF_TSDU_ACK_FNE(caller.address, TSBKO::IOSP_UU_VCH, false, true);
+            return true;
+        }
+
+        LogWarning(LOG_RF, "P25 ROAMING CALL, unit-to-unit request while a call between the units is being set up, srcId = %u, callId = %08X",
+            caller.address, it->callId);
+        denyCaller(actions, caller.address, ReasonCode::DENY_SVC_IN_USE);
+        lock.unlock();
+        runActions(actions);
+        return true;
+    }
+
+    return false;
 }
 
 /* Allocates a nonzero segment or call ID. */
@@ -1114,12 +1135,14 @@ void UnitCallControl::handleSetup(ActionList& actions, const CallMessage& msg)
         return;
     }
 
-    // a calling unit with no address here is named by its full identity in the extended answer request
+    // a calling unit with no address here is named by its full identity in the extended answer request; the request
+    //  stays at this site even when both units have addresses here (a roamer of this system calling one of its units),
+    //  because call control carries the call between systems and the FNE drops a trunking block with a roaming party
     const UnitParty ansCaller = it->caller;
     const UnitParty ansCalled = it->called;
     const uint8_t ansOptions = it->serviceOptions;
     actions.push_back([this, ansCaller, ansCalled, ansOptions]() {
-        m_p25->m_control->writeRF_TSDU_UU_Ans_Req(ansCaller, ansCalled, ansOptions);
+        m_p25->m_control->writeRF_TSDU_UU_Ans_Req(ansCaller, ansCalled, ansOptions, true);
     });
     it->state = State::AWAIT_ANSWER;
     it->timer.setTimeout(UNIT_CALL_ANSWER_TIMEOUT);

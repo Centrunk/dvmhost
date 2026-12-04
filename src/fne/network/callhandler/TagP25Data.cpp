@@ -849,8 +849,11 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         const bool unitToUnitTsbk = duid == DUID::TSDU && tsbk != nullptr &&
             (tsbk->getLCO() == TSBKO::IOSP_UU_VCH || tsbk->getLCO() == TSBKO::IOSP_UU_ANS);
         if (unitToUnitTsbk && (roamingSrc || roamingDst)) {
-            LogWarning(LOG_P25, "PEER %u unit-to-unit voice request or answer with a roaming party needs roaming call control, dropped, srcId = %u, dstId = %u",
-                peerId, srcId, dstId);
+            uint32_t suppressed = 0U;
+            if (m_network->roamingIngressDropWarn(peerId, suppressed)) {
+                LogWarning(LOG_P25, "PEER %u unit-to-unit voice request or answer with a roaming party needs roaming call control, dropped, srcId = %u, dstId = %u, suppressed = %u",
+                    peerId, srcId, dstId, suppressed);
+            }
             return false;
         }
 

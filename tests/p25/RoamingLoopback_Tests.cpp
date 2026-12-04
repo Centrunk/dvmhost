@@ -132,6 +132,23 @@ namespace {
     }
 
     /**
+     * @brief Builds an independently encoded CAN_SRV_REQ ISP trunking block: octet 2 the AIV flag and the service
+     *  type, octet 3 the reason, octets 4 - 6 the additional information, octets 7 - 9 the source address.
+     * @param srcId Cancelling unit (source address).
+     * @param service Opcode of the service cancelled.
+     * @param targetId Additional information (the other unit of a unit-to-unit service).
+     * @param[out] raw Trunking block (12 bytes).
+     */
+    void cancelServiceRequest(uint32_t srcId, uint8_t service, uint32_t targetId, uint8_t* raw)
+    {
+        uuVchRequest(srcId, targetId, raw);
+        raw[0U] = 0x80U | p25::defines::TSBKO::ISP_CAN_SRV_REQ;
+        raw[2U] = 0x80U | (service & 0x3FU);                                       // AIV set, service type
+        raw[3U] = 0x00U;                                                            // reason
+        edac::CRC::addCCITT162(raw, p25::defines::P25_TSBK_LENGTH_BYTES);
+    }
+
+    /**
      * @brief Builds an extended unit-addressed request AMBT naming the target by its full identity
      *  (TIA-102.AABC-D 6.2.8, 6.2.9).
      * @param opcode AMBT opcode.
@@ -403,6 +420,47 @@ namespace {
          * @returns bool True if accepted on air.
          */
         bool registerHomeUnitAtB(uint32_t unitId) { return registerOwnUnit(hostB1, SYS_B, unitId); }
+
+        /**
+         * @brief Lists the P25 network messages carrying a legacy unit-to-unit trunking block that any endpoint wrote
+         *  since the trace was last cleared: a voice channel request or grant, an answer request or response, a cancel
+         *  service request, or an acknowledge, queue or deny response (message octets 0 - 3 the tag, octet 4 the LCO,
+         *  octet 22 the DUID).
+         * @returns std::vector<std::string> One entry per message, naming the LCO and the sending and receiving ports.
+         */
+        std::vector<std::string> legacyUnitBlocks() const
+        {
+            using namespace p25::defines;
+
+            const size_t offset = RTP_HEADER_LENGTH_BYTES + RTP_EXTENSION_HEADER_LENGTH_BYTES + RTP_FNE_HEADER_LENGTH_BYTES;
+            std::vector<std::string> blocks;
+            for (const LoopbackFabric::Trace& datagram : fabric.trace) {
+                if (datagram.data.size() < offset + 24U) {
+                    continue;
+                }
+
+                const uint8_t* message = datagram.data.data() + offset;
+                if (::memcmp(message, TAG_P25_DATA, 4U) != 0 || message[22U] != DUID::TSDU) {
+                    continue;
+                }
+
+                switch (message[4U]) {
+                case TSBKO::IOSP_UU_VCH:
+                case TSBKO::IOSP_UU_ANS:
+                case TSBKO::ISP_CAN_SRV_REQ:
+                case TSBKO::IOSP_ACK_RSP:
+                case TSBKO::OSP_QUE_RSP:
+                case TSBKO::OSP_DENY_RSP:
+                    blocks.push_back("LCO " + std::to_string(message[4U]) + " from port " + std::to_string(datagram.from) +
+                        " to port " + std::to_string(datagram.to));
+                    break;
+                default:
+                    break;
+                }
+            }
+
+            return blocks;
+        }
 
         LoopbackFNE fneA;                           //!< System A's FNE (serving system of the roamer).
         LoopbackFNE fneB;                           //!< System B's FNE (home system of the roamer).
@@ -911,14 +969,13 @@ TEST_CASE("P25 roaming loopback: a unit call across the two FNEs is denied to th
 }
 
 /*
- * Product defect (left unfixed, see the report): when roaming call control sets up a call to a unit at the called
- *  serving site, the called serving host classifies the pair as plain because both parties are its own units with
- *  addresses (ControlSignaling::writeRF_TSDU_UU_Ans_Req, isPlainUnitPair), so it also hands the UU_ANS_REQ to the
- *  network as a trunking block. FNE B names both units by its system identity and relays the block over the link
- *  (TagP25Data.cpp, upstream party naming), and FNE A drops it as a unit-to-unit request with a roaming party that
- *  needs roaming call control, logging a warning on every such call. Roaming call control alone carries the call.
+ * A call set up by roaming call control is carried between systems by the call control messages alone. When the
+ *  caller is a roamer of the called unit's own system, the called serving host knows both units by their addresses,
+ *  yet none of the call's trunking blocks (answer request, answer response, grant, a talk-back request, cancel, or
+ *  the responses) may go to the network as a legacy block: the home FNE would name the roamer by home identity and
+ *  relay the block to the serving FNE, which drops it as a unit-to-unit block that needs roaming call control.
  */
-TEST_CASE("P25 roaming loopback: a roaming call's answer request is not handed to the network as a trunking block", "[p25][roaming][roamloop][u2u][!shouldfail]")
+TEST_CASE("P25 roaming loopback: a roaming call's answer request is not handed to the network as a trunking block", "[p25][roaming][roamloop][u2u]")
 {
     using namespace p25::defines;
 
@@ -926,34 +983,174 @@ TEST_CASE("P25 roaming loopback: a roaming call's answer request is not handed t
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.registerHomeUnitAtB(HOME_UNIT_B));
+    REQUIRE(world.registerOwnUnit(world.hostA1, SYS_A, OWN_A));
+    world.hostA1.clearAir();
     world.hostB1.clearAir();
     world.fabric.trace.clear();
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
 
-    world.hostA1.select();
-    REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control,
-        extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, WACN, SYS_B, HOME_UNIT_B)));
-    REQUIRE(world.fabric.pump());
-    world.hostB1.drainAir();
-    REQUIRE_FALSE(world.hostB1.aired(TSBKO::IOSP_UU_ANS).empty());
-
-    // P25 network messages carrying a UU_ANS trunking block (message octet 4 the LCO, octet 22 the DUID), by sender
-    const size_t offset = RTP_HEADER_LENGTH_BYTES + RTP_EXTENSION_HEADER_LENGTH_BYTES + RTP_FNE_HEADER_LENGTH_BYTES;
-    const auto answerBlocks = [&](uint16_t from) {
-        uint32_t count = 0U;
-        for (const LoopbackFabric::Trace& datagram : world.fabric.trace) {
-            if (datagram.from != from || datagram.data.size() < offset + 24U) {
-                continue;
-            }
-
-            const uint8_t* message = datagram.data.data() + offset;
-            if (::memcmp(message, TAG_P25_DATA, 4U) == 0 && message[22U] == DUID::TSDU && message[4U] == TSBKO::IOSP_UU_ANS) {
-                count++;
-            }
-        }
-
-        return count;
+    const auto drain = [&]() {
+        world.hostA1.drainAir();
+        world.hostB1.drainAir();
     };
 
-    CHECK(answerBlocks(HOST_B1_PORT) == 0U);
-    CHECK(answerBlocks(LINK_B_PORT) == 0U);
+    // the roamer at A asks for a call to a unit of its home system by its full identity
+    const auto roamerCalls = [&](uint32_t unitId) {
+        world.hostA1.select();
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control,
+            extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, WACN, SYS_B, unitId)));
+        REQUIRE(world.fabric.pump());
+        drain();
+    };
+
+    // the home unit at B answers the roamer, which it knows by the roamer's address in system B
+    const auto homeUnitAnswers = [&](uint8_t response) {
+        uuAnswerResponse(HOME_UNIT_B, ROAMER, response, raw);
+        REQUIRE(world.hostB1.rf(raw));
+        REQUIRE(world.fabric.pump());
+        drain();
+    };
+
+    // the call is set up at B1 with both units known there by their addresses: the abbreviated answer request
+    const auto answerRequestedAtB = [&]() {
+        const std::vector<std::vector<uint8_t>> ansReq = world.hostB1.aired(TSBKO::IOSP_UU_ANS);
+        REQUIRE_FALSE(ansReq.empty());
+        CHECK(get24(ansReq.back(), 4U) == HOME_UNIT_B);
+        CHECK(get24(ansReq.back(), 7U) == ROAMER);
+    };
+
+    const auto establishedAtB = [&]() {
+        roamerCalls(HOME_UNIT_B);
+        answerRequestedAtB();
+        homeUnitAnswers(ResponseCode::ANS_PROCEED);
+        REQUIRE(HostTestHooks::p25IsU2UGranted(*world.hostB1.control, ROAMER, HOME_UNIT_B));
+        REQUIRE(HostTestHooks::p25IsU2UGranted(*world.hostA1.control, wuid, 0U));
+    };
+
+    SECTION("Roamer_Calls_Home_Unit_Both_Talk_And_The_Caller_Releases") {
+        establishedAtB();
+
+        // the home unit asks to talk on the established call, by the roamer's address in system B
+        world.hostB1.clearAir();
+        uuVchRequest(HOME_UNIT_B, ROAMER, raw);
+        REQUIRE(world.hostB1.rf(raw));
+        REQUIRE(world.fabric.pump());
+        drain();
+        CHECK(world.hostB1.aired(TSBKO::OSP_DENY_RSP).empty());
+        CHECK_FALSE(world.hostB1.aired(TSBKO::IOSP_UU_VCH).empty());
+
+        // the roamer asks again to talk
+        world.hostA1.clearAir();
+        roamerCalls(HOME_UNIT_B);
+        CHECK(world.hostA1.aired(TSBKO::OSP_DENY_RSP).empty());
+
+        world.hostA1.select();
+        HostTestHooks::p25UnitCallGrantReleased(*world.hostA1.control, wuid);
+        REQUIRE(HostTestHooks::p25ReleaseU2UGrant(*world.hostA1.control, wuid));
+        REQUIRE(world.fabric.pump());
+        drain();
+        CHECK(HostTestHooks::p25UnitCallCount(*world.hostB1.control) == 0U);
+    }
+
+    SECTION("Roamer_Calls_Home_Unit_And_The_Called_Unit_Cancels_The_Established_Call") {
+        establishedAtB();
+        cancelServiceRequest(HOME_UNIT_B, TSBKO::IOSP_UU_VCH, ROAMER, raw);
+        REQUIRE(world.hostB1.rf(raw));
+        REQUIRE(world.fabric.pump());
+        drain();
+        CHECK(HostTestHooks::p25UnitCallCount(*world.hostA1.control) == 0U);
+        CHECK(HostTestHooks::p25UnitCallCount(*world.hostB1.control) == 0U);
+    }
+
+    SECTION("Called_Unit_Waits_Then_Refuses") {
+        roamerCalls(HOME_UNIT_B);
+        answerRequestedAtB();
+        homeUnitAnswers(ResponseCode::ANS_WAIT);
+        CHECK_FALSE(world.hostA1.aired(TSBKO::OSP_QUE_RSP).empty());
+        homeUnitAnswers(ResponseCode::ANS_DENY);
+        const std::vector<std::vector<uint8_t>> deny = world.hostA1.aired(TSBKO::OSP_DENY_RSP);
+        REQUIRE_FALSE(deny.empty());
+        CHECK(deny.back()[3U] == ReasonCode::DENY_TGT_UNIT_REFUSED);
+    }
+
+    SECTION("Called_Unit_Does_Not_Answer") {
+        roamerCalls(HOME_UNIT_B);
+        answerRequestedAtB();
+        REQUIRE(world.fabric.advance(30000U));
+        drain();
+        CHECK_FALSE(world.hostA1.aired(TSBKO::OSP_DENY_RSP).empty());
+    }
+
+    SECTION("Caller_Cancels_During_Setup") {
+        roamerCalls(HOME_UNIT_B);
+        answerRequestedAtB();
+        cancelServiceRequest(wuid, TSBKO::IOSP_UU_VCH, 0U, raw);
+        REQUIRE(world.hostA1.rf(raw));
+        REQUIRE(world.fabric.pump());
+        drain();
+        CHECK(HostTestHooks::p25UnitCallCount(*world.hostA1.control) == 0U);
+        CHECK(HostTestHooks::p25UnitCallCount(*world.hostB1.control) == 0U);
+    }
+
+    SECTION("Called_Unit_Cancels_During_Setup") {
+        roamerCalls(HOME_UNIT_B);
+        answerRequestedAtB();
+        cancelServiceRequest(HOME_UNIT_B, TSBKO::IOSP_UU_ANS, ROAMER, raw);
+        REQUIRE(world.hostB1.rf(raw));
+        REQUIRE(world.fabric.pump());
+        drain();
+        CHECK(HostTestHooks::p25UnitCallCount(*world.hostB1.control) == 0U);
+    }
+
+    SECTION("Called_Unit_Not_Registered") {
+        roamerCalls(ABSENT_UNIT_B);
+        CHECK_FALSE(world.hostA1.aired(TSBKO::OSP_DENY_RSP).empty());
+    }
+
+    SECTION("Home_Unit_Calls_An_Own_Unit_Of_The_Other_System") {
+        world.hostB1.select();
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostB1.control,
+            extendedUnitRequest(TSBKO::IOSP_UU_VCH, HOME_UNIT_B, WACN, SYS_A, OWN_A)));
+        REQUIRE(world.fabric.pump());
+        drain();
+        REQUIRE(world.hostA1.airedAMBT(TSBKO::IOSP_UU_ANS).size() == 1U);
+
+        uuAnswerResponse(OWN_A, 0U, ResponseCode::ANS_PROCEED, raw);
+        REQUIRE(world.hostA1.rf(raw));
+        REQUIRE(world.fabric.pump());
+        drain();
+        REQUIRE(HostTestHooks::p25IsU2UGranted(*world.hostA1.control, 0U, OWN_A));
+
+        world.hostA1.select();
+        HostTestHooks::p25UnitCallGrantReleased(*world.hostA1.control, OWN_A);
+        REQUIRE(HostTestHooks::p25ReleaseU2UGrant(*world.hostA1.control, OWN_A));
+        REQUIRE(world.fabric.pump());
+        drain();
+        CHECK(HostTestHooks::p25UnitCallCount(*world.hostB1.control) == 0U);
+    }
+
+    SECTION("Own_Unit_Of_A_Calls_A_Home_Unit_Of_B") {
+        world.hostA1.select();
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control,
+            extendedUnitRequest(TSBKO::IOSP_UU_VCH, OWN_A, WACN, SYS_B, HOME_UNIT_B)));
+        REQUIRE(world.fabric.pump());
+        drain();
+        REQUIRE(world.hostB1.airedAMBT(TSBKO::IOSP_UU_ANS).size() == 1U);
+
+        uuAnswerResponse(HOME_UNIT_B, 0U, ResponseCode::ANS_PROCEED, raw);
+        REQUIRE(world.hostB1.rf(raw));
+        REQUIRE(world.fabric.pump());
+        drain();
+        REQUIRE(HostTestHooks::p25IsU2UGranted(*world.hostB1.control, 0U, HOME_UNIT_B));
+
+        world.hostB1.select();
+        HostTestHooks::p25UnitCallGrantReleased(*world.hostB1.control, HOME_UNIT_B);
+        REQUIRE(HostTestHooks::p25ReleaseU2UGrant(*world.hostB1.control, HOME_UNIT_B));
+        REQUIRE(world.fabric.pump());
+        drain();
+        CHECK(HostTestHooks::p25UnitCallCount(*world.hostA1.control) == 0U);
+    }
+
+    // no endpoint wrote a legacy unit-to-unit trunking block to the network at any step of the call
+    CHECK(world.legacyUnitBlocks() == std::vector<std::string>());
 }

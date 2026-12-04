@@ -434,13 +434,16 @@ namespace p25
             /**
              * @brief Helper to write a unit to unit answer request packet.
              *  The request is aired when the called unit has an address here, in the extended form when the calling
-             *  unit has none; only a request between two own units named by their addresses goes to the network.
+             *  unit has none; only a request between two own units named by their addresses, for a call not set up
+             *  by unit call control, goes to the network.
              * @param caller Calling unit.
              * @param called Called unit.
              * @param serviceOptions Service Options of the request, carried when either unit is not an own unit
              *  named by its address.
+             * @param noNetwork Flag indicating the request belongs to a call set up by unit call control and must not
+             *  be forwarded to the network even between two own units named by their addresses.
              */
-            void writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions);
+            void writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions, bool noNetwork);
             /**
              * @brief Helper to write a acknowledge packet.
              * @param dstId Target Radio ID (WUID, or the SUID Unit ID when a SUID is given).
