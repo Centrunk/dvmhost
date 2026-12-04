@@ -92,7 +92,7 @@ namespace {
     }
 }
 
-TEST_CASE("P25 roaming supplementary data classifiers", "[network][roaming][sd][codec]")
+TEST_CASE("P25 roaming supplementary data classifiers", "[p25][network][roaming][sd][codec]")
 {
     for (uint32_t subFunc = 0x60U; subFunc <= 0x6FU; subFunc++) {
         CHECK(RoamingSuppData::isSuppDataMessage((uint8_t)subFunc, nullptr, 0U));
@@ -122,7 +122,7 @@ TEST_CASE("P25 roaming supplementary data classifiers", "[network][roaming][sd][
     CHECK_FALSE(RoamingSuppData::isKnownFunction(0x0FU));
 }
 
-TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[network][roaming][sd][codec]")
+TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[p25][network][roaming][sd][codec]")
 {
     SECTION("group request with Man-Down special information") {
         uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
@@ -263,7 +263,7 @@ TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[network][
     }
 }
 
-TEST_CASE("P25 roaming supplementary data decoder rejects truncation and out-of-range fields", "[network][roaming][sd][codec]")
+TEST_CASE("P25 roaming supplementary data decoder rejects truncation and out-of-range fields", "[p25][network][roaming][sd][codec]")
 {
     SuppDataMessage msg;
     msg.function = 0xEEU;

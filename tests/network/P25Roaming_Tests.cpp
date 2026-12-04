@@ -20,7 +20,7 @@
 using namespace network;
 using namespace network::roaming;
 
-TEST_CASE("P25 roaming identity helpers", "[network][roaming][suid]")
+TEST_CASE("P25 roaming identity helpers", "[p25][network][roaming][suid]")
 {
     SECTION("SUID_Packs_As_WACN_SysID_UnitID") {
         const SUID suid = { 0xDEE00U, 0x911U, 0x0F4240U };
@@ -111,7 +111,7 @@ namespace {
     const std::vector<uint8_t> RFSS_BYTES = { 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
 } // namespace
 
-TEST_CASE("P25 roaming message codec", "[network][roaming][codec]")
+TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
 {
     SECTION("Requests_Are_Even_And_Unassigned_Subfunctions_Have_No_Length") {
         CHECK(Roaming::messageLength(0x14U) == 0U);
@@ -350,7 +350,7 @@ TEST_CASE("P25 roaming message codec", "[network][roaming][codec]")
     }
 }
 
-TEST_CASE("P25 roaming announcement, login and grant codecs", "[network][roaming][codec]")
+TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][roaming][codec]")
 {
     const SUID suid = { 0xDEE00U, 0x911U, 0x0F4240U };
     const std::vector<uint8_t> unitBytes = { 0x0FU, 0x42U, 0x40U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
@@ -674,7 +674,7 @@ namespace {
     const std::vector<uint8_t> NO_ATTRIBUTES(19U, 0x00U);
 } // namespace
 
-TEST_CASE("P25 roaming group mobility codec", "[network][roaming][codec][group]")
+TEST_CASE("P25 roaming group mobility codec", "[p25][network][roaming][codec][group]")
 {
     SECTION("Group_Subfunctions_Are_Classified") {
         CHECK(Roaming::isGroup(NET_SUBFUNC::ROAM_GRP_SERVING_REG));
@@ -959,7 +959,7 @@ TEST_CASE("P25 roaming group mobility codec", "[network][roaming][codec][group]"
     }
 }
 
-TEST_CASE("P25 roaming host group report and status codec", "[network][roaming][codec][group][host]")
+TEST_CASE("P25 roaming host group report and status codec", "[p25][network][roaming][codec][group][host]")
 {
     // hand-assembled: version 1, hop count 8, txnId $0000ABCD, SGID $DEE00.$911.$0FA1
     const std::vector<uint8_t> HDR_SGID = { 0x01U, 0x08U, 0x00U, 0x00U, 0xABU, 0xCDU, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U };

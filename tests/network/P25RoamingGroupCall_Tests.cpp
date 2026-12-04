@@ -69,7 +69,7 @@ namespace {
     }
 } // namespace
 
-TEST_CASE("Group call codec encodes known-answer vectors", "[network][roaming][grpcall]")
+TEST_CASE("Group call codec encodes known-answer vectors", "[p25][network][roaming][grpcall]")
 {
     SECTION("Setup") {
         GroupCallMessage msg = base(NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
@@ -134,7 +134,7 @@ TEST_CASE("Group call codec encodes known-answer vectors", "[network][roaming][g
     }
 }
 
-TEST_CASE("Group call codec decodes known-answer vectors", "[network][roaming][grpcall]")
+TEST_CASE("Group call codec decodes known-answer vectors", "[p25][network][roaming][grpcall]")
 {
     const std::vector<uint8_t> request = expected({ 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x00U, 0x12U, 0x34U, 0x0AU, 0x0BU, 0x0CU, 0x0DU, 0x83U });
     GroupCallMessage msg;
@@ -219,7 +219,7 @@ TEST_CASE("Group call codec decodes known-answer vectors", "[network][roaming][g
     }
 }
 
-TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[network][roaming][grpcall]")
+TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[p25][network][roaming][grpcall]")
 {
     const std::vector<uint8_t> good = expected({ 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x07U, 0xD1U, 0x00U, 0x00U, 0x00U, 0x42U, 0x05U });
     GroupCallMessage untouched;
@@ -330,7 +330,7 @@ TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[netw
     }
 }
 
-TEST_CASE("Group call messages are told apart from other ROAMING messages", "[network][roaming][grpcall]")
+TEST_CASE("Group call messages are told apart from other ROAMING messages", "[p25][network][roaming][grpcall]")
 {
     CHECK(RoamingGroupCall::isGroupCallSubFunc(0x50U));
     CHECK(RoamingGroupCall::isGroupCallSubFunc(0x5FU));

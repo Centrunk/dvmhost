@@ -24,6 +24,10 @@
 #include <unordered_map>
 #include <vector>
 
+// ---------------------------------------------------------------------------
+//  Class Prototypes
+// ---------------------------------------------------------------------------
+
 class HostTestHooks;
 
 namespace p25
@@ -38,12 +42,19 @@ namespace p25
     //  Constants
     // ---------------------------------------------------------------------------
 
+    /**
+     * @addtogroup host_p25
+     * @{
+     */
+
     /** @brief Time a control channel host waits for the FNE's answer to a group grant request on a group homed in
      *  another system, in milliseconds. It outlasts the FNE's own call setup and floor wait bounds (5 s each), so the
      *  FNE's grant or denial arrives first whenever the FNE answers at all. */
     const uint32_t GROUP_CALL_ANSWER_TIMEOUT_MS = 12000U;
     /** @brief Most group grant requests on groups homed in other systems a host waits on at once. */
     const uint32_t GROUP_CALL_MAX_PENDING = 64U;
+
+    /** @} */
 
     // ---------------------------------------------------------------------------
     //  Class Declaration
@@ -77,6 +88,17 @@ namespace p25
          * @param p25 Instance of the Control class.
          */
         explicit GroupCallControl(Control* p25);
+        /**
+         * @brief Copy construction is disabled; the instance owns a mutex and the state it guards.
+         * @param other Instance that would be copied.
+         */
+        GroupCallControl(const GroupCallControl& other) = delete;
+        /**
+         * @brief Copy assignment is disabled; the instance owns a mutex and the state it guards.
+         * @param other Instance that would be copied.
+         * @returns GroupCallControl& Not applicable; the operator is deleted.
+         */
+        GroupCallControl& operator=(const GroupCallControl& other) = delete;
 
         /**
          * @brief Processes a group voice request from RF on a talkgroup that serves a group homed in another system

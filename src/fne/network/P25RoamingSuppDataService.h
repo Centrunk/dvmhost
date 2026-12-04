@@ -29,6 +29,10 @@
 #include <utility>
 #include <vector>
 
+// ---------------------------------------------------------------------------
+//  Class Prototypes
+// ---------------------------------------------------------------------------
+
 #if defined(CATCH2_TEST_COMPILATION)
 class FNETestHooks;
 #endif
@@ -203,7 +207,7 @@ namespace network
          * @ingroup fne_network
          */
         struct Leg {
-            P25RoamingLink link;                           //!< Link the request was sent on.
+            P25RoamingLink link;                        //!< Link the request was sent on.
             uint32_t txnId = 0U;                        //!< Transaction ID this FNE chose for the hop.
             bool host = false;                          //!< Flag indicating the far end is a site host.
             uint8_t state = LEG_PENDING;                //!< Leg state (LegState).
@@ -238,7 +242,7 @@ namespace network
          */
         struct Txn {
             roaming::SuppDataMessage req;               //!< Request as received (affiliated group filled at the calling serving).
-            P25RoamingLink prev;                           //!< Link the request arrived on.
+            P25RoamingLink prev;                        //!< Link the request arrived on.
             uint32_t prevTxnId = 0U;                    //!< Transaction ID of the arriving hop.
             uint8_t roles = 0U;                         //!< Roles held (RoleBit).
             std::vector<Leg> legs;                      //!< Downstream hops.
@@ -257,7 +261,7 @@ namespace network
         struct InterestServing {
             roaming::SGID sgid;                         //!< Group homed in another system.
             uint8_t state = SdInterestState::REGISTERING; //!< Registration state (SdInterestState::E).
-            P25RoamingLink link;                           //!< Link toward the group home used by the last request.
+            P25RoamingLink link;                        //!< Link toward the group home used by the last request.
             uint32_t txnId = 0U;                        //!< Transaction ID of the open registration, or 0.
             uint64_t sentMs = 0U;                       //!< Time the open registration was sent in milliseconds.
             uint64_t refreshAtMs = 0U;                  //!< Time of the next refresh in milliseconds (REGISTERED).
@@ -273,7 +277,7 @@ namespace network
         struct InterestRecord {
             roaming::SGID sgid;                         //!< Group.
             roaming::RfssIdentity serving;              //!< Registered serving RFSS.
-            P25RoamingLink link;                           //!< Link toward the serving RFSS.
+            P25RoamingLink link;                        //!< Link toward the serving RFSS.
             uint64_t expiresAtMs = 0U;                  //!< Expiry in milliseconds.
         };
 
@@ -282,7 +286,7 @@ namespace network
          * @ingroup fne_network
          */
         struct InterestRelay {
-            P25RoamingLink ingress;                        //!< Link the request arrived on.
+            P25RoamingLink ingress;                     //!< Link the request arrived on.
             uint32_t ingressTxnId = 0U;                 //!< Transaction ID of the arriving request.
             uint8_t subFunc = 0U;                       //!< Relayed request sub-function.
             roaming::SGID sgid;                         //!< Group.

@@ -503,7 +503,7 @@ namespace {
     };
 } // namespace
 
-TEST_CASE("Group call set up by a serving FNE invites the other servings and fans the granted talk spurt out", "[fne][roaming][grpcall]")
+TEST_CASE("Group call set up by a serving FNE invites the other servings and fans the granted talk spurt out", "[p25][fne][roaming][grpcall]")
 {
     Star star;
     star.join(star.s1);
@@ -575,7 +575,7 @@ TEST_CASE("Group call set up by a serving FNE invites the other servings and fan
     CHECK(star.s1.denials.empty());
 }
 
-TEST_CASE("Group home refuses a setup from a serving it has not registered and the serving registers again", "[fne][roaming][grpcall]")
+TEST_CASE("Group home refuses a setup from a serving it has not registered and the serving registers again", "[p25][fne][roaming][grpcall]")
 {
     Star star;
     star.join(star.s1);
@@ -603,7 +603,7 @@ TEST_CASE("Group home refuses a setup from a serving it has not registered and t
     CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
 }
 
-TEST_CASE("Group call for a group nobody homes is refused at every step", "[fne][roaming][grpcall]")
+TEST_CASE("Group call for a group nobody homes is refused at every step", "[p25][fne][roaming][grpcall]")
 {
     Star star;
 
@@ -648,7 +648,7 @@ TEST_CASE("Group call for a group nobody homes is refused at every step", "[fne]
     }
 }
 
-TEST_CASE("Group home arbitrates the floor between servings", "[fne][roaming][grpcall][floor]")
+TEST_CASE("Group home arbitrates the floor between servings", "[p25][fne][roaming][grpcall][floor]")
 {
     auto setUp = [](Star& star) {
         star.join(star.s1);
@@ -734,7 +734,7 @@ TEST_CASE("Group home arbitrates the floor between servings", "[fne][roaming][gr
     }
 }
 
-TEST_CASE("Group home invites a serving that registers during the call and announces the talk spurt in progress", "[fne][roaming][grpcall]")
+TEST_CASE("Group home invites a serving that registers during the call and announces the talk spurt in progress", "[p25][fne][roaming][grpcall]")
 {
     Star star;
     star.join(star.s1);
@@ -752,7 +752,7 @@ TEST_CASE("Group home invites a serving that registers during the call and annou
     CHECK(voice(star.net, star.home, star.homeToS1, true, stream, SUID()).hasHop(star.homeToS2));
 }
 
-TEST_CASE("Group call hang time releases every segment, while one serving leaving keeps the call", "[fne][roaming][grpcall]")
+TEST_CASE("Group call hang time releases every segment, while one serving leaving keeps the call", "[p25][fne][roaming][grpcall]")
 {
     Star star;
     star.join(star.s1);
@@ -798,7 +798,7 @@ TEST_CASE("Group call hang time releases every segment, while one serving leavin
     }
 }
 
-TEST_CASE("Group home's own sites take part in the call as talker and as listener", "[fne][roaming][grpcall]")
+TEST_CASE("Group home's own sites take part in the call as talker and as listener", "[p25][fne][roaming][grpcall]")
 {
     Star star;
     star.join(star.s1);
@@ -838,7 +838,7 @@ TEST_CASE("Group home's own sites take part in the call as talker and as listene
     CHECK(out.decision.talker == star.s2.unit(0x7D1U));
 }
 
-TEST_CASE("Group of this system with no foreign registration is left to ordinary talkgroup routing", "[fne][roaming][grpcall]")
+TEST_CASE("Group of this system with no foreign registration is left to ordinary talkgroup routing", "[p25][fne][roaming][grpcall]")
 {
     Star star;
     CHECK_FALSE(star.home.calls.controls(SG));
@@ -851,7 +851,7 @@ TEST_CASE("Group of this system with no foreign registration is left to ordinary
     CHECK(star.s1.calls.controls(SG));
 }
 
-TEST_CASE("Serving FNE abandons the floor request when the group home is unreachable or silent", "[fne][roaming][grpcall]")
+TEST_CASE("Serving FNE abandons the floor request when the group home is unreachable or silent", "[p25][fne][roaming][grpcall]")
 {
     Star star;
     star.join(star.s1);
@@ -895,7 +895,7 @@ TEST_CASE("Serving FNE abandons the floor request when the group home is unreach
     }
 }
 
-TEST_CASE("Transit FNE relays group call control and the granted voice", "[fne][roaming][grpcall][transit]")
+TEST_CASE("Transit FNE relays group call control and the granted voice", "[p25][fne][roaming][grpcall][transit]")
 {
     Net net;
     Node& home = net.add(SYS_HOME);
@@ -958,7 +958,7 @@ TEST_CASE("Transit FNE relays group call control and the granted voice", "[fne][
     (void)s2Up;
 }
 
-TEST_CASE("Group call works with the group home as an inbound peer of the serving FNE", "[fne][roaming][grpcall]")
+TEST_CASE("Group call works with the group home as an inbound peer of the serving FNE", "[p25][fne][roaming][grpcall]")
 {
     // the star of the other cases makes the group home the master of every link; here the serving FNE is
     Net net;
@@ -995,7 +995,7 @@ TEST_CASE("Group call works with the group home as an inbound peer of the servin
     CHECK(out.hasHop(P25RoamingLink{ LISTENER_PEER, false }));
 }
 
-TEST_CASE("Colliding group call setups resolve in favour of the group home at equal priority", "[fne][roaming][grpcall]")
+TEST_CASE("Colliding group call setups resolve in favour of the group home at equal priority", "[p25][fne][roaming][grpcall]")
 {
     Star star;
     star.join(star.s1);
@@ -1061,7 +1061,7 @@ TEST_CASE("Colliding group call setups resolve in favour of the group home at eq
     }
 }
 
-TEST_CASE("Group call control refuses links without call control between FNEs and unsupported requests", "[fne][roaming][grpcall]")
+TEST_CASE("Group call control refuses links without call control between FNEs and unsupported requests", "[p25][fne][roaming][grpcall]")
 {
     Star star;
     const P25RoamingLink hostLink = { 4001U, false };

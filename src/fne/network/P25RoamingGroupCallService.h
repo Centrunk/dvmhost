@@ -22,13 +22,15 @@
 #include "fne/network/P25RoamingService.h"
 
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <mutex>
-#include <set>
 #include <tuple>
 #include <utility>
 #include <vector>
+
+// ---------------------------------------------------------------------------
+//  Class Prototypes
+// ---------------------------------------------------------------------------
 
 #if defined(CATCH2_TEST_COMPILATION)
 class FNETestHooks;
@@ -62,7 +64,7 @@ namespace network
      * @ingroup fne_network
      */
     struct HOST_SW_API GroupVoiceFrame {
-        P25RoamingLink ingress;                            //!< Link the frame arrived on (a voice channel host normalized to its
+        P25RoamingLink ingress;                         //!< Link the frame arrived on (a voice channel host normalized to its
                                                         //!<  control channel host).
         bool ingressFne = false;                        //!< Flag indicating the far end of the ingress link is an FNE.
         uint32_t streamId = 0U;                         //!< RTP stream ID of the frame.
@@ -81,7 +83,7 @@ namespace network
      * @ingroup fne_network
      */
     struct HOST_SW_API GroupVoiceHop {
-        P25RoamingLink link;                               //!< Destination link.
+        P25RoamingLink link;                            //!< Destination link.
         bool linkIsFne = false;                         //!< Flag indicating the far end of the link is an FNE.
         uint32_t streamId = 0U;                         //!< Stream ID to write the frame with.
     };
@@ -263,7 +265,7 @@ namespace network
          */
         struct HomeSegment {
             roaming::RfssIdentity serving;              //!< Serving RFSS at the far end.
-            P25RoamingLink link;                           //!< Link toward the serving RFSS.
+            P25RoamingLink link;                        //!< Link toward the serving RFSS.
             uint32_t segmentId = 0U;                    //!< Segment ID.
             uint32_t callId = 0U;                       //!< Call ID the segment's setup carried.
             roaming::RfssIdentity origin;               //!< Originating RFSS the segment's setup carried.
@@ -319,7 +321,7 @@ namespace network
          */
         struct ServingSegment {
             roaming::SGID sgid;                         //!< Group homed elsewhere.
-            P25RoamingLink link;                           //!< Link toward the group home.
+            P25RoamingLink link;                        //!< Link toward the group home.
             uint32_t segmentId = 0U;                    //!< Segment ID; 0 while waiting for the group home's invitation
                                                         //!<  after a lost collision.
             uint32_t callId = 0U;                       //!< Call ID.
@@ -343,8 +345,8 @@ namespace network
             uint32_t segmentId = 0U;                    //!< Segment ID.
             uint32_t callId = 0U;                       //!< Call ID of the relayed setup.
             roaming::RfssIdentity origin;               //!< Originating RFSS of the relayed setup.
-            P25RoamingLink towardHome;                     //!< Link toward the group home.
-            P25RoamingLink towardServing;                  //!< Link toward the serving RFSS.
+            P25RoamingLink towardHome;                  //!< Link toward the group home.
+            P25RoamingLink towardServing;               //!< Link toward the serving RFSS.
             uint32_t upStream = 0U;                     //!< Stream ID of a granted talk spurt toward the group home, or 0.
             uint32_t downStream = 0U;                   //!< Stream ID of an announced talk spurt toward the serving RFSS, or 0.
             uint64_t lastActivityMs = 0U;               //!< Time of the last voice or call control in milliseconds.

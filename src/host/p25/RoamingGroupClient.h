@@ -58,6 +58,17 @@ namespace p25
          * @param timeoutMs Time to wait for the FNE's answer to a report, in milliseconds.
          */
         explicit RoamingGroupClient(uint32_t timeoutMs = network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS);
+        /**
+         * @brief Copy construction is disabled; the instance owns a mutex and the state it guards.
+         * @param other Instance that would be copied.
+         */
+        RoamingGroupClient(const RoamingGroupClient& other) = delete;
+        /**
+         * @brief Copy assignment is disabled; the instance owns a mutex and the state it guards.
+         * @param other Instance that would be copied.
+         * @returns RoamingGroupClient& Not applicable; the operator is deleted.
+         */
+        RoamingGroupClient& operator=(const RoamingGroupClient& other) = delete;
 
         /**
          * @brief Sets the time to wait for the FNE's answer to a report.
@@ -176,6 +187,7 @@ namespace p25
     private:
         /**
          * @brief Group homed in another system that units at this site are affiliated to or pending on.
+         * @ingroup host_p25
          */
         struct Group {
             network::roaming::SGID sgid;            //!< Group homed in another system.
@@ -186,6 +198,7 @@ namespace p25
         };
         /**
          * @brief Unit affiliated to, or pending on, a group homed in another system.
+         * @ingroup host_p25
          */
         struct Unit {
             uint32_t wuid = 0U;                     //!< Working unit ID at this site.
@@ -199,6 +212,7 @@ namespace p25
         };
         /**
          * @brief Outcome or loss to deliver to Control without the lock.
+         * @ingroup host_p25
          */
         struct Delivery {
             Unit unit;                              //!< Unit, removed from the table.

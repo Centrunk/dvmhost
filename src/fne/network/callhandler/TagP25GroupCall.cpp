@@ -83,6 +83,10 @@ namespace {
      */
     uint8_t ldu1ServiceOptions(const uint8_t* buffer, uint32_t len)
     {
+        if (len < 24U) {
+            return 0U;
+        }
+
         const uint32_t frameLength = buffer[23U];
         if (len < 24U + frameLength || len < 182U) {
             return 0U;
@@ -189,7 +193,7 @@ bool TagP25Data::routeRoamingGroupVoice(uint8_t* buffer, uint32_t len, uint32_t 
     const uint32_t srcId = GET_UINT24(buffer, 5U);
     const uint32_t dstId = GET_UINT24(buffer, 8U);
     const uint8_t controlByte = buffer[14U];
-    const uint32_t sysId = (buffer[11U] << 8) | (buffer[12U] << 0);
+    const uint32_t sysId = GET_UINT16(buffer, 11U);
     const uint32_t netId = GET_UINT24(buffer, 16U);
     if (dstId == 0U || dstId > ROAM_MAX_GROUP_ID) {
         return false;
@@ -267,8 +271,7 @@ bool TagP25Data::routeRoamingGroupVoice(uint8_t* buffer, uint32_t len, uint32_t 
     groupHeaderView(ownNetId, ownSysId, decision.sgid, decision.talker, false, viewSrcId, flags, viewNetId, viewSysId);
     SET_UINT24(viewSrcId, buffer, 5U);
     SET_UINT24(decision.sgid.groupId, buffer, 8U);
-    buffer[11U] = (uint8_t)((viewSysId >> 8) & 0xFFU);
-    buffer[12U] = (uint8_t)(viewSysId & 0xFFU);
+    SET_UINT16(viewSysId, buffer, 11U);
     buffer[14U] = (uint8_t)((controlByte & ~(NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID)) | flags);
     SET_UINT24(viewNetId, buffer, 16U);
     localPath = true;
@@ -289,8 +292,7 @@ void TagP25Data::writeRoamingGroupVoice(const uint8_t* buffer, uint32_t len, uin
         srcId, flags, netId, sysId);
     SET_UINT24(srcId, outboundPeerBuffer, 5U);
     SET_UINT24(decision.sgid.groupId, outboundPeerBuffer, 8U);
-    outboundPeerBuffer[11U] = (uint8_t)((sysId >> 8) & 0xFFU);
-    outboundPeerBuffer[12U] = (uint8_t)(sysId & 0xFFU);
+    SET_UINT16(sysId, outboundPeerBuffer, 11U);
     outboundPeerBuffer[14U] = (uint8_t)((outboundPeerBuffer[14U] & ~(NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID | NET_CTRL_U2U)) | flags);
     SET_UINT24(netId, outboundPeerBuffer, 16U);
 
@@ -315,11 +317,13 @@ void TagP25Data::writeRoamingGroupVoice(const uint8_t* buffer, uint32_t len, uin
         }
 
         if (peer.second->isEnabled()) {
-            if (peer.second->isReplica())
+            if (peer.second->isReplica()) {
                 peer.second->writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, len, pktSeq, hop.streamId,
                     false, 0U, ssrc);
-            else
+            }
+            else {
                 peer.second->writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, len, pktSeq, hop.streamId);
+            }
         }
         break;
     }

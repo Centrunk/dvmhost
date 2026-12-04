@@ -189,7 +189,7 @@ namespace network
             ROAM_SD_INTEREST_REG_RSP = 0x65U,       //!< P25 Roaming Group SD Interest Registration Response (group home to serving)
             ROAM_SD_INTEREST_DEREG = 0x66U,         //!< P25 Roaming Group SD Interest Deregistration (serving to group home)
             ROAM_SD_INTEREST_DEREG_RSP = 0x67U,     //!< P25 Roaming Group SD Interest Deregistration Response (group home to serving)
-            ROAM_GEN_RSP = 0x7FU                   //!< P25 Roaming General Response (unsupported request)
+            ROAM_GEN_RSP = 0x7FU                    //!< P25 Roaming General Response (unsupported request)
         };
     };
 

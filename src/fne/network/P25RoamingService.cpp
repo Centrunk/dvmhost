@@ -162,73 +162,6 @@ void P25RoamingService::linkDown(const P25RoamingLink& link)
     runActions(actions);
 }
 
-/* Removes a known link's routing, transactions and records. */
-
-void P25RoamingService::linkDownLocked(ActionList& actions, const P25RoamingLink& link)
-{
-    for (auto it = m_systems.begin(); it != m_systems.end();) {
-        if (it->second == link) {
-            it = m_systems.erase(it);
-        }
-        else {
-            ++it;
-        }
-    }
-
-    if (m_upstreamDefault == link) {
-        selectUpstreamDefault();
-    }
-
-    // transactions using the link complete as FAILED; FAILED is never sent on the wire
-    uint32_t failed = 0U;
-    std::vector<std::pair<uint32_t, Pending>> groupRegs;
-    for (auto it = m_pending.begin(); it != m_pending.end();) {
-        if (it->first.first == link.key() || it->second.ingress == link) {
-            ++failed;
-            if (!it->second.ingress.valid() && it->second.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG) {
-                groupRegs.push_back(std::make_pair(it->first.second, it->second));
-            }
-
-            it = m_pending.erase(it);
-        }
-        else {
-            ++it;
-        }
-    }
-
-    // this FNE's own group Serving Registrations on the link end as a timeout: the group home is unreachable
-    for (const auto& reg : groupRegs) {
-        groupRegistrationOutcome(actions, reg.second, reg.first, nullptr, m_lastNowMs);
-    }
-
-    for (auto it = m_serving.begin(); it != m_serving.end();) {
-        if (it->second.link == link) {
-            it = m_serving.erase(it);
-        }
-        else {
-            ++it;
-        }
-    }
-
-    for (auto it = m_groupTransit.begin(); it != m_groupTransit.end();) {
-        if (it->second.link == link) {
-            it = m_groupTransit.erase(it);
-        }
-        else {
-            ++it;
-        }
-    }
-
-    // home and group home records stay until expires; a registered group keeps its registration (BACA 5.4 note 28)
-    //  and refreshes over whichever link reaches its group home when its refresh falls due
-    if (failed > 0U) {
-        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u link down, %u pending transaction(s) completed as FAILED", linkName(link), link.peerId, failed);
-    }
-    else {
-        LogDebug(LOG_MASTER, "P25 ROAMING, %s %u link down", linkName(link), link.peerId);
-    }
-}
-
 /* Gets whether a link negotiated P25 roaming. */
 
 bool P25RoamingService::isLinkCapable(const P25RoamingLink& link) const
@@ -290,6 +223,26 @@ bool P25RoamingService::servingRecord(const SUID& suid, ServingRecord& record) c
     }
 
     record = it->second;
+    return true;
+}
+
+/* Gets the identity of the other system reached over an FNE link that negotiated P25 roaming. */
+
+bool P25RoamingService::foreignSystem(const P25RoamingLink& link, uint32_t& netId, uint32_t& sysId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto it = m_links.find(link.key());
+    if (it == m_links.end() || !it->second.capable || !it->second.fne) {
+        return false;
+    }
+
+    if (isOwnSystem(it->second.netId, it->second.sysId)) {
+        return false;
+    }
+
+    netId = it->second.netId;
+    sysId = it->second.sysId;
     return true;
 }
 
@@ -687,29 +640,6 @@ bool P25RoamingService::systemLink(uint32_t netId, uint32_t sysId, P25RoamingLin
     return systemLinkLocked(netId, sysId, link);
 }
 
-/* Gets the link toward another P25 system (caller holds m_mutex). */
-
-bool P25RoamingService::systemLinkLocked(uint32_t netId, uint32_t sysId, P25RoamingLink& link) const
-{
-    if (m_netId == 0U || m_sysId == 0U || isOwnSystem(netId, sysId) || !SUID::validIdentity(netId, sysId)) {
-        return false;
-    }
-
-    // the same choice forwardTowardHome makes for a request toward a home system
-    auto sys = m_systems.find(SUID::systemKey(netId, sysId));
-    if (sys != m_systems.end()) {
-        link = sys->second;
-        return true;
-    }
-
-    if (m_upstreamDefault.valid()) {
-        link = m_upstreamDefault;
-        return true;
-    }
-
-    return false;
-}
-
 /* Sets the other systems allowed to register this system's talkgroups. */
 
 void P25RoamingService::setGroupSystems(const std::vector<P25RoamingGroupSystem>& systems)
@@ -911,26 +841,6 @@ bool P25RoamingService::groupHomeDeregistration(const SGID& sgid, const RfssIden
 // ---------------------------------------------------------------------------
 //  Private Class Members
 // ---------------------------------------------------------------------------
-
-/* Checks a WACN ID and System ID against this system. */
-
-bool P25RoamingService::foreignSystem(const P25RoamingLink& link, uint32_t& netId, uint32_t& sysId) const
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-
-    auto it = m_links.find(link.key());
-    if (it == m_links.end() || !it->second.capable || !it->second.fne) {
-        return false;
-    }
-
-    if (isOwnSystem(it->second.netId, it->second.sysId)) {
-        return false;
-    }
-
-    netId = it->second.netId;
-    sysId = it->second.sysId;
-    return true;
-}
 
 /* Tests whether a WACN ID and System ID name this system. */
 
@@ -1484,6 +1394,96 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
             msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId, linkName(pending.ingress), pending.ingress.peerId);
         sendHomeDereg(actions, pending.ingress, msg.suid, RoamQualifier::ROAMED, nowMs);
     }
+}
+
+/* Removes a known link's routing, transactions and records. */
+
+void P25RoamingService::linkDownLocked(ActionList& actions, const P25RoamingLink& link)
+{
+    for (auto it = m_systems.begin(); it != m_systems.end();) {
+        if (it->second == link) {
+            it = m_systems.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    if (m_upstreamDefault == link) {
+        selectUpstreamDefault();
+    }
+
+    // transactions using the link complete as FAILED; FAILED is never sent on the wire
+    uint32_t failed = 0U;
+    std::vector<std::pair<uint32_t, Pending>> groupRegs;
+    for (auto it = m_pending.begin(); it != m_pending.end();) {
+        if (it->first.first == link.key() || it->second.ingress == link) {
+            ++failed;
+            if (!it->second.ingress.valid() && it->second.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG) {
+                groupRegs.push_back(std::make_pair(it->first.second, it->second));
+            }
+
+            it = m_pending.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    // this FNE's own group Serving Registrations on the link end as a timeout: the group home is unreachable
+    for (const auto& reg : groupRegs) {
+        groupRegistrationOutcome(actions, reg.second, reg.first, nullptr, m_lastNowMs);
+    }
+
+    for (auto it = m_serving.begin(); it != m_serving.end();) {
+        if (it->second.link == link) {
+            it = m_serving.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    for (auto it = m_groupTransit.begin(); it != m_groupTransit.end();) {
+        if (it->second.link == link) {
+            it = m_groupTransit.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    // home and group home records stay until expires; a registered group keeps its registration (BACA 5.4 note 28)
+    //  and refreshes over whichever link reaches its group home when its refresh falls due
+    if (failed > 0U) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u link down, %u pending transaction(s) completed as FAILED", linkName(link), link.peerId, failed);
+    }
+    else {
+        LogDebug(LOG_MASTER, "P25 ROAMING, %s %u link down", linkName(link), link.peerId);
+    }
+}
+
+/* Gets the link toward another P25 system (caller holds m_mutex). */
+
+bool P25RoamingService::systemLinkLocked(uint32_t netId, uint32_t sysId, P25RoamingLink& link) const
+{
+    if (m_netId == 0U || m_sysId == 0U || isOwnSystem(netId, sysId) || !SUID::validIdentity(netId, sysId)) {
+        return false;
+    }
+
+    // the same choice forwardTowardHome makes for a request toward a home system
+    auto sys = m_systems.find(SUID::systemKey(netId, sysId));
+    if (sys != m_systems.end()) {
+        link = sys->second;
+        return true;
+    }
+
+    if (m_upstreamDefault.valid()) {
+        link = m_upstreamDefault;
+        return true;
+    }
+
+    return false;
 }
 
 /* Checks the configured group authorization of a serving system. */

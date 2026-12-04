@@ -46,6 +46,7 @@ public:
 
     /**
      * @brief One captured peer write including its payload.
+     * @ingroup fne_network
      */
     struct PeerWrite {
         uint32_t peerId = 0U;                   //!< Destination peer ID.

@@ -73,7 +73,7 @@ namespace {
     }
 } // namespace
 
-TEST_CASE("P25 roaming call control sub-function range", "[network][roaming][call][codec]")
+TEST_CASE("P25 roaming call control sub-function range", "[p25][network][roaming][call][codec]")
 {
     SECTION("Sub_Functions_Use_The_Reserved_Call_Range") {
         CHECK(RoamingCall::isCallSubFunc(0x40U));
@@ -84,7 +84,7 @@ TEST_CASE("P25 roaming call control sub-function range", "[network][roaming][cal
     }
 }
 
-TEST_CASE("P25 roaming call control codec known-answer bytes", "[network][roaming][call][codec]")
+TEST_CASE("P25 roaming call control codec known-answer bytes", "[p25][network][roaming][call][codec]")
 {
     SECTION("Setup") {
         CallMessage msg = commonMessage(NET_SUBFUNC::ROAM_CALL_SETUP);
@@ -175,7 +175,7 @@ TEST_CASE("P25 roaming call control codec known-answer bytes", "[network][roamin
     }
 }
 
-TEST_CASE("P25 roaming call control decoder rejects truncation and out-of-range fields", "[network][roaming][call][codec]")
+TEST_CASE("P25 roaming call control decoder rejects truncation and out-of-range fields", "[p25][network][roaming][call][codec]")
 {
     CallMessage untouched;
     untouched.callId = 0xDEADBEEFU;
@@ -268,7 +268,7 @@ TEST_CASE("P25 roaming call control decoder rejects truncation and out-of-range 
     }
 }
 
-TEST_CASE("P25 roaming Serving Registration Response carries the unit service profile", "[network][roaming][call][codec]")
+TEST_CASE("P25 roaming Serving Registration Response carries the unit service profile", "[p25][network][roaming][call][codec]")
 {
     const std::vector<uint8_t> legacy = {
         0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U,                                   // header
@@ -355,7 +355,7 @@ TEST_CASE("P25 roaming Serving Registration Response carries the unit service pr
     }
 }
 
-TEST_CASE("P25 roaming login negotiates unit call control compatibly", "[network][roaming][call][codec]")
+TEST_CASE("P25 roaming login negotiates unit call control compatibly", "[p25][network][roaming][call][codec]")
 {
     SECTION("RPTC_Object_Offers_Unit_Call_Only_When_Asked") {
         json::object plain = Roaming::buildConfig(0xDEE00U, 0x13BU, 1U);

@@ -15,6 +15,7 @@ using namespace network;
 using namespace network::roaming;
 
 #include <cassert>
+#include <set>
 
 // ---------------------------------------------------------------------------
 //  Constants

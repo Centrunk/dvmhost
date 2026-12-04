@@ -22,11 +22,9 @@
 #include "fne/network/P25RoamingService.h"
 
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <mutex>
 #include <utility>
-#include <vector>
 
 namespace network
 {
@@ -57,7 +55,7 @@ namespace network
      * @ingroup fne_network
      */
     struct HOST_SW_API CallVoiceHop {
-        P25RoamingLink link;                               //!< Link the frame is sent on.
+        P25RoamingLink link;                            //!< Link the frame is sent on.
         bool linkIsFne = false;                         //!< Flag indicating the far end of the link is an FNE.
         roaming::SUID talker;                           //!< Talking party, by home identity.
         roaming::SUID listener;                         //!< Listening party, by home identity.
@@ -255,7 +253,7 @@ namespace network
          * @ingroup fne_network
          */
         struct Hop {
-            P25RoamingLink link;                           //!< Link.
+            P25RoamingLink link;                        //!< Link.
             uint32_t segmentId = 0U;                    //!< Segment ID on the link.
             bool sent = false;                          //!< Flag indicating this FNE sent the segment's CALL_SETUP and so
                                                         //!<  chose its segment ID; otherwise the far end did.

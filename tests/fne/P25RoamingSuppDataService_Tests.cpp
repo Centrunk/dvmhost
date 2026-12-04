@@ -545,7 +545,7 @@ namespace {
 } // namespace
 
 TEST_CASE("Roaming supplementary data carries every unit service over two homes and two servings and an inbound FNE link",
-    "[fne][roaming][sd][harness]")
+    "[p25][fne][roaming][sd][harness]")
 {
     Chain chain;
     chain.registerRoamers();
@@ -598,7 +598,7 @@ TEST_CASE("Roaming supplementary data carries every unit service over two homes 
 }
 
 TEST_CASE("Roaming supplementary data collapses roles where a home is also a serving or both homes are one",
-    "[fne][roaming][sd][harness]")
+    "[p25][fne][roaming][sd][harness]")
 {
     Chain chain;
     chain.registerRoamers();
@@ -624,7 +624,7 @@ TEST_CASE("Roaming supplementary data collapses roles where a home is also a ser
     }
 }
 
-TEST_CASE("Roaming supplementary data from a unit at its home site reaches a roamer", "[fne][roaming][sd][harness]")
+TEST_CASE("Roaming supplementary data from a unit at its home site reaches a roamer", "[p25][fne][roaming][sd][harness]")
 {
     Chain chain;
     chain.registerRoamers();
@@ -639,7 +639,7 @@ TEST_CASE("Roaming supplementary data from a unit at its home site reaches a roa
     CHECK(chain.hostH1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
 }
 
-TEST_CASE("Roaming supplementary data returns each home and serving check failure", "[fne][roaming][sd][harness]")
+TEST_CASE("Roaming supplementary data returns each home and serving check failure", "[p25][fne][roaming][sd][harness]")
 {
     Chain chain;
 
@@ -689,7 +689,7 @@ TEST_CASE("Roaming supplementary data returns each home and serving check failur
 }
 
 TEST_CASE("Roaming supplementary data times out at the destination serving, the destination home and end to end",
-    "[fne][roaming][sd][harness]")
+    "[p25][fne][roaming][sd][harness]")
 {
     Chain chain;
     chain.registerRoamers();
@@ -738,7 +738,7 @@ TEST_CASE("Roaming supplementary data times out at the destination serving, the 
     }
 }
 
-TEST_CASE("Roaming supplementary data answers a repeated request once and drops a duplicate tag", "[fne][roaming][sd][harness]")
+TEST_CASE("Roaming supplementary data answers a repeated request once and drops a duplicate tag", "[p25][fne][roaming][sd][harness]")
 {
     Chain chain;
     chain.registerRoamers();
@@ -766,7 +766,7 @@ TEST_CASE("Roaming supplementary data answers a repeated request once and drops 
     CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
 }
 
-TEST_CASE("Roaming Group SD interest registration follows the group Serving Registration", "[fne][roaming][sd][harness]")
+TEST_CASE("Roaming Group SD interest registration follows the group Serving Registration", "[p25][fne][roaming][sd][harness]")
 {
     Chain chain;
 
@@ -822,7 +822,7 @@ TEST_CASE("Roaming Group SD interest registration follows the group Serving Regi
 }
 
 TEST_CASE("Roaming emergency alarm from a roamer reaches the group home, its sites and every interested serving",
-    "[fne][roaming][sd][harness]")
+    "[p25][fne][roaming][sd][harness]")
 {
     Chain chain;
     chain.registerRoamers();
@@ -890,7 +890,7 @@ TEST_CASE("Roaming emergency alarm from a roamer reaches the group home, its sit
 }
 
 TEST_CASE("Roaming emergency alarm from another system is shown once to the own peers of the group home and of every interested serving",
-    "[fne][roaming][sd][harness][emergency]")
+    "[p25][fne][roaming][sd][harness][emergency]")
 {
     Chain chain;
     chain.registerRoamers();
@@ -940,7 +940,7 @@ TEST_CASE("Roaming emergency alarm from another system is shown once to the own 
     }
 }
 
-TEST_CASE("Roaming group request to a serving without Group SD interest is refused with SDE_GROUP_UNKNOWN", "[fne][roaming][sd][harness]")
+TEST_CASE("Roaming group request to a serving without Group SD interest is refused with SDE_GROUP_UNKNOWN", "[p25][fne][roaming][sd][harness]")
 {
     Chain chain;
 
@@ -972,7 +972,7 @@ TEST_CASE("Roaming group request to a serving without Group SD interest is refus
     CHECK(chain.hostS2.rx.empty());
 }
 
-TEST_CASE("Roaming calling serving fills the affiliated group from the local affiliation", "[fne][roaming][sd][harness]")
+TEST_CASE("Roaming calling serving fills the affiliated group from the local affiliation", "[p25][fne][roaming][sd][harness]")
 {
     Chain chain;
     chain.registerRoamers();

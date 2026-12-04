@@ -190,7 +190,7 @@ namespace {
 } // namespace
 
 TEST_CASE("Multi-FNE harness carries Serving Registration, refresh, Home Deregistration and Serving Deregistration",
-    "[fne][roaming][harness]")
+    "[p25][fne][roaming][harness]")
 {
     g_now = 0U;
 

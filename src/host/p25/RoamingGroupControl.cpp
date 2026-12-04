@@ -21,13 +21,6 @@ using namespace p25::defines;
 #include <cassert>
 
 // ---------------------------------------------------------------------------
-//  Constants
-// ---------------------------------------------------------------------------
-
-/** @brief Internal (never on air) result of a group affiliation whose answer waits for the FNE. */
-const uint8_t GRP_AFF_RSP_PENDING = 0xFFU;
-
-// ---------------------------------------------------------------------------
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
