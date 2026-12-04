@@ -3359,19 +3359,19 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
         m_network->setP25RoamingUnitCall(m_enableControl);
         m_network->setP25RoamingCallback([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
             // unit-to-unit call control messages, and general responses rejecting them, go to unit call control
-            if (network::roaming::RoamingCall::isCallMessage(subFunc, data, length)) {
+            if (network::roaming::P25RoamingCall::isCallMessage(subFunc, data, length)) {
                 m_unitCall->processNetwork(subFunc, data, length);
                 return;
             }
 
             // supplementary data between systems, and general responses rejecting it, go to supplementary data control
-            if (network::roaming::RoamingSuppData::isSuppDataMessage(subFunc, data, length)) {
+            if (network::roaming::P25RoamingSuppData::isSuppDataMessage(subFunc, data, length)) {
                 m_suppData->processNetwork(subFunc, data, length);
                 return;
             }
 
             // the host group exchange has its own client; a general response may answer either client's request
-            if (network::roaming::Roaming::isHostGroup(subFunc)) {
+            if (network::roaming::P25Roaming::isHostGroup(subFunc)) {
                 m_roamingGroupClient->processMessage(subFunc, data, length);
                 return;
             }

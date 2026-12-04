@@ -264,11 +264,11 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
     ActionList actions;
 
     // an unknown request is answered GEN_PROC_UNSUPPORTED; an unknown response is dropped (BACA 5.5 Gen Req 4-5)
-    if (Roaming::messageLength(subFunc) == 0U) {
+    if (P25Roaming::messageLength(subFunc) == 0U) {
         uint8_t version = 0U;
         uint8_t hopCount = 0U;
         uint32_t txnId = 0U;
-        if (Roaming::isRequest(subFunc) && Roaming::decodeHeader(data, length, version, hopCount, txnId) == RoamDecode::OK &&
+        if (P25Roaming::isRequest(subFunc) && P25Roaming::decodeHeader(data, length, version, hopCount, txnId) == RoamDecode::OK &&
             version == ROAM_VERSION) {
             LogWarning(LOG_MASTER, "P25 ROAMING, %s %u unsupported request subFunc = $%02X, txnId = %08X, answered GEN_PROC_UNSUPPORTED",
                 linkName(ingress), ingress.peerId, subFunc, txnId);
@@ -288,7 +288,7 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
     }
 
     RoamingMessage msg;
-    const RoamDecode::E status = Roaming::decode(subFunc, data, length, msg);
+    const RoamDecode::E status = P25Roaming::decode(subFunc, data, length, msg);
     if (status != RoamDecode::OK) {
         LogWarning(LOG_MASTER, "P25 ROAMING, %s %u malformed message, subFunc = $%02X, length = %u, status = %u, dropped",
             linkName(ingress), ingress.peerId, subFunc, length, (uint32_t)status);
@@ -338,8 +338,8 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
 
         // A site host reports its units' affiliations to its own FNE and learns the outcome; an FNE link never carries
         //  that exchange, and only the reports travel toward the FNE.
-        if (Roaming::isHostGroup(msg.subFunc)) {
-            if (linkIsFne(ingress) || !Roaming::isRequest(msg.subFunc)) {
+        if (P25Roaming::isHostGroup(msg.subFunc)) {
+            if (linkIsFne(ingress) || !P25Roaming::isRequest(msg.subFunc)) {
                 LogWarning(LOG_MASTER, "P25 ROAMING, %s %u sent host group subFunc = $%02X, txnId = %08X, dropped", linkName(ingress),
                     ingress.peerId, msg.subFunc, msg.txnId);
             }
@@ -348,11 +348,11 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
             }
         }
         // Group mobility runs between FNEs, one serving function per system (RFSS ID 0); a host link never carries it.
-        else if (Roaming::isGroup(msg.subFunc) && !linkIsFne(ingress)) {
+        else if (P25Roaming::isGroup(msg.subFunc) && !linkIsFne(ingress)) {
             LogWarning(LOG_MASTER, "P25 ROAMING, %s %u host link sent group subFunc = $%02X, txnId = %08X, dropped", linkName(ingress),
                 ingress.peerId, msg.subFunc, msg.txnId);
         }
-        else if (Roaming::isRequest(msg.subFunc)) {
+        else if (P25Roaming::isRequest(msg.subFunc)) {
             handleRequest(actions, ingress, msg, nowMs, authorized, localPeer, groupHomed, groupProfile, unitProfile);
         }
         else {
@@ -377,7 +377,7 @@ void P25RoamingService::clock(uint64_t nowMs)
         std::vector<std::pair<uint32_t, Pending>> groupRegs;
         for (auto it = m_pending.begin(); it != m_pending.end();) {
             if (nowMs >= it->second.startedMs && nowMs - it->second.startedMs >= ROAM_FNE_PENDING_TIMEOUT_MS) {
-                if (Roaming::isGroup(it->second.subFunc)) {
+                if (P25Roaming::isGroup(it->second.subFunc)) {
                     const SGID sgid = SGID::unpack(it->second.suid);
                     LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X, sgid = $%05X.$%03X.$%04X, txnId = %08X expired without a response, completed as FAILED",
                         linkName(it->second.egress), it->second.egress.peerId, it->second.subFunc, sgid.netId, sgid.sysId, sgid.groupId, it->first.second);
@@ -905,7 +905,7 @@ uint32_t P25RoamingService::nextTxnId(const P25RoamingLink& link)
 void P25RoamingService::queueSend(ActionList& actions, const P25RoamingLink& link, const RoamingMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
-    const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
+    const uint32_t length = P25Roaming::encode(msg, buffer, sizeof(buffer));
     if (length == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING, failed to encode subFunc = $%02X, txnId = %08X", msg.subFunc, msg.txnId);
         return;
@@ -925,7 +925,7 @@ void P25RoamingService::queueReply(ActionList& actions, const P25RoamingLink& li
     rsp.sgid = request.sgid;
     rsp.result = result;
 
-    if (Roaming::isGroup(rsp.subFunc)) {
+    if (P25Roaming::isGroup(rsp.subFunc)) {
         LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u response subFunc = $%02X, sgid = $%05X.$%03X.$%04X, txnId = %08X, result = $%02X",
             linkName(link), link.peerId, rsp.subFunc, rsp.sgid.netId, rsp.sgid.sysId, rsp.sgid.groupId, rsp.txnId, result);
     }
@@ -1153,7 +1153,7 @@ void P25RoamingService::handleHomeServingDereg(ActionList& actions, const P25Roa
 
 void P25RoamingService::forwardTowardHome(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
 {
-    const bool group = Roaming::isGroup(msg.subFunc);
+    const bool group = P25Roaming::isGroup(msg.subFunc);
     const uint32_t homeNetId = group ? msg.sgid.netId : msg.suid.netId;
     const uint32_t homeSysId = group ? msg.sgid.sysId : msg.suid.sysId;
 
@@ -1225,7 +1225,7 @@ void P25RoamingService::forward(ActionList& actions, const P25RoamingLink& ingre
     pending.ingress = ingress;
     pending.egress = egress;
     pending.subFunc = msg.subFunc;
-    pending.suid = Roaming::isGroup(msg.subFunc) ? msg.sgid.pack() : msg.suid.pack();
+    pending.suid = P25Roaming::isGroup(msg.subFunc) ? msg.sgid.pack() : msg.suid.pack();
     pending.startedMs = nowMs;
     pending.requestSeq = ++m_requestSeq;
     pending.serving = msg.serving;
@@ -1233,7 +1233,7 @@ void P25RoamingService::forward(ActionList& actions, const P25RoamingLink& ingre
 
     RoamingMessage fwd = msg;
     fwd.hopCount = (uint8_t)(msg.hopCount - 1U);
-    if (Roaming::isGroup(msg.subFunc)) {
+    if (P25Roaming::isGroup(msg.subFunc)) {
         LogInfoEx(LOG_MASTER, "P25 ROAMING, forward subFunc = $%02X from %s %u to %s %u, sgid = $%05X.$%03X.$%04X, txnId = %08X", msg.subFunc,
             linkName(ingress), ingress.peerId, linkName(egress), egress.peerId, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.txnId);
     }
@@ -1279,7 +1279,7 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
     }
 
     const Pending pending = it->second;
-    const uint64_t subject = Roaming::isGroup(msg.subFunc) ? msg.sgid.pack() : msg.suid.pack();
+    const uint64_t subject = P25Roaming::isGroup(msg.subFunc) ? msg.sgid.pack() : msg.suid.pack();
     const bool matches = (msg.subFunc == NET_SUBFUNC::ROAM_GEN_RSP) ? (msg.rejectedSubFunc == pending.subFunc) :
         (msg.subFunc == (uint8_t)(pending.subFunc + 1U) && subject == pending.suid);
     if (!matches) {
@@ -1293,7 +1293,7 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
     // A response to a request originated here completes the transaction. It never touches the served-roamer table,
     // so a late answer from a previous serving link cannot release the roamer's new record.
     if (!pending.ingress.valid()) {
-        if (Roaming::isGroup(pending.subFunc)) {
+        if (P25Roaming::isGroup(pending.subFunc)) {
             const SGID sgid = SGID::unpack(pending.suid);
             LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u response subFunc = $%02X, sgid = $%05X.$%03X.$%04X, txnId = %08X, result = $%02X", linkName(from),
                 from.peerId, msg.subFunc, sgid.netId, sgid.sysId, sgid.groupId, msg.txnId, msg.result);

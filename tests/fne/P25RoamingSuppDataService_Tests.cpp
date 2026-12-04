@@ -205,7 +205,7 @@ namespace {
          */
         void receive(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
         {
-            if (RoamingSuppData::isSuppDataMessage(subFunc, data, length))
+            if (P25RoamingSuppData::isSuppDataMessage(subFunc, data, length))
                 sd.process(link, subFunc, data, length, g_now);
             else
                 mobility.process(link, subFunc, data, length, g_now);
@@ -274,7 +274,7 @@ namespace {
             reg.serving = rfss;
             reg.presence = RoamPresence::CONFIRMED;
             uint8_t buffer[MSG_ROAM_MAX_LEN];
-            const uint32_t len = Roaming::encode(reg, buffer, sizeof(buffer));
+            const uint32_t len = P25Roaming::encode(reg, buffer, sizeof(buffer));
             rx.clear();
             fne.receive(link, reg.subFunc, buffer, len);
 
@@ -282,7 +282,7 @@ namespace {
             for (const Received& r : rx) {
                 RoamingMessage rsp;
                 if (r.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP &&
-                    Roaming::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), rsp) == RoamDecode::OK) {
+                    P25Roaming::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), rsp) == RoamDecode::OK) {
                     ok = rsp.result == RoamResult::SUCCESS;
                 }
             }
@@ -332,7 +332,7 @@ namespace {
         void send(const SuppDataMessage& msg)
         {
             uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-            const uint32_t len = RoamingSuppData::encode(msg, buffer, sizeof(buffer));
+            const uint32_t len = P25RoamingSuppData::encode(msg, buffer, sizeof(buffer));
             REQUIRE(len > 0U);
             fne.receive(link, msg.subFunc, buffer, len);
         }
@@ -365,7 +365,7 @@ namespace {
             std::vector<SuppDataMessage> out;
             for (const Received& r : rx) {
                 SuppDataMessage msg;
-                if (r.subFunc == subFunc && RoamingSuppData::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), msg) == RoamDecode::OK)
+                if (r.subFunc == subFunc && P25RoamingSuppData::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), msg) == RoamDecode::OK)
                     out.push_back(msg);
             }
             return out;
@@ -793,7 +793,7 @@ TEST_CASE("Roaming Group SD interest registration follows the group Serving Regi
         reg.sgid = G;
         reg.serving = SERVING_333;
         uint8_t buffer[MSG_ROAM_SD_INTEREST_REG_RSP_LEN];
-        uint32_t len = RoamingSuppData::encodeInterest(reg, buffer, sizeof(buffer));
+        uint32_t len = P25RoamingSuppData::encodeInterest(reg, buffer, sizeof(buffer));
 
         // capture the group home's answers toward S2
         std::vector<Received> back;
@@ -804,17 +804,17 @@ TEST_CASE("Roaming Group SD interest registration follows the group Serving Regi
 
         SuppDataInterestMessage rsp;
         REQUIRE(back.size() == 1U);
-        REQUIRE(RoamingSuppData::decodeInterest(back[0U].subFunc, back[0U].data.data(), (uint32_t)back[0U].data.size(), rsp) ==
+        REQUIRE(P25RoamingSuppData::decodeInterest(back[0U].subFunc, back[0U].data.data(), (uint32_t)back[0U].data.size(), rsp) ==
             RoamDecode::OK);
         CHECK(rsp.result == SuppDataInterestResult::MME_OBJECT_REG_DISALLOWED);
         CHECK(rsp.txnId == 0x77U);
         CHECK_FALSE(FNETestHooks::sdInterestRegistered(chain.h2.sd, G, SERVING_333));
 
         reg.sgid = SGID{ WACN, 0x222U, 0x0999U };
-        len = RoamingSuppData::encodeInterest(reg, buffer, sizeof(buffer));
+        len = P25RoamingSuppData::encodeInterest(reg, buffer, sizeof(buffer));
         chain.h2.receive(P25RoamingLink({ 5003U, false }), reg.subFunc, buffer, len);
         REQUIRE(back.size() == 2U);
-        REQUIRE(RoamingSuppData::decodeInterest(back[1U].subFunc, back[1U].data.data(), (uint32_t)back[1U].data.size(), rsp) ==
+        REQUIRE(P25RoamingSuppData::decodeInterest(back[1U].subFunc, back[1U].data.data(), (uint32_t)back[1U].data.size(), rsp) ==
             RoamDecode::OK);
         CHECK(rsp.result == SuppDataInterestResult::MME_OBJECT_UNKNOWN);
         CHECK_FALSE(FNETestHooks::sdInterestRegistered(chain.h2.sd, reg.sgid, SERVING_333));
@@ -959,7 +959,7 @@ TEST_CASE("Roaming group request to a serving without Group SD interest is refus
     // capture S2's answer toward H2
     std::vector<Received> back;
     uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-    const uint32_t len = RoamingSuppData::encode(req, buffer, sizeof(buffer));
+    const uint32_t len = P25RoamingSuppData::encode(req, buffer, sizeof(buffer));
     chain.s2.links[P25RoamingLink({ 5003U, true }).key()] = [&back](uint8_t s, const uint8_t* d, uint32_t l) {
         back.push_back({ s, std::vector<uint8_t>(d, d + l) });
     };
@@ -967,7 +967,7 @@ TEST_CASE("Roaming group request to a serving without Group SD interest is refus
 
     REQUIRE(back.size() == 1U);
     SuppDataMessage rsp;
-    REQUIRE(RoamingSuppData::decode(back[0U].subFunc, back[0U].data.data(), (uint32_t)back[0U].data.size(), rsp) == RoamDecode::OK);
+    REQUIRE(P25RoamingSuppData::decode(back[0U].subFunc, back[0U].data.data(), (uint32_t)back[0U].data.size(), rsp) == RoamDecode::OK);
     CHECK(rsp.result == SuppDataResult::SDE_GROUP_UNKNOWN);
     CHECK(chain.hostS2.rx.empty());
 }

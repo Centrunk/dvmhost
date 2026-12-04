@@ -43,7 +43,7 @@ namespace {
     std::vector<uint8_t> encode(const GroupCallMessage& msg)
     {
         uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
-        const uint32_t length = RoamingGroupCall::encode(msg, buffer, sizeof(buffer));
+        const uint32_t length = P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer));
         REQUIRE(length > 0U);
         return std::vector<uint8_t>(buffer, buffer + length);
     }
@@ -138,7 +138,7 @@ TEST_CASE("Group call codec decodes known-answer vectors", "[p25][network][roami
 {
     const std::vector<uint8_t> request = expected({ 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x00U, 0x12U, 0x34U, 0x0AU, 0x0BU, 0x0CU, 0x0DU, 0x83U });
     GroupCallMessage msg;
-    REQUIRE(RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, request.data(), (uint32_t)request.size(), msg) == RoamDecode::OK);
+    REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, request.data(), (uint32_t)request.size(), msg) == RoamDecode::OK);
     CHECK(msg.segmentId == 0x01020304U);
     CHECK(msg.callId == 0xCA11CA11U);
     CHECK(msg.sgid == (SGID{ 0xDEE00U, 0x911U, 0x0FA1U }));
@@ -149,7 +149,7 @@ TEST_CASE("Group call codec decodes known-answer vectors", "[p25][network][roami
     CHECK(msg.hopCount == 8U);
 
     const std::vector<uint8_t> setup = expected({ 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0xC0U, 0x45U });
-    REQUIRE(RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_SETUP, setup.data(), (uint32_t)setup.size(), msg) == RoamDecode::OK);
+    REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_SETUP, setup.data(), (uint32_t)setup.size(), msg) == RoamDecode::OK);
     CHECK(msg.origin == (RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U }));
     CHECK(msg.flags == 0xC0U);
     CHECK(msg.serviceOptions == 0x45U);
@@ -157,7 +157,7 @@ TEST_CASE("Group call codec decodes known-answer vectors", "[p25][network][roami
     // hand-assembled from the documented layout: common 23 bytes, then the sub-function body
     auto decodeCommon = [](uint8_t subFunc, const std::vector<uint8_t>& bytes) {
         GroupCallMessage out;
-        REQUIRE(RoamingGroupCall::decode(subFunc, bytes.data(), (uint32_t)bytes.size(), out) == RoamDecode::OK);
+        REQUIRE(P25RoamingGroupCall::decode(subFunc, bytes.data(), (uint32_t)bytes.size(), out) == RoamDecode::OK);
         CHECK(out.subFunc == subFunc);
         CHECK(out.version == 1U);
         CHECK(out.hopCount == 8U);
@@ -227,7 +227,7 @@ TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[p25]
 
     auto decodeDeny = [&](const std::vector<uint8_t>& bytes) {
         GroupCallMessage msg = untouched;
-        const RoamDecode::E status = RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_DENY, bytes.data(), (uint32_t)bytes.size(), msg);
+        const RoamDecode::E status = P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_DENY, bytes.data(), (uint32_t)bytes.size(), msg);
         if (status != RoamDecode::OK) {
             CHECK(msg.callId == 0x55555555U);
         }
@@ -244,7 +244,7 @@ TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[p25]
         CHECK(decodeDeny(shorter) == RoamDecode::MALFORMED_LENGTH);
         CHECK(decodeDeny(longer) == RoamDecode::MALFORMED_LENGTH);
         GroupCallMessage msg;
-        CHECK(RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_DENY, nullptr, (uint32_t)good.size(), msg) == RoamDecode::MALFORMED_LENGTH);
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_DENY, nullptr, (uint32_t)good.size(), msg) == RoamDecode::MALFORMED_LENGTH);
     }
 
     SECTION("Version") {
@@ -255,8 +255,8 @@ TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[p25]
 
     SECTION("Unassigned_Sub_Function") {
         GroupCallMessage msg;
-        CHECK(RoamingGroupCall::decode(0x5AU, good.data(), (uint32_t)good.size(), msg) == RoamDecode::UNKNOWN_SUBFUNC);
-        CHECK(RoamingGroupCall::messageLength(0x5FU) == 0U);
+        CHECK(P25RoamingGroupCall::decode(0x5AU, good.data(), (uint32_t)good.size(), msg) == RoamDecode::UNKNOWN_SUBFUNC);
+        CHECK(P25RoamingGroupCall::messageLength(0x5FU) == 0U);
     }
 
     SECTION("Field_Ranges") {
@@ -294,10 +294,10 @@ TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[p25]
         uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
         for (uint8_t bit : { 0x08U, 0x10U, 0x20U }) {
             msg.serviceOptions = bit;
-            CHECK(RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
+            CHECK(P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
         }
         msg.serviceOptions = 0xC7U;
-        CHECK(RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == MSG_ROAM_GRP_PTT_REQUEST_LEN);
+        CHECK(P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == MSG_ROAM_GRP_PTT_REQUEST_LEN);
     }
 
     SECTION("Result_Codes_And_Failure_Flags") {
@@ -305,28 +305,28 @@ TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[p25]
         msg.origin = RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U };
         uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
         msg.result = 0x55U;
-        CHECK(RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
         msg.result = GroupCallResult::VCE_SG_UNKNOWN;
         msg.flags = ROAM_GRP_CALL_FLAG_RF_AVAILABLE;
-        CHECK(RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
         msg.flags = 0U;
-        CHECK(RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == MSG_ROAM_GRP_CALL_RESULT_LEN);
+        CHECK(P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == MSG_ROAM_GRP_CALL_RESULT_LEN);
     }
 
     SECTION("Release_Scope_And_Reason") {
         GroupCallMessage msg = base(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE);
         uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
         msg.scope = 2U;
-        CHECK(RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
         msg.scope = GroupReleaseScope::SEGMENT;
         msg.reason = GroupReleaseReason::NO_MEMBERS + 1U;
-        CHECK(RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
     }
 
     SECTION("Short_Output_Buffer") {
         GroupCallMessage msg = base(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE);
         uint8_t buffer[MSG_ROAM_GRP_CALL_RELEASE_LEN - 1U];
-        CHECK(RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
     }
 }
 
@@ -337,7 +337,7 @@ TEST_CASE("Group call release accepts exactly the defined reasons", "[p25][netwo
         const std::vector<uint8_t> bytes = expected({ 0x00U, reason });
         GroupCallMessage msg;
         msg.callId = 0x55555555U;
-        const RoamDecode::E status = RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, bytes.data(), (uint32_t)bytes.size(), msg);
+        const RoamDecode::E status = P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, bytes.data(), (uint32_t)bytes.size(), msg);
         if (status == RoamDecode::OK) {
             CHECK(msg.reason == reason);
         }
@@ -366,22 +366,22 @@ TEST_CASE("Group call release accepts exactly the defined reasons", "[p25][netwo
         for (uint8_t reason : { (uint8_t)0x04U, (uint8_t)0x07U, (uint8_t)0xFFU }) {
             CHECK(decodeReason(reason) == RoamDecode::OUT_OF_RANGE);
             msg.reason = reason;
-            CHECK(RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
+            CHECK(P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
         }
     }
 }
 
 TEST_CASE("Group call messages are told apart from other ROAMING messages", "[p25][network][roaming][grpcall]")
 {
-    CHECK(RoamingGroupCall::isGroupCallSubFunc(0x50U));
-    CHECK(RoamingGroupCall::isGroupCallSubFunc(0x5FU));
-    CHECK_FALSE(RoamingGroupCall::isGroupCallSubFunc(0x4FU));
-    CHECK_FALSE(RoamingGroupCall::isGroupCallSubFunc(0x60U));
+    CHECK(P25RoamingGroupCall::isGroupCallSubFunc(0x50U));
+    CHECK(P25RoamingGroupCall::isGroupCallSubFunc(0x5FU));
+    CHECK_FALSE(P25RoamingGroupCall::isGroupCallSubFunc(0x4FU));
+    CHECK_FALSE(P25RoamingGroupCall::isGroupCallSubFunc(0x60U));
 
     // a general response is group call control's when byte 6 names a group call request
     uint8_t gen[MSG_ROAM_GEN_RSP_LEN] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x07U, 0x52U, 0x1CU };
-    CHECK(RoamingGroupCall::isGroupCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, sizeof(gen)));
+    CHECK(P25RoamingGroupCall::isGroupCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, sizeof(gen)));
     gen[6U] = 0x40U;
-    CHECK_FALSE(RoamingGroupCall::isGroupCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, sizeof(gen)));
-    CHECK_FALSE(RoamingGroupCall::isGroupCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, sizeof(gen) - 1U));
+    CHECK_FALSE(P25RoamingGroupCall::isGroupCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, sizeof(gen)));
+    CHECK_FALSE(P25RoamingGroupCall::isGroupCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, sizeof(gen) - 1U));
 }

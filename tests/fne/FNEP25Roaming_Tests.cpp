@@ -166,7 +166,7 @@ namespace {
 
         auto deliver = [&](const P25RoamingLink& from, const RoamingMessage& msg) {
             uint8_t buffer[MSG_ROAM_MAX_LEN];
-            const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
+            const uint32_t length = P25Roaming::encode(msg, buffer, sizeof(buffer));
             REQUIRE(length > 0U);
             traffic.roaming()->process(from, msg.subFunc, buffer, length, 0U);
         };
@@ -2078,7 +2078,7 @@ TEST_CASE("FNE carries a host's group grant request to the group home on an inbo
     };
     auto fromHome = [&](const GroupCallMessage& msg) {
         uint8_t bytes[MSG_ROAM_GRP_CALL_MAX_LEN];
-        const uint32_t length = RoamingGroupCall::encode(msg, bytes, sizeof(bytes));
+        const uint32_t length = P25RoamingGroupCall::encode(msg, bytes, sizeof(bytes));
         REQUIRE(length > 0U);
         FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, (network::NET_SUBFUNC::ENUM)msg.subFunc, HOME,
             std::vector<uint8_t>(bytes, bytes + length));
@@ -2107,7 +2107,7 @@ TEST_CASE("FNE carries a host's group grant request to the group home on an inbo
     const FNETestHooks::PeerWrite* setupWrite = find(HOME, network::NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
     REQUIRE(setupWrite != nullptr);
     GroupCallMessage setup;
-    REQUIRE(RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_SETUP, setupWrite->data.data(), (uint32_t)setupWrite->data.size(), setup) ==
+    REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_SETUP, setupWrite->data.data(), (uint32_t)setupWrite->data.size(), setup) ==
         RoamDecode::OK);
     CHECK(setup.sgid == sgid);
     CHECK(p25Writes(writes).empty());                                               // no grant before the group home answers
@@ -2122,7 +2122,7 @@ TEST_CASE("FNE carries a host's group grant request to the group home on an inbo
     const FNETestHooks::PeerWrite* pttWrite = find(HOME, network::NET_SUBFUNC::ROAM_GRP_PTT_REQUEST);
     REQUIRE(pttWrite != nullptr);
     GroupCallMessage ptt;
-    REQUIRE(RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, pttWrite->data.data(), (uint32_t)pttWrite->data.size(), ptt) ==
+    REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, pttWrite->data.data(), (uint32_t)pttWrite->data.size(), ptt) ==
         RoamDecode::OK);
     CHECK(ptt.talker.unitId == 0x001234U);
     CHECK(ptt.talker.sysId == 0x13BU);
@@ -2322,7 +2322,7 @@ TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call
     reg.suid = away;
     reg.serving = RfssIdentity{ 0xDEE00U, 0x911U, 0x01U };
     uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
-    uint32_t len = Roaming::encode(reg, buffer, sizeof(buffer));
+    uint32_t len = P25Roaming::encode(reg, buffer, sizeof(buffer));
     REQUIRE(len > 0U);
     harness.traffic.roaming()->process(link911, reg.subFunc, buffer, len, 0U);
     P25RoamingService::HomeRecord rec;
@@ -2332,7 +2332,7 @@ TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call
         std::vector<FNETestHooks::PeerWrite> writes;
         FNETestHooks::capturePeerWriteData(harness.traffic, writes);
         uint8_t bytes[MSG_ROAM_CALL_MAX_LEN];
-        const uint32_t length = RoamingCall::encode(msg, bytes, sizeof(bytes));
+        const uint32_t length = P25RoamingCall::encode(msg, bytes, sizeof(bytes));
         REQUIRE(length > 0U);
         harness.traffic.roamingCall()->process(link, msg.subFunc, bytes, length, 0U);
         FNETestHooks::clearPeerWriteCapture(harness.traffic);
@@ -2368,7 +2368,7 @@ TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call
     CHECK(out[0U].peerId == U2U_LINK_911);
     REQUIRE(out[0U].subFunction == NET_SUBFUNC::ROAM_CALL_SETUP);
     CallMessage toServing;
-    REQUIRE(RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_SETUP, out[0U].data.data(), (uint32_t)out[0U].data.size(), toServing) == RoamDecode::OK);
+    REQUIRE(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_SETUP, out[0U].data.data(), (uint32_t)out[0U].data.size(), toServing) == RoamDecode::OK);
     CHECK(toServing.targetRole == CallRole::CALLED_SERVING);
     CHECK(toServing.initialTx == CallInitialTx::CALLING);
 
@@ -2611,7 +2611,7 @@ TEST_CASE("FNE as group home carries a group with a foreign serving only on its 
         reg.sgid = sgid;
         reg.serving = RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U };
         uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
-        const uint32_t len = Roaming::encode(reg, buffer, sizeof(buffer));
+        const uint32_t len = P25Roaming::encode(reg, buffer, sizeof(buffer));
         REQUIRE(len > 0U);
         harness.traffic.roaming()->process(neighbor, reg.subFunc, buffer, len, now);
         REQUIRE(harness.traffic.roaming()->groupServingLinks(sgid).size() == 1U);
@@ -2628,7 +2628,7 @@ TEST_CASE("FNE as group home carries a group with a foreign serving only on its 
         }
         REQUIRE(invite != nullptr);
         GroupCallMessage setup;
-        REQUIRE(RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_SETUP, invite->data.data(), (uint32_t)invite->data.size(), setup) ==
+        REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_SETUP, invite->data.data(), (uint32_t)invite->data.size(), setup) ==
             RoamDecode::OK);
         CHECK(setup.sgid == sgid);
 
@@ -2638,7 +2638,7 @@ TEST_CASE("FNE as group home carries a group with a foreign serving only on its 
         result.result = GroupCallResult::SUCCESS;
         result.flags = ROAM_GRP_CALL_FLAG_RF_AVAILABLE;
         uint8_t bytes[MSG_ROAM_GRP_CALL_MAX_LEN];
-        const uint32_t length = RoamingGroupCall::encode(result, bytes, sizeof(bytes));
+        const uint32_t length = P25RoamingGroupCall::encode(result, bytes, sizeof(bytes));
         REQUIRE(length > 0U);
         harness.traffic.roamingGroupCall()->process(neighbor, result.subFunc, bytes, length, now);
         CHECK(harness.traffic.roamingGroupCall()->homeSegmentCount(sgid) == 1U);
@@ -2934,7 +2934,7 @@ TEST_CASE("FNE as group home shows an emergency alarm from another system to the
 
     auto deliver = [&](const SuppDataMessage& msg) {
         uint8_t bytes[MSG_ROAM_SD_MAX_LEN];
-        const uint32_t length = RoamingSuppData::encode(msg, bytes, sizeof(bytes));
+        const uint32_t length = P25RoamingSuppData::encode(msg, bytes, sizeof(bytes));
         REQUIRE(length > 0U);
         std::vector<FNETestHooks::PeerWrite> writes;
         FNETestHooks::capturePeerWriteData(harness.traffic, writes);

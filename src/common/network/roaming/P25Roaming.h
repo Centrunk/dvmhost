@@ -610,7 +610,7 @@ namespace network
          *  every length is checked before any field is read, and outputs are written only on success.
          * @ingroup network_core
          */
-        class DVM_COMMON_API Roaming {
+        class DVM_COMMON_API P25Roaming {
         public:
             /**
              * @brief Gets the exact length of a ROAMING message (for SERVING_REG_RSP, the form without the unit
@@ -808,9 +808,9 @@ namespace network
             static bool validParty(const SUID& suid);
 
         private:
-            friend class RoamingCall;
-            friend class RoamingGroupCall;
-            friend class RoamingSuppData;
+            friend class P25RoamingCall;
+            friend class P25RoamingGroupCall;
+            friend class P25RoamingSuppData;
 
             /**
              * @brief Writes a SUID field group. The caller must have proven the buffer holds the 8-byte group at offset.

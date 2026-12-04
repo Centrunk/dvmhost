@@ -273,7 +273,7 @@ bool Network::writeRoaming(NET_SUBFUNC::ENUM subFunc, const uint8_t* data, uint3
     }
 
     // supplementary data messages carry parameter octets beyond the limit of every other ROAMING message
-    const uint32_t maxLen = roaming::RoamingSuppData::isSuppDataSubFunc((uint8_t)subFunc) ? roaming::MSG_ROAM_SD_MAX_LEN :
+    const uint32_t maxLen = roaming::P25RoamingSuppData::isSuppDataSubFunc((uint8_t)subFunc) ? roaming::MSG_ROAM_SD_MAX_LEN :
         roaming::MSG_ROAM_ANY_MAX_LEN;
     if (data == nullptr || length == 0U || length > maxLen) {
         return false;
@@ -319,7 +319,7 @@ bool Network::announceUnitRegUpdateSUID(const std::vector<roaming::SUID>& regs)
         entries.push_back(entry);
     }
 
-    std::vector<uint8_t> payload = roaming::Roaming::encodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, entries);
+    std::vector<uint8_t> payload = roaming::P25Roaming::encodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, entries);
     if (payload.empty()) {
         return false;
     }
@@ -336,7 +336,7 @@ bool Network::announceAffiliationUpdateSUID(const std::vector<roaming::SuidAnnou
         return false;
     }
 
-    std::vector<uint8_t> payload = roaming::Roaming::encodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID, affs);
+    std::vector<uint8_t> payload = roaming::P25Roaming::encodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID, affs);
     if (payload.empty()) {
         return false;
     }
@@ -866,7 +866,7 @@ void Network::appendP25RoamingConfig(json::object& config) const
         return;
     }
 
-    json::object roam = roaming::Roaming::buildConfig(m_p25RoamingNetId, m_p25RoamingSysId, m_p25RoamingRfssId, m_p25RoamingOffered,
+    json::object roam = roaming::P25Roaming::buildConfig(m_p25RoamingNetId, m_p25RoamingSysId, m_p25RoamingRfssId, m_p25RoamingOffered,
         m_p25RoamingUnitCall);
     config["p25Roaming"].set<json::object>(roam);
 }
@@ -884,7 +884,7 @@ bool Network::writeSuidAnnouncement(NET_SUBFUNC::ENUM subFunc, const roaming::SU
     entry.talkgroup = talkgroup;
 
     uint8_t buffer[roaming::MSG_ANNC_GRP_AFFIL_SUID_LEN];
-    const uint32_t length = roaming::Roaming::encodeSuidAnnouncement(subFunc, entry, buffer, sizeof(buffer));
+    const uint32_t length = roaming::P25Roaming::encodeSuidAnnouncement(subFunc, entry, buffer, sizeof(buffer));
     if (length == 0U) {
         return false;
     }

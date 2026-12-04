@@ -34,26 +34,26 @@ const uint8_t CONFIRM_FLAGS_DEFINED = ROAM_CALL_FLAG_RF_AVAILABLE;
 
 /* Gets whether a ROAMING sub-function lies in the call control range. */
 
-bool RoamingCall::isCallSubFunc(uint8_t subFunc)
+bool P25RoamingCall::isCallSubFunc(uint8_t subFunc)
 {
     return subFunc >= ROAM_CALL_SUBFUNC_FIRST && subFunc <= ROAM_CALL_SUBFUNC_LAST;
 }
 
 /* Gets whether a received ROAMING message belongs to call control. */
 
-bool RoamingCall::isCallMessage(uint8_t subFunc, const uint8_t* data, uint32_t length)
+bool P25RoamingCall::isCallMessage(uint8_t subFunc, const uint8_t* data, uint32_t length)
 {
     if (isCallSubFunc(subFunc)) {
         return true;
     }
 
     uint8_t rejected = 0U;
-    return Roaming::rejectedSubFunc(subFunc, data, length, rejected) && isCallSubFunc(rejected);
+    return P25Roaming::rejectedSubFunc(subFunc, data, length, rejected) && isCallSubFunc(rejected);
 }
 
 /* Gets the exact length of a call control message. */
 
-uint32_t RoamingCall::messageLength(uint8_t subFunc)
+uint32_t P25RoamingCall::messageLength(uint8_t subFunc)
 {
     switch (subFunc) {
     case NET_SUBFUNC::ROAM_CALL_SETUP:
@@ -73,7 +73,7 @@ uint32_t RoamingCall::messageLength(uint8_t subFunc)
 
 /* Encodes a call control message. */
 
-uint32_t RoamingCall::encode(const CallMessage& msg, uint8_t* buffer, uint32_t bufferLen)
+uint32_t P25RoamingCall::encode(const CallMessage& msg, uint8_t* buffer, uint32_t bufferLen)
 {
     const uint32_t length = messageLength(msg.subFunc);
     if (buffer == nullptr || length == 0U || bufferLen < length || !validate(msg)) {
@@ -86,9 +86,9 @@ uint32_t RoamingCall::encode(const CallMessage& msg, uint8_t* buffer, uint32_t b
     buffer[1U] = msg.hopCount;                                                      // Hop Count
     SET_UINT32(msg.segmentId, buffer, 2U);                                          // Segment ID
     SET_UINT32(msg.callId, buffer, 6U);                                             // Call ID
-    Roaming::writeRfss(msg.origin, buffer, 10U);                                    // Originating RFSS
-    Roaming::writeSUID(msg.calling, buffer, 16U);                                   // Calling SUID
-    Roaming::writeSUID(msg.called, buffer, 24U);                                    // Called SUID
+    P25Roaming::writeRfss(msg.origin, buffer, 10U);                                 // Originating RFSS
+    P25Roaming::writeSUID(msg.calling, buffer, 16U);                                // Calling SUID
+    P25Roaming::writeSUID(msg.called, buffer, 24U);                                 // Called SUID
 
     switch (msg.subFunc) {
     case NET_SUBFUNC::ROAM_CALL_SETUP:
@@ -122,7 +122,7 @@ uint32_t RoamingCall::encode(const CallMessage& msg, uint8_t* buffer, uint32_t b
 
 /* Decodes a call control message. */
 
-RoamDecode::E RoamingCall::decode(uint8_t subFunc, const uint8_t* data, uint32_t length, CallMessage& msg)
+RoamDecode::E P25RoamingCall::decode(uint8_t subFunc, const uint8_t* data, uint32_t length, CallMessage& msg)
 {
     const uint32_t expected = messageLength(subFunc);
     if (expected == 0U) {
@@ -144,8 +144,8 @@ RoamDecode::E RoamingCall::decode(uint8_t subFunc, const uint8_t* data, uint32_t
     }
 
     out.callId = GET_UINT32(data, 6U);
-    if (!Roaming::readRfss(data, 10U, out.origin) || !Roaming::readSUID(data, 16U, out.calling) ||
-        !Roaming::readSUID(data, 24U, out.called)) {
+    if (!P25Roaming::readRfss(data, 10U, out.origin) || !P25Roaming::readSUID(data, 16U, out.calling) ||
+        !P25Roaming::readSUID(data, 24U, out.called)) {
         return RoamDecode::OUT_OF_RANGE;
     }
 
@@ -186,7 +186,7 @@ RoamDecode::E RoamingCall::decode(uint8_t subFunc, const uint8_t* data, uint32_t
 
 /* Checks whether a result code is a defined SU-to-SU call result. */
 
-bool RoamingCall::isKnownResult(uint8_t result)
+bool P25RoamingCall::isKnownResult(uint8_t result)
 {
     switch (result) {
     case CallResult::SUCCESS:
@@ -222,10 +222,10 @@ bool RoamingCall::isKnownResult(uint8_t result)
 
 /* Checks the fields of a message against their ranges. */
 
-bool RoamingCall::validate(const CallMessage& msg)
+bool P25RoamingCall::validate(const CallMessage& msg)
 {
     // every call names its parties and its calling serving RFSS by assigned, in-range identities (BACA Table 6)
-    if (!Roaming::validParty(msg.calling) || !Roaming::validParty(msg.called) || !SUID::validIdentity(msg.origin.netId, msg.origin.sysId)) {
+    if (!P25Roaming::validParty(msg.calling) || !P25Roaming::validParty(msg.called) || !SUID::validIdentity(msg.origin.netId, msg.origin.sysId)) {
         return false;
     }
 

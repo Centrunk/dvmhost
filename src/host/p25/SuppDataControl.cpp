@@ -169,7 +169,7 @@ void SuppDataControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
     // a general response rejecting a request this host sent
     if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         RoamingMessage gen;
-        if (Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
+        if (P25Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
             LogWarning(LOG_NET, "P25 ROAMING SD, malformed general response, dropped");
             return;
         }
@@ -192,14 +192,14 @@ void SuppDataControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
             return;
         }
 
-        LogWarning(LOG_NET, "P25 ROAMING SD, request rejected by the FNE, %s, txnId = %08X", RoamingSuppData::functionName(rejected.function),
+        LogWarning(LOG_NET, "P25 ROAMING SD, request rejected by the FNE, %s, txnId = %08X", P25RoamingSuppData::functionName(rejected.function),
             rejected.txnId);
         airResult(rejected, SuppDataResult::SDE_REQUEST_UNKNOWN);
         return;
     }
 
     SuppDataMessage msg;
-    const RoamDecode::E status = RoamingSuppData::decode(subFunc, data, length, msg);
+    const RoamDecode::E status = P25RoamingSuppData::decode(subFunc, data, length, msg);
     if (status != RoamDecode::OK) {
         LogWarning(LOG_NET, "P25 ROAMING SD, malformed or unsupported subFunc = $%02X, len = %u, status = %u, dropped", subFunc, length,
             (uint32_t)status);
@@ -239,7 +239,7 @@ void SuppDataControl::clock(uint32_t ms)
                 continue;
             }
 
-            LogWarning(LOG_NET, "P25 ROAMING SD, no response from the FNE, %s, txnId = %08X, srcId = %u", RoamingSuppData::functionName(it->function),
+            LogWarning(LOG_NET, "P25 ROAMING SD, no response from the FNE, %s, txnId = %08X, srcId = %u", P25RoamingSuppData::functionName(it->function),
                 it->txnId, it->source.address);
             const Request req = *it;
             actions.push_back([this, req]() { airResult(req, SuppDataResult::SDE_DOWNSTREAM_TIMEOUT); });
@@ -256,7 +256,7 @@ void SuppDataControl::clock(uint32_t ms)
             // the destination SU did not answer (BACD 5.4.4 local timeout)
             if (it->elapsedMs >= SD_DELIVERY_TIMEOUT_MS) {
                 LogWarning(LOG_RF, "P25 ROAMING SD, no acknowledgement from the destination unit, %s, dstId = %u",
-                    RoamingSuppData::functionName(it->req.function), it->dstAddress);
+                    P25RoamingSuppData::functionName(it->req.function), it->dstAddress);
                 answerDelivery(actions, *it, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
                 ++it;
                 continue;
@@ -331,10 +331,10 @@ bool SuppDataControl::send(const SuppDataMessage& msg)
     }
 
     uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-    const uint32_t len = RoamingSuppData::encode(msg, buffer, MSG_ROAM_SD_MAX_LEN);
+    const uint32_t len = P25RoamingSuppData::encode(msg, buffer, MSG_ROAM_SD_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_NET, "P25 ROAMING SD, subFunc = $%02X could not be encoded, %s, txnId = %08X", msg.subFunc,
-            RoamingSuppData::functionName(msg.function), msg.txnId);
+            P25RoamingSuppData::functionName(msg.function), msg.txnId);
         return false;
     }
 
@@ -504,7 +504,7 @@ bool SuppDataControl::processGroupRequest(lc::TSBK* tsbk, uint32_t srcId, uint32
 
     const uint8_t lco = TSBKO::ISP_EMERG_ALRM_REQ;
     if (!foreignGroup && !acl::AccessControl::validateTGId(groupId)) {
-        LogWarning(LOG_RF, "P25 ROAMING SD, %s denied, talkgroup not valid, srcId = %u, dstId = %u", RoamingSuppData::functionName(function),
+        LogWarning(LOG_RF, "P25 ROAMING SD, %s denied, talkgroup not valid, srcId = %u, dstId = %u", P25RoamingSuppData::functionName(function),
             srcId, groupId);
         deny(srcId, groupId, ReasonCode::DENY_TGT_GROUP_NOT_VALID, lco);
         return true;
@@ -512,7 +512,7 @@ bool SuppDataControl::processGroupRequest(lc::TSBK* tsbk, uint32_t srcId, uint32
 
     if (!negotiated()) {
         LogWarning(LOG_RF, "P25 ROAMING SD, %s with a roaming unit or a group of another system, roaming not negotiated with the FNE, srcId = %u, dstId = %u",
-            RoamingSuppData::functionName(function), srcId, groupId);
+            P25RoamingSuppData::functionName(function), srcId, groupId);
         deny(srcId, groupId, ReasonCode::DENY_SYS_UNSUPPORTED_SVC, lco);
         return true;
     }
@@ -697,13 +697,13 @@ bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitP
                 m_ownTags.end());
         }
 
-        LogWarning(LOG_RF, "P25 ROAMING SD, %s not sent, no FNE link, srcId = %u", RoamingSuppData::functionName(msg.function), source.address);
+        LogWarning(LOG_RF, "P25 ROAMING SD, %s not sent, no FNE link, srcId = %u", P25RoamingSuppData::functionName(msg.function), source.address);
         deny(source.address, groupId, ReasonCode::DENY_NO_NET_RSRC_AVAIL, lco);
         return false;
     }
 
     LogInfoEx(LOG_NET, "P25 ROAMING SD, request sent, %s, txnId = %08X, tag = %08X, src = $%05X.$%03X.%u (address %u), %s = $%05X.$%03X.$%06X",
-        RoamingSuppData::functionName(msg.function), msg.txnId, msg.tagSeq, source.suid.netId, source.suid.sysId, source.suid.unitId,
+        P25RoamingSuppData::functionName(msg.function), msg.txnId, msg.tagSeq, source.suid.netId, source.suid.sysId, source.suid.unitId,
         source.address, msg.groupDest ? "group" : "dst", msg.groupDest ? msg.destGroup.netId : msg.destUnit.netId,
         msg.groupDest ? msg.destGroup.sysId : msg.destUnit.sysId, msg.groupDest ? msg.destGroup.groupId : msg.destUnit.unitId);
 
@@ -717,14 +717,14 @@ bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitP
 
 void SuppDataControl::airResult(const Request& req, uint8_t result)
 {
-    LogInfoEx(LOG_RF, "P25 ROAMING SD, result, %s, txnId = %08X, srcId = %u, result = $%02X", RoamingSuppData::functionName(req.function),
+    LogInfoEx(LOG_RF, "P25 ROAMING SD, result, %s, txnId = %08X, srcId = %u, result = $%02X", P25RoamingSuppData::functionName(req.function),
         req.txnId, req.source.address, result);
 
     // the emergency functions were acknowledged when sent; the result only reports delivery (BACD 2.1.1.1-3)
     if (req.group) {
         if (result != SuppDataResult::SUCCESS) {
             LogWarning(LOG_RF, "P25 ROAMING SD, %s not delivered, srcId = %u, dstId = %u, result = $%02X",
-                RoamingSuppData::functionName(req.function), req.source.address, req.groupId, result);
+                P25RoamingSuppData::functionName(req.function), req.source.address, req.groupId, result);
         }
         return;
     }
@@ -749,7 +749,7 @@ void SuppDataControl::airResult(const Request& req, uint8_t result)
     // a target with no address here can be named only by the extended ACK_RSP_FNE, which this host does not encode;
     //  the acceptance is aired as sourced by the FNE
     LogWarning(LOG_RF, "P25 ROAMING SD, %s accepted by a unit with no address here, acknowledged as sourced by the FNE, srcId = %u",
-        RoamingSuppData::functionName(req.function), req.source.address);
+        P25RoamingSuppData::functionName(req.function), req.source.address);
     m_p25->m_control->writeRF_TSDU_ACK_FNE(req.source.address, req.lco, false, true);
 }
 
@@ -811,7 +811,7 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
         }
         else {
             LogInfoEx(LOG_NET, "P25 ROAMING SD, delivery, %s, txnId = %08X, tag = $%05X.$%03X.%u/%08X, src = $%05X.$%03X.%u, %s = $%05X.$%03X.$%06X",
-                RoamingSuppData::functionName(msg.function), msg.txnId, msg.tagRfss.netId, msg.tagRfss.sysId, msg.tagRfss.rfssId, msg.tagSeq,
+                P25RoamingSuppData::functionName(msg.function), msg.txnId, msg.tagRfss.netId, msg.tagRfss.sysId, msg.tagRfss.rfssId, msg.tagSeq,
                 msg.source.netId, msg.source.sysId, msg.source.unitId, msg.groupDest ? "group" : "dst",
                 msg.groupDest ? msg.destGroup.netId : msg.destUnit.netId, msg.groupDest ? msg.destGroup.sysId : msg.destUnit.sysId,
                 msg.groupDest ? msg.destGroup.groupId : msg.destUnit.unitId);
@@ -825,14 +825,14 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
                 const bool own = msg.tagRfss == serving &&
                     std::any_of(m_ownTags.begin(), m_ownTags.end(), [&](const OwnTag& tag) { return tag.tagSeq == msg.tagSeq; });
                 if (own) {
-                    LogInfoEx(LOG_NET, "P25 ROAMING SD, own %s returned, not repeated, tag = %08X", RoamingSuppData::functionName(msg.function), msg.tagSeq);
+                    LogInfoEx(LOG_NET, "P25 ROAMING SD, own %s returned, not repeated, tag = %08X", P25RoamingSuppData::functionName(msg.function), msg.tagSeq);
                     answerDelivery(actions, delivery, SuppDataResult::SUCCESS);
                 }
                 // group supplementary data is never routed to mobile SUs (BACD 2.1.1 item 2), and a control channel does
                 //  not air a network emergency alarm; the site takes the request and nothing is aired
                 else if (!groupHere) {
                     LogWarning(LOG_NET, "P25 ROAMING SD, %s for a group with no talkgroup here, group = $%05X.$%03X.$%04X",
-                        RoamingSuppData::functionName(msg.function), msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId);
+                        P25RoamingSuppData::functionName(msg.function), msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId);
                     answerDelivery(actions, delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
                 }
                 else {
@@ -850,14 +850,14 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
                 answerDelivery(actions, delivery, SuppDataResult::SDE_SU_NR_AT_SERVING);
             }
             else if (!delivered) {
-                LogWarning(LOG_NET, "P25 ROAMING SD, %s not delivered by this host, dstId = %u", RoamingSuppData::functionName(msg.function),
+                LogWarning(LOG_NET, "P25 ROAMING SD, %s not delivered by this host, dstId = %u", P25RoamingSuppData::functionName(msg.function),
                     dest.address);
                 answerDelivery(actions, delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
             }
             else if (srcAddress == 0U) {
                 // the extended (SUID-addressed) outbound forms are not encoded by this host
                 LogWarning(LOG_NET, "P25 ROAMING SD, %s source has no address here, not delivered, dstId = %u",
-                    RoamingSuppData::functionName(msg.function), dest.address);
+                    P25RoamingSuppData::functionName(msg.function), dest.address);
                 answerDelivery(actions, delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
             }
             else {
@@ -945,7 +945,7 @@ void SuppDataControl::answerDelivery(ActionList& actions, Delivery& delivery, ui
         ::memcpy(rsp.params, params, paramLen);
     }
 
-    LogInfoEx(LOG_NET, "P25 ROAMING SD, delivery answered, %s, txnId = %08X, result = $%02X", RoamingSuppData::functionName(rsp.function),
+    LogInfoEx(LOG_NET, "P25 ROAMING SD, delivery answered, %s, txnId = %08X, result = $%02X", P25RoamingSuppData::functionName(rsp.function),
         rsp.txnId, result);
 
     queueSend(actions, rsp);
@@ -999,7 +999,7 @@ bool SuppDataControl::processAcknowledgement(ActionList& actions, lc::TSBK* tsbk
                 continue;
             }
 
-            LogInfoEx(LOG_RF, "P25 ROAMING SD, %s acknowledged, dstId = %u", RoamingSuppData::functionName(delivery.req.function),
+            LogInfoEx(LOG_RF, "P25 ROAMING SD, %s acknowledged, dstId = %u", P25RoamingSuppData::functionName(delivery.req.function),
                 delivery.dstAddress);
             answerDelivery(actions, delivery, SuppDataResult::SUCCESS);
             return true;
@@ -1051,7 +1051,7 @@ void SuppDataControl::handleSecondary(const SuppDataMessage& msg)
         return;
     }
 
-    LogInfoEx(LOG_NET, "P25 ROAMING SD, secondary response, %s, txnId = %08X, result = $%02X", RoamingSuppData::functionName(msg.function),
+    LogInfoEx(LOG_NET, "P25 ROAMING SD, secondary response, %s, txnId = %08X, result = $%02X", P25RoamingSuppData::functionName(msg.function),
         msg.txnId, msg.result);
 
     // the procedure has ended elsewhere; a delivery still waiting stops repeating and is not answered

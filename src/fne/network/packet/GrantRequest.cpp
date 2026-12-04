@@ -44,7 +44,7 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
             uint32_t srcNetId = 0U;
             uint32_t srcSysId = 0U;
             if (req->length >= static_cast<int>(roaming::ROAM_GRANT_REQ_LEN) &&
-                !roaming::Roaming::decodeGrantSource(req->buffer, static_cast<uint32_t>(req->length), srcNetId, srcSysId)) {
+                !roaming::P25Roaming::decodeGrantSource(req->buffer, static_cast<uint32_t>(req->length), srcNetId, srcSysId)) {
                 LogWarning(LOG_MASTER, "PEER %u (%s) malformed grant request, length = %d, dropped", peerId,
                     connection->identWithQualifier().c_str(), req->length);
                 return;
@@ -163,7 +163,7 @@ void TrafficNetwork::PacketHandler::grantRelease(TrafficNetwork* network, NetPac
     uint32_t srcNetId = 0U;
     uint32_t srcSysId = 0U;
     const uint32_t length = static_cast<uint32_t>(req->length);
-    if (length >= roaming::ROAM_GRANT_REQ_LEN && !roaming::Roaming::decodeGrantSource(req->buffer, length, srcNetId, srcSysId)) {
+    if (length >= roaming::ROAM_GRANT_REQ_LEN && !roaming::P25Roaming::decodeGrantSource(req->buffer, length, srcNetId, srcSysId)) {
         LogWarning(LOG_MASTER, "PEER %u (%s) malformed grant release, length = %d, dropped", peerId,
             connection->identWithQualifier().c_str(), req->length);
         return;

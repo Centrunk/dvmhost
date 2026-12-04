@@ -180,7 +180,7 @@ bool UnitProfile::operator==(const UnitProfile& other) const
 
 /* Gets the exact length of a ROAMING message. */
 
-uint32_t Roaming::messageLength(uint8_t subFunc)
+uint32_t P25Roaming::messageLength(uint8_t subFunc)
 {
     switch (subFunc) {
     case NET_SUBFUNC::ROAM_GRP_SERVING_REG:
@@ -228,21 +228,21 @@ uint32_t Roaming::messageLength(uint8_t subFunc)
 
 /* Classifies a ROAMING sub-function. */
 
-bool Roaming::isRequest(uint8_t subFunc)
+bool P25Roaming::isRequest(uint8_t subFunc)
 {
     return (subFunc & 0x01U) == 0x00U;
 }
 
 /* Classifies a ROAMING sub-function as group mobility. */
 
-bool Roaming::isGroup(uint8_t subFunc)
+bool P25Roaming::isGroup(uint8_t subFunc)
 {
     return subFunc >= NET_SUBFUNC::ROAM_GRP_SERVING_REG && subFunc <= NET_SUBFUNC::ROAM_GRP_QUERY_RSP;
 }
 
 /* Gets the request sub-function a general response rejects. */
 
-bool Roaming::rejectedSubFunc(uint8_t subFunc, const uint8_t* data, uint32_t length, uint8_t& rejected)
+bool P25Roaming::rejectedSubFunc(uint8_t subFunc, const uint8_t* data, uint32_t length, uint8_t& rejected)
 {
     if (subFunc != NET_SUBFUNC::ROAM_GEN_RSP || data == nullptr || length != MSG_ROAM_GEN_RSP_LEN) {
         return false;
@@ -254,14 +254,14 @@ bool Roaming::rejectedSubFunc(uint8_t subFunc, const uint8_t* data, uint32_t len
 
 /* Classifies a ROAMING sub-function as a site host's group mobility exchange with its own FNE. */
 
-bool Roaming::isHostGroup(uint8_t subFunc)
+bool P25Roaming::isHostGroup(uint8_t subFunc)
 {
     return subFunc >= NET_SUBFUNC::ROAM_HOST_GRP_AFFIL && subFunc <= NET_SUBFUNC::ROAM_HOST_GRP_STATUS;
 }
 
 /* Encodes a ROAMING message. */
 
-uint32_t Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bufferLen)
+uint32_t P25Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bufferLen)
 {
     // the unit service profile is carried only by a successful Serving Registration Response
     const bool withProfile = msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP && msg.hasUnitProfile;
@@ -405,7 +405,7 @@ uint32_t Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bu
 
 /* Decodes a ROAMING message. */
 
-RoamDecode::E Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t length, RoamingMessage& msg)
+RoamDecode::E P25Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t length, RoamingMessage& msg)
 {
     const uint32_t expected = messageLength(subFunc);
     if (expected == 0U) {
@@ -572,7 +572,7 @@ RoamDecode::E Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t len
 
 /* Decodes only the ROAMING common header. */
 
-RoamDecode::E Roaming::decodeHeader(const uint8_t* data, uint32_t length, uint8_t& version, uint8_t& hopCount, uint32_t& txnId)
+RoamDecode::E P25Roaming::decodeHeader(const uint8_t* data, uint32_t length, uint8_t& version, uint8_t& hopCount, uint32_t& txnId)
 {
     if (data == nullptr || length < ROAM_HEADER_LEN) {
         return RoamDecode::MALFORMED_LENGTH;
@@ -586,7 +586,7 @@ RoamDecode::E Roaming::decodeHeader(const uint8_t* data, uint32_t length, uint8_
 
 /* Gets the exact length of a single SUID announcement. */
 
-uint32_t Roaming::announcementLength(uint8_t subFunc)
+uint32_t P25Roaming::announcementLength(uint8_t subFunc)
 {
     switch (subFunc) {
     case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID:
@@ -601,7 +601,7 @@ uint32_t Roaming::announcementLength(uint8_t subFunc)
 
 /* Gets the entry size of a bulk SUID announcement. */
 
-uint32_t Roaming::bulkEntryLength(uint8_t subFunc)
+uint32_t P25Roaming::bulkEntryLength(uint8_t subFunc)
 {
     switch (subFunc) {
     case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID:
@@ -615,7 +615,7 @@ uint32_t Roaming::bulkEntryLength(uint8_t subFunc)
 
 /* Encodes a single SUID announcement. */
 
-uint32_t Roaming::encodeSuidAnnouncement(uint8_t subFunc, const SuidAnnouncement& entry, uint8_t* buffer, uint32_t bufferLen)
+uint32_t P25Roaming::encodeSuidAnnouncement(uint8_t subFunc, const SuidAnnouncement& entry, uint8_t* buffer, uint32_t bufferLen)
 {
     const uint32_t length = announcementLength(subFunc);
     if (buffer == nullptr || length == 0U || bufferLen < length || !entry.suid.valid()) {
@@ -633,7 +633,7 @@ uint32_t Roaming::encodeSuidAnnouncement(uint8_t subFunc, const SuidAnnouncement
 
 /* Decodes a single SUID announcement. */
 
-bool Roaming::decodeSuidAnnouncement(uint8_t subFunc, const uint8_t* data, uint32_t length, SuidAnnouncement& entry)
+bool P25Roaming::decodeSuidAnnouncement(uint8_t subFunc, const uint8_t* data, uint32_t length, SuidAnnouncement& entry)
 {
     const uint32_t expected = announcementLength(subFunc);
     if (data == nullptr || expected == 0U || length != expected) {
@@ -651,7 +651,7 @@ bool Roaming::decodeSuidAnnouncement(uint8_t subFunc, const uint8_t* data, uint3
 
 /* Encodes a bulk SUID announcement. */
 
-std::vector<uint8_t> Roaming::encodeSuidBulk(uint8_t subFunc, const std::vector<SuidAnnouncement>& entries)
+std::vector<uint8_t> P25Roaming::encodeSuidBulk(uint8_t subFunc, const std::vector<SuidAnnouncement>& entries)
 {
     const uint32_t entryLen = bulkEntryLength(subFunc);
     if (entryLen == 0U) {
@@ -685,7 +685,7 @@ std::vector<uint8_t> Roaming::encodeSuidBulk(uint8_t subFunc, const std::vector<
 
 /* Decodes a bulk SUID announcement. */
 
-bool Roaming::decodeSuidBulk(uint8_t subFunc, const uint8_t* data, uint32_t length, std::vector<SuidAnnouncement>& entries)
+bool P25Roaming::decodeSuidBulk(uint8_t subFunc, const uint8_t* data, uint32_t length, std::vector<SuidAnnouncement>& entries)
 {
     const uint32_t entryLen = bulkEntryLength(subFunc);
     if (data == nullptr || entryLen == 0U || length < MSG_ANNC_SUID_BULK_HDR_LEN) {
@@ -721,7 +721,7 @@ bool Roaming::decodeSuidBulk(uint8_t subFunc, const uint8_t* data, uint32_t leng
 
 /* Builds the RPTC p25Roaming JSON object. */
 
-json::object Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming, bool unitCall)
+json::object P25Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming, bool unitCall)
 {
     uint32_t version = ROAM_CONFIG_VERSION;
     uint32_t rfss = rfssId;
@@ -749,7 +749,7 @@ json::object Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId
 
 /* Parses the RPTC p25Roaming object. */
 
-bool Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer)
+bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer)
 {
     auto it = config.find("p25Roaming");
     if (it == config.end() || !it->second.is<json::object>()) {
@@ -807,7 +807,7 @@ bool Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer)
 
 /* Encodes the RPTC ACK payload. */
 
-uint32_t Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId, bool unitCall)
+uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId, bool unitCall)
 {
     if (payload == nullptr || payloadLen < 1U) {
         return 0U;
@@ -831,7 +831,7 @@ uint32_t Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool ca
 
 /* Decodes the RPTC ACK payload. */
 
-bool Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
+bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
     bool* unitCall)
 {
     if (payload == nullptr || length < 1U) {
@@ -867,7 +867,7 @@ bool Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& cap
 
 /* Writes the source WACN ID and System ID into a GRANT_REQ message. */
 
-bool Roaming::encodeGrantSource(uint8_t* buffer, uint32_t length, uint32_t netId, uint32_t sysId)
+bool P25Roaming::encodeGrantSource(uint8_t* buffer, uint32_t length, uint32_t netId, uint32_t sysId)
 {
     if (buffer == nullptr || length < ROAM_GRANT_REQ_LEN || !SUID::validSystem(netId, sysId)) {
         return false;
@@ -880,7 +880,7 @@ bool Roaming::encodeGrantSource(uint8_t* buffer, uint32_t length, uint32_t netId
 
 /* Reads the source WACN ID and System ID from a GRANT_REQ message. */
 
-bool Roaming::decodeGrantSource(const uint8_t* buffer, uint32_t length, uint32_t& netId, uint32_t& sysId)
+bool P25Roaming::decodeGrantSource(const uint8_t* buffer, uint32_t length, uint32_t& netId, uint32_t& sysId)
 {
     if (buffer == nullptr || length < ROAM_GRANT_REQ_LEN) {
         return false;
@@ -899,7 +899,7 @@ bool Roaming::decodeGrantSource(const uint8_t* buffer, uint32_t length, uint32_t
 
 /* Reads an untrusted JSON number as an exact unsigned integer. */
 
-bool Roaming::readConfigNumber(const json::object& object, const char* key, bool required, uint32_t& value)
+bool P25Roaming::readConfigNumber(const json::object& object, const char* key, bool required, uint32_t& value)
 {
     auto it = object.find(key);
     if (it == object.end()) {
@@ -930,7 +930,7 @@ bool Roaming::readConfigNumber(const json::object& object, const char* key, bool
 
 /* Checks that a SUID names an assigned system and a nonzero Unit ID. */
 
-bool Roaming::validParty(const SUID& suid)
+bool P25Roaming::validParty(const SUID& suid)
 {
     return suid.valid() && suid.unitId != 0U && SUID::validIdentity(suid.netId, suid.sysId);
 }
@@ -941,7 +941,7 @@ bool Roaming::validParty(const SUID& suid)
 
 /* Writes a SUID field group. */
 
-void Roaming::writeSUID(const SUID& suid, uint8_t* buffer, uint32_t offset)
+void P25Roaming::writeSUID(const SUID& suid, uint8_t* buffer, uint32_t offset)
 {
     SET_UINT24(suid.netId, buffer, offset);                                         // WACN ID
     SET_UINT16(suid.sysId, buffer, offset + 3U);                                    // System ID
@@ -950,7 +950,7 @@ void Roaming::writeSUID(const SUID& suid, uint8_t* buffer, uint32_t offset)
 
 /* Reads and range-checks a SUID field group. */
 
-bool Roaming::readSUID(const uint8_t* buffer, uint32_t offset, SUID& suid)
+bool P25Roaming::readSUID(const uint8_t* buffer, uint32_t offset, SUID& suid)
 {
     const uint32_t netId = GET_UINT24(buffer, offset);
     const uint32_t sysId = GET_UINT16(buffer, offset + 3U);
@@ -967,7 +967,7 @@ bool Roaming::readSUID(const uint8_t* buffer, uint32_t offset, SUID& suid)
 
 /* Writes an RFSS identity field group. */
 
-void Roaming::writeRfss(const RfssIdentity& rfss, uint8_t* buffer, uint32_t offset)
+void P25Roaming::writeRfss(const RfssIdentity& rfss, uint8_t* buffer, uint32_t offset)
 {
     SET_UINT24(rfss.netId, buffer, offset);                                         // WACN ID
     SET_UINT16(rfss.sysId, buffer, offset + 3U);                                    // System ID
@@ -976,7 +976,7 @@ void Roaming::writeRfss(const RfssIdentity& rfss, uint8_t* buffer, uint32_t offs
 
 /* Reads and range-checks an RFSS identity field group. */
 
-bool Roaming::readRfss(const uint8_t* buffer, uint32_t offset, RfssIdentity& rfss)
+bool P25Roaming::readRfss(const uint8_t* buffer, uint32_t offset, RfssIdentity& rfss)
 {
     const uint32_t netId = GET_UINT24(buffer, offset);
     const uint32_t sysId = GET_UINT16(buffer, offset + 3U);
@@ -992,7 +992,7 @@ bool Roaming::readRfss(const uint8_t* buffer, uint32_t offset, RfssIdentity& rfs
 
 /* Writes an SGID field group. */
 
-void Roaming::writeSGID(const SGID& sgid, uint8_t* buffer, uint32_t offset)
+void P25Roaming::writeSGID(const SGID& sgid, uint8_t* buffer, uint32_t offset)
 {
     SET_UINT24(sgid.netId, buffer, offset);                                         // WACN ID
     SET_UINT16(sgid.sysId, buffer, offset + 3U);                                    // System ID
@@ -1001,7 +1001,7 @@ void Roaming::writeSGID(const SGID& sgid, uint8_t* buffer, uint32_t offset)
 
 /* Reads and range-checks an SGID field group. */
 
-bool Roaming::readSGID(const uint8_t* buffer, uint32_t offset, SGID& sgid)
+bool P25Roaming::readSGID(const uint8_t* buffer, uint32_t offset, SGID& sgid)
 {
     const uint32_t netId = GET_UINT24(buffer, offset);
     const uint32_t sysId = GET_UINT16(buffer, offset + 3U);
@@ -1018,7 +1018,7 @@ bool Roaming::readSGID(const uint8_t* buffer, uint32_t offset, SGID& sgid)
 
 /* Writes a group service profile field group. */
 
-void Roaming::writeProfile(const GroupServiceProfile& profile, uint8_t* buffer, uint32_t offset)
+void P25Roaming::writeProfile(const GroupServiceProfile& profile, uint8_t* buffer, uint32_t offset)
 {
     // an absent attribute is written as zero, whatever its value in the structure
     SET_UINT16(profile.present, buffer, offset);                                    // Presence
@@ -1043,7 +1043,7 @@ void Roaming::writeProfile(const GroupServiceProfile& profile, uint8_t* buffer, 
 
 /* Reads and range-checks a group service profile field group. */
 
-bool Roaming::readProfile(const uint8_t* buffer, uint32_t offset, GroupServiceProfile& profile)
+bool P25Roaming::readProfile(const uint8_t* buffer, uint32_t offset, GroupServiceProfile& profile)
 {
     GroupServiceProfile out;
     out.present = (uint16_t)GET_UINT16(buffer, offset);
@@ -1123,7 +1123,7 @@ bool Roaming::readProfile(const uint8_t* buffer, uint32_t offset, GroupServicePr
 
 /* Writes one SUID announcement entry. */
 
-void Roaming::writeAnnouncementEntry(bool withTalkgroup, const SuidAnnouncement& entry, uint8_t* buffer, uint32_t offset)
+void P25Roaming::writeAnnouncementEntry(bool withTalkgroup, const SuidAnnouncement& entry, uint8_t* buffer, uint32_t offset)
 {
     SET_UINT24(entry.suid.unitId, buffer, offset);                                  // Unit ID
     if (withTalkgroup) {
@@ -1139,7 +1139,7 @@ void Roaming::writeAnnouncementEntry(bool withTalkgroup, const SuidAnnouncement&
 
 /* Reads and range-checks one SUID announcement entry. */
 
-bool Roaming::readAnnouncementEntry(bool withTalkgroup, const uint8_t* buffer, uint32_t offset, SuidAnnouncement& entry)
+bool P25Roaming::readAnnouncementEntry(bool withTalkgroup, const uint8_t* buffer, uint32_t offset, SuidAnnouncement& entry)
 {
     const uint32_t unitId = GET_UINT24(buffer, offset);
     uint32_t talkgroup = 0U;

@@ -279,7 +279,7 @@ void RoamingGroupClient::processMessage(uint8_t subFunc, const uint8_t* data, ui
     }
 
     RoamingMessage msg;
-    const RoamDecode::E decoded = Roaming::decode(subFunc, data, length, msg);
+    const RoamDecode::E decoded = P25Roaming::decode(subFunc, data, length, msg);
     if (decoded != RoamDecode::OK) {
         LogWarning(LOG_P25, "P25 ROAMING, malformed host group message, subFunc = $%02X, length = %u, status = %u, dropped", subFunc, length,
             (uint32_t)decoded);
@@ -508,7 +508,7 @@ void RoamingGroupClient::queueReport(ActionList& actions, uint8_t subFunc, Unit&
     }
 
     uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
-    const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
+    const uint32_t length = P25Roaming::encode(msg, buffer, sizeof(buffer));
     if (length == 0U) {
         LogError(LOG_P25, "P25 ROAMING, failed to encode subFunc = $%02X, txnId = %08X", msg.subFunc, msg.txnId);
         return;

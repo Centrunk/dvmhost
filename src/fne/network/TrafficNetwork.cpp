@@ -2117,7 +2117,7 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
     case NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID:
         {
             roaming::SuidAnnouncement entry;
-            if (!roaming::Roaming::decodeSuidAnnouncement(subFunc, data, length, entry)) {
+            if (!roaming::P25Roaming::decodeSuidAnnouncement(subFunc, data, length, entry)) {
                 LogWarning(LOG_MASTER, "PEER %u malformed SUID announcement, subFunc = $%02X, length = %u, dropped", peerId, subFunc, length);
                 return false;
             }
@@ -2158,7 +2158,7 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
     case NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID:
         {
             std::vector<roaming::SuidAnnouncement> entries;
-            if (!roaming::Roaming::decodeSuidBulk(subFunc, data, length, entries)) {
+            if (!roaming::P25Roaming::decodeSuidBulk(subFunc, data, length, entries)) {
                 LogWarning(LOG_MASTER, "PEER %u malformed SUID registration update, length = %u, dropped", peerId, length);
                 return false;
             }
@@ -2185,7 +2185,7 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
     case NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID:
         {
             std::vector<roaming::SuidAnnouncement> entries;
-            if (!roaming::Roaming::decodeSuidBulk(subFunc, data, length, entries)) {
+            if (!roaming::P25Roaming::decodeSuidBulk(subFunc, data, length, entries)) {
                 LogWarning(LOG_MASTER, "PEER %u malformed SUID affiliation update, length = %u, dropped", peerId, length);
                 return false;
             }
@@ -2320,11 +2320,11 @@ void TrafficNetwork::roamingLinkDown(const P25RoamingLink& link)
 
 void TrafficNetwork::dispatchRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t now)
 {
-    if (roaming::RoamingSuppData::isSuppDataMessage(subFunc, data, length))
+    if (roaming::P25RoamingSuppData::isSuppDataMessage(subFunc, data, length))
         m_roamingSuppData->process(link, subFunc, data, length, now);
-    else if (roaming::RoamingCall::isCallMessage(subFunc, data, length))
+    else if (roaming::P25RoamingCall::isCallMessage(subFunc, data, length))
         m_roamingCall->process(link, subFunc, data, length, now);
-    else if (roaming::RoamingGroupCall::isGroupCallMessage(subFunc, data, length))
+    else if (roaming::P25RoamingGroupCall::isGroupCallMessage(subFunc, data, length))
         m_roamingGroupCall->process(link, subFunc, data, length, now);
     else
         m_roaming->process(link, subFunc, data, length, now);

@@ -70,7 +70,7 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
     // a general response rejecting one of our call control requests
     if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         RoamingMessage gen;
-        if (Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
+        if (P25Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
             LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u malformed general response, dropped", linkName(ingress), ingress.peerId);
             return;
         }
@@ -85,8 +85,8 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
     }
 
     // an unassigned sub-function in the call control range: requests are answered as unsupported
-    if (RoamingCall::messageLength(subFunc) == 0U) {
-        if (Roaming::isRequest(subFunc) && data != nullptr && length >= ROAM_HEADER_LEN) {
+    if (P25RoamingCall::messageLength(subFunc) == 0U) {
+        if (P25Roaming::isRequest(subFunc) && data != nullptr && length >= ROAM_HEADER_LEN) {
             LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u unsupported request subFunc = $%02X, answered GEN_PROC_UNSUPPORTED",
                 linkName(ingress), ingress.peerId, subFunc);
 
@@ -97,7 +97,7 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
             rsp.result = RoamResult::GEN_PROC_UNSUPPORTED;
 
             uint8_t buffer[MSG_ROAM_MAX_LEN];
-            const uint32_t len = Roaming::encode(rsp, buffer, MSG_ROAM_MAX_LEN);
+            const uint32_t len = P25Roaming::encode(rsp, buffer, MSG_ROAM_MAX_LEN);
             if (len > 0U) {
                 m_host->sendRoaming(ingress, NET_SUBFUNC::ROAM_GEN_RSP, buffer, len);
             }
@@ -110,7 +110,7 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
     }
 
     CallMessage msg;
-    const RoamDecode::E status = RoamingCall::decode(subFunc, data, length, msg);
+    const RoamDecode::E status = P25RoamingCall::decode(subFunc, data, length, msg);
     if (status != RoamDecode::OK) {
         LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u malformed subFunc = $%02X, len = %u, status = %u, dropped", linkName(ingress),
             ingress.peerId, subFunc, length, status);
@@ -825,7 +825,7 @@ void P25RoamingCallService::roamComplete(ActionList& actions, uint64_t id)
 void P25RoamingCallService::queueSend(ActionList& actions, const P25RoamingLink& link, const CallMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
-    const uint32_t len = RoamingCall::encode(msg, buffer, MSG_ROAM_CALL_MAX_LEN);
+    const uint32_t len = P25RoamingCall::encode(msg, buffer, MSG_ROAM_CALL_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING CALL, failed to encode subFunc = $%02X, callId = %08X", msg.subFunc, msg.callId);
         return;

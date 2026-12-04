@@ -696,7 +696,7 @@ public:
         appendP25RoamingConfig(config);
 
         network::roaming::RoamingPeerConfig peer;
-        return network::roaming::Roaming::parseConfig(config, peer) && peer.roaming;
+        return network::roaming::P25Roaming::parseConfig(config, peer) && peer.roaming;
     }
 
     /**
@@ -5037,7 +5037,7 @@ static network::roaming::RoamingMessage lastRoamingWrite(P25HostHarness& harness
     for (auto it = writes.rbegin(); it != writes.rend(); ++it) {
         if (it->subFunc == subFunc) {
             network::roaming::RoamingMessage msg;
-            REQUIRE(network::roaming::Roaming::decode(subFunc, it->data.data(), (uint32_t)it->data.size(), msg) ==
+            REQUIRE(network::roaming::P25Roaming::decode(subFunc, it->data.data(), (uint32_t)it->data.size(), msg) ==
                 network::roaming::RoamDecode::OK);
             return msg;
         }
@@ -5054,7 +5054,7 @@ static network::roaming::RoamingMessage lastRoamingWrite(P25HostHarness& harness
 static void injectRoaming(P25HostHarness& harness, const network::roaming::RoamingMessage& msg)
 {
     uint8_t buffer[network::roaming::MSG_ROAM_ANY_MAX_LEN];
-    const uint32_t length = network::roaming::Roaming::encode(msg, buffer, sizeof(buffer));
+    const uint32_t length = network::roaming::P25Roaming::encode(msg, buffer, sizeof(buffer));
     REQUIRE(length > 0U);
     harness.network()->injectRoamingForTest(msg.subFunc, std::vector<uint8_t>(buffer, buffer + length));
 }
@@ -5886,7 +5886,7 @@ static std::vector<network::roaming::CallMessage> callWrites(P25HostHarness& har
         }
 
         network::roaming::CallMessage msg;
-        REQUIRE(network::roaming::RoamingCall::decode(subFunc, write.data.data(), (uint32_t)write.data.size(), msg) ==
+        REQUIRE(network::roaming::P25RoamingCall::decode(subFunc, write.data.data(), (uint32_t)write.data.size(), msg) ==
             network::roaming::RoamDecode::OK);
         msgs.push_back(msg);
     }
@@ -5915,7 +5915,7 @@ static network::roaming::CallMessage lastCallWrite(P25HostHarness& harness, uint
 static void injectCall(P25HostHarness& harness, const network::roaming::CallMessage& msg)
 {
     uint8_t buffer[network::roaming::MSG_ROAM_CALL_MAX_LEN];
-    const uint32_t length = network::roaming::RoamingCall::encode(msg, buffer, sizeof(buffer));
+    const uint32_t length = network::roaming::P25RoamingCall::encode(msg, buffer, sizeof(buffer));
     REQUIRE(length > 0U);
     harness.network()->injectRoamingForTest(msg.subFunc, std::vector<uint8_t>(buffer, buffer + length));
 }
@@ -8575,7 +8575,7 @@ static std::vector<network::roaming::SuppDataMessage> sdWrites(P25HostHarness& h
         }
 
         network::roaming::SuppDataMessage msg;
-        REQUIRE(network::roaming::RoamingSuppData::decode(subFunc, write.data.data(), (uint32_t)write.data.size(), msg) ==
+        REQUIRE(network::roaming::P25RoamingSuppData::decode(subFunc, write.data.data(), (uint32_t)write.data.size(), msg) ==
             network::roaming::RoamDecode::OK);
         msgs.push_back(msg);
     }
@@ -8604,7 +8604,7 @@ static network::roaming::SuppDataMessage lastSdWrite(P25HostHarness& harness, ui
 static void injectSd(P25HostHarness& harness, const network::roaming::SuppDataMessage& msg)
 {
     uint8_t buffer[network::roaming::MSG_ROAM_SD_MAX_LEN];
-    const uint32_t length = network::roaming::RoamingSuppData::encode(msg, buffer, sizeof(buffer));
+    const uint32_t length = network::roaming::P25RoamingSuppData::encode(msg, buffer, sizeof(buffer));
     REQUIRE(length > 0U);
     harness.network()->injectRoamingForTest(msg.subFunc, std::vector<uint8_t>(buffer, buffer + length));
 }
@@ -8991,7 +8991,7 @@ TEST_CASE("P25 supplementary data with another system is denied on air when roam
     SuppDataMessage msg = sdDelivery(SuppDataFunction::CALL_ALERT, SUID{ 0xBB800U, 0x002U, 2001U }, SUID{ 0xBB800U, 0x001U, 1001U });
     msg.targetRole = SuppDataRole::CALLING_SERVING;
     uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-    const uint32_t length = RoamingSuppData::encode(msg, buffer, sizeof(buffer));
+    const uint32_t length = P25RoamingSuppData::encode(msg, buffer, sizeof(buffer));
     REQUIRE(length > 0U);
     const std::vector<uint8_t> encoded(buffer, buffer + length);
     CHECK_FALSE(harness.network()->masterAcceptsRoamingMessage(network::NET_SUBFUNC::ROAM_SD_REQ, encoded));
@@ -9557,7 +9557,7 @@ TEST_CASE("P25 host without control reports its mapped groups homed elsewhere to
         for (const std::vector<uint8_t>& data : sent) {
             REQUIRE(data.size() == 21U);
             RoamingMessage msg;
-            REQUIRE(Roaming::decode(network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, data.data(), (uint32_t)data.size(), msg) == RoamDecode::OK);
+            REQUIRE(P25Roaming::decode(network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, data.data(), (uint32_t)data.size(), msg) == RoamDecode::OK);
             if (msg.sgid == GROUP_HOMED_ELSEWHERE) {
                 seen600 = true;
                 const std::vector<uint8_t> suid = { 0x0BU, 0xB8U, 0x00U, 0x00U, 0x02U, 0x00U, 0x01U, 0xF4U };

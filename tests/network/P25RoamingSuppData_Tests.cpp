@@ -88,45 +88,45 @@ namespace {
      */
     RoamDecode::E decodeBytes(uint8_t subFunc, const std::vector<uint8_t>& bytes, SuppDataMessage& msg)
     {
-        return RoamingSuppData::decode(subFunc, bytes.data(), (uint32_t)bytes.size(), msg);
+        return P25RoamingSuppData::decode(subFunc, bytes.data(), (uint32_t)bytes.size(), msg);
     }
 }
 
 TEST_CASE("P25 roaming supplementary data classifiers", "[p25][network][roaming][sd][codec]")
 {
     for (uint32_t subFunc = 0x60U; subFunc <= 0x6FU; subFunc++) {
-        CHECK(RoamingSuppData::isSuppDataMessage((uint8_t)subFunc, nullptr, 0U));
+        CHECK(P25RoamingSuppData::isSuppDataMessage((uint8_t)subFunc, nullptr, 0U));
     }
-    CHECK_FALSE(RoamingSuppData::isSuppDataMessage(0x5FU, nullptr, 0U));
-    CHECK_FALSE(RoamingSuppData::isSuppDataMessage(0x70U, nullptr, 0U));
+    CHECK_FALSE(P25RoamingSuppData::isSuppDataMessage(0x5FU, nullptr, 0U));
+    CHECK_FALSE(P25RoamingSuppData::isSuppDataMessage(0x70U, nullptr, 0U));
 
     // a general response is ours only when it rejects a supplementary data request
     uint8_t gen[MSG_ROAM_GEN_RSP_LEN] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x01U, 0x60U, 0x1CU };
-    CHECK(RoamingSuppData::isSuppDataMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, MSG_ROAM_GEN_RSP_LEN));
+    CHECK(P25RoamingSuppData::isSuppDataMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, MSG_ROAM_GEN_RSP_LEN));
     gen[6U] = NET_SUBFUNC::ROAM_CALL_SETUP;
-    CHECK_FALSE(RoamingSuppData::isSuppDataMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, MSG_ROAM_GEN_RSP_LEN));
+    CHECK_FALSE(P25RoamingSuppData::isSuppDataMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, MSG_ROAM_GEN_RSP_LEN));
 
-    CHECK(RoamingSuppData::isResponseResult(SuppDataResult::SUCCESS));
-    CHECK(RoamingSuppData::isResponseResult(SuppDataResult::SDE_RESPONSE_TIMEOUT));
-    CHECK(RoamingSuppData::isResponseResult(SuppDataResult::SDE_UNSUCCESSFUL_FWD));
-    CHECK_FALSE(RoamingSuppData::isResponseResult(SuppDataResult::SDE_CALLING_NR));
+    CHECK(P25RoamingSuppData::isResponseResult(SuppDataResult::SUCCESS));
+    CHECK(P25RoamingSuppData::isResponseResult(SuppDataResult::SDE_RESPONSE_TIMEOUT));
+    CHECK(P25RoamingSuppData::isResponseResult(SuppDataResult::SDE_UNSUCCESSFUL_FWD));
+    CHECK_FALSE(P25RoamingSuppData::isResponseResult(SuppDataResult::SDE_CALLING_NR));
 
     // addressing per BACD Table 1
-    CHECK(RoamingSuppData::groupAddressable(SuppDataFunction::EMERG_ALARM));
-    CHECK_FALSE(RoamingSuppData::unitAddressable(SuppDataFunction::EMERG_ALARM));
-    CHECK(RoamingSuppData::groupAddressable(SuppDataFunction::SHORT_MESSAGE));
-    CHECK(RoamingSuppData::unitAddressable(SuppDataFunction::SHORT_MESSAGE));
-    CHECK_FALSE(RoamingSuppData::groupAddressable(SuppDataFunction::CALL_ALERT));
-    CHECK_FALSE(RoamingSuppData::groupAddressable(SuppDataFunction::RADIO_INHIBIT));
-    CHECK_FALSE(RoamingSuppData::isKnownFunction(0x00U));
-    CHECK_FALSE(RoamingSuppData::isKnownFunction(0x0FU));
+    CHECK(P25RoamingSuppData::groupAddressable(SuppDataFunction::EMERG_ALARM));
+    CHECK_FALSE(P25RoamingSuppData::unitAddressable(SuppDataFunction::EMERG_ALARM));
+    CHECK(P25RoamingSuppData::groupAddressable(SuppDataFunction::SHORT_MESSAGE));
+    CHECK(P25RoamingSuppData::unitAddressable(SuppDataFunction::SHORT_MESSAGE));
+    CHECK_FALSE(P25RoamingSuppData::groupAddressable(SuppDataFunction::CALL_ALERT));
+    CHECK_FALSE(P25RoamingSuppData::groupAddressable(SuppDataFunction::RADIO_INHIBIT));
+    CHECK_FALSE(P25RoamingSuppData::isKnownFunction(0x00U));
+    CHECK_FALSE(P25RoamingSuppData::isKnownFunction(0x0FU));
 }
 
 TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[p25][network][roaming][sd][codec]")
 {
     SECTION("group request with Man-Down special information") {
         uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-        const uint32_t len = RoamingSuppData::encode(alarmMessage(), buffer, MSG_ROAM_SD_MAX_LEN);
+        const uint32_t len = P25RoamingSuppData::encode(alarmMessage(), buffer, MSG_ROAM_SD_MAX_LEN);
         REQUIRE(len == ALARM_REQ.size());
         CHECK(std::vector<uint8_t>(buffer, buffer + len) == ALARM_REQ);
 
@@ -158,7 +158,7 @@ TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[p25][netw
         CHECK(msg.params[1U] == 0x34U);
 
         uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-        const uint32_t len = RoamingSuppData::encode(msg, buffer, MSG_ROAM_SD_MAX_LEN);
+        const uint32_t len = P25RoamingSuppData::encode(msg, buffer, MSG_ROAM_SD_MAX_LEN);
         CHECK(std::vector<uint8_t>(buffer, buffer + len) == QUERY_RSP);
     }
 
@@ -175,17 +175,17 @@ TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[p25][netw
         }
 
         uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-        const uint32_t len = RoamingSuppData::encode(in, buffer, MSG_ROAM_SD_MAX_LEN);
+        const uint32_t len = P25RoamingSuppData::encode(in, buffer, MSG_ROAM_SD_MAX_LEN);
         REQUIRE(len == MSG_ROAM_SD_MAX_LEN);
         CHECK(buffer[48U] == 11U);
         CHECK(buffer[59U] == 0xAAU);
 
         SuppDataMessage out;
-        REQUIRE(RoamingSuppData::decode(NET_SUBFUNC::ROAM_SD_REQ, buffer, len, out) == RoamDecode::OK);
+        REQUIRE(P25RoamingSuppData::decode(NET_SUBFUNC::ROAM_SD_REQ, buffer, len, out) == RoamDecode::OK);
         CHECK(std::memcmp(out.params, in.params, 11U) == 0);
 
         // the buffer must hold the whole message
-        CHECK(RoamingSuppData::encode(in, buffer, MSG_ROAM_SD_MAX_LEN - 1U) == 0U);
+        CHECK(P25RoamingSuppData::encode(in, buffer, MSG_ROAM_SD_MAX_LEN - 1U) == 0U);
     }
 
     SECTION("interest registration and its answer") {
@@ -196,12 +196,12 @@ TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[p25][netw
         reg.serving = RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U };
 
         uint8_t buffer[MSG_ROAM_SD_INTEREST_REG_RSP_LEN];
-        uint32_t len = RoamingSuppData::encodeInterest(reg, buffer, sizeof(buffer));
+        uint32_t len = P25RoamingSuppData::encodeInterest(reg, buffer, sizeof(buffer));
         REQUIRE(len == INTEREST_REG.size());
         CHECK(std::vector<uint8_t>(buffer, buffer + len) == INTEREST_REG);
 
         SuppDataInterestMessage dec;
-        REQUIRE(RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG, INTEREST_REG.data(), (uint32_t)INTEREST_REG.size(), dec) ==
+        REQUIRE(P25RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG, INTEREST_REG.data(), (uint32_t)INTEREST_REG.size(), dec) ==
             RoamDecode::OK);
         CHECK(dec.subFunc == NET_SUBFUNC::ROAM_SD_INTEREST_REG);
         CHECK(dec.version == 1U);
@@ -213,14 +213,14 @@ TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[p25][netw
         std::vector<uint8_t> rspBytes = INTEREST_REG;
         rspBytes.insert(rspBytes.end(), { 0x00U, 0x00U, 0x00U, 0x46U, 0x50U });
         SuppDataInterestMessage rsp;
-        REQUIRE(RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP, rspBytes.data(), (uint32_t)rspBytes.size(), rsp) ==
+        REQUIRE(P25RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP, rspBytes.data(), (uint32_t)rspBytes.size(), rsp) ==
             RoamDecode::OK);
         CHECK(rsp.result == SuppDataInterestResult::SUCCESS);
         CHECK(rsp.expires == 18000U);
         CHECK(rsp.sgid == reg.sgid);
         CHECK(rsp.serving == reg.serving);
 
-        len = RoamingSuppData::encodeInterest(rsp, buffer, sizeof(buffer));
+        len = P25RoamingSuppData::encodeInterest(rsp, buffer, sizeof(buffer));
         CHECK(std::vector<uint8_t>(buffer, buffer + len) == rspBytes);
     }
 
@@ -236,7 +236,7 @@ TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[p25][netw
         deregRsp.push_back(0x57U);
 
         SuppDataInterestMessage dec;
-        REQUIRE(RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_DEREG, dereg.data(), (uint32_t)dereg.size(), dec) ==
+        REQUIRE(P25RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_DEREG, dereg.data(), (uint32_t)dereg.size(), dec) ==
             RoamDecode::OK);
         CHECK(dec.subFunc == NET_SUBFUNC::ROAM_SD_INTEREST_DEREG);
         CHECK(dec.version == 1U);
@@ -253,12 +253,12 @@ TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[p25][netw
         msg.serving = RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U };
 
         uint8_t buffer[MSG_ROAM_SD_INTEREST_REG_RSP_LEN];
-        uint32_t len = RoamingSuppData::encodeInterest(msg, buffer, sizeof(buffer));
+        uint32_t len = P25RoamingSuppData::encodeInterest(msg, buffer, sizeof(buffer));
         CHECK(std::vector<uint8_t>(buffer, buffer + len) == dereg);
 
         msg.subFunc = NET_SUBFUNC::ROAM_SD_INTEREST_DEREG_RSP;
         msg.result = SuppDataInterestResult::MME_OBJ_NOT_REG_AT_SERV;
-        len = RoamingSuppData::encodeInterest(msg, buffer, sizeof(buffer));
+        len = P25RoamingSuppData::encodeInterest(msg, buffer, sizeof(buffer));
         CHECK(std::vector<uint8_t>(buffer, buffer + len) == deregRsp);
     }
 }
@@ -270,7 +270,7 @@ TEST_CASE("P25 roaming supplementary data decoder rejects truncation and out-of-
 
     SECTION("truncated, padded or misstated lengths") {
         for (uint32_t len = 0U; len < ALARM_REQ.size(); len++) {
-            CHECK(RoamingSuppData::decode(NET_SUBFUNC::ROAM_SD_REQ, ALARM_REQ.data(), len, msg) == RoamDecode::MALFORMED_LENGTH);
+            CHECK(P25RoamingSuppData::decode(NET_SUBFUNC::ROAM_SD_REQ, ALARM_REQ.data(), len, msg) == RoamDecode::MALFORMED_LENGTH);
         }
 
         std::vector<uint8_t> padded = ALARM_REQ;
@@ -281,7 +281,7 @@ TEST_CASE("P25 roaming supplementary data decoder rejects truncation and out-of-
         tooMany[48U] = 12U;
         tooMany.resize(MSG_ROAM_SD_FIXED_LEN + 12U, 0x00U);
         CHECK(decodeBytes(NET_SUBFUNC::ROAM_SD_REQ, tooMany, msg) == RoamDecode::MALFORMED_LENGTH);
-        CHECK(RoamingSuppData::decode(NET_SUBFUNC::ROAM_SD_REQ, nullptr, 51U, msg) == RoamDecode::MALFORMED_LENGTH);
+        CHECK(P25RoamingSuppData::decode(NET_SUBFUNC::ROAM_SD_REQ, nullptr, 51U, msg) == RoamDecode::MALFORMED_LENGTH);
         CHECK(msg.function == 0xEEU);
     }
 
@@ -336,7 +336,7 @@ TEST_CASE("P25 roaming supplementary data decoder rejects truncation and out-of-
         unitAlarm.groupDest = false;
         unitAlarm.destUnit = SUID{ 0xDEE00U, 0x222U, 0x00002AU };
         uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-        CHECK(RoamingSuppData::encode(unitAlarm, buffer, MSG_ROAM_SD_MAX_LEN) == 0U);
+        CHECK(P25RoamingSuppData::encode(unitAlarm, buffer, MSG_ROAM_SD_MAX_LEN) == 0U);
 
         bytes = ALARM_REQ;
         bytes[41U] = 0x04U;
@@ -350,15 +350,15 @@ TEST_CASE("P25 roaming supplementary data decoder rejects truncation and out-of-
 
         SuppDataMessage plain = alarmMessage();
         plain.paramLen = 0U;
-        CHECK(RoamingSuppData::encode(plain, buffer, MSG_ROAM_SD_MAX_LEN) == MSG_ROAM_SD_FIXED_LEN);
+        CHECK(P25RoamingSuppData::encode(plain, buffer, MSG_ROAM_SD_MAX_LEN) == MSG_ROAM_SD_FIXED_LEN);
 
-        CHECK(RoamingSuppData::requestParamsValid(SuppDataFunction::RADIO_UNIT_MONITOR, 1U));
-        CHECK(RoamingSuppData::requestParamsValid(SuppDataFunction::RADIO_UNIT_MONITOR, 2U));
-        CHECK_FALSE(RoamingSuppData::requestParamsValid(SuppDataFunction::RADIO_UNIT_MONITOR, 3U));
-        CHECK(RoamingSuppData::requestParamsValid(SuppDataFunction::RADIO_UNIT_MONITOR, 11U));
-        CHECK_FALSE(RoamingSuppData::requestParamsValid(SuppDataFunction::CALL_ALERT, 1U));
-        CHECK(RoamingSuppData::requestParamsValid(SuppDataFunction::INDIV_REGROUP, 6U));
-        CHECK_FALSE(RoamingSuppData::responseParamsValid(SuppDataFunction::STATUS_QUERY, 0U));
+        CHECK(P25RoamingSuppData::requestParamsValid(SuppDataFunction::RADIO_UNIT_MONITOR, 1U));
+        CHECK(P25RoamingSuppData::requestParamsValid(SuppDataFunction::RADIO_UNIT_MONITOR, 2U));
+        CHECK_FALSE(P25RoamingSuppData::requestParamsValid(SuppDataFunction::RADIO_UNIT_MONITOR, 3U));
+        CHECK(P25RoamingSuppData::requestParamsValid(SuppDataFunction::RADIO_UNIT_MONITOR, 11U));
+        CHECK_FALSE(P25RoamingSuppData::requestParamsValid(SuppDataFunction::CALL_ALERT, 1U));
+        CHECK(P25RoamingSuppData::requestParamsValid(SuppDataFunction::INDIV_REGROUP, 6U));
+        CHECK_FALSE(P25RoamingSuppData::responseParamsValid(SuppDataFunction::STATUS_QUERY, 0U));
     }
 
     SECTION("results") {
@@ -386,32 +386,32 @@ TEST_CASE("P25 roaming supplementary data decoder rejects truncation and out-of-
 
     SECTION("interest messages") {
         SuppDataInterestMessage out;
-        REQUIRE(RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG, INTEREST_REG.data(), (uint32_t)INTEREST_REG.size(), out) ==
+        REQUIRE(P25RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG, INTEREST_REG.data(), (uint32_t)INTEREST_REG.size(), out) ==
             RoamDecode::OK);
-        CHECK(RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG, INTEREST_REG.data(), 18U, out) == RoamDecode::MALFORMED_LENGTH);
+        CHECK(P25RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG, INTEREST_REG.data(), 18U, out) == RoamDecode::MALFORMED_LENGTH);
 
         std::vector<uint8_t> bytes = INTEREST_REG;
         bytes[11U] = 0x00U;
         bytes[12U] = 0x00U;
-        CHECK(RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG, bytes.data(), (uint32_t)bytes.size(), out) ==
+        CHECK(P25RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG, bytes.data(), (uint32_t)bytes.size(), out) ==
             RoamDecode::OUT_OF_RANGE);
 
         // a failed registration states no lifetime; a successful one states one
         bytes = INTEREST_REG;
         bytes.insert(bytes.end(), { 0x2EU, 0x00U, 0x00U, 0x00U, 0x01U });
-        CHECK(RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP, bytes.data(), (uint32_t)bytes.size(), out) ==
+        CHECK(P25RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP, bytes.data(), (uint32_t)bytes.size(), out) ==
             RoamDecode::OUT_OF_RANGE);
         bytes[19U] = 0x00U;
         bytes[23U] = 0x00U;
-        CHECK(RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP, bytes.data(), (uint32_t)bytes.size(), out) ==
+        CHECK(P25RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP, bytes.data(), (uint32_t)bytes.size(), out) ==
             RoamDecode::OUT_OF_RANGE);
 
         bytes = INTEREST_REG;
         bytes.push_back(SuppDataInterestResult::MME_OBJ_NOT_REG_AT_SERV);
-        CHECK(RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_DEREG_RSP, bytes.data(), (uint32_t)bytes.size(), out) ==
+        CHECK(P25RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_DEREG_RSP, bytes.data(), (uint32_t)bytes.size(), out) ==
             RoamDecode::OK);
         bytes[19U] = SuppDataInterestResult::MME_OBJECT_UNKNOWN;
-        CHECK(RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_DEREG_RSP, bytes.data(), (uint32_t)bytes.size(), out) ==
+        CHECK(P25RoamingSuppData::decodeInterest(NET_SUBFUNC::ROAM_SD_INTEREST_DEREG_RSP, bytes.data(), (uint32_t)bytes.size(), out) ==
             RoamDecode::OUT_OF_RANGE);
     }
 }

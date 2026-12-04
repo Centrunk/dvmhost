@@ -2879,9 +2879,9 @@ void RESTAPI::restAPI_PutP25RoamingQuery(const HTTPPayload& request, HTTPPayload
 
     // untrusted JSON numbers are range-checked as doubles before any integer conversion
     roaming::SUID suid;
-    if (!roaming::Roaming::readConfigNumber(req, "netId", true, suid.netId) ||
-        !roaming::Roaming::readConfigNumber(req, "sysId", true, suid.sysId) ||
-        !roaming::Roaming::readConfigNumber(req, "unitId", true, suid.unitId)) {
+    if (!roaming::P25Roaming::readConfigNumber(req, "netId", true, suid.netId) ||
+        !roaming::P25Roaming::readConfigNumber(req, "sysId", true, suid.sysId) ||
+        !roaming::P25Roaming::readConfigNumber(req, "unitId", true, suid.unitId)) {
         errorPayload(reply, "netId, sysId and unitId must be valid integers");
         return;
     }

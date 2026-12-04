@@ -1702,7 +1702,7 @@ void TagP25Data::writeGroupEmergency(const roaming::SuppDataMessage& msg, const 
     }
 
     LogWarning(LOG_P25, "P25 ROAMING SD, %s from $%05X.$%03X.$%06X for group $%05X.$%03X.$%04X shown to %u peer(s)",
-        roaming::RoamingSuppData::functionName(msg.function), msg.source.netId, msg.source.sysId, msg.source.unitId,
+        roaming::P25RoamingSuppData::functionName(msg.function), msg.source.netId, msg.source.sysId, msg.source.unitId,
         msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId, (uint32_t)peers.size());
     for (uint32_t peerId : peers) {
         write_TSDU(peerId, tsbk.get(), netId, sysId, flags, true);
