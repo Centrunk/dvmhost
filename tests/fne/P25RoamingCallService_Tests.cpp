@@ -168,7 +168,7 @@ namespace {
          */
         void receive(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
         {
-            if (RoamingCall::isCallMessage(subFunc, data, length))
+            if (P25RoamingCall::isCallMessage(subFunc, data, length))
                 calls.process(link, subFunc, data, length, g_now);
             else
                 mobility.process(link, subFunc, data, length, g_now);
@@ -235,14 +235,14 @@ namespace {
             reg.serving = rfss;
             reg.presence = RoamPresence::CONFIRMED;                                 // as on an SU registration on air
             uint8_t buffer[MSG_ROAM_MAX_LEN];
-            const uint32_t len = Roaming::encode(reg, buffer, sizeof(buffer));
+            const uint32_t len = P25Roaming::encode(reg, buffer, sizeof(buffer));
             rx.clear();
             fne.receive(link, reg.subFunc, buffer, len);
 
             for (const Received& r : rx) {
                 RoamingMessage rsp;
                 if (r.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP &&
-                    Roaming::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), rsp) == RoamDecode::OK) {
+                    P25Roaming::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), rsp) == RoamDecode::OK) {
                     rx.clear();
                     return rsp.result == RoamResult::SUCCESS;
                 }
@@ -260,7 +260,7 @@ namespace {
             for (const Received& r : pending) {
                 RoamingMessage dereg;
                 if (r.subFunc != NET_SUBFUNC::ROAM_HOME_DEREG ||
-                    Roaming::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), dereg) != RoamDecode::OK)
+                    P25Roaming::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), dereg) != RoamDecode::OK)
                     continue;
 
                 RoamingMessage rsp;
@@ -269,7 +269,7 @@ namespace {
                 rsp.suid = dereg.suid;
                 rsp.result = RoamResult::SUCCESS;
                 uint8_t buffer[MSG_ROAM_MAX_LEN];
-                const uint32_t len = Roaming::encode(rsp, buffer, sizeof(buffer));
+                const uint32_t len = P25Roaming::encode(rsp, buffer, sizeof(buffer));
                 REQUIRE(len > 0U);
                 fne.receive(link, rsp.subFunc, buffer, len);
             }
@@ -281,7 +281,7 @@ namespace {
         void send(const CallMessage& msg)
         {
             uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
-            const uint32_t len = RoamingCall::encode(msg, buffer, sizeof(buffer));
+            const uint32_t len = P25RoamingCall::encode(msg, buffer, sizeof(buffer));
             REQUIRE(len > 0U);
             fne.receive(link, msg.subFunc, buffer, len);
         }
@@ -295,7 +295,7 @@ namespace {
             std::vector<CallMessage> out;
             for (const Received& r : rx) {
                 CallMessage msg;
-                if (r.subFunc == subFunc && RoamingCall::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), msg) == RoamDecode::OK)
+                if (r.subFunc == subFunc && P25RoamingCall::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), msg) == RoamDecode::OK)
                     out.push_back(msg);
             }
             return out;
@@ -788,7 +788,7 @@ TEST_CASE("Roaming calling home checks that the calling serving holds the regist
     reg.suid = X;
     reg.serving = RfssIdentity{ WACN, 0x13BU, 0x01U };
     uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
-    uint32_t len = Roaming::encode(reg, buffer, sizeof(buffer));
+    uint32_t len = P25Roaming::encode(reg, buffer, sizeof(buffer));
     home.receive(probe, reg.subFunc, buffer, len);
     REQUIRE(home.mobility.homeRecords().size() == 1U);
 
@@ -802,11 +802,11 @@ TEST_CASE("Roaming calling home checks that the calling serving holds the regist
     setup.called = SUID{ WACN, 0x911U, 0x000005U };
     setup.targetRole = CallRole::CALLING_HOME;
     sent.clear();
-    len = RoamingCall::encode(setup, buffer, sizeof(buffer));
+    len = P25RoamingCall::encode(setup, buffer, sizeof(buffer));
     home.receive(probe, setup.subFunc, buffer, len);
     REQUIRE(sent.size() == 1U);
     CallMessage rsp;
-    REQUIRE(RoamingCall::decode(sent[0U].subFunc, sent[0U].data.data(), (uint32_t)sent[0U].data.size(), rsp) == RoamDecode::OK);
+    REQUIRE(P25RoamingCall::decode(sent[0U].subFunc, sent[0U].data.data(), (uint32_t)sent[0U].data.size(), rsp) == RoamDecode::OK);
     CHECK(rsp.subFunc == NET_SUBFUNC::ROAM_CALL_RESULT);
     CHECK(rsp.segmentId == 0x900U);
     CHECK(rsp.result == CallResult::VCE_CALLING_SU_NOT_REG);
@@ -816,10 +816,10 @@ TEST_CASE("Roaming calling home checks that the calling serving holds the regist
     setup.targetRole = CallRole::CALLING_SERVING;
     setup.segmentId = 0x901U;
     sent.clear();
-    len = RoamingCall::encode(setup, buffer, sizeof(buffer));
+    len = P25RoamingCall::encode(setup, buffer, sizeof(buffer));
     home.receive(probe, setup.subFunc, buffer, len);
     REQUIRE(sent.size() == 1U);
-    REQUIRE(RoamingCall::decode(sent[0U].subFunc, sent[0U].data.data(), (uint32_t)sent[0U].data.size(), rsp) == RoamDecode::OK);
+    REQUIRE(P25RoamingCall::decode(sent[0U].subFunc, sent[0U].data.data(), (uint32_t)sent[0U].data.size(), rsp) == RoamDecode::OK);
     CHECK(rsp.result == CallResult::GEN_PROC_UNSUPPORTED);
     CHECK(home.calls.callCount() == 0U);
 }
@@ -844,11 +844,11 @@ TEST_CASE("Roaming called serving answers for registrations it does not hold", "
         setup.called = Y;
         setup.targetRole = CallRole::CALLED_SERVING;
         uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
-        const uint32_t len = RoamingCall::encode(setup, buffer, sizeof(buffer));
+        const uint32_t len = P25RoamingCall::encode(setup, buffer, sizeof(buffer));
         chain.s2.receive(probe, setup.subFunc, buffer, len);
         REQUIRE(sent.size() == 1U);
         CallMessage rsp;
-        REQUIRE(RoamingCall::decode(sent[0U].subFunc, sent[0U].data.data(), (uint32_t)sent[0U].data.size(), rsp) == RoamDecode::OK);
+        REQUIRE(P25RoamingCall::decode(sent[0U].subFunc, sent[0U].data.data(), (uint32_t)sent[0U].data.size(), rsp) == RoamDecode::OK);
         CHECK(rsp.result == CallResult::VCE_SU_NOT_REG_BY_CALLED_SERV);
         CHECK(chain.hostS2.rx.empty());
     }
@@ -1215,7 +1215,7 @@ TEST_CASE("Roaming call control gives up on a neighbour that never answers", "[p
             gen.rejectedSubFunc = s;
             gen.result = RoamResult::GEN_PROC_UNSUPPORTED;
             uint8_t buffer[MSG_ROAM_MAX_LEN];
-            const uint32_t len = Roaming::encode(gen, buffer, sizeof(buffer));
+            const uint32_t len = P25Roaming::encode(gen, buffer, sizeof(buffer));
             (void)l;
             chain.h1.receive(P25RoamingLink{ 5002U, false }, gen.subFunc, buffer, len);
         };
@@ -1590,13 +1590,13 @@ TEST_CASE("Roaming call control refuses in-call roaming setups it cannot take", 
         msg.flags = ROAM_CALL_FLAG_IN_CALL_ROAMING;
         msg.initialTx = CallInitialTx::CALLING;
         uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
-        const uint32_t len = RoamingCall::encode(msg, buffer, sizeof(buffer));
+        const uint32_t len = P25RoamingCall::encode(msg, buffer, sizeof(buffer));
         REQUIRE(len > 0U);
         sent.clear();
         chain.s2.receive(probe, msg.subFunc, buffer, len);
         REQUIRE(sent.size() == 1U);
         CallMessage rsp;
-        REQUIRE(RoamingCall::decode(sent[0U].subFunc, sent[0U].data.data(), (uint32_t)sent[0U].data.size(), rsp) == RoamDecode::OK);
+        REQUIRE(P25RoamingCall::decode(sent[0U].subFunc, sent[0U].data.data(), (uint32_t)sent[0U].data.size(), rsp) == RoamDecode::OK);
         CHECK(rsp.subFunc == NET_SUBFUNC::ROAM_CALL_RESULT);
         CHECK(rsp.segmentId == segmentId);
         return rsp.result;

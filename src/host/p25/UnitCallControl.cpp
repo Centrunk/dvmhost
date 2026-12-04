@@ -334,7 +334,7 @@ void UnitCallControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
     // a general response rejecting one of our call control messages
     if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         RoamingMessage gen;
-        if (Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
+        if (P25Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
             LogWarning(LOG_NET, "P25 ROAMING CALL, malformed general response, dropped");
             return;
         }
@@ -350,7 +350,7 @@ void UnitCallControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
     }
 
     CallMessage msg;
-    const RoamDecode::E status = RoamingCall::decode(subFunc, data, length, msg);
+    const RoamDecode::E status = P25RoamingCall::decode(subFunc, data, length, msg);
     if (status != RoamDecode::OK) {
         LogWarning(LOG_NET, "P25 ROAMING CALL, malformed or unsupported subFunc = $%02X, len = %u, status = %u, dropped", subFunc, length,
             (uint32_t)status);
@@ -738,7 +738,7 @@ bool UnitCallControl::send(const CallMessage& msg)
     }
 
     uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
-    const uint32_t len = RoamingCall::encode(msg, buffer, MSG_ROAM_CALL_MAX_LEN);
+    const uint32_t len = P25RoamingCall::encode(msg, buffer, MSG_ROAM_CALL_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_NET, "P25 ROAMING CALL, subFunc = $%02X could not be encoded, callId = %08X", msg.subFunc, msg.callId);
         return false;

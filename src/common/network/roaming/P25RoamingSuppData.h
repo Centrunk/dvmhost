@@ -222,7 +222,7 @@ namespace network
          *  checked, and outputs are written only on success.
          * @ingroup network_core
          */
-        class DVM_COMMON_API RoamingSuppData {
+        class DVM_COMMON_API P25RoamingSuppData {
         public:
             /**
              * @brief Gets whether a ROAMING sub-function lies in the supplementary data range.

@@ -29,40 +29,40 @@ const uint32_t SD_PARAM_LEN_OFFSET = 48U;
 
 /* Gets whether a ROAMING sub-function lies in the supplementary data range. */
 
-bool RoamingSuppData::isSuppDataSubFunc(uint8_t subFunc)
+bool P25RoamingSuppData::isSuppDataSubFunc(uint8_t subFunc)
 {
     return subFunc >= ROAM_SD_SUBFUNC_FIRST && subFunc <= ROAM_SD_SUBFUNC_LAST;
 }
 
 /* Gets whether a received ROAMING message belongs to supplementary data. */
 
-bool RoamingSuppData::isSuppDataMessage(uint8_t subFunc, const uint8_t* data, uint32_t length)
+bool P25RoamingSuppData::isSuppDataMessage(uint8_t subFunc, const uint8_t* data, uint32_t length)
 {
     if (isSuppDataSubFunc(subFunc)) {
         return true;
     }
 
     uint8_t rejected = 0U;
-    return Roaming::rejectedSubFunc(subFunc, data, length, rejected) && isSuppDataSubFunc(rejected);
+    return P25Roaming::rejectedSubFunc(subFunc, data, length, rejected) && isSuppDataSubFunc(rejected);
 }
 
 /* Gets whether a sub-function is SD_REQ, SD_RSP or SD_SRSP. */
 
-bool RoamingSuppData::isTransaction(uint8_t subFunc)
+bool P25RoamingSuppData::isTransaction(uint8_t subFunc)
 {
     return subFunc == NET_SUBFUNC::ROAM_SD_REQ || subFunc == NET_SUBFUNC::ROAM_SD_RSP || subFunc == NET_SUBFUNC::ROAM_SD_SRSP;
 }
 
 /* Gets whether a sub-function is a Group SD interest registration message. */
 
-bool RoamingSuppData::isInterest(uint8_t subFunc)
+bool P25RoamingSuppData::isInterest(uint8_t subFunc)
 {
     return interestLength(subFunc) != 0U;
 }
 
 /* Gets the exact length of a Group SD interest registration message. */
 
-uint32_t RoamingSuppData::interestLength(uint8_t subFunc)
+uint32_t P25RoamingSuppData::interestLength(uint8_t subFunc)
 {
     switch (subFunc) {
     case NET_SUBFUNC::ROAM_SD_INTEREST_REG:
@@ -79,7 +79,7 @@ uint32_t RoamingSuppData::interestLength(uint8_t subFunc)
 
 /* Encodes an SD_REQ, SD_RSP or SD_SRSP. */
 
-uint32_t RoamingSuppData::encode(const SuppDataMessage& msg, uint8_t* buffer, uint32_t bufferLen)
+uint32_t P25RoamingSuppData::encode(const SuppDataMessage& msg, uint8_t* buffer, uint32_t bufferLen)
 {
     if (buffer == nullptr || !isTransaction(msg.subFunc) || msg.paramLen > ROAM_SD_MAX_PARAMS || !validate(msg)) {
         return 0U;
@@ -96,8 +96,8 @@ uint32_t RoamingSuppData::encode(const SuppDataMessage& msg, uint8_t* buffer, ui
     buffer[1U] = msg.hopCount;                                                      // Hop Count
     SET_UINT32(msg.txnId, buffer, 2U);                                              // Transaction ID
     SET_UINT32(msg.tagSeq, buffer, 6U);                                             // SD Tag Sequence
-    Roaming::writeRfss(msg.tagRfss, buffer, 10U);                                   // SD Tag RFSS
-    Roaming::writeSUID(msg.source, buffer, 16U);                                    // Source SUID
+    P25Roaming::writeRfss(msg.tagRfss, buffer, 10U);                                // SD Tag RFSS
+    P25Roaming::writeSUID(msg.source, buffer, 16U);                                 // Source SUID
     buffer[24U] = msg.groupDest ? ROAM_SD_DEST_GROUP : 0x00U;                       // Destination Flags
     if (msg.groupDest) {
         SET_UINT24(msg.destGroup.netId, buffer, 25U);                               // Destination WACN ID
@@ -105,12 +105,12 @@ uint32_t RoamingSuppData::encode(const SuppDataMessage& msg, uint8_t* buffer, ui
         SET_UINT16(msg.destGroup.groupId, buffer, 31U);                             // Destination Group ID (byte 30 zero)
     }
     else {
-        Roaming::writeSUID(msg.destUnit, buffer, 25U);                              // Destination SUID
+        P25Roaming::writeSUID(msg.destUnit, buffer, 25U);                           // Destination SUID
     }
-    Roaming::writeSGID(msg.affGroup, buffer, 33U);                                  // Affiliated Group SGID
+    P25Roaming::writeSGID(msg.affGroup, buffer, 33U);                               // Affiliated Group SGID
     buffer[40U] = msg.function;                                                     // Function
     buffer[41U] = (msg.subFunc == NET_SUBFUNC::ROAM_SD_REQ) ? msg.targetRole : msg.result; // Target Role / Result
-    Roaming::writeRfss(msg.serving, buffer, 42U);                                   // Destination Serving RFSS
+    P25Roaming::writeRfss(msg.serving, buffer, 42U);                                // Destination Serving RFSS
     buffer[SD_PARAM_LEN_OFFSET] = msg.paramLen;                                     // Parameter Length
     if (msg.paramLen > 0U) {
         ::memcpy(buffer + MSG_ROAM_SD_FIXED_LEN, msg.params, msg.paramLen);         // Parameters
@@ -121,7 +121,7 @@ uint32_t RoamingSuppData::encode(const SuppDataMessage& msg, uint8_t* buffer, ui
 
 /* Decodes an SD_REQ, SD_RSP or SD_SRSP. */
 
-RoamDecode::E RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, uint32_t length, SuppDataMessage& msg)
+RoamDecode::E P25RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, uint32_t length, SuppDataMessage& msg)
 {
     if (!isTransaction(subFunc)) {
         return RoamDecode::UNKNOWN_SUBFUNC;
@@ -148,7 +148,7 @@ RoamDecode::E RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, uint
     }
 
     out.tagSeq = GET_UINT32(data, 6U);
-    if (!Roaming::readRfss(data, 10U, out.tagRfss) || !Roaming::readSUID(data, 16U, out.source)) {
+    if (!P25Roaming::readRfss(data, 10U, out.tagRfss) || !P25Roaming::readSUID(data, 16U, out.source)) {
         return RoamDecode::OUT_OF_RANGE;
     }
 
@@ -168,11 +168,11 @@ RoamDecode::E RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, uint
         out.destGroup.sysId = GET_UINT16(data, 28U);
         out.destGroup.groupId = GET_UINT16(data, 31U);
     }
-    else if (!Roaming::readSUID(data, 25U, out.destUnit)) {
+    else if (!P25Roaming::readSUID(data, 25U, out.destUnit)) {
         return RoamDecode::OUT_OF_RANGE;
     }
 
-    if (!Roaming::readSGID(data, 33U, out.affGroup)) {
+    if (!P25Roaming::readSGID(data, 33U, out.affGroup)) {
         return RoamDecode::OUT_OF_RANGE;
     }
 
@@ -184,7 +184,7 @@ RoamDecode::E RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, uint
         out.result = data[41U];
     }
 
-    if (!Roaming::readRfss(data, 42U, out.serving)) {
+    if (!P25Roaming::readRfss(data, 42U, out.serving)) {
         return RoamDecode::OUT_OF_RANGE;
     }
 
@@ -203,7 +203,7 @@ RoamDecode::E RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, uint
 
 /* Encodes a Group SD interest registration message. */
 
-uint32_t RoamingSuppData::encodeInterest(const SuppDataInterestMessage& msg, uint8_t* buffer, uint32_t bufferLen)
+uint32_t P25RoamingSuppData::encodeInterest(const SuppDataInterestMessage& msg, uint8_t* buffer, uint32_t bufferLen)
 {
     const uint32_t length = interestLength(msg.subFunc);
     if (buffer == nullptr || length == 0U || bufferLen < length || !validateInterest(msg)) {
@@ -215,8 +215,8 @@ uint32_t RoamingSuppData::encodeInterest(const SuppDataInterestMessage& msg, uin
     buffer[0U] = msg.version;                                                       // Version
     buffer[1U] = msg.hopCount;                                                      // Hop Count
     SET_UINT32(msg.txnId, buffer, 2U);                                              // Transaction ID
-    Roaming::writeSGID(msg.sgid, buffer, 6U);                                       // Group SGID
-    Roaming::writeRfss(msg.serving, buffer, 13U);                                   // Serving RFSS
+    P25Roaming::writeSGID(msg.sgid, buffer, 6U);                                    // Group SGID
+    P25Roaming::writeRfss(msg.serving, buffer, 13U);                                // Serving RFSS
 
     if (msg.subFunc == NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP) {
         buffer[19U] = msg.result;                                                   // Result
@@ -231,7 +231,7 @@ uint32_t RoamingSuppData::encodeInterest(const SuppDataInterestMessage& msg, uin
 
 /* Decodes a Group SD interest registration message. */
 
-RoamDecode::E RoamingSuppData::decodeInterest(uint8_t subFunc, const uint8_t* data, uint32_t length, SuppDataInterestMessage& msg)
+RoamDecode::E P25RoamingSuppData::decodeInterest(uint8_t subFunc, const uint8_t* data, uint32_t length, SuppDataInterestMessage& msg)
 {
     const uint32_t expected = interestLength(subFunc);
     if (expected == 0U) {
@@ -251,7 +251,7 @@ RoamDecode::E RoamingSuppData::decodeInterest(uint8_t subFunc, const uint8_t* da
         return RoamDecode::BAD_VERSION;
     }
 
-    if (!Roaming::readSGID(data, 6U, out.sgid) || !Roaming::readRfss(data, 13U, out.serving)) {
+    if (!P25Roaming::readSGID(data, 6U, out.sgid) || !P25Roaming::readRfss(data, 13U, out.serving)) {
         return RoamDecode::OUT_OF_RANGE;
     }
 
@@ -273,14 +273,14 @@ RoamDecode::E RoamingSuppData::decodeInterest(uint8_t subFunc, const uint8_t* da
 
 /* Checks whether a function code is a defined supplementary data function. */
 
-bool RoamingSuppData::isKnownFunction(uint8_t function)
+bool P25RoamingSuppData::isKnownFunction(uint8_t function)
 {
     return function >= SuppDataFunction::EMERG_ALARM && function <= SuppDataFunction::INDIV_REGROUP_CANCEL;
 }
 
 /* Checks whether a result code is a defined supplementary data result. */
 
-bool RoamingSuppData::isKnownResult(uint8_t result)
+bool P25RoamingSuppData::isKnownResult(uint8_t result)
 {
     switch (result) {
     case SuppDataResult::SUCCESS:
@@ -313,7 +313,7 @@ bool RoamingSuppData::isKnownResult(uint8_t result)
 
 /* Checks whether a result travels inside an SD response. */
 
-bool RoamingSuppData::isResponseResult(uint8_t result)
+bool P25RoamingSuppData::isResponseResult(uint8_t result)
 {
     return result == SuppDataResult::SUCCESS || result == SuppDataResult::SDE_RESPONSE_TIMEOUT ||
         result == SuppDataResult::SDE_UNSUCCESSFUL_FWD;
@@ -321,7 +321,7 @@ bool RoamingSuppData::isResponseResult(uint8_t result)
 
 /* Checks whether a function may be addressed to a group. */
 
-bool RoamingSuppData::groupAddressable(uint8_t function)
+bool P25RoamingSuppData::groupAddressable(uint8_t function)
 {
     switch (function) {
     case SuppDataFunction::EMERG_ALARM:
@@ -337,7 +337,7 @@ bool RoamingSuppData::groupAddressable(uint8_t function)
 
 /* Checks whether a function may be addressed to a unit. */
 
-bool RoamingSuppData::unitAddressable(uint8_t function)
+bool P25RoamingSuppData::unitAddressable(uint8_t function)
 {
     switch (function) {
     case SuppDataFunction::EMERG_ALARM:
@@ -351,7 +351,7 @@ bool RoamingSuppData::unitAddressable(uint8_t function)
 
 /* Checks the number of parameter octets of a request. */
 
-bool RoamingSuppData::requestParamsValid(uint8_t function, uint8_t length)
+bool P25RoamingSuppData::requestParamsValid(uint8_t function, uint8_t length)
 {
     switch (function) {
     case SuppDataFunction::EMERG_ALARM:
@@ -373,7 +373,7 @@ bool RoamingSuppData::requestParamsValid(uint8_t function, uint8_t length)
 
 /* Checks the number of parameter octets of a successful response. */
 
-bool RoamingSuppData::responseParamsValid(uint8_t function, uint8_t length)
+bool P25RoamingSuppData::responseParamsValid(uint8_t function, uint8_t length)
 {
     switch (function) {
     case SuppDataFunction::STATUS_QUERY:
@@ -387,7 +387,7 @@ bool RoamingSuppData::responseParamsValid(uint8_t function, uint8_t length)
 
 /* Gets the BACD name of a function for logs. */
 
-const char* RoamingSuppData::functionName(uint8_t function)
+const char* P25RoamingSuppData::functionName(uint8_t function)
 {
     switch (function) {
     case SuppDataFunction::EMERG_ALARM:
@@ -429,15 +429,15 @@ const char* RoamingSuppData::functionName(uint8_t function)
 
 /* Checks the fields of an SD_REQ, SD_RSP or SD_SRSP against their ranges. */
 
-bool RoamingSuppData::validate(const SuppDataMessage& msg)
+bool P25RoamingSuppData::validate(const SuppDataMessage& msg)
 {
     // every message names its calling serving RFSS, its source and its destination by assigned identities (BACD 1.3)
-    if (!SUID::validIdentity(msg.tagRfss.netId, msg.tagRfss.sysId) || !Roaming::validParty(msg.source) || !isKnownFunction(msg.function) ||
+    if (!SUID::validIdentity(msg.tagRfss.netId, msg.tagRfss.sysId) || !P25Roaming::validParty(msg.source) || !isKnownFunction(msg.function) ||
         msg.paramLen > ROAM_SD_MAX_PARAMS) {
         return false;
     }
 
-    if (msg.groupDest ? !validGroup(msg.destGroup) : !Roaming::validParty(msg.destUnit)) {
+    if (msg.groupDest ? !validGroup(msg.destGroup) : !P25Roaming::validParty(msg.destUnit)) {
         return false;
     }
 
@@ -468,7 +468,7 @@ bool RoamingSuppData::validate(const SuppDataMessage& msg)
 
 /* Checks the fields of a Group SD interest registration message against their ranges. */
 
-bool RoamingSuppData::validateInterest(const SuppDataInterestMessage& msg)
+bool P25RoamingSuppData::validateInterest(const SuppDataInterestMessage& msg)
 {
     if (!validGroup(msg.sgid) || !SUID::validIdentity(msg.serving.netId, msg.serving.sysId)) {
         return false;
@@ -495,7 +495,7 @@ bool RoamingSuppData::validateInterest(const SuppDataInterestMessage& msg)
 
 /* Checks that an SGID names an assigned system and a nonzero Group ID. */
 
-bool RoamingSuppData::validGroup(const SGID& sgid)
+bool P25RoamingSuppData::validGroup(const SGID& sgid)
 {
     return sgid.valid() && sgid.groupId != 0U && SUID::validIdentity(sgid.netId, sgid.sysId);
 }

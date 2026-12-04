@@ -67,7 +67,7 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
                 bool unitCall = false;
                 uint32_t masterNetId = 0U;
                 uint32_t masterSysId = 0U;
-                const bool decoded = roaming::Roaming::decodeConfigAck(buffer + 6U, static_cast<uint32_t>(length - 6), capable, masterNetId, masterSysId,
+                const bool decoded = roaming::P25Roaming::decodeConfigAck(buffer + 6U, static_cast<uint32_t>(length - 6), capable, masterNetId, masterSysId,
                     &unitCall);
 
                 // a master that answers capable understands parties named by home identity and the protocol tag of a

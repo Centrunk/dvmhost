@@ -150,7 +150,7 @@ void P25RoamingConfig::setUnitProfile(const UnitProfile& profile)
 RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, bool neighbor, RoamingPeerConfig& peer) const
 {
     peer = RoamingPeerConfig();
-    const bool offered = Roaming::parseConfig(peerConfig, peer);
+    const bool offered = P25Roaming::parseConfig(peerConfig, peer);
 
     // an FNE that does not enforce its identity never rejects and never negotiates roaming
     if (!m_enforced) {
@@ -188,7 +188,7 @@ RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, 
 
 uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen) const
 {
-    return Roaming::encodeConfigAck(payload, payloadLen, m_enabled, m_netId, m_sysId, m_enabled);
+    return P25Roaming::encodeConfigAck(payload, payloadLen, m_enabled, m_netId, m_sysId, m_enabled);
 }
 
 /* Parses a hexadecimal identity string. */

@@ -72,7 +72,7 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
     // a general response rejecting one of our group call requests
     if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         RoamingMessage gen;
-        if (Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
+        if (P25Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
             LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u malformed general response, dropped", linkName(ingress), ingress.peerId);
             return;
         }
@@ -87,8 +87,8 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
     }
 
     // an unassigned sub-function in the group call range: requests are answered as unsupported
-    if (RoamingGroupCall::messageLength(subFunc) == 0U) {
-        if (Roaming::isRequest(subFunc) && data != nullptr && length >= ROAM_HEADER_LEN) {
+    if (P25RoamingGroupCall::messageLength(subFunc) == 0U) {
+        if (P25Roaming::isRequest(subFunc) && data != nullptr && length >= ROAM_HEADER_LEN) {
             LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u unsupported request subFunc = $%02X, answered GEN_PROC_UNSUPPORTED",
                 linkName(ingress), ingress.peerId, subFunc);
 
@@ -99,7 +99,7 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
             rsp.result = RoamResult::GEN_PROC_UNSUPPORTED;
 
             uint8_t buffer[MSG_ROAM_MAX_LEN];
-            const uint32_t len = Roaming::encode(rsp, buffer, MSG_ROAM_MAX_LEN);
+            const uint32_t len = P25Roaming::encode(rsp, buffer, MSG_ROAM_MAX_LEN);
             if (len > 0U) {
                 m_host->sendRoaming(ingress, NET_SUBFUNC::ROAM_GEN_RSP, buffer, len);
             }
@@ -112,7 +112,7 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
     }
 
     GroupCallMessage msg;
-    const RoamDecode::E status = RoamingGroupCall::decode(subFunc, data, length, msg);
+    const RoamDecode::E status = P25RoamingGroupCall::decode(subFunc, data, length, msg);
     if (status != RoamDecode::OK) {
         LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u malformed subFunc = $%02X, len = %u, status = %u, dropped", linkName(ingress),
             ingress.peerId, subFunc, length, status);
@@ -686,7 +686,7 @@ void P25RoamingGroupCallService::warnVoice(const GroupVoiceFrame& frame, uint64_
 void P25RoamingGroupCallService::queueSend(ActionList& actions, const P25RoamingLink& link, const GroupCallMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
-    const uint32_t len = RoamingGroupCall::encode(msg, buffer, MSG_ROAM_GRP_CALL_MAX_LEN);
+    const uint32_t len = P25RoamingGroupCall::encode(msg, buffer, MSG_ROAM_GRP_CALL_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING GROUP CALL, failed to encode subFunc = $%02X, callId = %08X", msg.subFunc, msg.callId);
         return;

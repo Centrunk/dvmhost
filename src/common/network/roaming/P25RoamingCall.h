@@ -223,7 +223,7 @@ namespace network
          *  checked, and outputs are written only on success.
          * @ingroup network_core
          */
-        class DVM_COMMON_API RoamingCall {
+        class DVM_COMMON_API P25RoamingCall {
         public:
             /**
              * @brief Gets whether a ROAMING sub-function lies in the call control range.

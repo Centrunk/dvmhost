@@ -77,7 +77,7 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
     // a general response rejecting one of our supplementary data requests
     if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         RoamingMessage gen;
-        if (Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
+        if (P25Roaming::decode(subFunc, data, length, gen) != RoamDecode::OK) {
             LogWarning(LOG_MASTER, "P25 ROAMING SD, %s %u malformed general response, dropped", linkName(ingress), ingress.peerId);
             return;
         }
@@ -91,9 +91,9 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
         return;
     }
 
-    if (RoamingSuppData::isInterest(subFunc)) {
+    if (P25RoamingSuppData::isInterest(subFunc)) {
         SuppDataInterestMessage msg;
-        const RoamDecode::E status = RoamingSuppData::decodeInterest(subFunc, data, length, msg);
+        const RoamDecode::E status = P25RoamingSuppData::decodeInterest(subFunc, data, length, msg);
         if (status != RoamDecode::OK) {
             LogWarning(LOG_MASTER, "P25 ROAMING SD, %s %u malformed subFunc = $%02X, len = %u, status = %u, dropped", linkName(ingress),
                 ingress.peerId, subFunc, length, status);
@@ -117,8 +117,8 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
     }
 
     // an unassigned sub-function in the supplementary data range: requests are answered as unsupported
-    if (!RoamingSuppData::isTransaction(subFunc)) {
-        if (Roaming::isRequest(subFunc) && data != nullptr && length >= ROAM_HEADER_LEN) {
+    if (!P25RoamingSuppData::isTransaction(subFunc)) {
+        if (P25Roaming::isRequest(subFunc) && data != nullptr && length >= ROAM_HEADER_LEN) {
             LogWarning(LOG_MASTER, "P25 ROAMING SD, %s %u unsupported request subFunc = $%02X, answered GEN_PROC_UNSUPPORTED",
                 linkName(ingress), ingress.peerId, subFunc);
 
@@ -129,7 +129,7 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
             rsp.result = RoamResult::GEN_PROC_UNSUPPORTED;
 
             uint8_t buffer[MSG_ROAM_MAX_LEN];
-            const uint32_t len = Roaming::encode(rsp, buffer, MSG_ROAM_MAX_LEN);
+            const uint32_t len = P25Roaming::encode(rsp, buffer, MSG_ROAM_MAX_LEN);
             if (len > 0U) {
                 m_host->sendRoaming(ingress, NET_SUBFUNC::ROAM_GEN_RSP, buffer, len);
             }
@@ -142,7 +142,7 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
     }
 
     SuppDataMessage msg;
-    const RoamDecode::E status = RoamingSuppData::decode(subFunc, data, length, msg);
+    const RoamDecode::E status = P25RoamingSuppData::decode(subFunc, data, length, msg);
     if (status != RoamDecode::OK) {
         LogWarning(LOG_MASTER, "P25 ROAMING SD, %s %u malformed subFunc = $%02X, len = %u, status = %u, dropped", linkName(ingress),
             ingress.peerId, subFunc, length, status);
@@ -295,13 +295,13 @@ void P25RoamingSuppDataService::clock(uint64_t nowMs)
             case TIMER_CALLED_HOME:
                 // SD_CalledHome_Timeout: answer the calling side and settle every serving RFSS still waiting (BACD 5.4.3(6))
                 LogWarning(LOG_MASTER, "P25 ROAMING SD, tag = $%05X.$%03X.%u/%08X, %s, SD_CalledHome_Timeout", txn.req.tagRfss.netId,
-                    txn.req.tagRfss.sysId, txn.req.tagRfss.rfssId, txn.req.tagSeq, RoamingSuppData::functionName(txn.req.function));
+                    txn.req.tagRfss.sysId, txn.req.tagRfss.rfssId, txn.req.tagSeq, P25RoamingSuppData::functionName(txn.req.function));
                 answer(actions, txn, SuppDataResult::SDE_RESPONSE_TIMEOUT, nullptr, nowMs);
                 sendSecondaries(actions, txn, SuppDataResult::SDE_RESPONSE_TIMEOUT, nullptr);
                 break;
             case TIMER_END2END:
                 LogWarning(LOG_MASTER, "P25 ROAMING SD, tag = $%05X.$%03X.%u/%08X, %s, SD_End2End_Timeout", txn.req.tagRfss.netId,
-                    txn.req.tagRfss.sysId, txn.req.tagRfss.rfssId, txn.req.tagSeq, RoamingSuppData::functionName(txn.req.function));
+                    txn.req.tagRfss.sysId, txn.req.tagRfss.rfssId, txn.req.tagSeq, P25RoamingSuppData::functionName(txn.req.function));
                 answer(actions, txn, SuppDataResult::SDE_DOWNSTREAM_TIMEOUT, nullptr, nowMs);
                 break;
             default:
@@ -466,7 +466,7 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
     }
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u request, %s, role %u, tag = $%05X.$%03X.%u/%08X, src = $%05X.$%03X.$%06X, %s = $%05X.$%03X.$%06X",
-        linkName(ingress), ingress.peerId, RoamingSuppData::functionName(msg.function), msg.targetRole, msg.tagRfss.netId, msg.tagRfss.sysId,
+        linkName(ingress), ingress.peerId, P25RoamingSuppData::functionName(msg.function), msg.targetRole, msg.tagRfss.netId, msg.tagRfss.sysId,
         msg.tagRfss.rfssId, msg.tagSeq, src.netId, src.sysId, src.unitId, msg.groupDest ? "group" : "dst",
         msg.groupDest ? msg.destGroup.netId : msg.destUnit.netId, msg.groupDest ? msg.destGroup.sysId : msg.destUnit.sysId,
         msg.groupDest ? msg.destGroup.groupId : msg.destUnit.unitId);
@@ -814,11 +814,11 @@ void P25RoamingSuppDataService::handleResponse(ActionList& actions, const P25Roa
         leg->state = LEG_SUCCESS;
     }
     else {
-        leg->state = RoamingSuppData::isResponseResult(result) ? LEG_ERROR : LEG_REJECTED;
+        leg->state = P25RoamingSuppData::isResponseResult(result) ? LEG_ERROR : LEG_REJECTED;
     }
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u response, %s, tag = $%05X.$%03X.%u/%08X, result = $%02X", linkName(ingress), ingress.peerId,
-        RoamingSuppData::functionName(txn.req.function), txn.req.tagRfss.netId, txn.req.tagRfss.sysId, txn.req.tagRfss.rfssId,
+        P25RoamingSuppData::functionName(txn.req.function), txn.req.tagRfss.netId, txn.req.tagRfss.sysId, txn.req.tagRfss.rfssId,
         txn.req.tagSeq, result);
 
     // a later success after the first is not answered (BACD 5.4.3(4c) SDE_PREVIOUS_RESPONDER needs a hop-level reply
@@ -1200,7 +1200,7 @@ void P25RoamingSuppDataService::answer(ActionList& actions, Txn& txn, uint8_t re
     }
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u answered, %s, tag = $%05X.$%03X.%u/%08X, result = $%02X", linkName(txn.prev),
-        txn.prev.peerId, RoamingSuppData::functionName(txn.req.function), txn.req.tagRfss.netId, txn.req.tagRfss.sysId,
+        txn.prev.peerId, P25RoamingSuppData::functionName(txn.req.function), txn.req.tagRfss.netId, txn.req.tagRfss.sysId,
         txn.req.tagRfss.rfssId, txn.req.tagSeq, result);
 
     queueSend(actions, txn.prev, rsp);
@@ -1292,7 +1292,7 @@ void P25RoamingSuppDataService::evaluate(ActionList& actions, Txn& txn, uint64_t
 void P25RoamingSuppDataService::queueReject(ActionList& actions, const P25RoamingLink& link, const SuppDataMessage& request, uint8_t result) const
 {
     LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u request refused, %s, tag = $%05X.$%03X.%u/%08X, result = $%02X", linkName(link), link.peerId,
-        RoamingSuppData::functionName(request.function), request.tagRfss.netId, request.tagRfss.sysId, request.tagRfss.rfssId,
+        P25RoamingSuppData::functionName(request.function), request.tagRfss.netId, request.tagRfss.sysId, request.tagRfss.rfssId,
         request.tagSeq, result);
 
     SuppDataMessage rsp = request;
@@ -1310,7 +1310,7 @@ void P25RoamingSuppDataService::queueReject(ActionList& actions, const P25Roamin
 void P25RoamingSuppDataService::queueSend(ActionList& actions, const P25RoamingLink& link, const SuppDataMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-    const uint32_t len = RoamingSuppData::encode(msg, buffer, MSG_ROAM_SD_MAX_LEN);
+    const uint32_t len = P25RoamingSuppData::encode(msg, buffer, MSG_ROAM_SD_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING SD, failed to encode subFunc = $%02X, txnId = %08X", msg.subFunc, msg.txnId);
         return;
@@ -1324,7 +1324,7 @@ void P25RoamingSuppDataService::queueSend(ActionList& actions, const P25RoamingL
 void P25RoamingSuppDataService::queueInterest(ActionList& actions, const P25RoamingLink& link, const SuppDataInterestMessage& msg) const
 {
     uint8_t buffer[MSG_ROAM_SD_INTEREST_REG_RSP_LEN];
-    const uint32_t len = RoamingSuppData::encodeInterest(msg, buffer, MSG_ROAM_SD_INTEREST_REG_RSP_LEN);
+    const uint32_t len = P25RoamingSuppData::encodeInterest(msg, buffer, MSG_ROAM_SD_INTEREST_REG_RSP_LEN);
     if (len == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING SD, failed to encode subFunc = $%02X, txnId = %08X", msg.subFunc, msg.txnId);
         return;

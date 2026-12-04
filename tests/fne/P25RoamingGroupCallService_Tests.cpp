@@ -248,7 +248,7 @@ namespace {
             for (int guard = 0; guard < 10000 && !queue.empty(); ++guard) {
                 Queued q = queue.front();
                 queue.pop_front();
-                if (RoamingGroupCall::isGroupCallMessage(q.subFunc, q.data.data(), (uint32_t)q.data.size()))
+                if (P25RoamingGroupCall::isGroupCallMessage(q.subFunc, q.data.data(), (uint32_t)q.data.size()))
                     q.to->calls.process(q.ingress, q.subFunc, q.data.data(), (uint32_t)q.data.size(), now);
                 else
                     q.to->mobility.process(q.ingress, q.subFunc, q.data.data(), (uint32_t)q.data.size(), now);
@@ -344,7 +344,7 @@ namespace {
         for (auto it = node.sent.rbegin(); it != node.sent.rend(); ++it) {
             if (it->subFunc == subFunc && it->link == link) {
                 GroupCallMessage msg;
-                REQUIRE(RoamingGroupCall::decode(subFunc, it->data.data(), (uint32_t)it->data.size(), msg) == RoamDecode::OK);
+                REQUIRE(P25RoamingGroupCall::decode(subFunc, it->data.data(), (uint32_t)it->data.size(), msg) == RoamDecode::OK);
                 return msg;
             }
         }
@@ -362,7 +362,7 @@ namespace {
     void inject(Net& net, Node& node, const P25RoamingLink& ingress, const GroupCallMessage& msg)
     {
         uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
-        const uint32_t len = RoamingGroupCall::encode(msg, buffer, sizeof(buffer));
+        const uint32_t len = P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer));
         REQUIRE(len > 0U);
         node.calls.process(ingress, msg.subFunc, buffer, len, net.now);
         net.pump();

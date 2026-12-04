@@ -88,7 +88,7 @@ namespace {
     {
         uint8_t buffer[MSG_ROAM_MAX_LEN];
         ::memset(buffer, 0xA5U, sizeof(buffer));
-        const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
+        const uint32_t length = P25Roaming::encode(msg, buffer, sizeof(buffer));
         return std::vector<uint8_t>(buffer, buffer + length);
     }
 
@@ -114,13 +114,13 @@ namespace {
 TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
 {
     SECTION("Requests_Are_Even_And_Unassigned_Subfunctions_Have_No_Length") {
-        CHECK(Roaming::messageLength(0x14U) == 0U);
-        CHECK(Roaming::messageLength(0x1FU) == 0U);
+        CHECK(P25Roaming::messageLength(0x14U) == 0U);
+        CHECK(P25Roaming::messageLength(0x1FU) == 0U);
 
-        CHECK(Roaming::isRequest(NET_SUBFUNC::ROAM_SERVING_REG));
-        CHECK(Roaming::isRequest(0x10U));
-        CHECK_FALSE(Roaming::isRequest(NET_SUBFUNC::ROAM_SERVING_REG_RSP));
-        CHECK_FALSE(Roaming::isRequest(NET_SUBFUNC::ROAM_GEN_RSP));
+        CHECK(P25Roaming::isRequest(NET_SUBFUNC::ROAM_SERVING_REG));
+        CHECK(P25Roaming::isRequest(0x10U));
+        CHECK_FALSE(P25Roaming::isRequest(NET_SUBFUNC::ROAM_SERVING_REG_RSP));
+        CHECK_FALSE(P25Roaming::isRequest(NET_SUBFUNC::ROAM_GEN_RSP));
     }
 
     SECTION("Known_Answer_Vectors") {
@@ -171,7 +171,7 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
     SECTION("Decode_Reads_The_Known_Answer_Vectors") {
         const std::vector<uint8_t> reg = bytes({ HDR, SUID_BYTES, RFSS_BYTES, { 0x01U } });
         RoamingMessage msg;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG, reg.data(), (uint32_t)reg.size(), msg) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG, reg.data(), (uint32_t)reg.size(), msg) == RoamDecode::OK);
         CHECK(msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG);
         CHECK(msg.version == 1U);
         CHECK(msg.hopCount == 8U);
@@ -181,26 +181,26 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
         CHECK(msg.presence == RoamPresence::CONFIRMED);
 
         const std::vector<uint8_t> rsp = bytes({ HDR, SUID_BYTES, { 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x02U, 0x80U } });
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, rsp.data(), (uint32_t)rsp.size(), msg) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, rsp.data(), (uint32_t)rsp.size(), msg) == RoamDecode::OK);
         CHECK(msg.result == RoamResult::SUCCESS);
         CHECK(msg.expires == 18000U);
         CHECK(msg.access == RoamAccess::EMERGENCY_ONLY);
         CHECK(msg.flags == ROAM_FLAG_RADIO_INHIBITED);
 
         const std::vector<uint8_t> qrsp = bytes({ HDR, SUID_BYTES, { 0x22U, 0x00U } });
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_QUERY_RSP, qrsp.data(), (uint32_t)qrsp.size(), msg) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_QUERY_RSP, qrsp.data(), (uint32_t)qrsp.size(), msg) == RoamDecode::OK);
         CHECK(msg.result == RoamResult::MME_SU_UNKNOWN);
         CHECK(msg.interested == 0U);
 
         const std::vector<uint8_t> gen = { 0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U, 0x10U, 0x1CU };
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GEN_RSP, gen.data(), (uint32_t)gen.size(), msg) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_GEN_RSP, gen.data(), (uint32_t)gen.size(), msg) == RoamDecode::OK);
         CHECK(msg.rejectedSubFunc == 0x10U);
         CHECK(msg.result == RoamResult::GEN_PROC_UNSUPPORTED);
 
         // the remaining five sub-functions (header, SUID $DEE00.$911.0F4240, body)
         const std::vector<uint8_t> sdereg = bytes({ { 0x01U, 0x07U, 0x00U, 0x00U, 0x00U, 0x2AU }, SUID_BYTES, RFSS_BYTES });
         RoamingMessage d1;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_DEREG, sdereg.data(), (uint32_t)sdereg.size(), d1) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_DEREG, sdereg.data(), (uint32_t)sdereg.size(), d1) == RoamDecode::OK);
         CHECK(d1.subFunc == NET_SUBFUNC::ROAM_SERVING_DEREG);
         CHECK(d1.hopCount == 7U);
         CHECK(d1.txnId == 0x0000002AU);
@@ -209,26 +209,26 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
 
         const std::vector<uint8_t> sderegRsp = bytes({ HDR, SUID_BYTES, { 0x57U } });
         RoamingMessage d2;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_DEREG_RSP, sderegRsp.data(), (uint32_t)sderegRsp.size(), d2) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_DEREG_RSP, sderegRsp.data(), (uint32_t)sderegRsp.size(), d2) == RoamDecode::OK);
         CHECK(d2.txnId == 0x12345678U);
         CHECK(d2.suid == SUID{ 0xDEE00U, 0x911U, 0x0F4240U });
         CHECK(d2.result == RoamResult::MME_OBJ_NOT_REG_AT_SERV);
 
         const std::vector<uint8_t> hdereg = bytes({ HDR, SUID_BYTES, { 0x01U } });
         RoamingMessage d3;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, hdereg.data(), (uint32_t)hdereg.size(), d3) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, hdereg.data(), (uint32_t)hdereg.size(), d3) == RoamDecode::OK);
         CHECK(d3.suid == SUID{ 0xDEE00U, 0x911U, 0x0F4240U });
         CHECK(d3.qualifier == RoamQualifier::NON_ROAMED);
 
         const std::vector<uint8_t> hderegRsp = bytes({ HDR, SUID_BYTES, { 0x22U } });
         RoamingMessage d4;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG_RSP, hderegRsp.data(), (uint32_t)hderegRsp.size(), d4) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG_RSP, hderegRsp.data(), (uint32_t)hderegRsp.size(), d4) == RoamDecode::OK);
         CHECK(d4.suid == SUID{ 0xDEE00U, 0x911U, 0x0F4240U });
         CHECK(d4.result == RoamResult::MME_SU_UNKNOWN);
 
         const std::vector<uint8_t> query = bytes({ { 0x01U, 0x01U, 0xFFU, 0xFFU, 0xFFU, 0xFFU }, SUID_BYTES, { 0x01U } });
         RoamingMessage d5;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_QUERY, query.data(), (uint32_t)query.size(), d5) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_QUERY, query.data(), (uint32_t)query.size(), d5) == RoamDecode::OK);
         CHECK(d5.hopCount == 1U);
         CHECK(d5.txnId == 0xFFFFFFFFU);
         CHECK(d5.suid == SUID{ 0xDEE00U, 0x911U, 0x0F4240U });
@@ -241,19 +241,19 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
         for (uint8_t access : { 0x00U, 0x02U }) {
             INFO("access " << (uint32_t)access);
             const std::vector<uint8_t> ok = bytes({ HDR, SUID_BYTES, { 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, access, 0x80U } });
-            CHECK(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, ok.data(), (uint32_t)ok.size(), msg) == RoamDecode::OK);
+            CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, ok.data(), (uint32_t)ok.size(), msg) == RoamDecode::OK);
         }
 
         for (uint8_t access : { 0x03U, 0xFFU }) {
             INFO("access " << (uint32_t)access);
             const std::vector<uint8_t> bad = bytes({ HDR, SUID_BYTES, { 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, access, 0x00U } });
-            CHECK(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bad.data(), (uint32_t)bad.size(), msg) == RoamDecode::OUT_OF_RANGE);
+            CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bad.data(), (uint32_t)bad.size(), msg) == RoamDecode::OUT_OF_RANGE);
         }
 
         for (uint8_t flags : { 0x01U, 0x40U, 0x81U }) {
             INFO("flags " << (uint32_t)flags);
             const std::vector<uint8_t> bad = bytes({ HDR, SUID_BYTES, { 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x01U, flags } });
-            CHECK(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bad.data(), (uint32_t)bad.size(), msg) == RoamDecode::OUT_OF_RANGE);
+            CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bad.data(), (uint32_t)bad.size(), msg) == RoamDecode::OUT_OF_RANGE);
         }
     }
 
@@ -270,22 +270,22 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
         for (uint8_t subFunc : subFuncs) {
             RoamingMessage msg = baseMessage(subFunc);
             msg.sgid = SGID{ 0xDEE00U, 0x911U, 0x0FA1U };
-            const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
-            REQUIRE(length == Roaming::messageLength(subFunc));
+            const uint32_t length = P25Roaming::encode(msg, buffer, sizeof(buffer));
+            REQUIRE(length == P25Roaming::messageLength(subFunc));
             buffer[length] = 0x00U;
 
             RoamingMessage untouched;
             untouched.txnId = 0xCAFEF00DU;
             for (uint32_t len = 0U; len < length; len++) {
                 INFO("subFunc " << (uint32_t)subFunc << " length " << len);
-                CHECK(Roaming::decode(subFunc, buffer, len, untouched) == RoamDecode::MALFORMED_LENGTH);
+                CHECK(P25Roaming::decode(subFunc, buffer, len, untouched) == RoamDecode::MALFORMED_LENGTH);
             }
-            CHECK(Roaming::decode(subFunc, buffer, length + 1U, untouched) == RoamDecode::MALFORMED_LENGTH);
+            CHECK(P25Roaming::decode(subFunc, buffer, length + 1U, untouched) == RoamDecode::MALFORMED_LENGTH);
             CHECK(untouched.txnId == 0xCAFEF00DU);
-            CHECK(Roaming::decode(subFunc, nullptr, length, untouched) == RoamDecode::MALFORMED_LENGTH);
+            CHECK(P25Roaming::decode(subFunc, nullptr, length, untouched) == RoamDecode::MALFORMED_LENGTH);
 
             // a short output buffer is refused rather than overrun
-            CHECK(Roaming::encode(msg, buffer, length - 1U) == 0U);
+            CHECK(P25Roaming::encode(msg, buffer, length - 1U) == 0U);
         }
     }
 
@@ -298,7 +298,7 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
         const std::vector<uint8_t> max = encodeMessage(msg);
         CHECK(max == bytes({ HDR, { 0x0FU, 0xFFU, 0xFFU, 0x0FU, 0xFFU, 0xFFU, 0xFFU, 0xFFU }, { 0x00U } }));
         RoamingMessage decoded;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, max.data(), (uint32_t)max.size(), decoded) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, max.data(), (uint32_t)max.size(), decoded) == RoamDecode::OK);
         CHECK(decoded.suid == SUID{ 0xFFFFFU, 0xFFFU, 0xFFFFFFU });
 
         msg.suid = SUID{ 0x100000U, 0x001U, 1U };
@@ -317,13 +317,13 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
         untouched.txnId = 0xCAFEF00DU;
         untouched.suid = SUID{ 0x00001U, 0x002U, 3U };
         std::vector<uint8_t> wacn = bytes({ HDR, { 0x10U, 0x00U, 0x00U, 0x09U, 0x11U, 0x0FU, 0x42U, 0x40U }, { 0x00U } });
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, wacn.data(), (uint32_t)wacn.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, wacn.data(), (uint32_t)wacn.size(), untouched) == RoamDecode::OUT_OF_RANGE);
         std::vector<uint8_t> sys = bytes({ HDR, { 0x0DU, 0xEEU, 0x00U, 0x10U, 0x00U, 0x0FU, 0x42U, 0x40U }, { 0x00U } });
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, sys.data(), (uint32_t)sys.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, sys.data(), (uint32_t)sys.size(), untouched) == RoamDecode::OUT_OF_RANGE);
         std::vector<uint8_t> rfss = bytes({ HDR, SUID_BYTES, { 0x0DU, 0xEEU, 0x00U, 0x10U, 0x00U, 0x01U } });
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_DEREG, rfss.data(), (uint32_t)rfss.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_DEREG, rfss.data(), (uint32_t)rfss.size(), untouched) == RoamDecode::OUT_OF_RANGE);
         const std::vector<uint8_t> access = bytes({ HDR, SUID_BYTES, { 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x03U, 0x00U } });
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, access.data(), (uint32_t)access.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, access.data(), (uint32_t)access.size(), untouched) == RoamDecode::OUT_OF_RANGE);
         CHECK(untouched.txnId == 0xCAFEF00DU);
         CHECK(untouched.suid == SUID{ 0x00001U, 0x002U, 3U });
         CHECK(untouched.subFunc == 0U);
@@ -333,20 +333,20 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
         std::vector<uint8_t> v2 = bytes({ { 0x02U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U }, SUID_BYTES, { 0x00U } });
         RoamingMessage msg;
         msg.txnId = 0xCAFEF00DU;
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, v2.data(), (uint32_t)v2.size(), msg) == RoamDecode::BAD_VERSION);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOME_DEREG, v2.data(), (uint32_t)v2.size(), msg) == RoamDecode::BAD_VERSION);
         CHECK(msg.txnId == 0xCAFEF00DU);                                               // untouched on BAD_VERSION
         CHECK(msg.version == 1U);
         CHECK(msg.suid == SUID());
-        CHECK(Roaming::decode(0x1EU, v2.data(), (uint32_t)v2.size(), msg) == RoamDecode::UNKNOWN_SUBFUNC);
+        CHECK(P25Roaming::decode(0x1EU, v2.data(), (uint32_t)v2.size(), msg) == RoamDecode::UNKNOWN_SUBFUNC);
 
         uint8_t version = 0U;
         uint8_t hopCount = 0U;
         uint32_t txnId = 0U;
-        CHECK(Roaming::decodeHeader(HDR.data(), (uint32_t)HDR.size(), version, hopCount, txnId) == RoamDecode::OK);
+        CHECK(P25Roaming::decodeHeader(HDR.data(), (uint32_t)HDR.size(), version, hopCount, txnId) == RoamDecode::OK);
         CHECK(version == 1U);
         CHECK(hopCount == 8U);
         CHECK(txnId == 0x12345678U);
-        CHECK(Roaming::decodeHeader(HDR.data(), 5U, version, hopCount, txnId) == RoamDecode::MALFORMED_LENGTH);
+        CHECK(P25Roaming::decodeHeader(HDR.data(), 5U, version, hopCount, txnId) == RoamDecode::MALFORMED_LENGTH);
     }
 }
 
@@ -365,101 +365,101 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
         const uint8_t unitForms[2U] = { NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID };
         for (uint8_t subFunc : unitForms) {
             INFO("subFunc " << (uint32_t)subFunc);
-            REQUIRE(Roaming::encodeSuidAnnouncement(subFunc, entry, buffer, sizeof(buffer)) == 8U);
+            REQUIRE(P25Roaming::encodeSuidAnnouncement(subFunc, entry, buffer, sizeof(buffer)) == 8U);
             CHECK(std::vector<uint8_t>(buffer, buffer + 8U) == unitBytes);
 
             SuidAnnouncement decoded;
-            REQUIRE(Roaming::decodeSuidAnnouncement(subFunc, unitBytes.data(), 8U, decoded));
+            REQUIRE(P25Roaming::decodeSuidAnnouncement(subFunc, unitBytes.data(), 8U, decoded));
             CHECK(decoded.suid == suid);
             CHECK(decoded.talkgroup == 0U);
             for (uint32_t len = 0U; len < 8U; len++) {
-                CHECK_FALSE(Roaming::decodeSuidAnnouncement(subFunc, unitBytes.data(), len, decoded));
+                CHECK_FALSE(P25Roaming::decodeSuidAnnouncement(subFunc, unitBytes.data(), len, decoded));
             }
             const std::vector<uint8_t> longer = bytes({ unitBytes, { 0x00U } });
-            CHECK_FALSE(Roaming::decodeSuidAnnouncement(subFunc, longer.data(), 9U, decoded));
+            CHECK_FALSE(P25Roaming::decodeSuidAnnouncement(subFunc, longer.data(), 9U, decoded));
         }
 
-        REQUIRE(Roaming::encodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, entry, buffer, sizeof(buffer)) == 11U);
+        REQUIRE(P25Roaming::encodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, entry, buffer, sizeof(buffer)) == 11U);
         CHECK(std::vector<uint8_t>(buffer, buffer + 11U) == affilBytes);
         SuidAnnouncement decoded;
-        REQUIRE(Roaming::decodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affilBytes.data(), 11U, decoded));
+        REQUIRE(P25Roaming::decodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affilBytes.data(), 11U, decoded));
         CHECK(decoded.suid == suid);
         CHECK(decoded.talkgroup == 4001U);
         for (uint32_t len = 0U; len < 11U; len++) {
-            CHECK_FALSE(Roaming::decodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affilBytes.data(), len, decoded));
+            CHECK_FALSE(P25Roaming::decodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, affilBytes.data(), len, decoded));
         }
 
         // a non-SUID announcement sub-function is not a SUID form
-        CHECK(Roaming::announcementLength(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG) == 0U);
-        CHECK(Roaming::encodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, entry, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25Roaming::announcementLength(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG) == 0U);
+        CHECK(P25Roaming::encodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, entry, buffer, sizeof(buffer)) == 0U);
     }
 
     SECTION("Single_Announcement_Ranges") {
         uint8_t buffer[MSG_ANNC_GRP_AFFIL_SUID_LEN];
         SuidAnnouncement entry;
         entry.suid = SUID{ 0x100000U, 0x911U, 1U };
-        CHECK(Roaming::encodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, entry, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25Roaming::encodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, entry, buffer, sizeof(buffer)) == 0U);
         entry.suid = suid;
         entry.talkgroup = 0x1000000U;
-        CHECK(Roaming::encodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, entry, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25Roaming::encodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_GRP_AFFIL_SUID, entry, buffer, sizeof(buffer)) == 0U);
 
         const std::vector<uint8_t> badWacn = { 0x0FU, 0x42U, 0x40U, 0x10U, 0x00U, 0x00U, 0x09U, 0x11U };
         SuidAnnouncement decoded;
-        CHECK_FALSE(Roaming::decodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, badWacn.data(), 8U, decoded));
+        CHECK_FALSE(P25Roaming::decodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, badWacn.data(), 8U, decoded));
         const std::vector<uint8_t> badSys = { 0x0FU, 0x42U, 0x40U, 0x0DU, 0xEEU, 0x00U, 0x10U, 0x00U };
-        CHECK_FALSE(Roaming::decodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, badSys.data(), 8U, decoded));
+        CHECK_FALSE(P25Roaming::decodeSuidAnnouncement(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, badSys.data(), 8U, decoded));
     }
 
     SECTION("Bulk_Announcements_Known_Bytes_And_Count_Checks") {
         std::vector<SuidAnnouncement> regs(2U);
         regs[0U].suid = suid;
         regs[1U].suid = SUID{ 0xDEE00U, 0x911U, 0x000001U };
-        const std::vector<uint8_t> regBytes = Roaming::encodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, regs);
+        const std::vector<uint8_t> regBytes = P25Roaming::encodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, regs);
         CHECK(regBytes == bytes({ { 0x00U, 0x00U, 0x00U, 0x02U }, unitBytes,
             { 0x00U, 0x00U, 0x01U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U } }));
 
         std::vector<SuidAnnouncement> affs(1U);
         affs[0U].suid = suid;
         affs[0U].talkgroup = 4001U;
-        const std::vector<uint8_t> affBytes = Roaming::encodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID, affs);
+        const std::vector<uint8_t> affBytes = P25Roaming::encodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID, affs);
         CHECK(affBytes == bytes({ { 0x00U, 0x00U, 0x00U, 0x01U }, affilBytes }));
 
-        CHECK(Roaming::encodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, std::vector<SuidAnnouncement>()) ==
+        CHECK(P25Roaming::encodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, std::vector<SuidAnnouncement>()) ==
             std::vector<uint8_t>({ 0x00U, 0x00U, 0x00U, 0x00U }));
 
         std::vector<SuidAnnouncement> decoded;
-        REQUIRE(Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, regBytes.data(), (uint32_t)regBytes.size(), decoded));
+        REQUIRE(P25Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, regBytes.data(), (uint32_t)regBytes.size(), decoded));
         REQUIRE(decoded.size() == 2U);
         CHECK(decoded[1U].suid.unitId == 1U);
-        REQUIRE(Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID, affBytes.data(), (uint32_t)affBytes.size(), decoded));
+        REQUIRE(P25Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_AFFILS_SUID, affBytes.data(), (uint32_t)affBytes.size(), decoded));
         REQUIRE(decoded.size() == 1U);
         CHECK(decoded[0U].talkgroup == 4001U);
 
         // count overflow, count/length mismatch, truncated count and a bad entry are rejected without output
         decoded.assign(3U, SuidAnnouncement());
         const std::vector<uint8_t> overflow = bytes({ { 0xFFU, 0xFFU, 0xFFU, 0xFFU }, unitBytes });
-        CHECK_FALSE(Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, overflow.data(), (uint32_t)overflow.size(), decoded));
+        CHECK_FALSE(P25Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, overflow.data(), (uint32_t)overflow.size(), decoded));
         const std::vector<uint8_t> shortBy = bytes({ { 0x00U, 0x00U, 0x00U, 0x02U }, unitBytes });
-        CHECK_FALSE(Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, shortBy.data(), (uint32_t)shortBy.size(), decoded));
+        CHECK_FALSE(P25Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, shortBy.data(), (uint32_t)shortBy.size(), decoded));
         const std::vector<uint8_t> trailing = bytes({ { 0x00U, 0x00U, 0x00U, 0x01U }, unitBytes, { 0x00U } });
-        CHECK_FALSE(Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, trailing.data(), (uint32_t)trailing.size(), decoded));
-        CHECK_FALSE(Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, overflow.data(), 3U, decoded));
+        CHECK_FALSE(P25Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, trailing.data(), (uint32_t)trailing.size(), decoded));
+        CHECK_FALSE(P25Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, overflow.data(), 3U, decoded));
         const std::vector<uint8_t> badEntry = bytes({ { 0x00U, 0x00U, 0x00U, 0x01U }, { 0x0FU, 0x42U, 0x40U, 0x10U, 0x00U, 0x00U, 0x09U, 0x11U } });
-        CHECK_FALSE(Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, badEntry.data(), (uint32_t)badEntry.size(), decoded));
+        CHECK_FALSE(P25Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REGS_SUID, badEntry.data(), (uint32_t)badEntry.size(), decoded));
         CHECK(decoded.size() == 3U);
-        CHECK_FALSE(Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, regBytes.data(), (uint32_t)regBytes.size(), decoded));
+        CHECK_FALSE(P25Roaming::decodeSuidBulk(NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, regBytes.data(), (uint32_t)regBytes.size(), decoded));
     }
 
     SECTION("RPTC_JSON_Object") {
         json::value v;
         REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1 }}")).empty());
         RoamingPeerConfig peer;
-        REQUIRE(Roaming::parseConfig(v.get<json::object>(), peer));
+        REQUIRE(P25Roaming::parseConfig(v.get<json::object>(), peer));
         CHECK(peer.netId == 0xDEE00U);
         CHECK(peer.sysId == 0x13BU);
         CHECK(peer.rfssId == 0x01U);
 
-        json::object roam = Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U);
+        json::object roam = P25Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U);
         CHECK(roam["version"].get<uint32_t>() == 1U);
         CHECK(roam["netId"].get<uint32_t>() == 912896U);
         CHECK(roam["sysId"].get<uint32_t>() == 315U);
@@ -468,7 +468,7 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
         json::object config = json::object();
         config["p25Roaming"].set<json::object>(roam);
         RoamingPeerConfig built;
-        REQUIRE(Roaming::parseConfig(config, built));
+        REQUIRE(P25Roaming::parseConfig(config, built));
         CHECK(built.netId == 0xDEE00U);
 
         const char* rejected[5U] = {
@@ -483,7 +483,7 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
             json::value r;
             REQUIRE(json::parse(r, std::string(text)).empty());
             RoamingPeerConfig out;
-            CHECK_FALSE(Roaming::parseConfig(r.get<json::object>(), out));
+            CHECK_FALSE(P25Roaming::parseConfig(r.get<json::object>(), out));
         }
     }
 
@@ -507,7 +507,7 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
             out.netId = 7U;
             out.sysId = 8U;
             out.rfssId = 9U;
-            CHECK_FALSE(Roaming::parseConfig(r.get<json::object>(), out));
+            CHECK_FALSE(P25Roaming::parseConfig(r.get<json::object>(), out));
             CHECK(out.netId == 7U);
             CHECK(out.sysId == 8U);
             CHECK(out.rfssId == 9U);
@@ -518,7 +518,7 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
         REQUIRE(json::parse(ok, std::string("{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315 }}")).empty());
         RoamingPeerConfig peer;
         peer.rfssId = 9U;
-        REQUIRE(Roaming::parseConfig(ok.get<json::object>(), peer));
+        REQUIRE(P25Roaming::parseConfig(ok.get<json::object>(), peer));
         CHECK(peer.rfssId == 0U);
         // an absent roaming member offers roaming
         CHECK(peer.roaming);
@@ -526,17 +526,17 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
 
     SECTION("RPTC_JSON_Object_Identity_Only") {
         // a roaming offer is unchanged on the wire; an identity-only offer adds "roaming": false
-        json::object offer = Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U, true);
+        json::object offer = P25Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U, true);
         CHECK(offer.find("roaming") == offer.end());
 
-        json::object identityOnly = Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U, false);
+        json::object identityOnly = P25Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U, false);
         REQUIRE(identityOnly["roaming"].is<bool>());
         CHECK_FALSE(identityOnly["roaming"].get<bool>());
 
         json::object config = json::object();
         config["p25Roaming"].set<json::object>(identityOnly);
         RoamingPeerConfig built;
-        REQUIRE(Roaming::parseConfig(config, built));
+        REQUIRE(P25Roaming::parseConfig(config, built));
         CHECK(built.netId == 0xDEE00U);
         CHECK(built.sysId == 0x13BU);
         CHECK(built.rfssId == 0x01U);
@@ -545,69 +545,69 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
         json::value v;
         REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"roaming\": false }}")).empty());
         RoamingPeerConfig peer;
-        REQUIRE(Roaming::parseConfig(v.get<json::object>(), peer));
+        REQUIRE(P25Roaming::parseConfig(v.get<json::object>(), peer));
         CHECK_FALSE(peer.roaming);
 
         REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"roaming\": true }}")).empty());
-        REQUIRE(Roaming::parseConfig(v.get<json::object>(), peer));
+        REQUIRE(P25Roaming::parseConfig(v.get<json::object>(), peer));
         CHECK(peer.roaming);
 
         // a present roaming member that is not a boolean is rejected and leaves the output untouched
         RoamingPeerConfig untouched;
         untouched.netId = 7U;
         REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"roaming\": 0 }}")).empty());
-        CHECK_FALSE(Roaming::parseConfig(v.get<json::object>(), untouched));
+        CHECK_FALSE(P25Roaming::parseConfig(v.get<json::object>(), untouched));
         REQUIRE(json::parse(v, std::string("{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"roaming\": \"no\" }}")).empty());
-        CHECK_FALSE(Roaming::parseConfig(v.get<json::object>(), untouched));
+        CHECK_FALSE(P25Roaming::parseConfig(v.get<json::object>(), untouched));
         CHECK(untouched.netId == 7U);
     }
 
     SECTION("RPTC_ACK_Payload") {
         uint8_t payload[CONFIG_ACK_ROAMING_LEN];
-        REQUIRE(Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU) == 6U);
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU) == 6U);
         CHECK(std::vector<uint8_t>(payload, payload + 6U) == std::vector<uint8_t>({ 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU }));
-        REQUIRE(Roaming::encodeConfigAck(payload, sizeof(payload), false, 0xDEE00U, 0x13BU) == 1U);
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), false, 0xDEE00U, 0x13BU) == 1U);
         CHECK(payload[0U] == 0x80U);
-        CHECK(Roaming::encodeConfigAck(payload, 5U, true, 0xDEE00U, 0x13BU) == 0U);
+        CHECK(P25Roaming::encodeConfigAck(payload, 5U, true, 0xDEE00U, 0x13BU) == 0U);
 
         bool capable = true;
         uint32_t netId = 1U;
         uint32_t sysId = 1U;
         const uint8_t legacy[5U] = { 0x80U, 0x00U, 0x00U, 0x00U, 0x00U };
-        REQUIRE(Roaming::decodeConfigAck(legacy, sizeof(legacy), capable, netId, sysId));
+        REQUIRE(P25Roaming::decodeConfigAck(legacy, sizeof(legacy), capable, netId, sysId));
         CHECK_FALSE(capable);
 
         const uint8_t extended[10U] = { 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x00U, 0x00U, 0x00U };
-        REQUIRE(Roaming::decodeConfigAck(extended, sizeof(extended), capable, netId, sysId));
+        REQUIRE(P25Roaming::decodeConfigAck(extended, sizeof(extended), capable, netId, sysId));
         CHECK(capable);
         CHECK(netId == 0xDEE00U);
         CHECK(sysId == 0x13BU);
 
-        CHECK_FALSE(Roaming::decodeConfigAck(extended, 3U, capable, netId, sysId));
+        CHECK_FALSE(P25Roaming::decodeConfigAck(extended, 3U, capable, netId, sysId));
         const uint8_t badWacn[6U] = { 0xC0U, 0x10U, 0x00U, 0x00U, 0x01U, 0x3BU };
-        CHECK_FALSE(Roaming::decodeConfigAck(badWacn, sizeof(badWacn), capable, netId, sysId));
-        CHECK_FALSE(Roaming::decodeConfigAck(extended, 0U, capable, netId, sysId));
+        CHECK_FALSE(P25Roaming::decodeConfigAck(badWacn, sizeof(badWacn), capable, netId, sysId));
+        CHECK_FALSE(P25Roaming::decodeConfigAck(extended, 0U, capable, netId, sysId));
 
         // a zero WACN ID or System ID is rejected, as parseConfig does, and the outputs are left untouched
         capable = false;
         netId = 0xAAAAAU;
         sysId = 0x555U;
         const uint8_t zeroWacn[6U] = { 0xC0U, 0x00U, 0x00U, 0x00U, 0x01U, 0x3BU };
-        CHECK_FALSE(Roaming::decodeConfigAck(zeroWacn, sizeof(zeroWacn), capable, netId, sysId));
+        CHECK_FALSE(P25Roaming::decodeConfigAck(zeroWacn, sizeof(zeroWacn), capable, netId, sysId));
         const uint8_t zeroSysId[6U] = { 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x00U, 0x00U };
-        CHECK_FALSE(Roaming::decodeConfigAck(zeroSysId, sizeof(zeroSysId), capable, netId, sysId));
+        CHECK_FALSE(P25Roaming::decodeConfigAck(zeroSysId, sizeof(zeroSysId), capable, netId, sysId));
         CHECK_FALSE(capable);
         CHECK(netId == 0xAAAAAU);
         CHECK(sysId == 0x555U);
 
-        CHECK(Roaming::encodeConfigAck(payload, sizeof(payload), true, 0U, 0x13BU) == 0U);
-        CHECK(Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0U) == 0U);
+        CHECK(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0U, 0x13BU) == 0U);
+        CHECK(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0U) == 0U);
     }
 
     SECTION("Grant_Request_Source_System") {
         uint8_t grant[ROAM_GRANT_REQ_LEN];
         ::memset(grant, 0x00U, sizeof(grant));
-        REQUIRE(Roaming::encodeGrantSource(grant, sizeof(grant), 0xDEE00U, 0x911U));
+        REQUIRE(P25Roaming::encodeGrantSource(grant, sizeof(grant), 0xDEE00U, 0x911U));
         const uint8_t expected[5U] = { 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
         for (uint32_t i = 0U; i < ROAM_GRANT_REQ_LEN; i++) {
             INFO("byte " << i);
@@ -616,23 +616,23 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
 
         uint32_t netId = 0U;
         uint32_t sysId = 0U;
-        REQUIRE(Roaming::decodeGrantSource(grant, sizeof(grant), netId, sysId));
+        REQUIRE(P25Roaming::decodeGrantSource(grant, sizeof(grant), netId, sysId));
         CHECK(netId == 0xDEE00U);
         CHECK(sysId == 0x911U);
 
         uint8_t zero[ROAM_GRANT_REQ_LEN];
         ::memset(zero, 0x00U, sizeof(zero));
-        REQUIRE(Roaming::decodeGrantSource(zero, sizeof(zero), netId, sysId));
+        REQUIRE(P25Roaming::decodeGrantSource(zero, sizeof(zero), netId, sysId));
         CHECK(netId == 0U);
         CHECK(sysId == 0U);
-        CHECK_FALSE(Roaming::decodeGrantSource(zero, ROAM_GRANT_REQ_LEN - 1U, netId, sysId));
+        CHECK_FALSE(P25Roaming::decodeGrantSource(zero, ROAM_GRANT_REQ_LEN - 1U, netId, sysId));
 
         zero[7U] = 0x10U;
-        CHECK_FALSE(Roaming::decodeGrantSource(zero, sizeof(zero), netId, sysId));
+        CHECK_FALSE(P25Roaming::decodeGrantSource(zero, sizeof(zero), netId, sysId));
 
         uint8_t untouched[ROAM_GRANT_REQ_LEN];
         ::memset(untouched, 0x00U, sizeof(untouched));
-        CHECK_FALSE(Roaming::encodeGrantSource(untouched, sizeof(untouched), 0x100000U, 0x911U));
+        CHECK_FALSE(P25Roaming::encodeGrantSource(untouched, sizeof(untouched), 0x100000U, 0x911U));
         CHECK(untouched[4U] == 0x00U);
     }
 
@@ -640,14 +640,14 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
         // exactly ROAM_GRANT_REQ_LEN bytes is enough; one byte short writes nothing
         uint8_t grant[ROAM_GRANT_REQ_LEN];
         ::memset(grant, 0x00U, sizeof(grant));
-        CHECK_FALSE(Roaming::encodeGrantSource(grant, ROAM_GRANT_REQ_LEN - 1U, 0xDEE00U, 0x911U));
+        CHECK_FALSE(P25Roaming::encodeGrantSource(grant, ROAM_GRANT_REQ_LEN - 1U, 0xDEE00U, 0x911U));
         for (uint32_t i = 0U; i < ROAM_GRANT_REQ_LEN; i++) {
             INFO("byte " << i);
             CHECK(grant[i] == 0x00U);
         }
 
-        CHECK_FALSE(Roaming::encodeGrantSource(nullptr, ROAM_GRANT_REQ_LEN, 0xDEE00U, 0x911U));
-        REQUIRE(Roaming::encodeGrantSource(grant, ROAM_GRANT_REQ_LEN, 0xDEE00U, 0x911U));
+        CHECK_FALSE(P25Roaming::encodeGrantSource(nullptr, ROAM_GRANT_REQ_LEN, 0xDEE00U, 0x911U));
+        REQUIRE(P25Roaming::encodeGrantSource(grant, ROAM_GRANT_REQ_LEN, 0xDEE00U, 0x911U));
         const uint8_t expected[5U] = { 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
         CHECK(::memcmp(grant + 4U, expected, sizeof(expected)) == 0);
     }
@@ -681,7 +681,7 @@ namespace {
     {
         uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
         ::memset(buffer, 0xA5U, sizeof(buffer));
-        const uint32_t length = Roaming::encode(msg, buffer, sizeof(buffer));
+        const uint32_t length = P25Roaming::encode(msg, buffer, sizeof(buffer));
         return std::vector<uint8_t>(buffer, buffer + length);
     }
 
@@ -693,11 +693,11 @@ namespace {
 TEST_CASE("P25 roaming group mobility codec", "[p25][network][roaming][codec][group]")
 {
     SECTION("Group_Subfunctions_Are_Classified") {
-        CHECK(Roaming::isGroup(NET_SUBFUNC::ROAM_GRP_SERVING_REG));
-        CHECK(Roaming::isGroup(NET_SUBFUNC::ROAM_GRP_QUERY_RSP));
-        CHECK_FALSE(Roaming::isGroup(NET_SUBFUNC::ROAM_QUERY_RSP));
-        CHECK_FALSE(Roaming::isGroup(0x10U));
-        CHECK_FALSE(Roaming::isGroup(NET_SUBFUNC::ROAM_GEN_RSP));
+        CHECK(P25Roaming::isGroup(NET_SUBFUNC::ROAM_GRP_SERVING_REG));
+        CHECK(P25Roaming::isGroup(NET_SUBFUNC::ROAM_GRP_QUERY_RSP));
+        CHECK_FALSE(P25Roaming::isGroup(NET_SUBFUNC::ROAM_QUERY_RSP));
+        CHECK_FALSE(P25Roaming::isGroup(0x10U));
+        CHECK_FALSE(P25Roaming::isGroup(NET_SUBFUNC::ROAM_GEN_RSP));
     }
 
     SECTION("SGID_Packs_As_WACN_SysID_GroupID") {
@@ -791,7 +791,7 @@ TEST_CASE("P25 roaming group mobility codec", "[p25][network][roaming][codec][gr
     SECTION("Decode_Reads_The_Known_Answer_Vectors") {
         const std::vector<uint8_t> reg = bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES });
         RoamingMessage msg;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG, reg.data(), (uint32_t)reg.size(), msg) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG, reg.data(), (uint32_t)reg.size(), msg) == RoamDecode::OK);
         CHECK(msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG);
         CHECK(msg.hopCount == 8U);
         CHECK(msg.txnId == 0x12345678U);
@@ -801,7 +801,7 @@ TEST_CASE("P25 roaming group mobility codec", "[p25][network][roaming][codec][gr
         // absent attributes read as their BACA defaults (BACA 3.8.1, Table 27)
         const std::vector<uint8_t> minimal = bytes({ HDR, SGID_BYTES, { 0x00U }, { 0x00U, 0x00U, 0x46U, 0x50U }, { 0x00U, 0x00U }, NO_ATTRIBUTES });
         RoamingMessage rsp;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, minimal.data(), (uint32_t)minimal.size(), rsp) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, minimal.data(), (uint32_t)minimal.size(), rsp) == RoamDecode::OK);
         CHECK(rsp.result == RoamResult::SUCCESS);
         CHECK(rsp.expires == 18000U);
         CHECK(rsp.profile.present == 0U);
@@ -820,7 +820,7 @@ TEST_CASE("P25 roaming group mobility codec", "[p25][network][roaming][codec][gr
         const std::vector<uint8_t> full = bytes({ HDR, SGID_BYTES, { 0x00U }, { 0x00U, 0x00U, 0x0EU, 0x10U }, { 0x07U, 0xFFU },
             { 0x00U, 0x00U, 0xB4U, 0x56U, 0x01U, 0xA2U, 0x72U, 0x71U, 0x0AU, 0x00U, 0x01U, 0x7FU, 0xFFU, 0x00U, 0x32U, 0x02U,
               0x02U, 0x01U, 0x01U } });
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, full.data(), (uint32_t)full.size(), rsp) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, full.data(), (uint32_t)full.size(), rsp) == RoamDecode::OK);
         CHECK(rsp.expires == 3600U);
         CHECK(rsp.profile.present == ROAM_GSP_ALL);
         CHECK(rsp.profile.access == 0U);
@@ -837,7 +837,7 @@ TEST_CASE("P25 roaming group mobility codec", "[p25][network][roaming][codec][gr
 
         const std::vector<uint8_t> hdereg = bytes({ { 0x01U, 0x07U, 0x00U, 0x00U, 0x00U, 0x2AU }, SGID_BYTES, GRP_RFSS_BYTES, { 0x01U } });
         RoamingMessage d1;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_HOME_DEREG, hdereg.data(), (uint32_t)hdereg.size(), d1) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_HOME_DEREG, hdereg.data(), (uint32_t)hdereg.size(), d1) == RoamDecode::OK);
         CHECK(d1.hopCount == 7U);
         CHECK(d1.txnId == 0x0000002AU);
         CHECK(d1.sgid == SGID{ 0xDEE00U, 0x911U, 0x0FA1U });
@@ -846,20 +846,20 @@ TEST_CASE("P25 roaming group mobility codec", "[p25][network][roaming][codec][gr
 
         const std::vector<uint8_t> query = bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES, { 0x01U } });
         RoamingMessage d2;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY, query.data(), (uint32_t)query.size(), d2) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY, query.data(), (uint32_t)query.size(), d2) == RoamDecode::OK);
         CHECK(d2.queryType == RoamQueryType::FORCED);
         CHECK(d2.serving == RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U });
 
         // an undefined query type is decoded; the serving side answers it GEN_PROC_UNSUPPORTED
         const std::vector<uint8_t> serving = bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES, { 0x03U } });
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY, serving.data(), (uint32_t)serving.size(), d2) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY, serving.data(), (uint32_t)serving.size(), d2) == RoamDecode::OK);
         CHECK(d2.queryType == RoamQueryType::SERVING);
 
         for (uint8_t subFunc : { NET_SUBFUNC::ROAM_GRP_SERVING_DEREG_RSP, NET_SUBFUNC::ROAM_GRP_HOME_DEREG_RSP, NET_SUBFUNC::ROAM_GRP_QUERY_RSP }) {
             INFO("subFunc " << (uint32_t)subFunc);
             const std::vector<uint8_t> r = bytes({ HDR, SGID_BYTES, { 0x21U } });
             RoamingMessage d3;
-            REQUIRE(Roaming::decode(subFunc, r.data(), (uint32_t)r.size(), d3) == RoamDecode::OK);
+            REQUIRE(P25Roaming::decode(subFunc, r.data(), (uint32_t)r.size(), d3) == RoamDecode::OK);
             CHECK(d3.sgid == SGID{ 0xDEE00U, 0x911U, 0x0FA1U });
             CHECK(d3.result == RoamResult::MME_SG_UNKNOWN);
         }
@@ -918,7 +918,7 @@ TEST_CASE("P25 roaming group mobility codec", "[p25][network][roaming][codec][gr
             INFO("present " << (uint32_t)c.present << " offset " << c.offset);
             RoamingMessage untouched;
             untouched.txnId = 0xCAFEF00DU;
-            const RoamDecode::E status = Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, data.data(), (uint32_t)data.size(), untouched);
+            const RoamDecode::E status = P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP, data.data(), (uint32_t)data.size(), untouched);
             CHECK(status == (c.ok ? RoamDecode::OK : RoamDecode::OUT_OF_RANGE));
             if (!c.ok) {
                 CHECK(untouched.txnId == 0xCAFEF00DU);
@@ -943,7 +943,7 @@ TEST_CASE("P25 roaming group mobility codec", "[p25][network][roaming][codec][gr
         const std::vector<uint8_t> max = encodeAny(msg);
         CHECK(max == bytes({ HDR, { 0x0FU, 0xFFU, 0xFFU, 0x0FU, 0xFFU, 0xFFU, 0xFFU }, GRP_RFSS_BYTES }));
         RoamingMessage decoded;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG, max.data(), (uint32_t)max.size(), decoded) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG, max.data(), (uint32_t)max.size(), decoded) == RoamDecode::OK);
         CHECK(decoded.sgid == SGID{ 0xFFFFFU, 0xFFFU, 0xFFFFU });
 
         msg.sgid = SGID{ 0x100000U, 0x911U, 1U };
@@ -961,15 +961,15 @@ TEST_CASE("P25 roaming group mobility codec", "[p25][network][roaming][codec][gr
         RoamingMessage untouched;
         untouched.txnId = 0xCAFEF00DU;
         const std::vector<uint8_t> wacn = bytes({ HDR, { 0x10U, 0x00U, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U }, GRP_RFSS_BYTES });
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG, wacn.data(), (uint32_t)wacn.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_SERVING_REG, wacn.data(), (uint32_t)wacn.size(), untouched) == RoamDecode::OUT_OF_RANGE);
         const std::vector<uint8_t> sys = bytes({ HDR, { 0x0DU, 0xEEU, 0x00U, 0x10U, 0x00U, 0x0FU, 0xA1U }, { 0x00U } });
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY_RSP, sys.data(), (uint32_t)sys.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY_RSP, sys.data(), (uint32_t)sys.size(), untouched) == RoamDecode::OUT_OF_RANGE);
         const std::vector<uint8_t> rfss = bytes({ HDR, SGID_BYTES, { 0x0DU, 0xEEU, 0x00U, 0x10U, 0x00U, 0x00U }, { 0x01U } });
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY, rfss.data(), (uint32_t)rfss.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY, rfss.data(), (uint32_t)rfss.size(), untouched) == RoamDecode::OUT_OF_RANGE);
         const std::vector<uint8_t> qualifier = bytes({ HDR, SGID_BYTES, GRP_RFSS_BYTES, { 0x02U } });
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_GRP_HOME_DEREG, qualifier.data(), (uint32_t)qualifier.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_HOME_DEREG, qualifier.data(), (uint32_t)qualifier.size(), untouched) == RoamDecode::OUT_OF_RANGE);
         const std::vector<uint8_t> v2 = bytes({ { 0x02U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U }, SGID_BYTES, { 0x00U } });
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY_RSP, v2.data(), (uint32_t)v2.size(), untouched) == RoamDecode::BAD_VERSION);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_GRP_QUERY_RSP, v2.data(), (uint32_t)v2.size(), untouched) == RoamDecode::BAD_VERSION);
         CHECK(untouched.txnId == 0xCAFEF00DU);
         CHECK(untouched.subFunc == 0U);
     }
@@ -984,11 +984,11 @@ TEST_CASE("P25 roaming host group report and status codec", "[p25][network][roam
 
     SECTION("Host_Group_Subfunctions_Are_Classified") {
         // host exchanges are never relayed between FNEs, so they are not FNE group mobility
-        CHECK(Roaming::isHostGroup(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL));
-        CHECK(Roaming::isHostGroup(NET_SUBFUNC::ROAM_HOST_GRP_STATUS));
-        CHECK_FALSE(Roaming::isHostGroup(NET_SUBFUNC::ROAM_GRP_QUERY_RSP));
-        CHECK_FALSE(Roaming::isHostGroup(0x14U));
-        CHECK_FALSE(Roaming::isGroup(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL));
+        CHECK(P25Roaming::isHostGroup(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL));
+        CHECK(P25Roaming::isHostGroup(NET_SUBFUNC::ROAM_HOST_GRP_STATUS));
+        CHECK_FALSE(P25Roaming::isHostGroup(NET_SUBFUNC::ROAM_GRP_QUERY_RSP));
+        CHECK_FALSE(P25Roaming::isHostGroup(0x14U));
+        CHECK_FALSE(P25Roaming::isGroup(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL));
     }
 
     SECTION("Report_Known_Answer_Bytes") {
@@ -1005,11 +1005,11 @@ TEST_CASE("P25 roaming host group report and status codec", "[p25][network][roam
             msg.suid = unit;
 
             uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
-            REQUIRE(Roaming::encode(msg, buffer, sizeof(buffer)) == 21U);
+            REQUIRE(P25Roaming::encode(msg, buffer, sizeof(buffer)) == 21U);
             CHECK(std::vector<uint8_t>(buffer, buffer + 21U) == expected);
 
             RoamingMessage out;
-            REQUIRE(Roaming::decode(subFunc, expected.data(), (uint32_t)expected.size(), out) == RoamDecode::OK);
+            REQUIRE(P25Roaming::decode(subFunc, expected.data(), (uint32_t)expected.size(), out) == RoamDecode::OK);
             CHECK(out.subFunc == subFunc);
             CHECK(out.txnId == 0x0000ABCDU);
             CHECK(out.hopCount == 8U);
@@ -1043,11 +1043,11 @@ TEST_CASE("P25 roaming host group report and status codec", "[p25][network][roam
             msg.profile = profile;
 
             uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
-            REQUIRE(Roaming::encode(msg, buffer, sizeof(buffer)) == 35U);
+            REQUIRE(P25Roaming::encode(msg, buffer, sizeof(buffer)) == 35U);
             CHECK(std::vector<uint8_t>(buffer, buffer + 35U) == expected);
 
             RoamingMessage out;
-            REQUIRE(Roaming::decode(subFunc, expected.data(), (uint32_t)expected.size(), out) == RoamDecode::OK);
+            REQUIRE(P25Roaming::decode(subFunc, expected.data(), (uint32_t)expected.size(), out) == RoamDecode::OK);
             CHECK(out.sgid == sg);
             CHECK(out.groupStatus == RoamGroupStatus::REGISTERED);
             CHECK(out.profile.present == profile.present);
@@ -1064,7 +1064,7 @@ TEST_CASE("P25 roaming host group report and status codec", "[p25][network][roam
         refused.push_back(RoamGroupStatus::DISALLOWED);
         refused.insert(refused.end(), 21U, 0x00U);
         RoamingMessage out;
-        REQUIRE(Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_STATUS, refused.data(), (uint32_t)refused.size(), out) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_STATUS, refused.data(), (uint32_t)refused.size(), out) == RoamDecode::OK);
         CHECK(out.groupStatus == RoamGroupStatus::DISALLOWED);
         CHECK(out.profile.present == 0U);
         CHECK(out.profile.access == 1U);
@@ -1079,28 +1079,28 @@ TEST_CASE("P25 roaming host group report and status codec", "[p25][network][roam
         std::vector<uint8_t> status = HDR_SGID;
         status.push_back(0x08U);
         status.insert(status.end(), 21U, 0x00U);
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_STATUS, status.data(), (uint32_t)status.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_STATUS, status.data(), (uint32_t)status.size(), untouched) == RoamDecode::OUT_OF_RANGE);
 
         // undefined presence bit $0800
         std::vector<uint8_t> presence = HDR_SGID;
         presence.insert(presence.end(), { 0x01U, 0x08U, 0x00U });
         presence.insert(presence.end(), 19U, 0x00U);
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, presence.data(), (uint32_t)presence.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, presence.data(), (uint32_t)presence.size(), untouched) == RoamDecode::OUT_OF_RANGE);
 
         // an absent attribute must be zero on the wire (g-sec 2 with no presence bit)
         std::vector<uint8_t> absent = HDR_SGID;
         absent.insert(absent.end(), { 0x01U, 0x00U, 0x00U });
         absent.insert(absent.end(), 19U, 0x00U);
         absent[32U] = 0x02U;
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, absent.data(), (uint32_t)absent.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, absent.data(), (uint32_t)absent.size(), untouched) == RoamDecode::OUT_OF_RANGE);
 
         // SUID WACN ID $100000 and SGID System ID $1000
         std::vector<uint8_t> wacn = HDR_SGID;
         wacn.insert(wacn.end(), { 0x10U, 0x00U, 0x00U, 0x01U, 0x3BU, 0x00U, 0x12U, 0x34U });
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, wacn.data(), (uint32_t)wacn.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_AFFIL, wacn.data(), (uint32_t)wacn.size(), untouched) == RoamDecode::OUT_OF_RANGE);
         std::vector<uint8_t> sys = { 0x01U, 0x08U, 0x00U, 0x00U, 0xABU, 0xCDU, 0x0DU, 0xEEU, 0x00U, 0x10U, 0x00U, 0x0FU, 0xA1U,
             0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x12U, 0x34U };
-        CHECK(Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL, sys.data(), (uint32_t)sys.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL, sys.data(), (uint32_t)sys.size(), untouched) == RoamDecode::OUT_OF_RANGE);
         CHECK(untouched.txnId == 0xCAFEF00DU);
 
         // the encoder refuses the same values
@@ -1109,12 +1109,12 @@ TEST_CASE("P25 roaming host group report and status codec", "[p25][network][roam
         msg.sgid = sg;
         msg.groupStatus = 8U;
         uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
-        CHECK(Roaming::encode(msg, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25Roaming::encode(msg, buffer, sizeof(buffer)) == 0U);
         msg.groupStatus = RoamGroupStatus::REGISTERED;
         msg.profile.present = 0x0800U;
-        CHECK(Roaming::encode(msg, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25Roaming::encode(msg, buffer, sizeof(buffer)) == 0U);
         msg.subFunc = NET_SUBFUNC::ROAM_HOST_GRP_AFFIL;
         msg.suid.netId = 0x100000U;
-        CHECK(Roaming::encode(msg, buffer, sizeof(buffer)) == 0U);
+        CHECK(P25Roaming::encode(msg, buffer, sizeof(buffer)) == 0U);
     }
 }
