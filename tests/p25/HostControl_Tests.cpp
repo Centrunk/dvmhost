@@ -96,6 +96,41 @@ static const uint8_t CAL_P25_LDU2_1K[p25::defines::P25_LDU_FRAME_LENGTH_BYTES] =
 };
 
 // ---------------------------------------------------------------------------
+//  Class Declaration
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief Saves the static TSBK site data on construction and restores it on destruction, so a test that changes it
+ *  leaves it as it found it even when a REQUIRE ends the test early.
+ * @ingroup host_p25
+ */
+class TSBKSiteDataGuard {
+public:
+    /**
+     * @brief Initializes a new instance of the TSBKSiteDataGuard class, saving the current TSBK site data.
+     */
+    TSBKSiteDataGuard() : m_previous(p25::lc::TSBK::getSiteData()) { /* stub */ }
+    /**
+     * @brief Finalizes an instance of the TSBKSiteDataGuard class, restoring the saved TSBK site data.
+     */
+    ~TSBKSiteDataGuard() { p25::lc::TSBK::setSiteData(m_previous); }
+
+    /**
+     * @brief Copying is not allowed; the guard restores the site data exactly once.
+     */
+    TSBKSiteDataGuard(const TSBKSiteDataGuard&) = delete;
+    /**
+     * @brief Copy assignment is not allowed; the guard restores the site data exactly once.
+     * @returns TSBKSiteDataGuard& Not applicable; the operator is deleted.
+     */
+    TSBKSiteDataGuard& operator=(const TSBKSiteDataGuard&) = delete;
+
+private:
+    /** @brief TSBK site data in effect when the guard was constructed. */
+    const p25::SiteData m_previous;
+};
+
+// ---------------------------------------------------------------------------
 //  Global Functions
 // ---------------------------------------------------------------------------
 namespace {
@@ -3734,7 +3769,7 @@ TEST_CASE("P25 frame types wait for their complete variable-length modem space",
 TEST_CASE("P25 roaming configuration rejects invalid settings", "[p25][host][roaming][config]")
 {
     P25HostHarness harness;
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
 
     CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 0U, 0U));
@@ -3746,13 +3781,11 @@ TEST_CASE("P25 roaming configuration rejects invalid settings", "[p25][host][roa
     CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->poolStart() != 0U);
     CHECK(HostTestHooks::p25ConfigureRoaming(*harness.m_control, false, {}, 0U, 0U));
     CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->poolStart() == 0U);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 control channel host always offers its identity to the FNE and offers roaming only when it is in effect", "[p25][host][roaming][config]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort);
@@ -3789,13 +3822,11 @@ TEST_CASE("P25 control channel host always offers its identity to the FNE and of
         REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, false, {}, 0U, 0U, false));
         CHECK_FALSE(harness.network()->offersRoamingIdentity());
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 roaming registration outcomes", "[p25][host][roaming][registration]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     // duplex is required so single-block TSDUs are queued for getFrame() rather than written directly to the modem
     P25HostHarness harness(true, false, 0U, 1U, false, false, true);
     uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
@@ -3915,13 +3946,11 @@ TEST_CASE("P25 roaming registration outcomes", "[p25][host][roaming][registratio
         CHECK(((rsp[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
         CHECK(getUint24(rsp, 7U) == 0U);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 roamer services are served locally or denied when roaming is not negotiated", "[p25][host][roaming][services]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     // duplex is required so single-block TSDUs are queued for getFrame() rather than written directly to the modem
@@ -3972,8 +4001,6 @@ TEST_CASE("P25 roamer services are served locally or denied when roaming is not 
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
         CHECK(drainForTSBK(*harness.m_control, p25::defines::TSBKO::OSP_U_REG_CMD, rsp, pduSeen));
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /**
@@ -4001,7 +4028,7 @@ static uint32_t registerUnit(P25HostHarness& harness, uint32_t netId, uint32_t s
 
 TEST_CASE("P25 PDU-borne data requests from a roaming WUID are not served locally", "[p25][host][roaming][data]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareRoaming(harness, true, {});
     HostTestHooks::p25SetSNDCPSupport(*harness.m_control, true);
@@ -4047,13 +4074,11 @@ TEST_CASE("P25 PDU-borne data requests from a roaming WUID are not served locall
         header.setLLId(1001U);
         CHECK(HostTestHooks::p25ProcessConvDataReg(*harness.m_control, header, false, userData, sizeof(userData)));
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 periodic network announcements never carry roaming WUIDs", "[p25][host][roaming][announce]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort, 1U, false, false, true);
@@ -4081,13 +4106,11 @@ TEST_CASE("P25 periodic network announcements never carry roaming WUIDs", "[p25]
     for (uint32_t id : ids) {
         CHECK_FALSE(HostTestHooks::p25WuidLookup(*harness.m_control)->isPoolWuid(id));
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 host tags its unit registration and deregistration announcements as P25", "[p25][host][announce]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareRoaming(harness, true, {});
 
@@ -4099,13 +4122,11 @@ TEST_CASE("P25 host tags its unit registration and deregistration announcements 
     HostTestHooks::p25UnitDereg(*harness.m_control, 1001U, false);
     REQUIRE(harness.network()->unitDeregProtocols().size() == 1U);
     CHECK(harness.network()->unitDeregProtocols()[0U] == network::NET_SUBFUNC::PROTOCOL_SUBFUNC_P25);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 roaming de-registration releases the WUID without RID ACL processing", "[p25][host][roaming][dereg]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort, 1U, false, false, true, true);
@@ -4179,13 +4200,11 @@ TEST_CASE("P25 roaming de-registration releases the WUID without RID ACL process
         CHECK(HostTestHooks::p25IsUnitReg(*harness.m_control, 1001U));
         CHECK(harness.network()->tsduWriteCount() == tsduBefore);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 roaming WUID is released when its registration timer expires", "[p25][host][roaming][wuid][expiry]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort, 1U, false, false, true);
@@ -4217,13 +4236,11 @@ TEST_CASE("P25 roaming WUID is released when its registration timer expires", "[
 
     // the released WUID is reassigned
     CHECK(registerUnit(harness, 0xBB800U, 0x003U, 1002U) == wuid);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 services addressed to a roaming WUID never reach the network", "[p25][host][roaming][target]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort, 1U, false, false, true);
@@ -4258,13 +4275,11 @@ TEST_CASE("P25 services addressed to a roaming WUID never reach the network", "[
         CHECK(getUint24(deny->data(), 7U) == wuid);
         CHECK(harness.network()->tsduWriteCount() == tsduBefore);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 voice and data network writes name a roamer by its home identity and suppress unheld roaming WUIDs", "[p25][host][roaming][guards]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort, 1U, false, false, true);
@@ -4417,8 +4432,6 @@ TEST_CASE("P25 voice and data network writes name a roamer by its home identity 
         HostTestHooks::p25WriteDataNetwork(*harness.m_control, header, true);
         CHECK(harness.network()->pduWriteCount() == before);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /**
@@ -4470,7 +4483,7 @@ TEST_CASE("P25 explicit source ID link control on network voice from a roamer ca
 {
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
 
     // a voice channel of site $BB800.$001 with the roaming WUID pool, permitted for talkgroup 4001; its FNE answered
     //  as capable of home identities
@@ -4600,8 +4613,6 @@ TEST_CASE("P25 explicit source ID link control on network voice from a roamer ca
         CHECK(user->srcId == 2001U);
         CHECK(((user->octets >> 40) & 0x01U) == 0x00U);                            // octet 3 (b0): S clear
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 network voice from a roamer names the source alike in every LDU1 of the call",
@@ -4609,7 +4620,7 @@ TEST_CASE("P25 network voice from a roamer names the source alike in every LDU1 
 {
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
 
     // a voice channel of site $BB800.$001 with the roaming WUID pool, permitted for talkgroup 4001; its FNE answered
     //  as capable of home identities
@@ -4687,13 +4698,11 @@ TEST_CASE("P25 network voice from a roamer names the source alike in every LDU1 
             CHECK(sBit(lcs[i]) == 0U);
         }
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 RF TDULC from a roamer reaches the network named by its home identity", "[p25][host][roaming][tdulc]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort, 1U, false, false, true);
@@ -4775,8 +4784,6 @@ TEST_CASE("P25 RF TDULC from a roamer reaches the network named by its home iden
         CHECK(header[12U] == 0x01U);
         CHECK(header[14U] == 0x00U);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 call termination timer names a roamer as known when the call ended", "[p25][host][roaming][call-termination]")
@@ -4822,7 +4829,7 @@ TEST_CASE("P25 call termination timer names a roamer as known when the call ende
 
 TEST_CASE("P25 grant release names a roaming source by the identity the network granted it under", "[p25][host][roaming][grant]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
 
@@ -4863,8 +4870,6 @@ TEST_CASE("P25 grant release names a roaming source by the identity the network 
         HostTestHooks::p25WriteNetworkGrantRelease(*harness.m_control, wuid + 1U, 4001U, false);
         CHECK(harness.network()->grantReleases().empty());
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /**
@@ -5040,7 +5045,7 @@ TEST_CASE("P25 roaming group map parsing is strict", "[p25][host][roaming][confi
 
 TEST_CASE("P25 extended group affiliation maps a group homed in another system to a local talkgroup", "[p25][host][roaming][group]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort, 1U, false, false, true);
@@ -5111,8 +5116,6 @@ TEST_CASE("P25 extended group affiliation maps a group homed in another system t
         CHECK(rsps[0U].response == p25::defines::ResponseCode::DENY);
         CHECK(rsps[0U].groupId == 501U);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 roaming System ID list parsing is strict", "[p25][host][roaming][config]")
@@ -5164,7 +5167,7 @@ TEST_CASE("P25 roaming System ID list parsing is strict", "[p25][host][roaming][
 
 TEST_CASE("P25 roaming registration skips the RID ACL", "[p25][host][roaming][acl]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, false, 0U, 1U, false, false, true, true);
     harness.m_ridLookup.addEntry(1001U, true, "home 1001");
     prepareRoaming(harness, true, {});
@@ -5190,13 +5193,11 @@ TEST_CASE("P25 roaming registration skips the RID ACL", "[p25][host][roaming][ac
     REQUIRE(rsp != nullptr);
     CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::REFUSED);
     CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_EXT_FNCT) != nullptr);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 unit registration and de-registration with roaming off match the pre-roaming behavior", "[p25][host][roaming][off]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort, 1U, false, false, true, true);
@@ -5284,13 +5285,11 @@ TEST_CASE("P25 unit registration and de-registration with roaming off match the 
         CHECK(findTSBK(tsbks, p25::defines::TSBKO::OSP_DENY_RSP) != nullptr);
         CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_EXT_FNCT) != nullptr);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 roaming registration does not refresh a same-numbered Home SU", "[p25][host][roaming][registration][timer]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, false, 0U, 1U, false, false, true);
     prepareRoaming(harness, true, {});
     HostTestHooks::p25InstallUnitDeregCallback(*harness.m_control);
@@ -5306,8 +5305,6 @@ TEST_CASE("P25 roaming registration does not refresh a same-numbered Home SU", "
 
     CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, 1001U));
     CHECK(HostTestHooks::p25IsUnitReg(*harness.m_control, 9000000U));
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /**
@@ -5421,7 +5418,7 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
     const SUID roamer = { 0xBB800U, 0x002U, 1001U };
@@ -5759,8 +5756,6 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         REQUIRE(rsp != nullptr);
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::FAIL);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /**
@@ -5786,7 +5781,7 @@ TEST_CASE("P25 roaming deregistration, refresh and query at the serving host", "
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
     const SUID roamer = { 0xBB800U, 0x002U, 1001U };
@@ -6043,15 +6038,13 @@ TEST_CASE("P25 roaming deregistration, refresh and query at the serving host", "
         CHECK_FALSE(HostTestHooks::p25ResolveNetworkTarget(*harness.m_control, SUID{ 0xBB800U, 0x002U, 1002U }, target));
         CHECK_FALSE(HostTestHooks::p25ResolveNetworkTarget(*harness.m_control, SUID{ 0xBB800U, 0x001U, 9000005U }, target));
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 controller detachNetwork drops the roaming callback and its network reference", "[p25][host][roaming][shutdown]")
 {
     // Host::setState(HOST_STATE_QUIT) deletes the network while the P25 controller lives until ~Host;
     //  detachNetwork() must leave the controller with no reference into the network it is about to lose
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true);
     REQUIRE(harness.network() != nullptr);
 
@@ -6067,7 +6060,6 @@ TEST_CASE("P25 controller detachNetwork drops the roaming callback and its netwo
     // destroy the network first, as Host does; the controller destructor must not touch it
     delete harness.m_network;
     harness.m_network = nullptr;
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /**
@@ -6282,7 +6274,7 @@ TEST_CASE("P25 control channel host runs the calling serving end of unit call co
     using namespace p25::defines;
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareUnitCall(harness);
     CHECK(harness.network()->offersUnitCall());
@@ -6599,8 +6591,6 @@ TEST_CASE("P25 control channel host runs the calling serving end of unit call co
         CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
         CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).empty());
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 unit call control fails closed at the calling serving host", "[p25][host][roaming][u2u][unitcall]")
@@ -6608,7 +6598,7 @@ TEST_CASE("P25 unit call control fails closed at the calling serving host", "[p2
     using namespace p25::defines;
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     uint8_t raw[P25_TSBK_LENGTH_BYTES];
 
@@ -6700,8 +6690,6 @@ TEST_CASE("P25 unit call control fails closed at the calling serving host", "[p2
         CHECK_FALSE(pduSeen);
         CHECK(HostTestHooks::p25PendingU2UCount(*harness.m_control) == 0U);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 control channel host runs the called serving end of unit call control", "[p25][host][roaming][u2u][unitcall]")
@@ -6709,7 +6697,7 @@ TEST_CASE("P25 control channel host runs the called serving end of unit call con
     using namespace p25::defines;
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareUnitCall(harness);
     const uint32_t roamerA = registerRoamerOf(harness, 0x002U, 1002U);
@@ -6911,8 +6899,6 @@ TEST_CASE("P25 control channel host runs the called serving end of unit call con
         CHECK(release.direction == CallReleaseDir::TOWARD_CALLING);
         CHECK(release.reason == CallReleaseReason::NORMAL);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /**
@@ -6945,7 +6931,7 @@ TEST_CASE("P25 control channel host takes in-call roaming segments of unit call 
     using namespace p25::defines;
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareUnitCall(harness);
     const uint32_t roamerA = registerRoamerOf(harness, 0x002U, 1002U);
@@ -7304,15 +7290,13 @@ TEST_CASE("P25 control channel host takes in-call roaming segments of unit call 
         CHECK(result.result == CallResult::GEN_PROC_UNSUPPORTED);
         CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 in-call roaming segments fail closed without unit call control", "[p25][host][roaming][u2u][unitcall]")
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareMobility(harness);
     harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
@@ -7328,8 +7312,6 @@ TEST_CASE("P25 in-call roaming segments fail closed without unit call control", 
     CHECK(result.result == CallResult::GEN_PROC_UNSUPPORTED);
     CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
     CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /**
@@ -7364,7 +7346,7 @@ TEST_CASE("P25 unit call control keeps its calls consistent while the RF thread 
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareUnitCall(harness);
     const uint32_t roamer = registerRoamerOf(harness, 0x002U, 1002U);
@@ -7421,14 +7403,12 @@ TEST_CASE("P25 unit call control keeps its calls consistent while the RF thread 
     const std::vector<CallMessage> results = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
     REQUIRE(results.size() - resultsBefore == ITERATIONS);
     CHECK(std::all_of(results.begin() + resultsBefore, results.end(), [](const CallMessage& msg) { return msg.result == CallResult::SUCCESS; }));
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 voice channel permit is read as one unit while the RPC thread replaces it",
     "[p25][host][roaming][u2u][permit][concurrency]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness voice(false, true, localPort, 2U, false, false, true);
@@ -7454,13 +7434,19 @@ TEST_CASE("P25 voice channel permit is read as one unit while the RPC thread rep
     json::object first = permitA;
     REQUIRE(HostTestHooks::p25PermitTG(*voice.m_control, first));
 
+    const uint32_t REPLACEMENTS = 4000U;
+    std::atomic<bool> start(false);
     std::atomic<bool> done(false);
     std::atomic<uint32_t> refused(0U);
 
-    // the RPC thread: the control channel alternates the two permits, for at most 200 ms
+    // the RPC thread: once the RF thread has read the first permit, the control channel alternates the two permits a
+    //  fixed number of times (a count, not a time, so the work done does not depend on the machine's load)
     std::thread rpc([&]() {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
-        for (uint32_t i = 0U; i < 4000U && std::chrono::steady_clock::now() < until; i++) {
+        while (!start.load()) {
+            std::this_thread::yield();
+        }
+
+        for (uint32_t i = 0U; i < REPLACEMENTS; i++) {
             json::object req = ((i & 1U) != 0U) ? permitA : permitB;
             if (!HostTestHooks::p25PermitTG(*voice.m_control, req)) {
                 refused++;
@@ -7470,10 +7456,11 @@ TEST_CASE("P25 voice channel permit is read as one unit while the RPC thread rep
         done.store(true);
     });
 
-    // the RF thread: every naming of RF voice from the roamer is the whole of one permit, never parts of both
+    // the RF thread: every naming of RF voice from the roamer is the whole of one permit, never parts of both; it
+    //  reads at least once before the RPC thread starts and keeps reading until the RPC thread is done
     uint32_t reads = 0U;
     uint32_t mixed = 0U;
-    while (!done.load()) {
+    do {
         p25::UnitNaming naming;
         const bool named = HostTestHooks::p25RfUnitVoiceNaming(*voice.m_control, 9000000U, 9000001U, naming);
         const bool isA = named && naming.srcId == 1002U && naming.dstId == 1005U && naming.sysId == 0x002U;
@@ -7483,21 +7470,20 @@ TEST_CASE("P25 voice channel permit is read as one unit while the RPC thread rep
         }
 
         reads++;
-    }
+        start.store(true);
+    } while (!done.load());
 
     rpc.join();
 
     CHECK(refused.load() == 0U);
     CHECK(reads > 0U);
     CHECK(mixed == 0U);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 unit call control voice names each party by its home identity on the voice channel", "[p25][host][roaming][u2u][voice]")
 {
     using network::roaming::SUID;
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
 
     // a voice channel with no WUID table of its own learns the parties with the permit
     const uint16_t localPort = reserveLoopbackPort();
@@ -7587,8 +7573,6 @@ TEST_CASE("P25 unit call control voice names each party by its home identity on 
         CHECK(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 2000U, true, 0xBB800U, 0x003U));
         CHECK_FALSE(HostTestHooks::p25IsPermittedNetworkTarget(*voice.m_control, 2000U, true, 0xBB800U, 0x004U));
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /** @brief Group $BB800.$002.$01F4, homed in another system of this WACN. */
@@ -7701,7 +7685,7 @@ TEST_CASE("P25 affiliation to a group homed elsewhere waits for the FNE and is a
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
     p25::RoamingGroupClient* client = HostTestHooks::p25RoamingGroupClient(*harness.m_control);
@@ -7773,13 +7757,11 @@ TEST_CASE("P25 affiliation to a group homed elsewhere waits for the FNE and is a
     CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_GRP_AFF) != nullptr);
     CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, 1003U, 500U));
     CHECK(harness.network()->roamingWrites().size() == writes);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 acknowledgement of an affiliation waiting on the group home names the SU by its SUID", "[p25][host][roaming][group][hostgroup][ack]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
 
@@ -7830,15 +7812,13 @@ TEST_CASE("P25 acknowledgement of an affiliation waiting on the group home names
             CHECK(HostTestHooks::p25RoamingGroupClient(*harness.m_control)->isPending(1001U));
         }
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 affiliation to a group homed elsewhere is refused or fails closed unless registered", "[p25][host][roaming][group][hostgroup]")
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
     REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
@@ -7938,15 +7918,13 @@ TEST_CASE("P25 affiliation to a group homed elsewhere is refused or fails closed
     // an affiliation that is not accepted removes the prior one
     CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 500U));
     CHECK_FALSE(HostTestHooks::p25RoamingGroupClient(*harness.m_control)->isPending(1001U));
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 site refuses a second group homed elsewhere on one local talkgroup", "[p25][host][roaming][group][hostgroup]")
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness, "roamingGroupMap:\n  - BB800.002.01F4=600\n  - BB800.003.01F4=600\n");
     REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
@@ -7975,8 +7953,6 @@ TEST_CASE("P25 site refuses a second group homed elsewhere on one local talkgrou
     CHECK(rsps[0U].dstId == 0U);
     CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1002U, 600U));
     CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 1U);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 group voice on a group homed elsewhere follows its registration and group service profile", "[p25][host][roaming][group][hostgroup]")
@@ -7984,7 +7960,7 @@ TEST_CASE("P25 group voice on a group homed elsewhere follows its registration a
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
     GroupServiceProfile profile;
@@ -8043,8 +8019,6 @@ TEST_CASE("P25 group voice on a group homed elsewhere follows its registration a
         CHECK(getUint24(query->data(), 4U) == 1001U);
         CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL).sgid == GROUP_HOMED_ELSEWHERE);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 answers to a group homed elsewhere sent off the RF thread do not use the last RF MFID", "[p25][host][roaming][group][hostgroup][mfid]")
@@ -8052,7 +8026,7 @@ TEST_CASE("P25 answers to a group homed elsewhere sent off the RF thread do not 
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
     std::vector<std::vector<uint8_t>> tsbks;
@@ -8125,15 +8099,13 @@ TEST_CASE("P25 answers to a group homed elsewhere sent off the RF thread do not 
 
     // the last RF MFID is neither read nor reset by the answer
     CHECK(HostTestHooks::p25LastMFId(*harness.m_control) == lastMFId);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 site keeps the FNE's count of its group affiliations current", "[p25][host][roaming][group][hostgroup]")
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
     acceptHomedElsewhere(harness, GroupServiceProfile());
@@ -8169,8 +8141,6 @@ TEST_CASE("P25 site keeps the FNE's count of its group affiliations current", "[
         answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REGISTERED);
         CHECK(groupVoiceDenyReason(harness, 1001U, 600U, false, false) == ASKED_THE_FNE);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /**
@@ -8196,7 +8166,7 @@ TEST_CASE("P25 abbreviated affiliation from a roamer names a group of this WACN 
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     std::vector<std::vector<uint8_t>> tsbks;
     std::vector<ExtGroupAffRsp> rsps;
@@ -8272,8 +8242,6 @@ TEST_CASE("P25 abbreviated affiliation from a roamer names a group of this WACN 
         CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, 1002U, 0x01F4U));
         CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL) == 0U);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 accepted affiliation to a group homed elsewhere announces the group's own announcement group", "[p25][host][roaming][group][hostgroup]")
@@ -8282,7 +8250,7 @@ TEST_CASE("P25 accepted affiliation to a group homed elsewhere announces the gro
     using namespace p25::defines;
 
     const std::string map = "roamingGroupMap:\n  - BB800.002.01F4=600\n  - BB800.002.0100=700\n  - BB800.003.0001=600\n";
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness, map);
     REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
@@ -8346,8 +8314,6 @@ TEST_CASE("P25 accepted affiliation to a group homed elsewhere announces the gro
     REQUIRE(rsps.size() == 1U);
     CHECK(rsps[0U].response == ResponseCode::DENY);
     CHECK(rsps[0U].anncId == 0xFFFEU);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 /**
@@ -8373,7 +8339,7 @@ TEST_CASE("P25 group affiliation query answer on a group homed elsewhere carries
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness, "roamingGroupMap:\n  - BB800.002.01F4=600\n  - BB800.002.0100=700\n");
     GroupServiceProfile profile;
@@ -8408,13 +8374,11 @@ TEST_CASE("P25 group affiliation query answer on a group homed elsewhere carries
         std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
         CHECK(findTSBK(tsbks, TSBKO::OSP_DENY_RSP) == nullptr);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 host behind an older FNE sends own-system voice in the base layout and never a roamer's home identity", "[p25][host][roaming][compat]")
 {
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     const uint16_t localPort = reserveLoopbackPort();
     REQUIRE(localPort != 0U);
     P25HostHarness harness(true, true, localPort, 1U, false, false, true);
@@ -8455,8 +8419,6 @@ TEST_CASE("P25 host behind an older FNE sends own-system voice in the base layou
     // a current FNE that did not negotiate roaming with this host (this host as a voice channel) takes it
     harness.network()->setMasterP25CapableForTest(true);
     CHECK(harness.network()->masterAcceptsP25Message(flagged));
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 host behind a master that did not answer P25 roaming capable ignores the home identity flags and runs its access checks",
@@ -8720,7 +8682,7 @@ TEST_CASE("P25 control channel host asks the FNE for group voice on a group home
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
     harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
@@ -8868,8 +8830,6 @@ TEST_CASE("P25 control channel host asks the FNE for group voice on a group home
         CHECK(harness.network()->lastVoiceControlByte() == 0x00U);
         CHECK(harness.network()->lastVoiceLC().getDstId() == 700U);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 group call control keeps its requests and grants consistent while the RF thread and the main loop run at once",
@@ -8877,7 +8837,7 @@ TEST_CASE("P25 group call control keeps its requests and grants consistent while
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
     harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
@@ -8891,6 +8851,7 @@ TEST_CASE("P25 group call control keeps its requests and grants consistent while
 
     std::atomic<bool> start(false);
     std::atomic<bool> stop(false);
+    std::atomic<uint32_t> rfRounds(0U);
 
     // the modem RF thread, until the main loop is done: units ask for group voice on talkgroup 600, and grants look
     //  the group up
@@ -8903,16 +8864,28 @@ TEST_CASE("P25 group call control keeps its requests and grants consistent while
         for (uint32_t i = 0U; !stop.load(); i++) {
             groupCall->processRequest(2000U + (i % TALKERS), 600U, GROUP_HOMED_ELSEWHERE, 0x00U);
             groupCall->foreignGrant(600U, sgid);
+            rfRounds++;
         }
     });
 
+    // the main loop starts once the RF thread's first request (talker 2000) is pending, so the first grant below
+    //  always finds it whatever the scheduling; how many later grants find a request depends on the scheduling, so the
+    //  grants are tallied here and asserted once after the join
+    start.store(true);
+    while (rfRounds.load() == 0U) {
+        std::this_thread::yield();
+    }
+
     // the main loop: the FNE grants one talker and denies another, each grant is released, and the clock runs
     uint32_t granted = 0U;
-    start.store(true);
+    uint32_t grantsHeld = 0U;
     for (uint32_t i = 0U; i < ITERATIONS; i++) {
         if (groupCall->processGranted(2000U + (i % TALKERS), 600U, 0x00U)) {
             granted++;
-            CHECK(HostTestHooks::p25GroupCallGrantReleased(*harness.m_control, 600U));
+            if (HostTestHooks::p25GroupCallGrantReleased(*harness.m_control, 600U)) {
+                grantsHeld++;
+            }
+
             HostTestHooks::p25ReleaseGrant(*harness.m_control, 600U);
         }
 
@@ -8923,7 +8896,10 @@ TEST_CASE("P25 group call control keeps its requests and grants consistent while
 
     stop.store(true);
     rf.join();
+
+    // every grant held the group for its talkgroup until it was released
     CHECK(granted > 0U);
+    CHECK(grantsHeld == granted);
 
     // a request still waiting fails on the answer timer; nothing is left granted or waiting
     groupCall->clock(p25::GROUP_CALL_ANSWER_TIMEOUT_MS);
@@ -8931,8 +8907,6 @@ TEST_CASE("P25 group call control keeps its requests and grants consistent while
     SGID sgid;
     CHECK_FALSE(groupCall->foreignGrant(600U, sgid));
     CHECK_FALSE(HostTestHooks::p25IsGranted(*harness.m_control, 600U));
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 control channel host airs a group homed elsewhere on its local talkgroup only while units here hold it", "[p25][host][roaming][group][grpcall]")
@@ -8940,7 +8914,7 @@ TEST_CASE("P25 control channel host airs a group homed elsewhere on its local ta
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
     HostTestHooks::p25ConfigureRFGrantSteering(*harness.m_control, false, true);
@@ -8995,8 +8969,6 @@ TEST_CASE("P25 control channel host airs a group homed elsewhere on its local ta
         CHECK_FALSE(HostTestHooks::p25IsGranted(*harness.m_control, 600U));
         CHECK_FALSE(HostTestHooks::p25IsGranted(*harness.m_control, 0x0999U));
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 voice channel names a permitted group homed elsewhere by its home identity", "[p25][host][roaming][group][grpcall]")
@@ -9004,7 +8976,7 @@ TEST_CASE("P25 voice channel names a permitted group homed elsewhere by its home
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(false, true, 0U, 1U, false, false, true);
     harness.network()->activateForTest();
     HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
@@ -9100,15 +9072,13 @@ TEST_CASE("P25 voice channel names a permitted group homed elsewhere by its home
         partial["roamGrpId"].set<uint32_t>(v8);
         CHECK_FALSE(HostTestHooks::p25PermitTG(*harness.m_control, partial));
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 host without control names a mapped group homed elsewhere by its home identity", "[p25][host][roaming][group][grpcall][conventional]")
 {
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     harness.network()->activateForTest();
     HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
@@ -9143,8 +9113,6 @@ TEST_CASE("P25 host without control names a mapped group homed elsewhere by its 
     uint32_t wgid = 0U;
     CHECK(HostTestHooks::p25RoamingGroupHeld(*harness.m_control, GROUP_HOMED_ELSEWHERE, wgid));
     CHECK(wgid == 600U);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 // ---------------------------------------------------------------------------
@@ -9370,7 +9338,7 @@ TEST_CASE("P25 supplementary data from a roamer is sent to the FNE, acknowledged
 
     for (const Service& svc : services) {
         DYNAMIC_SECTION("lco_" << (uint32_t)svc.lco) {
-            const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+            const TSBKSiteDataGuard siteDataGuard;
             P25HostHarness harness(true, true, 0U, 1U, false, false, true);
             prepareSuppData(harness);
             const uint32_t tsduBefore = harness.network()->tsduWriteCount();
@@ -9419,8 +9387,6 @@ TEST_CASE("P25 supplementary data from a roamer is sent to the FNE, acknowledged
             CHECK(getUint24(ack->data(), 4U) == 1001U);
             CHECK(getUint24(ack->data(), 7U) == 9000000U);
             CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
-
-            p25::lc::TSBK::setSiteData(previous);
         }
     }
 }
@@ -9455,7 +9421,7 @@ TEST_CASE("P25 supplementary data result codes from the FNE are aired as the map
 
     for (const auto& entry : table) {
         DYNAMIC_SECTION("result_" << (uint32_t)entry.first) {
-            const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+            const TSBKSiteDataGuard siteDataGuard;
             P25HostHarness harness(true, true, 0U, 1U, false, false, true);
             prepareSuppData(harness);
 
@@ -9475,8 +9441,6 @@ TEST_CASE("P25 supplementary data result codes from the FNE are aired as the map
             CHECK(getUint24(deny->data(), 7U) == 9000000U);
             CHECK(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) == nullptr);
             CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
-
-            p25::lc::TSBK::setSiteData(previous);
         }
     }
 }
@@ -9486,7 +9450,7 @@ TEST_CASE("P25 supplementary data request fails on air when the FNE does not ans
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
 
@@ -9540,8 +9504,6 @@ TEST_CASE("P25 supplementary data request fails on air when the FNE does not ans
         CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_ACK_RSP) == nullptr);
         CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 1U);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 supplementary data with another system is denied on air when roaming is not negotiated", "[p25][host][roaming][sd][compat]")
@@ -9549,7 +9511,7 @@ TEST_CASE("P25 supplementary data with another system is denied on air when roam
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
     harness.network()->deactivateRoamingForTest();
@@ -9591,8 +9553,6 @@ TEST_CASE("P25 supplementary data with another system is denied on air when roam
     CHECK_FALSE(harness.network()->masterAcceptsRoamingMessage(network::NET_SUBFUNC::ROAM_SD_REQ, encoded));
     harness.network()->activateRoamingForTest(0xBB800U, 0x001U);
     CHECK(harness.network()->masterAcceptsRoamingMessage(network::NET_SUBFUNC::ROAM_SD_REQ, encoded));
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 supplementary data from a roamer is checked against its home registration and profile", "[p25][host][roaming][sd]")
@@ -9600,7 +9560,7 @@ TEST_CASE("P25 supplementary data from a roamer is checked against its home regi
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     uint8_t raw[P25_TSBK_LENGTH_BYTES];
     uint8_t expected = 0U;
@@ -9646,15 +9606,13 @@ TEST_CASE("P25 supplementary data from a roamer is checked against its home regi
     REQUIRE(deny != nullptr);
     CHECK((*deny)[3U] == expected);
     CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).size() == writesBefore);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 supplementary data between own units keeps the local path", "[p25][host][roaming][sd]")
 {
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
     REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1002U) == 1002U);
@@ -9673,8 +9631,6 @@ TEST_CASE("P25 supplementary data between own units keeps the local path", "[p25
     CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
     CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
     CHECK(harness.network()->tsduWriteCount() == tsduBefore + 1U);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 supplementary data to a unit of another system names it by its full identity", "[p25][host][roaming][sd]")
@@ -9682,7 +9638,7 @@ TEST_CASE("P25 supplementary data to a unit of another system names it by its fu
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
 
@@ -9706,8 +9662,6 @@ TEST_CASE("P25 supplementary data to a unit of another system names it by its fu
     REQUIRE(ack != nullptr);
     CHECK(getUint24(ack->data(), 4U) == WUID_SYSTEM);
     CHECK(getUint24(ack->data(), 7U) == 1001U);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit and answered on its acknowledgement", "[p25][host][roaming][sd]")
@@ -9715,7 +9669,7 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
     const SUID own = { 0xBB800U, 0x001U, 1001U };
@@ -9905,8 +9859,6 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
         CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
         CHECK(drainTSBKs(*harness.m_control).empty());
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 supplementary data control keeps its requests and deliveries consistent while the RF thread and the main loop run at once",
@@ -9915,7 +9867,7 @@ TEST_CASE("P25 supplementary data control keeps its requests and deliveries cons
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
     p25::SuppDataControl* suppData = HostTestHooks::p25SuppData(*harness.m_control);
@@ -9978,8 +9930,6 @@ TEST_CASE("P25 supplementary data control keeps its requests and deliveries cons
 
     std::sort(txnIds.begin(), txnIds.end());
     CHECK(std::adjacent_find(txnIds.begin(), txnIds.end()) == txnIds.end());
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 emergency alarm from a roamer on a group homed elsewhere is sent as supplementary data and delivered at another site", "[p25][host][roaming][sd][emergency]")
@@ -9987,7 +9937,7 @@ TEST_CASE("P25 emergency alarm from a roamer on a group homed elsewhere is sent 
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
     harness.network()->setMasterP25CapableForTest(true);
@@ -10083,15 +10033,13 @@ TEST_CASE("P25 emergency alarm from a roamer on a group homed elsewhere is sent 
         CHECK(harness.network()->tsduWrites().back().controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_ISP));
         CHECK(harness.network()->tsduWrites().back().blockSrcId == 2001U);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 emergency alarm from an own unit on an own talkgroup keeps the local path", "[p25][host][roaming][sd][emergency]")
 {
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
     uint8_t raw[P25_TSBK_LENGTH_BYTES];
@@ -10109,15 +10057,13 @@ TEST_CASE("P25 emergency alarm from an own unit on an own talkgroup keeps the lo
     CHECK(harness.network()->tsduWrites().back().srcId == 1001U);
     CHECK(harness.network()->tsduWrites().back().dstId == 2001U);
     CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 host without control reports its mapped groups homed elsewhere to the FNE", "[p25][host][roaming][group][hostgroup][conventional]")
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     harness.network()->activateForTest();
     harness.network()->activateRoamingForTest(0xBB800U, 0x001U);
@@ -10201,15 +10147,13 @@ TEST_CASE("P25 host without control reports its mapped groups homed elsewhere to
         HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_HOST_GRP_REFRESH_MS);
         CHECK(reports().empty());
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 host without allowRoaming handles groups homed elsewhere as it always did", "[p25][host][roaming][group]")
 {
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     harness.network()->activateForTest();
     prepareRoaming(harness, false, {});
@@ -10250,8 +10194,6 @@ TEST_CASE("P25 host without allowRoaming handles groups homed elsewhere as it al
         CHECK_FALSE(HostTestHooks::p25RoamingGroupHeld(*harness.m_control, GROUP_HOMED_ELSEWHERE, wgid));
         CHECK_FALSE(HostTestHooks::p25ResolveRoamingGroup(*harness.m_control, 0xBB800U, 0x002U, 0x01F4U, wgid));
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 emergency alarm from a roamer on an own talkgroup is acknowledged, shown by the trunking block and sent as supplementary data",
@@ -10260,7 +10202,7 @@ TEST_CASE("P25 emergency alarm from a roamer on an own talkgroup is acknowledged
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
     const uint32_t tsduBefore = harness.network()->tsduWriteCount();
@@ -10320,8 +10262,6 @@ TEST_CASE("P25 emergency alarm from a roamer on an own talkgroup is acknowledged
         CHECK(drainTSBKs(*harness.m_control).empty());
         CHECK(harness.network()->tsduWriteCount() == tsduBefore + 1U);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 emergency alarm from an own unit on a group homed elsewhere is shown by the trunking block and sent as supplementary data",
@@ -10330,7 +10270,7 @@ TEST_CASE("P25 emergency alarm from an own unit on a group homed elsewhere is sh
     using namespace network::roaming;
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareGroupMobility(harness);
     harness.network()->setMasterP25CapableForTest(true);
@@ -10354,8 +10294,6 @@ TEST_CASE("P25 emergency alarm from an own unit on a group homed elsewhere is sh
     CHECK(req.function == SuppDataFunction::EMERG_ALARM);
     CHECK(req.source == SUID{ 0xBB800U, 0x001U, 1001U });
     CHECK(req.destGroup == GROUP_HOMED_ELSEWHERE);
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 host without control treats an emergency alarm shown for a mapped group homed elsewhere as one on its mapped talkgroup",
@@ -10363,7 +10301,7 @@ TEST_CASE("P25 host without control treats an emergency alarm shown for a mapped
 {
     using namespace p25::defines;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     harness.network()->activateForTest();
     HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
@@ -10430,15 +10368,13 @@ TEST_CASE("P25 host without control treats an emergency alarm shown for a mapped
         CHECK(deliver(cc, 2001U, 0x01F4U, 0xBB800U, 0x002U, network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID).empty());
         CHECK(cc.network()->tsduWriteCount() == tsduBefore);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 host answers a ROAMING request of an unknown version from every receiver and drops a response", "[p25][host][roaming][version]")
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
     harness.network()->activateUnitCallForTest();
@@ -10481,15 +10417,13 @@ TEST_CASE("P25 host answers a ROAMING request of an unknown version from every r
         harness.network()->injectRoamingForTest(subFunc, header);
         CHECK(harness.network()->roamingWrites().size() == before);
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }
 
 TEST_CASE("P25 host encodes its ROAMING messages in the version the FNE link negotiated", "[p25][host][roaming][version]")
 {
     using namespace network::roaming;
 
-    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    const TSBKSiteDataGuard siteDataGuard;
 
     SECTION("Standalone_Host") {
         P25HostHarness harness(true, false);
@@ -10518,6 +10452,4 @@ TEST_CASE("P25 host encodes its ROAMING messages in the version the FNE link neg
             CHECK(write.data[0U] == 1U);
         }
     }
-
-    p25::lc::TSBK::setSiteData(previous);
 }

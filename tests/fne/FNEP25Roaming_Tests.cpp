@@ -750,7 +750,7 @@ TEST_CASE("FNE releases the group grant of a roaming source named by its home id
     CHECK(run(true, release(UNIT_ID, 0xDEE00U, 0x911U, true)));
 }
 
-TEST_CASE("FNE drops every repeat of traffic naming a home identity from a link without P25 roaming while the warning is rate-limited",
+TEST_CASE("FNE drops every repeat of traffic naming a home identity from a link without P25 roaming",
     "[p25][fne][roaming][compat][traffic][grant]")
 {
     constexpr uint32_t SITE_PEER = 1001U;
@@ -758,7 +758,8 @@ TEST_CASE("FNE drops every repeat of traffic naming a home identity from a link 
     constexpr uint32_t TALKGROUP = 500U;
     constexpr uint32_t HOME_UNIT = 2001U;
     constexpr uint32_t FOREIGN_UNIT = 0x00235BU;
-    // more repeats than the one warning logged per peer in each warning interval
+    // more repeats than the one warning logged per peer in each warning interval: the drop itself is never
+    //  rate-limited (whether the warnings are suppressed is not observed here, as no test hook exposes that state)
     constexpr uint32_t REPEATS = 5U;
 
     // P25 network LDU1 message: 24-octet header, frame type in octet 180
@@ -1767,10 +1768,22 @@ TEST_CASE("FNE does not treat a traffic-learned unit route as a home-site regist
 
     // traffic carrying the same bare Unit ID through a home site is not a P25 registration on that site
     FNETestHooks::learnUnitRoute(harness.traffic, 501U, 0x0F4240U, 501U);
-    for (const FNETestHooks::PeerWrite& write : writes) {
-        CHECK(write.subFunction != network::NET_SUBFUNC::ROAM_HOME_DEREG);
-    }
+    auto homeDeregs = [&]() {
+        return std::count_if(writes.begin(), writes.end(), [](const FNETestHooks::PeerWrite& write) {
+            return write.subFunction == network::NET_SUBFUNC::ROAM_HOME_DEREG;
+        });
+    };
+    CHECK(writes.empty());
+    CHECK(homeDeregs() == 0);
     CHECK(harness.traffic.roaming()->homeRecords().size() == 1U);
+
+    // control: the capture is live, as a P25-tagged unit registration of the same unit on that home site deregisters
+    //  the serving RFSS
+    FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata, network::NET_FUNC::ANNOUNCE,
+        network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG, 501U, { 0x0FU, 0x42U, 0x40U, 0x01U });
+    CHECK(homeDeregs() == 1);
+    CHECK(harness.traffic.roaming()->homeRecords().empty());
+    FNETestHooks::clearPeerWriteCapture(harness.traffic);
 }
 
 TEST_CASE("FNE keeps a P25 registration through traffic on other peers so the home site registration is released on roaming", "[p25][fne][roaming][dispatch][route]")
@@ -2190,17 +2203,59 @@ TEST_CASE("FNE decodes grant request party flags apart from the slot and leaves 
         CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, U2U_OWN_2));
     }
 
+    // Each input below is one that is answered when its fault is removed (the positive control beside it), so only
+    //  the check the section names can drop it. A unit-to-unit request with a roaming party is not used here: call
+    //  control drops it anyway (first section).
     SECTION("Party_Flags_From_A_Host_Without_P25_Roaming_Are_Dropped") {
-        CHECK(run(partyGrantRequest(U2U_OWN_2, U2U_ROAMER_2, 0xDEE00U, 0x911U, U2U | DST | SRC_OWN), U2U_PLAIN).empty());
+        // a host that understands home identities (a conventional or DVRS host) but did not negotiate P25 roaming: an
+        //  answer naming a home identity would reach it, so only the drop of its request keeps it silent
+        const uint32_t HOME_ID_HOST = 1004U;
+        FNETestHooks::addPeer(harness.traffic, HOME_ID_HOST, network::NET_STAT_RUNNING, true).p25HomeIdentity(true);
+
+        // a group request naming group $0FA1 of $DEE00.$911 by the destination flag, from own unit 2002
+        const std::vector<uint8_t> request = partyGrantRequest(U2U_OWN_2, 0x0FA1U, 0xDEE00U, 0x911U, DST | SRC_OWN);
+        CHECK(run(request, HOME_ID_HOST).empty());
+        CHECK(run(request, U2U_PLAIN).empty());
+
+        // control: from a host that negotiated P25 roaming the same request reaches roaming group call control, which
+        //  answers the host (with a denial, as this FNE holds no registration for the group)
+        const std::vector<FNETestHooks::PeerWrite> writes = run(request, U2U_SITE_A);
+        REQUIRE(writes.size() == 1U);
+        CHECK(writes[0U].peerId == U2U_SITE_A);
     }
 
     SECTION("Malformed_Party_Flags_Are_Dropped") {
-        // own-source flag without the destination flag
-        CHECK(run(partyGrantRequest(U2U_ROAMER, U2U_OWN, 0xDEE00U, 0x911U, U2U | SRC_OWN), U2U_SITE_A).empty());
-        // destination flag on a group request naming a Group ID wider than 16 bits
-        CHECK(run(partyGrantRequest(U2U_ROAMER, 0x010000U, 0xDEE00U, 0x911U, DST), U2U_SITE_A).empty());
-        // party flags without a home system
-        CHECK(run(partyGrantRequest(U2U_OWN_2, U2U_OWN, 0U, 0U, U2U | DST), U2U_SITE_A).empty());
+        SECTION("Own_Source_Flag_Without_The_Destination_Flag") {
+            // both parties own units, named with this system's identity
+            CHECK(run(partyGrantRequest(U2U_OWN_2, U2U_OWN, 0xDEE00U, 0x13BU, U2U | SRC_OWN), U2U_SITE_A).empty());
+            CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, U2U_OWN));
+
+            // control: with the destination flag beside it the same call is granted
+            const std::vector<FNETestHooks::PeerWrite> writes = run(partyGrantRequest(U2U_OWN_2, U2U_OWN, 0xDEE00U, 0x13BU,
+                U2U | DST | SRC_OWN), U2U_SITE_A);
+            CHECK(writes.size() == 2U);
+            CHECK(FNETestHooks::isGranted(harness.traffic, U2U_OWN));
+        }
+
+        SECTION("Destination_Flag_On_A_Group_ID_Wider_Than_16_Bits") {
+            CHECK(run(partyGrantRequest(U2U_OWN_2, 0x010000U, 0xDEE00U, 0x911U, DST | SRC_OWN), U2U_SITE_A).empty());
+
+            // control: a 16-bit Group ID reaches roaming group call control, which answers the host
+            const std::vector<FNETestHooks::PeerWrite> writes = run(partyGrantRequest(U2U_OWN_2, 0x0FA1U, 0xDEE00U, 0x911U,
+                DST | SRC_OWN), U2U_SITE_A);
+            REQUIRE(writes.size() == 1U);
+            CHECK(writes[0U].peerId == U2U_SITE_A);
+        }
+
+        SECTION("Party_Flags_Without_A_Home_System") {
+            CHECK(run(partyGrantRequest(U2U_OWN_2, U2U_OWN, 0U, 0U, U2U | DST), U2U_SITE_A).empty());
+            CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, U2U_OWN));
+
+            // control: without the party flags the same call is granted
+            const std::vector<FNETestHooks::PeerWrite> writes = run(partyGrantRequest(U2U_OWN_2, U2U_OWN, 0U, 0U, U2U), U2U_SITE_A);
+            CHECK(writes.size() == 2U);
+            CHECK(FNETestHooks::isGranted(harness.traffic, U2U_OWN));
+        }
     }
 
     SECTION("Party_Flags_With_This_Systems_Identity_Name_Own_Units") {
@@ -2264,6 +2319,11 @@ TEST_CASE("FNE hands a group grant request naming a group of another system to r
 
     SECTION("Group_Request_From_A_Host_Without_P25_Roaming_Is_Dropped") {
         CHECK(run(partyGrantRequest(U2U_OWN_2, 0x0FA1U, 0xDEE00U, 0x911U, DST | SRC_OWN), U2U_PLAIN).empty());
+
+        // a host that understands home identities would be sent the denial above had its request not been dropped
+        const uint32_t HOME_ID_HOST = 1004U;
+        FNETestHooks::addPeer(harness.traffic, HOME_ID_HOST, network::NET_STAT_RUNNING, true).p25HomeIdentity(true);
+        CHECK(run(partyGrantRequest(U2U_OWN_2, 0x0FA1U, 0xDEE00U, 0x911U, DST | SRC_OWN), HOME_ID_HOST).empty());
     }
 
     SECTION("Group_Request_Naming_This_System_Is_An_Ordinary_Talkgroup_Grant") {
@@ -3411,7 +3471,11 @@ TEST_CASE("FNE never sends P25 roaming traffic to an older host or FNE and repea
         return nullptr;
     };
 
-    SECTION("Own_System_Group_Voice_Reaches_Older_Peers_Byte_For_Byte") {
+    SECTION("Own_System_Group_Voice_Is_Repeated_To_And_From_Older_Peers_Identical_To_The_Frame_Received") {
+        // With roaming configured on this FNE and a roamer served, an own-system group LDU1 (this system's identity in
+        //  the header, no party flags) is repeated to an older host and an older FNE, and from the older host to a
+        //  roaming-capable site, with every byte equal to the frame received. This does not compare against what an
+        //  FNE built without P25 roaming would send.
         const std::vector<uint8_t> message = ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, 0x00U);
         const std::vector<FNETestHooks::PeerWrite> writes = run(message, SITE_PEER, 0x5001U);
         for (uint32_t peerId : { OLD_HOST, OLD_FNE }) {

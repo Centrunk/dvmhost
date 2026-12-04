@@ -155,6 +155,15 @@ namespace {
             body += rest;
         }
 
+        // The server closes the connection once the response is written. Wait for that close, so the server thread is
+        //  done with the connection before the test stops the server: HTTPServer::stop() closes any connection still
+        //  open from the calling thread, which races the server thread's own close of it.
+        asio::error_code ec;
+        char discard[64U];
+        while (!ec) {
+            socket.read_some(asio::buffer(discard), ec);
+        }
+
         json::value value;
         REQUIRE(json::parse(value, body).empty());
         result.body = value.get<json::object>();
