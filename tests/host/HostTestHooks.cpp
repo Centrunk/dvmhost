@@ -1537,4 +1537,18 @@ bool HostTestHooks::nxdnStartNetCall(nxdn::Control& control, const nxdn::lc::RTC
 
     return control.m_voice->processNetwork(nxdn::defines::FuncChannelType::USC_SACCH_NS, nxdn::defines::ChOption::STEAL_FACCH, localControl, start, sizeof(start));
 }
+
+/* Clocks the P25 data handler, which dispatches an RF PDU held by the native modem pacing guard. */
+
+void HostTestHooks::p25ClockData(p25::Control& control, uint32_t ms)
+{
+    control.m_data->clock(ms);
+}
+
+/* Tests whether an RF PDU is held by, or still spaced by, the native modem pacing guard. */
+
+bool HostTestHooks::p25RFPDUPaced(p25::Control& control)
+{
+    return control.m_data->isRFPDUPaced();
+}
 #endif
