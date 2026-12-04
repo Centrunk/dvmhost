@@ -515,6 +515,13 @@ public:
      */
     static void p25SetAckTSBKRequests(p25::Control& control, bool ack);
     /**
+     * @brief Sets whether network voice of another system carries the explicit source ID link control
+     *  (allowExplicitSourceId).
+     * @param control P25 controller.
+     * @param allow Flag indicating the explicit source ID link control is sent.
+     */
+    static void p25SetAllowExplicitSourceId(p25::Control& control, bool allow);
+    /**
      * @brief Writes an RF voice LDU1 to the network using the given link control.
      * @param control P25 controller.
      * @param lc Link control to place in the RF voice state.

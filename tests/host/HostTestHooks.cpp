@@ -727,6 +727,13 @@ void HostTestHooks::p25SetAckTSBKRequests(p25::Control& control, bool ack)
     control.m_ackTSBKRequests = ack;
 }
 
+/* Sets whether network voice of another system carries the explicit source ID link control. */
+
+void HostTestHooks::p25SetAllowExplicitSourceId(p25::Control& control, bool allow)
+{
+    control.m_allowExplicitSourceId = allow;
+}
+
 /* Writes an RF voice LDU1 to the network using the given link control. */
 
 void HostTestHooks::p25WriteVoiceNetwork(p25::Control& control, const p25::lc::LC& lc)
