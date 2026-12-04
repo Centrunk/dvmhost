@@ -52,6 +52,7 @@ lies inside the pool is refused.
 | `p25RoamingPeerSystems` | absent | Downstream FNE peers pinned to the one other system each may claim: a list of `peerId` (decimal) with `netId` and `sysId` (hexadecimal). A pinned peer claiming another system, or an unpinned peer claiming a pinned system, logs in without roaming (1 byte RPTC ACK) and one warning names the peer and the system it claimed (for a pinned peer also the system it is pinned to). Absent pins nothing. Read only while roaming is available; a malformed entry, a WACN ID in BEE00 - BEEFF, this system's own identity or a peer ID listed twice stops the FNE from starting. |
 | `p25RoamingUnitCall` | `0` | Unit-to-unit permission (u-ucall) stated for this system's roaming SUs: `0` none, `1` receive, `2` initiate, `3` both. Another value stops the FNE from starting. |
 | `p25RoamingUnitSecure` | `false` | This system's roaming SUs can take protected unit-to-unit calls (u-sec). |
+| `p25RoamingInhibitSystems` | absent | Other systems allowed to inhibit and uninhibit this system's SUs: a list of `netId` and `sysId` (hexadecimal) (see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). Absent refuses every other system. An entry naming this system is accepted and has no effect. Read only while roaming is available; a malformed entry, a WACN ID or System ID of 0 or out of range, a WACN ID in BEE00 - BEEFF or a system listed twice stops the FNE from starting. |
 
 The three keys give three modes:
 
@@ -1043,8 +1044,8 @@ these messages and of the interest messages, with the function, role and result 
 | Destination serving (unit) | Holds the unit's registration (`SDE_SU_NR_AT_SERVING`). |
 | Destination serving (group) | Holds a registered Group SD interest for the group (`SDE_GROUP_UNKNOWN`). |
 
-Inhibit and SD authorization (`SDE_*_INHIBITED`, `SDE_*_NOT_AUTH`) have no source at the FNE and
-are never raised. The destination home returns the first success and sends a secondary response
+Radio inhibit state (`SDE_*_INHIBITED`) and `SDE_CALLING_NOT_AUTH` have no source at the FNE and
+are never raised; `SDE_CALLED_NOT_AUTH` is raised only by the radio inhibit policy below. The destination home returns the first success and sends a secondary response
 to every other serving still waiting; when every serving answered unsuccessfully it returns the
 last unsuccessful response, and when none answered at all (every one refused or its link failed)
 `SDE_TRANSPORT_FAILURE` (some refused) or `SDE_DOWNSTREAM_TIMEOUT` (all failed).
@@ -1061,6 +1062,35 @@ A link that goes down fails every leg on it (`SDE_DOWNSTREAM_TIMEOUT` toward the
 drops transactions that arrived on it. A request repeated on the same hop is answered again once
 answered and ignored while open; the same tag arriving on another hop for the same role is dropped
 with a warning. There are no application-level retries.
+
+### Radio inhibit and uninhibit between systems
+
+Radio inhibit (r-inh) and radio uninhibit (r-uinh) of this system's SUs are accepted from another
+system only when this system's configuration allows it. This is local policy: TIA-102.BACD-B
+leaves the destination home's check of the requester to the home, the trunking procedures
+recommend inhibiting only provisioned units, and an error from the called home is permitted.
+
+| Where | Accepted | Refused |
+| --- | --- | --- |
+| Destination home of an own SU (`ROAM_SD_REQ`) | Requester is an own SU that passed the calling home checks at this FNE; or requester's home (its SUID WACN ID and System ID) is listed in `p25RoamingInhibitSystems` and the request arrived on the link toward that system. | `SDE_CALLED_NOT_AUTH` (`0x17`) back toward the requester. Nothing is sent toward the SU's serving system or aired, and the SU's inhibit state is not changed. |
+| Destination serving of a roamer (`ROAM_SD_REQ`) | The request arrived on the link the roamer's Serving Registration went out on (toward its home). | `SDE_SU_NR_AT_SERVING` (`0x23`), as for an SU not registered through that link. Nothing is aired. |
+| Inhibit or uninhibit trunking block (`IOSP_EXT_FNCT`) from an FNE link to another system that negotiated roaming | Naming an own SU: the requesting system (the source's home, or the link's system for a source that is a system address) is listed and the block arrived on the link toward it. Naming a roamer: the block arrived on the link toward the roamer's home. | Dropped; not repeated anywhere. |
+
+Each refusal logs one warning naming the link, the requester's system and SU, the target SU and the
+function, rate limited per link with the FNE's other roaming ingress drops; an accepted request is
+logged as before. A requester's host airs `SDE_CALLED_NOT_AUTH` as `DENY_RSP` with
+`DENY_TGT_UNIT_NOT_AUTH`; DVM hosts do not originate r-inh or r-uinh as supplementary data, so the
+refusal reaches only another implementation's requester. Requests that start in this system
+(consoles, sites, REST and `dvmfnemgmt`) do not pass these checks and are unchanged, and so are
+trunking blocks over links without negotiated roaming.
+
+The requester's system is the SUID WACN ID and System ID stated in the request by the sending FNE.
+The FNE knows only the link the request arrived on and checks that it is the link toward the
+stated system; it cannot authenticate the source SU of another system beyond that. Listing a
+system lets its operators disable this system's SUs until they are uninhibited.
+
+The other unit functions (call alert, short message, status query and update, radio unit monitor,
+radio check, radio detach, individual regroup) are not affected by this policy.
 
 ### Group SD interest registration
 
@@ -1277,7 +1307,7 @@ Host limitations:
 | `SDE_PREVIOUS_RESPONDER` | 5.4.3(4c) | A later success is ignored, not answered (there is no response acknowledgement). |
 | `SDE_REQUEST_UNKNOWN` | 5.3.4 | An unmatched response is dropped and logged. |
 | SD_CalledHome_Timeout start | 5.4.3(3b iii) | Started when the request is forwarded (there is no 200 OK). |
-| Inhibit and authorization checks | 5.4.2, 5.4.3 | Not performed (no data source at the FNE). |
+| Inhibit and authorization checks | 5.4.2, 5.4.3 | Not performed (no data source at the FNE), except the radio inhibit and uninhibit policy (`SDE_CALLED_NOT_AUTH`, see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). |
 | General FNE destinations | 3.9.1 | Refused with `SDE_CALLED_UNKNOWN`. |
 | Group short message and status update | Table 1 | Accepted on the group path like the emergency functions. |
 | Group SD interest Query, Home Deregistration | BACA 5.5 | Not used. |

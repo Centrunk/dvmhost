@@ -19,12 +19,14 @@
 #include "fne/Defines.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingSuppData.h"
+#include "fne/network/P25RoamingConfig.h"
 #include "fne/network/P25RoamingService.h"
 
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -143,6 +145,12 @@ namespace network
      *  SDE_NULL_TARGET -> DENY_TGT_GROUP_NOT_VALID*; SDE_SU_NR_AT_SERVING and SDE_UNSUCCESSFUL_FWD ->
      *  DENY_TGT_UNIT_UNAVAILABLE*; SDE_RESPONSE_TIMEOUT -> DENY_CALL_TIMEOUT*; SDE_TRANSPORT_FAILURE and
      *  SDE_DOWNSTREAM_TIMEOUT -> DENY_NO_NET_RSRC_AVAIL*; SDE_REQUEST_UNKNOWN and obsolete 0x71 -> DENY_SYS_UNSUPPORTED_SVC*.
+     *  Radio inhibit and uninhibit (local policy): as the destination home of one of this system's units, the FNE
+     *  refuses r-inh and r-uinh with SDE_CALLED_NOT_AUTH unless the requester is a unit of this system that passed the
+     *  calling home checks here, or a unit of another system listed in system.p25RoamingInhibitSystems whose request
+     *  arrived on the link toward that system. As the destination serving FNE of a roamer, it delivers r-inh and r-uinh
+     *  only when they arrive on the link toward the roamer's home (ServingRecord::homeLink), and otherwise answers
+     *  SDE_SU_NR_AT_SERVING. A refused request is sent nowhere else, and the unit's inhibit state is not changed.
      * @ingroup fne_network
      */
     class HOST_SW_API P25RoamingSuppDataService {
@@ -188,6 +196,13 @@ namespace network
          * @param nowMs Current time in milliseconds.
          */
         void clock(uint64_t nowMs);
+        /**
+         * @brief Sets the other systems whose requests to inhibit or uninhibit this system's units are accepted
+         *  (system.p25RoamingInhibitSystems), replacing the previous list. An entry naming this system has no effect;
+         *  an empty list accepts no other system.
+         * @param systems Accepted requesting systems.
+         */
+        void setInhibitSystems(const std::vector<P25RoamingInhibitSystem>& systems);
 
     private:
         /**
@@ -331,6 +346,8 @@ namespace network
         std::map<std::pair<uint64_t, uint64_t>, InterestRecord> m_interestHome;
         std::map<std::pair<uint64_t, uint64_t>, InterestRecord> m_interestTransit;
         std::map<HopKey, InterestRelay> m_interestRelay;
+
+        std::set<uint32_t> m_inhibitSystems;            //!< Systems (SUID::systemKey) whose r-inh and r-uinh are accepted.
 
         /**
          * @brief Makes the host-side lookups for a request.
@@ -497,6 +514,35 @@ namespace network
          * @param hostPeers Host peers holding the group here.
          */
         void queueEmergency(ActionList& actions, const roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) const;
+        /**
+         * @brief Checks whether a function is radio inhibit or radio uninhibit.
+         * @param function Function (SuppDataFunction::E).
+         * @returns bool True for RADIO_INHIBIT and RADIO_UNINHIBIT; otherwise, false.
+         */
+        static bool isInhibitFunction(uint8_t function);
+        /**
+         * @brief Checks, at the destination home of one of this system's units, whether a radio inhibit or uninhibit
+         *  request is accepted: from a unit of this system only after the calling home role was taken here, and from a
+         *  unit of another system only when that system is listed in system.p25RoamingInhibitSystems and the request
+         *  arrived on the link toward it.
+         * @param ingress Link the request arrived on.
+         * @param ingressFne Flag indicating the arrival link is an FNE link.
+         * @param msg Request.
+         * @param view Host-side lookups.
+         * @param roles Roles already taken by this transaction (RoleBit).
+         * @returns bool True if the request is accepted; otherwise, false.
+         */
+        bool inhibitRequestAccepted(const P25RoamingLink& ingress, bool ingressFne, const roaming::SuppDataMessage& msg, const View& view,
+            uint8_t roles) const;
+        /**
+         * @brief Queues the warning for a refused radio inhibit or uninhibit request, rate limited per arrival link with
+         *  the FNE's other P25 roaming ingress refusals and logged after the lock is released.
+         * @param actions Deferred sends.
+         * @param ingress Link the request arrived on.
+         * @param msg Request.
+         * @param result Result the request is refused with (SuppDataResult::E).
+         */
+        void queueInhibitRefusal(ActionList& actions, const P25RoamingLink& ingress, const roaming::SuppDataMessage& msg, uint8_t result) const;
         /**
          * @brief Polls the triggers of this FNE's Group SD interest registrations and runs their timers.
          * @param actions Deferred sends.

@@ -48,7 +48,8 @@ P25RoamingSuppDataService::P25RoamingSuppDataService(P25RoamingService* roaming,
     m_interestServing(),
     m_interestHome(),
     m_interestTransit(),
-    m_interestRelay()
+    m_interestRelay(),
+    m_inhibitSystems()
 {
     assert(roaming != nullptr);
     assert(host != nullptr);
@@ -212,6 +213,17 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
     }
 
     runActions(actions);
+}
+
+/* Sets the other systems whose requests to inhibit or uninhibit this system's units are accepted. */
+
+void P25RoamingSuppDataService::setInhibitSystems(const std::vector<P25RoamingInhibitSystem>& systems)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_inhibitSystems.clear();
+    for (const P25RoamingInhibitSystem& system : systems) {
+        m_inhibitSystems.insert(SUID::systemKey(system.netId, system.sysId));
+    }
 }
 
 /* Fails every request leg using a link that went down. */
@@ -674,6 +686,14 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 return;
             }
 
+            // local policy: radio inhibit and uninhibit of a unit of this system requested from another system are
+            //  refused unless that system is configured, before anything is sent toward the unit's serving system
+            if (isInhibitFunction(msg.function) && !inhibitRequestAccepted(ingress, ingressFne, msg, view, roles)) {
+                queueInhibitRefusal(actions, ingress, msg, SuppDataResult::SDE_CALLED_NOT_AUTH);
+                queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLED_NOT_AUTH);
+                return;
+            }
+
             P25RoamingService::HomeRecord home;
             if (m_roaming->homeRecord(msg.destUnit, home)) {
                 roles |= ROLE_DEST_HOME;
@@ -766,6 +786,14 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
             // the destination SU must be registered behind this FNE (BACD 5.4.4(2))
             P25RoamingService::ServingRecord rec;
             if (view.dstOwn || !m_roaming->servingRecord(msg.destUnit, rec)) {
+                queueReject(actions, ingress, msg, SuppDataResult::SDE_SU_NR_AT_SERVING);
+                return;
+            }
+
+            // radio inhibit and uninhibit of a roamer are taken only from its home, on the link its Serving
+            //  Registration went out on; from any other link the roamer is not registered as far as that link is told
+            if (isInhibitFunction(msg.function) && rec.homeLink != ingress) {
+                queueInhibitRefusal(actions, ingress, msg, SuppDataResult::SDE_SU_NR_AT_SERVING);
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_SU_NR_AT_SERVING);
                 return;
             }
@@ -1405,6 +1433,56 @@ void P25RoamingSuppDataService::queueEmergency(ActionList& actions, const SuppDa
     P25RoamingSuppDataHost* sdHost = m_sdHost;
     actions.push_back([sdHost, msg, hostPeers]() {
         sdHost->groupEmergency(msg, hostPeers);
+    });
+}
+
+/* Checks whether a function is radio inhibit or radio uninhibit. */
+
+bool P25RoamingSuppDataService::isInhibitFunction(uint8_t function)
+{
+    return function == SuppDataFunction::RADIO_INHIBIT || function == SuppDataFunction::RADIO_UNINHIBIT;
+}
+
+/* Checks whether a radio inhibit or uninhibit request for one of this system's units is accepted. */
+
+bool P25RoamingSuppDataService::inhibitRequestAccepted(const P25RoamingLink& ingress, bool ingressFne, const SuppDataMessage& msg,
+    const View& view, uint8_t roles) const
+{
+    // a unit of this system: the calling home checks passed here (RID ACL, and a registration from this system's site
+    //  or over the link its home registration names); a request naming one of our units as its source but asking
+    //  this FNE for the destination home role directly comes from another system and is not one of ours
+    if (view.srcOwn) {
+        return (roles & ROLE_CALLING_HOME) != 0U;
+    }
+
+    // a unit of another system: that system must be configured, and the request must arrive on the link toward it.
+    //  The source identity is stated by the sending FNE; only the arrival link is known to this FNE.
+    if (!ingressFne || m_inhibitSystems.find(SUID::systemKey(msg.source.netId, msg.source.sysId)) == m_inhibitSystems.end()) {
+        return false;
+    }
+
+    P25RoamingLink toward;
+    return m_roaming->systemLink(msg.source.netId, msg.source.sysId, toward) && toward == ingress;
+}
+
+/* Queues the warning for a refused radio inhibit or uninhibit request. */
+
+void P25RoamingSuppDataService::queueInhibitRefusal(ActionList& actions, const P25RoamingLink& ingress, const SuppDataMessage& msg,
+    uint8_t result) const
+{
+    const P25RoamingLink link = ingress;
+    const SUID src = msg.source;
+    const SUID dst = msg.destUnit;
+    const uint8_t function = msg.function;
+    const uint8_t role = msg.targetRole;
+    P25RoamingServiceHost* host = m_host;
+    actions.push_back([host, link, src, dst, function, role, result]() {
+        uint32_t suppressed = 0U;
+        if (host->ingressDropWarn(link.peerId, suppressed)) {
+            LogWarning(LOG_MASTER, "P25 ROAMING SD, %s %u %s refused, role %u, requester system $%05X.$%03X, src = $%05X.$%03X.$%06X, dst = $%05X.$%03X.$%06X, result = $%02X, suppressed = %u",
+                linkName(link), link.peerId, P25RoamingSuppData::functionName(function), role, src.netId, src.sysId, src.netId, src.sysId,
+                src.unitId, dst.netId, dst.sysId, dst.unitId, result, suppressed);
+        }
     });
 }
 

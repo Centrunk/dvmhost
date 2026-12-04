@@ -302,6 +302,9 @@ void TrafficNetwork::setP25RoamingConfig(const P25RoamingConfig& config)
     m_roaming->setIdentity(config.netId(), config.sysId(), config.expires());
     m_roaming->setGroupSystems(config.groupSystems());
     m_roaming->setPinnedSystems(config.peerSystems());
+
+    // radio inhibit and uninhibit of this system's units requested from another system
+    m_roamingSuppData->setInhibitSystems(config.inhibitSystems());
 }
 
 /* Helper to set configuration options. */

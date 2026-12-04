@@ -710,6 +710,9 @@ bool HostFNE::createMasterNetwork()
     case network::RoamingConfigLoad::INVALID_PEER_SYSTEMS:
         identityError = "system.p25RoamingPeerSystems entries require peerId (decimal, 1 - 999999999, listed once) and netId and sysId (hexadecimal) naming another system, outside BEE00 - BEEFF";
         break;
+    case network::RoamingConfigLoad::INVALID_INHIBIT_SYSTEMS:
+        identityError = "system.p25RoamingInhibitSystems entries require netId (hexadecimal, 1 - FFFFF, outside BEE00 - BEEFF) and sysId (hexadecimal, 1 - FFF), each system listed once";
+        break;
     default:
         break;
     }
@@ -740,6 +743,10 @@ bool HostFNE::createMasterNetwork()
         }
         for (const network::P25RoamingPeerSystem& system : roamingConfig.peerSystems()) {
             LogInfo("    P25 Roaming Peer System: PEER %u may claim only $%05X.$%03X", system.peerId, system.netId, system.sysId);
+        }
+        for (const network::P25RoamingInhibitSystem& system : roamingConfig.inhibitSystems()) {
+            LogInfo("    P25 Roaming Inhibit System: $%05X.$%03X may inhibit and uninhibit this system's units%s", system.netId, system.sysId,
+                (system.netId == roamingConfig.netId() && system.sysId == roamingConfig.sysId()) ? " (this system, no effect)" : "");
         }
         LogInfo("    P25 Roaming Unit-to-Unit Permission (u-ucall): %u", roamingConfig.unitProfile().unitCall);
         LogInfo("    P25 Roaming Unit Secure Capable (u-sec): %s", roamingConfig.unitProfile().secure ? "yes" : "no");

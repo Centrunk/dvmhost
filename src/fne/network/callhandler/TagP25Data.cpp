@@ -327,6 +327,22 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         }
     }
 
+    // radio inhibit and uninhibit carried across a roaming capable link to another system follow the roaming inhibit
+    //  policy: a unit of this system only for a configured system, a roamer only from its home
+    if (tsbk != nullptr && tsbk->getLCO() == TSBKO::IOSP_EXT_FNCT) {
+        const uint32_t function = static_cast<lc::tsbk::IOSP_EXT_FNCT*>(tsbk.get())->getExtendedFunction();
+        if ((function == ExtendedFunctions::INHIBIT || function == ExtendedFunctions::UNINHIBIT) &&
+            !isInhibitFromLinkAccepted(peerId, fromUpstream, roamingSrc, roamingDst, netId, sysId, srcId)) {
+            uint32_t suppressed = 0U;
+            if (m_network->roamingIngressDropWarn(peerId, suppressed)) {
+                LogWarning(LOG_P25, "PEER %u radio %s from another system not accepted, dropped, srcId = %u, dstId = %u, netId = $%05X, sysId = $%03X, %s, suppressed = %u",
+                    peerId, (function == ExtendedFunctions::INHIBIT) ? "inhibit" : "uninhibit", srcId, dstId, netId, sysId,
+                    roamingDst ? "roaming destination" : "own destination", suppressed);
+            }
+            return false;
+        }
+    }
+
     // decode true LDU LC from the network frame into a DFSI LC class literal
     dfsi::LC dfsiLC = dfsi::LC(control, lsd);
     if (duid == DUID::LDU1 || duid == DUID::LDU2) {
@@ -2308,6 +2324,43 @@ bool TagP25Data::isForeignSystemLink(uint32_t peerId, bool upstream, uint32_t& n
     link.peerId = peerId;
     link.upstream = upstream;
     return m_network->m_roaming->foreignSystem(link, netId, sysId);
+}
+
+/* Helper to determine if a radio inhibit or uninhibit trunking block is accepted from a link. */
+
+bool TagP25Data::isInhibitFromLinkAccepted(uint32_t peerId, bool fromUpstream, bool roamingSrc, bool roamingDst, uint32_t netId,
+    uint32_t sysId, uint32_t srcId) const
+{
+    // this system's sites, its own downstream FNEs and links without P25 roaming keep the existing handling
+    uint32_t linkNetId = 0U, linkSysId = 0U;
+    if (!isForeignSystemLink(peerId, fromUpstream, linkNetId, linkSysId)) {
+        return true;
+    }
+
+    P25RoamingLink link;
+    link.peerId = peerId;
+    link.upstream = fromUpstream;
+    P25RoamingLink toward;
+
+    // a roamer of another system is inhibited only by its home, over the link toward that home
+    if (roamingDst) {
+        return m_network->m_roaming->systemLink(netId, sysId, toward) && toward == link;
+    }
+
+    // a unit of this system: the requesting system is the source's home; a source that is a system address belongs to
+    //  the sending system, and a unit address that names one of our units cannot come from another system
+    uint32_t reqNetId = linkNetId;
+    uint32_t reqSysId = linkSysId;
+    if (roamingSrc) {
+        reqNetId = netId;
+        reqSysId = sysId;
+    }
+    else if (srcId != 0U && srcId < WUID_FNE) {
+        return false;
+    }
+
+    return m_network->m_roamingConfig.inhibitSystemAllowed(reqNetId, reqSysId) &&
+        m_network->m_roaming->systemLink(reqNetId, reqSysId, toward) && toward == link;
 }
 
 /* Helper to name the parties of a message arriving from a link as this system sees them. */
