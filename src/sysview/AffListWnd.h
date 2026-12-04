@@ -15,6 +15,7 @@
 #define __AFF_LIST_WND_H__
 
 #include "common/lookups/AffiliationLookup.h"
+#include "common/network/roaming/P25RoamingNaming.h"
 #include "common/Log.h"
 #include "fne/restapi/RESTDefines.h"
 #include "remote/RESTClient.h"
@@ -110,6 +111,30 @@ public:
                 m_listView.clear();
 
                 json::array fneAffils = rsp["affiliations"].get<json::array>();
+
+                // with P25 roaming enabled each entry carries its unit's home WACN ID and System ID; this system's
+                //  own identity comes with the unit registration report
+                uint32_t ownNetId = 0U, ownSysId = 0U;
+                bool homeReported = false;
+                for (auto entry : fneAffils) {
+                    json::array affils = entry.get<json::object>()["affiliations"].get<json::array>();
+                    for (auto pentry : affils) {
+                        if (pentry.get<json::object>()["netId"].is<uint32_t>()) {
+                            homeReported = true;
+                        }
+                    }
+                }
+
+                if (homeReported) {
+                    json::object regRsp = json::object();
+                    int regRet = RESTClient::send(fneRESTAddress, fneRESTPort, fnePassword,
+                        HTTP_GET, FNE_GET_UNIT_REG_LIST, req, regRsp, fneSSL, g_debug);
+                    if (regRet == restapi::http::HTTPPayload::StatusType::OK) {
+                        ownNetId = regRsp["netId"].getDefault<uint32_t>(0U);
+                        ownSysId = regRsp["sysId"].getDefault<uint32_t>(0U);
+                    }
+                }
+
                 uint32_t cnt = 0U;
                 for (auto entry : fneAffils) {
                     json::object peerAffils = entry.get<json::object>();
@@ -119,12 +144,16 @@ public:
                         json::object peerEntry = pentry.get<json::object>();
                         uint32_t dstId = peerEntry["dstId"].getDefault<uint32_t>(0U);
                         uint32_t srcId = peerEntry["srcId"].getDefault<uint32_t>(0U);
+                        uint32_t netId = peerEntry["netId"].getDefault<uint32_t>(0U);
+                        uint32_t sysId = peerEntry["sysId"].getDefault<uint32_t>(0U);
 
                         // pad peer IDs properly
                         std::ostringstream peerOss;
                         peerOss << std::setw(9) << std::setfill('0') << peerId;
 
-                        std::string srcAlias = resolveRID(srcId);
+                        // a roaming unit is a unit of another system: never looked up in this system's radio ID table
+                        std::string srcAlias = network::roaming::P25RoamingNaming::unitName(srcId, netId, sysId, ownNetId, ownSysId,
+                            resolveRID);
 
                         // pad TGs properly
                         std::ostringstream tgidOss;

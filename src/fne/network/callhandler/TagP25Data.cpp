@@ -11,7 +11,10 @@
 #include "fne/Defines.h"
 #include "common/p25/lc/tsbk/TSBKFactory.h"
 #include "common/p25/lc/tdulc/TDULCFactory.h"
+#include "common/p25/dfsi/DFSIDefines.h"
 #include "common/p25/Sync.h"
+#include "common/edac/RS634717.h"
+#include "common/network/roaming/P25RoamingNaming.h"
 #include "common/Clock.h"
 #include "common/Log.h"
 #include "common/Thread.h"
@@ -1039,6 +1042,12 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
                                 peer.first, srcId, dstId, suppressed);
                         }
                         continue;
+                    }
+
+                    // a bridge or patch application knows no home identity: it hears a roaming talker on this system's
+                    //  talkgroup as the FNE address, under the same talkgroup rules as any other call
+                    if (conn->p25LocalForm()) {
+                        nameTalkerForLocalPeer(outboundPeerBuffer, len, duid);
                     }
 
                     // check if this traffic is routed through the telephone interconnect gateway
@@ -2399,6 +2408,74 @@ bool TagP25Data::namePartiesForLink(uint8_t* buffer, uint32_t peerId, bool upstr
     return true;
 }
 
+/* Helper to name the talker of group voice for a bridge or patch application peer. */
+
+bool TagP25Data::nameTalkerForLocalPeer(uint8_t* buffer, uint32_t len, DUID::E duid) const
+{
+    using namespace p25::dfsi::defines;
+
+    if (len < 24U) {
+        return false;
+    }
+
+    // group voice and its terminators with a talker named by home identity only; a unit named by home identity,
+    //  unit-to-unit voice and trunking blocks are left as they are (and are not sent to such a peer)
+    const uint8_t controlByte = buffer[14U];
+    if ((controlByte & NET_CTRL_SRC_SUID) != NET_CTRL_SRC_SUID || (controlByte & (NET_CTRL_DST_SUID | NET_CTRL_U2U)) != 0U) {
+        return false;
+    }
+
+    if (duid != DUID::LDU1 && duid != DUID::LDU2 && duid != DUID::TDU && duid != DUID::TDULC) {
+        return false;
+    }
+
+    // the peer drops a source of 0 and would show the home Unit ID as whichever unit of this system has that number;
+    //  the FNE address is what a host and a bridge already use for a talker with no address of its own
+    const uint32_t talker = WUID_FNE;
+    const uint32_t ownNetId = m_network->m_roamingConfig.netId();
+    const uint32_t ownSysId = m_network->m_roamingConfig.sysId();
+
+    SET_UINT24(talker, buffer, 5U);
+    SET_UINT16(ownSysId, buffer, 11U);
+    buffer[14U] = (uint8_t)(controlByte & ~NET_CTRL_SRC_SUID);
+    SET_UINT24(ownNetId, buffer, 16U);
+
+    // an LDU1 carries the source address again in its link control (voice frame 5), covered by the RS (24,12,13)
+    //  parity in voice frames 6 - 8; only a standard link control has a source address there
+    if (duid == DUID::LDU1) {
+        const uint32_t vc3 = 24U + DFSI_LDU1_VOICE1_FRAME_LENGTH_BYTES + DFSI_LDU1_VOICE2_FRAME_LENGTH_BYTES;
+        const uint32_t vc4 = vc3 + DFSI_LDU1_VOICE3_FRAME_LENGTH_BYTES;
+        const uint32_t vc5 = vc4 + DFSI_LDU1_VOICE4_FRAME_LENGTH_BYTES;
+        const uint32_t vc6 = vc5 + DFSI_LDU1_VOICE5_FRAME_LENGTH_BYTES;
+        const uint32_t vc7 = vc6 + DFSI_LDU1_VOICE6_FRAME_LENGTH_BYTES;
+        const uint32_t vc8 = vc7 + DFSI_LDU1_VOICE7_FRAME_LENGTH_BYTES;
+
+        const bool framesPresent = len >= vc8 + 4U && 24U + (uint32_t)buffer[23U] >= vc8 + 4U &&
+            buffer[vc3] == DFSIFrameType::LDU1_VOICE3 && buffer[vc4] == DFSIFrameType::LDU1_VOICE4 &&
+            buffer[vc5] == DFSIFrameType::LDU1_VOICE5 && buffer[vc6] == DFSIFrameType::LDU1_VOICE6 &&
+            buffer[vc7] == DFSIFrameType::LDU1_VOICE7 && buffer[vc8] == DFSIFrameType::LDU1_VOICE8;
+        const uint8_t lcMFId = framesPresent ? buffer[vc3 + 2U] : 0xFFU;
+        if (framesPresent && (lcMFId == MFG_STANDARD || lcMFId == MFG_STANDARD_ALT)) {
+            // LCO, MFId and service options (frame 3), target address (frame 4) and source address (frame 5)
+            uint8_t rs[P25_LDU_LC_FEC_LENGTH_BYTES];
+            ::memset(rs, 0x00U, P25_LDU_LC_FEC_LENGTH_BYTES);
+            ::memcpy(rs + 0U, buffer + vc3 + 1U, 3U);
+            ::memcpy(rs + 3U, buffer + vc4 + 1U, 3U);
+            SET_UINT24(talker, rs, 6U);
+
+            edac::RS634717 fec;
+            fec.encode241213(rs);
+
+            ::memcpy(buffer + vc5 + 1U, rs + 6U, 3U);
+            ::memcpy(buffer + vc6 + 1U, rs + 9U, 3U);
+            ::memcpy(buffer + vc7 + 1U, rs + 12U, 3U);
+            ::memcpy(buffer + vc8 + 1U, rs + 15U, 3U);
+        }
+    }
+
+    return true;
+}
+
 /* Helper to determine if the destination of a P25 network message is a unit. */
 
 bool TagP25Data::isUnitAddressed(const uint8_t* buffer, uint32_t len, DUID::E duid) const
@@ -2427,25 +2504,8 @@ bool TagP25Data::isUnitAddressed(const uint8_t* buffer, uint32_t len, DUID::E du
 
 bool TagP25Data::isUnitAddressedTSBK(const lc::TSBK* tsbk)
 {
-    if (tsbk == nullptr || tsbk->getMFId() != MFG_STANDARD) {
-        return false;
-    }
-
-    switch (tsbk->getLCO()) {
-    case TSBKO::IOSP_UU_VCH:
-    case TSBKO::IOSP_UU_ANS:
-    case TSBKO::OSP_UU_VCH_GRANT_UPD:
-    case TSBKO::IOSP_STS_UPDT:
-    case TSBKO::IOSP_STS_Q:
-    case TSBKO::IOSP_MSG_UPDT:
-    case TSBKO::IOSP_RAD_MON:
-    case TSBKO::IOSP_CALL_ALRT:
-    case TSBKO::IOSP_ACK_RSP:
-    case TSBKO::IOSP_EXT_FNCT:
-        return true;
-    default:
-        return false;
-    }
+    // one list of unit-addressed blocks, shared with the SysView display of a destination named by home identity
+    return roaming::P25RoamingNaming::isUnitAddressedTSBK(tsbk);
 }
 
 /* Helper to determine if a trunking block carries a supplementary data service. */

@@ -50,6 +50,22 @@ namespace
 
         return peerClass;
     }
+
+    /* Determines if a peer's RPTC configuration identifies a bridge or patch application. */
+
+    bool isBridgeOrPatchSoftware(const json::object& peerConfig)
+    {
+        // every dvmbridge build reports a software identifier starting BRIDGE_R and every dvmpatch build one starting
+        //  PATCH_R (src/bridge/Defines.h, src/patch/Defines.h); a host reports DVM_R, and neither application sends any
+        //  other key that tells it apart from a host
+        const json::object::const_iterator software = peerConfig.find("software");
+        if (software == peerConfig.end() || !software->second.is<std::string>()) {
+            return false;
+        }
+
+        const std::string value = software->second.get<std::string>();
+        return value.rfind("BRIDGE_R", 0U) == 0U || value.rfind("PATCH_R", 0U) == 0U;
+    }
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -230,6 +246,15 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
 
                         // determine the peer class (downstream FNE neighbor via externalPeer, or peerClass)
                         connection->peerClass(resolveOfferedPeerClass(peerConfig));
+
+                        // a bridge or patch application reads every P25 party as an ID of this system and not the home
+                        //  identity control bits; it hears group voice of a roaming talker with the talker named locally
+                        const bool localForm = connection->peerClass() == PEER_CONN_CLASS_STANDARD && !homeIdentityPeer &&
+                            isBridgeOrPatchSoftware(peerConfig);
+                        connection->p25LocalForm(localForm);
+                        if (localForm) {
+                            LogInfoEx(LOG_MASTER, "PEER %u >> Bridge/Patch Application, P25 roaming talkers named locally", peerId);
+                        }
 
                         // is the peer reporting it is a conventional peer?
                         if (peerConfig["conventionalPeer"].is<bool>()) {

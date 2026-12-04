@@ -75,6 +75,7 @@ namespace network
             m_sysId(1U),
             m_p25RoamingCapable(false),
             m_p25HomeIdentity(false),
+            m_p25LocalForm(false),
             m_config(),
             m_peerLockMtx(),
             m_jitterBuffers(),
@@ -115,6 +116,7 @@ namespace network
             m_sysId(1U),
             m_p25RoamingCapable(false),
             m_p25HomeIdentity(false),
+            m_p25LocalForm(false),
             m_config(),
             m_peerLockMtx(),
             m_jitterBuffers(),
@@ -308,6 +310,12 @@ namespace network
          *  parties named by their home identity; an older peer never says so.
          */
         DECLARE_PROPERTY_PLAIN(bool, p25HomeIdentity);
+        /**
+         * @brief Flag indicating the peer is a bridge or patch application (its RPTC software identifier starts with
+         *  BRIDGE_R or PATCH_R) that reads every P25 party as an ID of this system; it receives group voice of a
+         *  talker named by home identity with the talker named locally.
+         */
+        DECLARE_PROPERTY_PLAIN(bool, p25LocalForm);
 
         /**
          * @brief JSON objecting containing peer configuration information.

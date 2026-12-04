@@ -970,6 +970,15 @@ public:
      * @returns network::P25RoamingSuppDataService* Supplementary data service (owned by the traffic network).
      */
     static network::P25RoamingSuppDataService* roamingSuppData(network::TrafficNetwork& network);
+    /**
+     * @brief Names the talker of a P25 network message for a bridge or patch application peer as the P25 call handler
+     *  does.
+     * @param network The TrafficNetwork instance.
+     * @param[in,out] message P25 network message (at least the 24-byte header).
+     * @param duid DUID of the message.
+     * @returns bool True if the talker was renamed, false when the message was left unchanged.
+     */
+    static bool nameP25TalkerForLocalPeer(network::TrafficNetwork& network, std::vector<uint8_t>& message, uint8_t duid);
     /** @} */
 };
 

@@ -385,9 +385,11 @@ not accept from the peer, with a rate-limited warning.
   When `allowExplicitSourceId` is enabled the Explicit Source ID link control carries the source's
   full home identity (WACN ID, System ID and Unit ID) in the voice stream.
 - The FNE sends a flagged header only to peers that understand the flag: roaming sites, hosts that
-  sent `p25HomeIdentity`, negotiated FNE links, and SysView and console peers (which show the home
-  Unit ID as an ordinary source ID). Older hosts, bridges and patch peers never receive it; see
-  [Compatibility with older peers](#compatibility-with-older-peers).
+  sent `p25HomeIdentity`, negotiated FNE links, and SysView and console peers (SysView shows the
+  party by its full identity; a console built without home identity support shows the home Unit ID
+  as an ordinary source ID). Older hosts never receive it. Bridge and patch peers receive group
+  voice of a roaming talker on a talkgroup of this system in local form, with the talker renamed to
+  the FNE address; see [Compatibility with older peers](#compatibility-with-older-peers).
 
 ### Between systems
 
@@ -1120,7 +1122,7 @@ local alarm has always produced. Supplementary data only carries it between syst
 - No host acts on the cancellation block, as for a cancellation of this system from the network;
   it is not aired.
 - Older peers: a block that names a roamer is flagged, so an older host, bridge or patch peer never
-  receives it. Such a peer sees nothing of a roamer's alarm; it never sees the roamer as an own unit
+  receives it (bridges and patches carry voice only and ignore trunking blocks in any case). Such a peer sees nothing of a roamer's alarm; it never sees the roamer as an own unit
   with the same number. It does receive an own unit's alarm, as before. Console and SysView peers
   always receive flagged blocks (see [Compatibility with older peers](#compatibility-with-older-peers)).
   A console built without home identity support therefore shows the roamer's home Unit ID as an
@@ -1247,8 +1249,8 @@ Destination serving (`ROAM_SD_REQ` with target role called serving):
 Host limitations:
 
 - A console or other peer built without home identity support shows a roamer's alarm under the
-  roamer's home Unit ID as an ordinary source ID. Older hosts, bridges and patch peers do not
-  receive it at all (see "Emergency alarm visibility").
+  roamer's home Unit ID as an ordinary source ID; SysView shows it by the roamer's full identity.
+  Older hosts, bridges and patch peers do not receive it at all (see "Emergency alarm visibility").
 - Units that have no address here can be named on air only by the extended (SUID) forms, and the
   host does not encode the extended `ACK_RSP_FNE`, `CALL_ALRT`, `MSG_UPDT`, `STS_UPDT` or
   `RAD_MON_CMD`. So:
@@ -1367,19 +1369,40 @@ not sent".
 - Host to an older FNE: voice, terminators and TSDUs of a roaming party, a roamer's grant request
   or release, `ROAMING` messages and SUID announcements. A roamer admitted before the FNE was
   replaced with an older one is still served on RF, but nothing about it reaches the network.
-- FNE to an older host, bridge, patch or downstream FNE: flagged headers, `ROAMING` messages and
-  SUID announcements. SysView and console peers still receive flagged traffic, as before.
+- FNE to an older host or downstream FNE: flagged headers, `ROAMING` messages and SUID
+  announcements. SysView and console peers still receive flagged traffic, as before.
+- FNE to a bridge or patch peer: the same, except group voice of a roaming talker on a talkgroup of
+  this system, which it receives in local form (below).
 - FNE to an older upstream FNE: the same, plus the protocol byte of the unit registration
   announcement.
 - A neighbor FNE link that has not negotiated roaming receives no flagged header, even from a
   current FNE. A current FNE would drop it on receipt anyway.
 
-**Known limitation: bridge, patch, SysView and consoles.** No release of `dvmbridge` or `dvmpatch`
-offers `p25Roaming` or `p25HomeIdentity`, so the drop above applies to every bridge and patch, not only
-older ones: a call whose source or destination is a roamer, or a group of another system, is never
-bridged or patched. SysView (`dvmsysview`) and console peers receive flagged traffic but no build of them
-reads `NET_CTRL_SRC_SUID` or `NET_CTRL_DST_SUID`, so they show the party by its home Unit ID or Group ID
-as if it were one of this system's. This is a known limitation; no code change addresses it.
+**Bridge and patch peers.** No release of `dvmbridge` or `dvmpatch` offers `p25Roaming` or
+`p25HomeIdentity`, and neither reads the home identity flags. The FNE recognises one at login by its
+RPTC software identifier (`BRIDGE_R...` or `PATCH_R...`, sent by every C++ build), when it logs in as a
+standard peer without `p25HomeIdentity`; nothing changes in the bridge or patch, so every existing
+build is served. Such a peer receives group voice (LDU1, LDU2, TDU and TDULC) of a roaming talker on a
+talkgroup of this system in local form: the source becomes the FNE address (`16777212`, `$FFFFFC`),
+`NET_CTRL_SRC_SUID` is cleared, the header System ID and WACN ID become this system's, and the LDU1
+link control source in voice frame 5 and its RS (24,12,13) parity follow the header. A bridge or
+patch therefore hears the call, reports it under source `16777212`, and a patch re-originates it with
+that source; where an FNE or site RID ACL is enforced, `16777212` must be in the radio ID table, as for
+a bridge left at its default `sourceId`. The talkgroup rules (inclusion, exclusion, affiliation,
+rewrites) decide as for any call. Still not delivered to a bridge or patch, because neither carries
+them or because the FNE has no local form for them: unit-to-unit calls with a roaming party, voice on
+a group homed in another system (the FNE holds no map to a local talkgroup), trunking blocks naming a
+roamer, and parrot playback of a roamer's call. Audio a bridge or patch sends leaves for another
+system like any own source: its default source, the FNE address, is never flagged, and an own Unit ID
+is named by this system's identity.
+
+**SysView and consoles.** SysView (`dvmsysview`) reads `NET_CTRL_SRC_SUID` and `NET_CTRL_DST_SUID`: a
+party named by home identity is shown by its full identity (`$WACN.$SYS.$UNIT` or `$WACN.$SYS.$GROUP`)
+and is never looked up in the local radio ID or talkgroup tables, in the call log, the call events and
+the trunking block log. Its affiliation list shows a unit whose home the FNE reports as another system
+by its full identity, learning this system's identity from the FNE's unit registration report. Console
+peers built without home identity support still show the party by its home Unit ID or Group ID as if
+it were one of this system's.
 
 ### Mixed-version matrix
 

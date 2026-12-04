@@ -19,6 +19,7 @@
 #include "common/p25/P25Defines.h"
 #include "common/p25/lc/tdulc/TDULCFactory.h"
 #include "common/p25/lc/tsbk/TSBKFactory.h"
+#include "common/network/roaming/P25RoamingNaming.h"
 #include "common/nxdn/NXDNDefines.h"
 #include "common/nxdn/channel/LICH.h"
 #include "common/nxdn/lc/RCCH.h"
@@ -185,10 +186,10 @@ std::string resolveTGID(uint32_t id)
     return std::string("UNK");
 }
 
-/* Helper to emit a call start or end event. */
+/* Helper to emit a call start or end event with the parties already named. */
 
-void emitCallStartEndEvent(uint32_t srcId, uint32_t dstId, uint8_t slotNo, uint32_t streamId, uint32_t peerId, const std::string& mode,
-    bool callEnd = false, uint64_t duration = 0U)
+void emitCallStartEndEvent(uint32_t srcId, const std::string& resolvedSrc, uint32_t dstId, const std::string& resolvedDst, uint8_t slotNo,
+    uint32_t streamId, uint32_t peerId, const std::string& mode, bool callEnd = false, uint64_t duration = 0U)
 {
     if (g_netDataEvent == nullptr)
         return;
@@ -204,8 +205,6 @@ void emitCallStartEndEvent(uint32_t srcId, uint32_t dstId, uint8_t slotNo, uint3
 
     event["slot"].set<uint8_t>(slotNo);
 
-    std::string resolvedSrc = resolveRID(srcId);
-    std::string resolvedDst = resolveTGID(dstId);
     event["srcId"].set<uint32_t>(srcId);
     event["srcStr"].set<std::string>(resolvedSrc);
     event["dstId"].set<uint32_t>(dstId);
@@ -219,6 +218,17 @@ void emitCallStartEndEvent(uint32_t srcId, uint32_t dstId, uint8_t slotNo, uint3
     }
 
     g_netDataEvent(event);
+}
+
+/* Helper to emit a call start or end event. */
+
+void emitCallStartEndEvent(uint32_t srcId, uint32_t dstId, uint8_t slotNo, uint32_t streamId, uint32_t peerId, const std::string& mode,
+    bool callEnd = false, uint64_t duration = 0U)
+{
+    if (g_netDataEvent == nullptr)
+        return;
+
+    emitCallStartEndEvent(srcId, resolveRID(srcId), dstId, resolveTGID(dstId), slotNo, streamId, peerId, mode, callEnd, duration);
 }
 
 /* Initializes peer network connectivity. */
@@ -591,13 +601,19 @@ void* threadNetworkPump(void* arg)
 
                     uint8_t controlByte = p25Buffer[14U];
 
+                    // a party named by its home identity is a unit or group of another system; its number is never
+                    //  looked up in this system's radio ID or talkgroup tables
+                    const std::string srcName = roaming::P25RoamingNaming::sourceName(p25Buffer.get(), resolveRID);
+                    std::string dstName = roaming::P25RoamingNaming::destinationName(p25Buffer.get(),
+                        (controlByte & network::NET_CTRL_U2U) == network::NET_CTRL_U2U, resolveTGID);
+
                     // log call status
                     if (duid != P25DEF::DUID::TSDU && duid != P25DEF::DUID::PDU) {
                         // is this the end of the call stream?
                         if ((duid == P25DEF::DUID::TDU) || (duid == P25DEF::DUID::TDULC)) {
                             if (srcId == 0U && dstId == 0U) {
                                 LogWarning(LOG_NET, "P25, invalid TDU, srcId = %u (%s), dstId = %u (%s)", 
-                                    srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                    srcId, srcName.c_str(), dstId, dstName.c_str());
                             }
 
                             RxStatus status = g_p25Status[dstId];
@@ -607,8 +623,8 @@ void* threadNetworkPump(void* arg)
                                 g_p25Status.erase(dstId);
 
                                 LogInfoEx(LOG_NET, "P25, Call End, srcId = %u (%s), dstId = %u (%s), sysId = $%03X, netId = $%05X, duration = %u",
-                                    srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str(), sysId, netId, duration / 1000);
-                                emitCallStartEndEvent(srcId, dstId, 0U, status.streamId, status.peerId, "p25", true, duration / 1000);
+                                    srcId, srcName.c_str(), dstId, dstName.c_str(), sysId, netId, duration / 1000);
+                                emitCallStartEndEvent(srcId, srcName, dstId, dstName, 0U, status.streamId, status.peerId, "p25", true, duration / 1000);
                             }
                         }
 
@@ -616,7 +632,7 @@ void* threadNetworkPump(void* arg)
                         if ((duid != P25DEF::DUID::TDU) && (duid != P25DEF::DUID::TDULC)) {
                             if (srcId == 0U && dstId == 0U) {
                                 LogWarning(LOG_NET, "P25, invalid call, srcId = %u (%s), dstId = %u (%s)", 
-                                    srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                    srcId, srcName.c_str(), dstId, dstName.c_str());
                             }
 
                             auto it = std::find_if(g_p25Status.begin(), g_p25Status.end(), [&](StatusMapPair& x) { return x.second.dstId == dstId; });
@@ -631,8 +647,8 @@ void* threadNetworkPump(void* arg)
                                 g_p25Status[dstId] = status;
 
                                 LogInfoEx(LOG_NET, "P25, Call Start, srcId = %u (%s), dstId = %u (%s), sysId = $%03X, netId = $%05X", 
-                                    srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str(), sysId, netId);
-                                emitCallStartEndEvent(srcId, dstId, 0U, status.streamId, status.peerId, "p25");
+                                    srcId, srcName.c_str(), dstId, dstName.c_str(), sysId, netId);
+                                emitCallStartEndEvent(srcId, srcName, dstId, dstName, 0U, status.streamId, status.peerId, "p25");
                             }
                         }
                     }
@@ -642,7 +658,7 @@ void* threadNetworkPump(void* arg)
                     case P25DEF::DUID::TDULC:
                         if (duid == P25DEF::DUID::TDU) {
                             LogInfoEx(LOG_NET, P25_TDU_STR ", srcId = %u (%s), dstId = %u (%s)", 
-                                    srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                    srcId, srcName.c_str(), dstId, dstName.c_str());
 
                             // if this is a grant demand TDU, generate a GRP_VCH TSDU event to indicate that the call
                             // is trying to start
@@ -680,8 +696,8 @@ void* threadNetworkPump(void* arg)
                                     uint32_t chNo = tsbk->getGrpVchNo();
                                     netEvent["chNo"].set<uint32_t>(chNo);
 
-                                    std::string resolvedSrc = resolveRID(srcId);
-                                    std::string resolvedDst = resolveTGID(dstId);
+                                    std::string resolvedSrc = srcName;
+                                    std::string resolvedDst = dstName;
                                     netEvent["srcId"].set<uint32_t>(srcId);
                                     netEvent["srcStr"].set<std::string>(resolvedSrc);
                                     netEvent["dstId"].set<uint32_t>(dstId);
@@ -723,8 +739,8 @@ void* threadNetworkPump(void* arg)
                                     uint32_t chNo = tsbk->getGrpVchNo();
                                     netEvent["chNo"].set<uint32_t>(chNo);
 
-                                    std::string resolvedSrc = resolveRID(srcId);
-                                    std::string resolvedDst = resolveTGID(dstId);
+                                    std::string resolvedSrc = srcName;
+                                    std::string resolvedDst = dstName;
                                     netEvent["srcId"].set<uint32_t>(srcId);
                                     netEvent["srcStr"].set<std::string>(resolvedSrc);
                                     netEvent["dstId"].set<uint32_t>(dstId);
@@ -751,7 +767,7 @@ void* threadNetworkPump(void* arg)
                             }
                             else {
                                 LogInfoEx(LOG_NET, P25_TDULC_STR ", srcId = %u (%s), dstId = %u (%s)", 
-                                    srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                    srcId, srcName.c_str(), dstId, dstName.c_str());
                             }
                         }
                         break;
@@ -762,6 +778,10 @@ void* threadNetworkPump(void* arg)
                             LogWarning(LOG_NET, P25_TSDU_STR ", undecodable TSBK");
                         }
                         else {
+                            // a TSDU header carries no unit-to-unit flag; the block opcode says what its destination is
+                            dstName = roaming::P25RoamingNaming::destinationName(p25Buffer.get(),
+                                roaming::P25RoamingNaming::isUnitAddressedTSBK(tsbk.get()), resolveTGID);
+
                             json::object netEvent = json::object();
                             std::string type = "tsbk";
                             netEvent["type"].set<std::string>(type);
@@ -786,7 +806,7 @@ void* threadNetworkPump(void* arg)
                                 {
                                     LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, emerg = %u, encrypt = %u, prio = %u, chNo = %u-%u, srcId = %u (%s), dstId = %u (%s), sysId = $%03X, netId = $%05X",
                                         tsbk->toString(true).c_str(), tsbk->getEmergency(), tsbk->getEncrypted(), tsbk->getPriority(), tsbk->getGrpVchId(), tsbk->getGrpVchNo(), 
-                                        srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str(), sysId, netId);
+                                        srcId, srcName.c_str(), dstId, dstName.c_str(), sysId, netId);
 
                                     // generate a net event for this
                                     if (g_netDataEvent != nullptr) {
@@ -801,8 +821,8 @@ void* threadNetworkPump(void* arg)
                                         uint32_t chNo = tsbk->getGrpVchNo();
                                         netEvent["chNo"].set<uint32_t>(chNo);
 
-                                        std::string resolvedSrc = resolveRID(srcId);
-                                        std::string resolvedDst = resolveTGID(dstId);
+                                        std::string resolvedSrc = srcName;
+                                        std::string resolvedDst = dstName;
                                         netEvent["srcId"].set<uint32_t>(srcId);
                                         netEvent["srcStr"].set<std::string>(resolvedSrc);
                                         netEvent["dstId"].set<uint32_t>(dstId);
@@ -818,15 +838,15 @@ void* threadNetworkPump(void* arg)
                                     if (iosp->getResponse() > 0U) {
                                         LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, response = $%02X, srcId = %u (%s), dstId = %u (%s)",
                                             tsbk->toString(true).c_str(), iosp->getResponse(),
-                                            srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                            srcId, srcName.c_str(), dstId, dstName.c_str());
 
                                         // generate a net event for this
                                         if (g_netDataEvent != nullptr) {
                                             uint8_t response = iosp->getResponse();
                                             netEvent["response"].set<uint8_t>(response);
 
-                                            std::string resolvedSrc = resolveRID(srcId);
-                                            std::string resolvedDst = resolveTGID(dstId);
+                                            std::string resolvedSrc = srcName;
+                                            std::string resolvedDst = dstName;
                                             netEvent["srcId"].set<uint32_t>(srcId);
                                             netEvent["srcStr"].set<std::string>(resolvedSrc);
                                             netEvent["dstId"].set<uint32_t>(dstId);
@@ -841,15 +861,15 @@ void* threadNetworkPump(void* arg)
                                 {
                                     lc::tsbk::IOSP_STS_UPDT* iosp = static_cast<lc::tsbk::IOSP_STS_UPDT*>(tsbk.get());
                                     LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, status = $%04X, srcId = %u (%s)",
-                                        tsbk->toString(true).c_str(), iosp->getStatus(), srcId, resolveRID(srcId).c_str());
+                                        tsbk->toString(true).c_str(), iosp->getStatus(), srcId, srcName.c_str());
 
                                     // generate a net event for this
                                     if (g_netDataEvent != nullptr) {
                                         uint16_t status = iosp->getStatus();
                                         netEvent["status"].set<uint16_t>(status);
 
-                                        std::string resolvedSrc = resolveRID(srcId);
-                                        std::string resolvedDst = resolveTGID(dstId);
+                                        std::string resolvedSrc = srcName;
+                                        std::string resolvedDst = dstName;
                                         netEvent["srcId"].set<uint32_t>(srcId);
                                         netEvent["srcStr"].set<std::string>(resolvedSrc);
                                         netEvent["dstId"].set<uint32_t>(dstId);
@@ -864,15 +884,15 @@ void* threadNetworkPump(void* arg)
                                     lc::tsbk::IOSP_MSG_UPDT* iosp = static_cast<lc::tsbk::IOSP_MSG_UPDT*>(tsbk.get());
                                     LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, message = $%04X, srcId = %u (%s), dstId = %u (%s)",
                                         tsbk->toString(true).c_str(), iosp->getMessage(), 
-                                        srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                        srcId, srcName.c_str(), dstId, dstName.c_str());
 
                                     // generate a net event for this
                                     if (g_netDataEvent != nullptr) {
                                         uint16_t message = iosp->getMessage();
                                         netEvent["message"].set<uint16_t>(message);
 
-                                        std::string resolvedSrc = resolveRID(srcId);
-                                        std::string resolvedDst = resolveTGID(dstId);
+                                        std::string resolvedSrc = srcName;
+                                        std::string resolvedDst = dstName;
                                         netEvent["srcId"].set<uint32_t>(srcId);
                                         netEvent["srcStr"].set<std::string>(resolvedSrc);
                                         netEvent["dstId"].set<uint32_t>(dstId);
@@ -886,12 +906,12 @@ void* threadNetworkPump(void* arg)
                                 {
                                     //lc::tsbk::IOSP_RAD_MON* iosp = static_cast<lc::tsbk::IOSP_RAD_MON*>(tsbk.get());
                                     LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, srcId = %u (%s), dstId = %u (%s)", tsbk->toString(true).c_str(), 
-                                        srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                        srcId, srcName.c_str(), dstId, dstName.c_str());
 
                                     // generate a net event for this
                                     if (g_netDataEvent != nullptr) {
-                                        std::string resolvedSrc = resolveRID(srcId);
-                                        std::string resolvedDst = resolveTGID(dstId);
+                                        std::string resolvedSrc = srcName;
+                                        std::string resolvedDst = dstName;
                                         netEvent["srcId"].set<uint32_t>(srcId);
                                         netEvent["srcStr"].set<std::string>(resolvedSrc);
                                         netEvent["dstId"].set<uint32_t>(dstId);
@@ -904,12 +924,12 @@ void* threadNetworkPump(void* arg)
                                 case P25DEF::TSBKO::IOSP_CALL_ALRT:
                                 {
                                     LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, srcId = %u (%s), dstId = %u (%s)", tsbk->toString(true).c_str(), 
-                                        srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                        srcId, srcName.c_str(), dstId, dstName.c_str());
                                 
                                     // generate a net event for this
                                     if (g_netDataEvent != nullptr) {
-                                        std::string resolvedSrc = resolveRID(srcId);
-                                        std::string resolvedDst = resolveTGID(dstId);
+                                        std::string resolvedSrc = srcName;
+                                        std::string resolvedDst = dstName;
                                         netEvent["srcId"].set<uint32_t>(srcId);
                                         netEvent["srcStr"].set<std::string>(resolvedSrc);
                                         netEvent["dstId"].set<uint32_t>(dstId);
@@ -924,15 +944,15 @@ void* threadNetworkPump(void* arg)
                                     lc::tsbk::IOSP_ACK_RSP* iosp = static_cast<lc::tsbk::IOSP_ACK_RSP*>(tsbk.get());
                                     LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, AIV = %u, serviceType = $%02X, srcId = %u (%s), dstId = %u (%s)",
                                         tsbk->toString(true).c_str(), iosp->getAIV(), iosp->getService(), 
-                                        srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                        srcId, srcName.c_str(), dstId, dstName.c_str());
 
                                     // generate a net event for this
                                     if (g_netDataEvent != nullptr) {
                                         uint8_t service = iosp->getService();
                                         netEvent["service"].set<uint8_t>(service);
 
-                                        std::string resolvedSrc = resolveRID(srcId);
-                                        std::string resolvedDst = resolveTGID(dstId);
+                                        std::string resolvedSrc = srcName;
+                                        std::string resolvedDst = dstName;
                                         netEvent["srcId"].set<uint32_t>(srcId);
                                         netEvent["srcStr"].set<std::string>(resolvedSrc);
                                         netEvent["dstId"].set<uint32_t>(dstId);
@@ -955,7 +975,7 @@ void* threadNetworkPump(void* arg)
 
                                         netEvent["arg"].set<uint32_t>(srcId);
 
-                                        std::string resolvedDst = resolveRID(dstId);
+                                        std::string resolvedDst = roaming::P25RoamingNaming::destinationName(p25Buffer.get(), true, resolveRID);
                                         netEvent["dstId"].set<uint32_t>(dstId);
                                         netEvent["dstStr"].set<std::string>(resolvedDst);
 
@@ -973,15 +993,16 @@ void* threadNetworkPump(void* arg)
 
                                         LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, AIV = %u, reason = $%02X (%s), srcId = %u (%s), dstId = %u (%s)",
                                             osp->toString().c_str(), osp->getAIV(), osp->getResponse(), P25Utils::denyRsnToString(osp->getResponse()).c_str(),
-                                            osp->getSrcId(), resolveRID(osp->getSrcId()).c_str(), osp->getDstId(), resolveTGID(osp->getDstId()).c_str());
+                                            osp->getSrcId(), (osp->getSrcId() == srcId ? srcName : resolveRID(osp->getSrcId())).c_str(),
+                                            osp->getDstId(), (osp->getDstId() == dstId ? dstName : resolveTGID(osp->getDstId())).c_str());
 
                                         // generate a net event for this
                                         if (g_netDataEvent != nullptr) {
                                             uint8_t reason = osp->getResponse();
                                             netEvent["reason"].set<uint8_t>(reason);
 
-                                            std::string resolvedSrc = resolveRID(srcId);
-                                            std::string resolvedDst = resolveTGID(dstId);
+                                            std::string resolvedSrc = srcName;
+                                            std::string resolvedDst = dstName;
                                             netEvent["srcId"].set<uint32_t>(srcId);
                                             netEvent["srcStr"].set<std::string>(resolvedSrc);
                                             netEvent["dstId"].set<uint32_t>(dstId);
@@ -993,12 +1014,12 @@ void* threadNetworkPump(void* arg)
                                         delete osp;
                                     } else {
                                         LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, srcId = %u (%s), dstId = %u (%s)", tsbk->toString().c_str(), 
-                                            srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                            srcId, srcName.c_str(), dstId, dstName.c_str());
 
                                         // generate a net event for this
                                         if (g_netDataEvent != nullptr) {
-                                            std::string resolvedSrc = resolveRID(srcId);
-                                            std::string resolvedDst = resolveTGID(dstId);
+                                            std::string resolvedSrc = srcName;
+                                            std::string resolvedDst = dstName;
                                             netEvent["srcId"].set<uint32_t>(srcId);
                                             netEvent["srcStr"].set<std::string>(resolvedSrc);
                                             netEvent["dstId"].set<uint32_t>(dstId);
@@ -1014,7 +1035,7 @@ void* threadNetworkPump(void* arg)
                                     lc::tsbk::OSP_GRP_AFF* iosp = static_cast<lc::tsbk::OSP_GRP_AFF*>(tsbk.get());
                                     LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, anncId = %u (%s), srcId = %u (%s), dstId = %u (%s), response = $%02X", tsbk->toString().c_str(),
                                             iosp->getAnnounceGroup(), resolveTGID(iosp->getAnnounceGroup()).c_str(),
-                                            srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str(),
+                                            srcId, srcName.c_str(), dstId, dstName.c_str(),
                                             iosp->getResponse());
 
                                     // generate a net event for this
@@ -1024,8 +1045,8 @@ void* threadNetworkPump(void* arg)
                                         uint8_t resp = iosp->getResponse();
                                         netEvent["response"].set<uint8_t>(resp);
 
-                                        std::string resolvedSrc = resolveRID(srcId);
-                                        std::string resolvedDst = resolveTGID(dstId);
+                                        std::string resolvedSrc = srcName;
+                                        std::string resolvedDst = dstName;
                                         netEvent["srcId"].set<uint32_t>(srcId);
                                         netEvent["srcStr"].set<std::string>(resolvedSrc);
                                         netEvent["dstId"].set<uint32_t>(dstId);
@@ -1039,11 +1060,11 @@ void* threadNetworkPump(void* arg)
                                 {
                                     //lc::tsbk::OSP_U_DEREG_ACK* iosp = static_cast<lc::tsbk::OSP_U_DEREG_ACK*>(tsbk.get());
                                     LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, srcId = %u (%s)",
-                                        tsbk->toString(true).c_str(), srcId, resolveRID(srcId).c_str());
+                                        tsbk->toString(true).c_str(), srcId, srcName.c_str());
 
                                     // generate a net event for this
                                     if (g_netDataEvent != nullptr) {
-                                        std::string resolvedSrc = resolveRID(srcId);
+                                        std::string resolvedSrc = srcName;
                                         netEvent["srcId"].set<uint32_t>(srcId);
                                         netEvent["srcStr"].set<std::string>(resolvedSrc);
 
@@ -1055,12 +1076,12 @@ void* threadNetworkPump(void* arg)
                                 {
                                     lc::tsbk::OSP_LOC_REG_RSP* osp = static_cast<lc::tsbk::OSP_LOC_REG_RSP*>(tsbk.get());
                                     LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, srcId = %u (%s), dstId = %u (%s)", osp->toString().c_str(), 
-                                        srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                        srcId, srcName.c_str(), dstId, dstName.c_str());
 
                                     // generate a net event for this
                                     if (g_netDataEvent != nullptr) {
-                                        std::string resolvedSrc = resolveRID(srcId);
-                                        std::string resolvedDst = resolveTGID(dstId);
+                                        std::string resolvedSrc = srcName;
+                                        std::string resolvedDst = dstName;
                                         netEvent["srcId"].set<uint32_t>(srcId);
                                         netEvent["srcStr"].set<std::string>(resolvedSrc);
                                         netEvent["dstId"].set<uint32_t>(dstId);
@@ -1098,12 +1119,12 @@ void* threadNetworkPump(void* arg)
                                 default:
                                     {
                                         LogInfoEx(LOG_NET, P25_TSDU_STR ", %s, srcId = %u (%s), dstId = %u (%s)", tsbk->toString().c_str(), 
-                                            srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str());
+                                            srcId, srcName.c_str(), dstId, dstName.c_str());
 
                                         // generate a net event for this
                                         if (g_netDataEvent != nullptr) {
-                                            std::string resolvedSrc = resolveRID(srcId);
-                                            std::string resolvedDst = resolveTGID(dstId);
+                                            std::string resolvedSrc = srcName;
+                                            std::string resolvedDst = dstName;
                                             netEvent["srcId"].set<uint32_t>(srcId);
                                             netEvent["srcStr"].set<std::string>(resolvedSrc);
                                             netEvent["dstId"].set<uint32_t>(dstId);

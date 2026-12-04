@@ -472,6 +472,19 @@ namespace network
              */
             bool namePartiesForLink(uint8_t* buffer, uint32_t peerId, bool upstream, bool unitDst) const;
             /**
+             * @brief Helper to name the talker of group voice for a bridge or patch application peer, which reads every
+             *  party as an ID of this system. A talker named by home identity (NET_CTRL_SRC_SUID) becomes the FNE
+             *  address (WUID_FNE): the flag is cleared, the header WACN ID and System ID become this system's, and the
+             *  source address of an LDU1 link control (with its RS (24,12,13) parity) follows the header. Any other
+             *  message is left unchanged.
+             * @param[in,out] buffer P25 network message (at least 24 octets); header octets 5-7, 11-12, 14 and 16-18
+             *  and LDU1 voice frames 5 - 8 are rewritten.
+             * @param len Length of the message in bytes.
+             * @param duid DUID.
+             * @returns bool True, if the talker was renamed, otherwise false (buffer unchanged).
+             */
+            bool nameTalkerForLocalPeer(uint8_t* buffer, uint32_t len, P25DEF::DUID::E duid) const;
+            /**
              * @brief Helper to determine if the destination of a P25 network message is a unit. Voice and terminators
              *  use the unit-to-unit control flag; a trunking block uses its opcode.
              * @param[in] buffer P25 network message.
