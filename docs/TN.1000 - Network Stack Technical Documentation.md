@@ -876,11 +876,20 @@ peer, the claimed system and the link's system):
 | ROAM_CALL_SETUP, called home role | calling SU's home | result `GEN_PROC_UNSUPPORTED` |
 | ROAM_CALL_SETUP, called serving role, or in-call roaming | home of the SU the segment serves | result `GEN_PROC_UNSUPPORTED` |
 | ROAM_GRP_CALL_SETUP toward the group home (transit) | serving RFSS | result `VCE_SG_NOT_REG` |
+| ROAM_SD_REQ, calling home role (calling home, transit) | calling serving RFSS (the SD tag) | SD_RSP 0x14 `SDE_CALLING_NR` |
+| ROAM_SD_REQ, destination home role (destination home, transit) | source SU's home | SD_RSP 0x17 `SDE_CALLED_NOT_AUTH` |
+| ROAM_SD_REQ, destination serving role, unit (serving, transit) | destination SU's home | SD_RSP 0x23 `SDE_SU_NR_AT_SERVING` |
+| ROAM_SD_REQ, destination serving role, group (serving, transit) | group home | SD_RSP 0x21 `SDE_GROUP_UNKNOWN` |
+| ROAM_SD_INTEREST_REG (group home, transit) | serving RFSS | 0x2E `MME_OBJECT_REG_DISALLOWED` |
+| ROAM_SD_INTEREST_DEREG (group home, transit) | serving RFSS | 0x57 `MME_OBJ_NOT_REG_AT_SERV` |
 
-The other messages need no such check: a response is bound to its transaction, the home's and group
-home's requests and the later call control messages are bound to the link of the registration or segment
-they belong to (above), and a call setup or group call setup at the home is accepted only for a
-registration that itself passed the rule. The hop count binds nothing: the sender sets it and a relay only
+The other messages need no such check: a response (including ROAM_SD_RSP, ROAM_SD_SRSP, a Group SD
+interest response and a general response rejecting a supplementary data message) is bound to its
+transaction and the link its request went out on or arrived on, the home's and group home's requests and
+the later call control messages are bound to the link of the registration or segment they belong to
+(above), and a call setup or group call setup at the home is accepted only for a registration that itself
+passed the rule. A supplementary data request is checked before the radio inhibit policy, which then
+applies its own link check to r-inh and r-uinh. The hop count binds nothing: the sender sets it and a relay only
 lowers it, so it does not tell an originating FNE from a relaying one. The rule is local policy: the
 standard binds no serving identity to a link, but lets a home refuse any registration it has not
 authorized.

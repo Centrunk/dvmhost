@@ -90,23 +90,27 @@ home identity is taken from it or sent on it (see
 hold across transit FNEs).
 
 A message from another FNE that names a serving system (a unit or group Serving Registration or
-Deregistration, a group call setup toward the group home) or that speaks for a home (a unit call setup) is
-taken only when that system is the one the link it arrived on presented at login, or one listed under
-`behind` in the link's `p25RoamingPeerSystems` entry. A downstream peer's system is known from its RPTC
-login (and checked against its pin), an upstream master's from its RPTC ACK; until the link is recorded
-as roaming capable it speaks for no system, and a link never speaks for this system. Otherwise the
-message is refused before anything is recorded, relayed or deregistered: a registration is answered
-`MME_SU_REG_DISALLOWED` (`MME_SG_REG_DISALLOWED` for a group), a deregistration
-`MME_OBJ_NOT_REG_AT_SERV`, a unit call setup `GEN_PROC_UNSUPPORTED`, a group call setup `VCE_SG_NOT_REG`,
-with one warning per peer at a time naming the peer, the claimed system and the link's system. So a
-neighbour cannot register one of this system's units as served by a third system, take the unit from
-where it is, or have its calls routed to itself. Two directly linked systems need no configuration.
+Deregistration, a group call setup toward the group home, a Group SD interest registration or
+deregistration) or that speaks for a home or a calling serving system (a unit call setup, a supplementary
+data request) is taken only when that system is the one the link it arrived on presented at login, or one
+listed under `behind` in the link's `p25RoamingPeerSystems` entry. A downstream peer's system is known
+from its RPTC login (and checked against its pin), an upstream master's from its RPTC ACK; until the link
+is recorded as roaming capable it speaks for no system, and a link never speaks for this system.
+Otherwise the message is refused before anything is recorded, relayed or deregistered: a registration is
+answered `MME_SU_REG_DISALLOWED` (`MME_SG_REG_DISALLOWED` for a group, `MME_OBJECT_REG_DISALLOWED` for
+Group SD interest), a deregistration `MME_OBJ_NOT_REG_AT_SERV`, a unit call setup `GEN_PROC_UNSUPPORTED`,
+a group call setup `VCE_SG_NOT_REG`, a supplementary data request by the role it asks for (see "Roles,
+checks and timers" under supplementary data), with one warning per peer at a time naming the peer, the
+claimed system and the link's system. So a neighbour cannot register one of this system's units as served
+by a third system, take the unit from where it is, have its calls routed to itself, or send supplementary
+data in another system's name. Two directly linked systems need no configuration.
 
 Registrations travel directly from the serving system to the home in the standard; DVM also lets them
 cross a chain of FNEs. Every FNE in the chain applies the rule to the link a message arrives on, so each
 hop whose inbound link is not the serving system's own needs that system under `behind`. For systems A,
 B and C linked A - B - C, A lists C behind its link to B, C lists A behind its link to B, and B lists
-nothing (both its neighbours are direct). Listing the link's own system under `behind` changes nothing;
+nothing (both its neighbours are direct); the same entries cover call setups, supplementary data and
+Group SD interest relayed through B. Listing the link's own system under `behind` changes nothing;
 a system may be listed behind several links (redundant paths). A system listed behind a link can still
 be named by that link's neighbour for any of this system's authorized units, so list only systems the
 neighbour actually relays. The rule binds the WACN ID and System ID, not the RFSS ID. It is local policy,
@@ -1069,8 +1073,20 @@ these messages and of the interest messages, with the function, role and result 
 | Destination serving (unit) | Holds the unit's registration (`SDE_SU_NR_AT_SERVING`). |
 | Destination serving (group) | Holds a registered Group SD interest for the group (`SDE_GROUP_UNKNOWN`). |
 
+A request from another FNE is first held to the link rule (see "FNE system identity"), at every FNE
+it reaches, home or transit, before the checks above: it speaks for the calling serving RFSS (the tag)
+when it asks for the calling home role, for the source's home when it asks for the destination home
+role, and for the destination's home (the unit's or the group's) when it asks for the destination
+serving role, and is refused unless the link presented that system or lists it under `behind`, with
+`SDE_CALLING_NR`, `SDE_CALLED_NOT_AUTH`, and `SDE_SU_NR_AT_SERVING` (unit) or `SDE_GROUP_UNKNOWN`
+(group) respectively. Nothing is recorded or sent on. A request naming one of this system's units as
+its source therefore arrives from another FNE only asking for the calling home role, from the
+system serving the unit. Responses and secondary responses are matched to the link of the leg or
+hop they answer and are not checked again.
+
 Radio inhibit state (`SDE_*_INHIBITED`) and `SDE_CALLING_NOT_AUTH` have no source at the FNE and
-are never raised; `SDE_CALLED_NOT_AUTH` is raised only by the radio inhibit policy below. The destination home returns the first success and sends a secondary response
+are never raised; `SDE_CALLED_NOT_AUTH` is raised only by the link rule above and the radio inhibit
+policy below. The destination home returns the first success and sends a secondary response
 to every other serving still waiting; when every serving answered unsuccessfully it returns the
 last unsuccessful response, and when none answered at all (every one refused or its link failed)
 `SDE_TRANSPORT_FAILURE` (some refused) or `SDE_DOWNSTREAM_TIMEOUT` (all failed).
@@ -1115,7 +1131,9 @@ stated system; it cannot authenticate the source SU of another system beyond tha
 system lets its operators disable this system's SUs until they are uninhibited.
 
 The other unit functions (call alert, short message, status query and update, radio unit monitor,
-radio check, radio detach, individual regroup) are not affected by this policy.
+radio check, radio detach, individual regroup) are not affected by this policy; they are held only to
+the link rule, which accepts a link that lists the requester's or the roamer's home under `behind` even
+when that is not the link toward it. r-inh and r-uinh pass the link rule first and then this policy.
 
 ### Group SD interest registration
 
@@ -1130,8 +1148,11 @@ returns, and deregisters when the trigger ends. The group home accepts it only f
 here and only from a serving RFSS holding a group Serving Registration over the same link (local
 authorization policy), answers with the default lifetime (18000 s), and drops it at expiry, on
 deregistration, when that group registration ends, or when the link goes down. A transit FNE
-relays registrations and keeps the serving RFSS's route to deliver group requests. Home
-Deregistration of interest is not sent.
+relays registrations and keeps the serving RFSS's route to deliver group requests. The group home
+and every transit FNE take a registration or deregistration only from a link that presented the
+named serving RFSS's system or lists it under `behind` (the link rule), and otherwise answer
+`MME_OBJECT_REG_DISALLOWED` or `MME_OBJ_NOT_REG_AT_SERV` without relaying it or changing a route.
+Home Deregistration of interest is not sent.
 
 The group home also delivers to its own sites holding an affiliation to the group. A serving FNE
 delivers to the sites with members in its group Serving Registration.

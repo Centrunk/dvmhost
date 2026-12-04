@@ -515,6 +515,42 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
         return;
     }
 
+    // An FNE asks for a role on behalf of one system: the calling serving RFSS (the tag) asks for the calling home
+    //  role, the source's home for the called home role, and the destination's home (the unit's or the group's) for the
+    //  called serving role; a transit FNE relays each unchanged. That system must be the one the link presented at login
+    //  or one configured behind it; otherwise the request is refused as the receiver of the role refuses a request it
+    //  does not accept, before any record changes or anything is sent on. An unknown role is dropped below.
+    if (ingressFne) {
+        bool known = true;
+        uint32_t speakerNetId = 0U, speakerSysId = 0U;
+        uint8_t refusal = 0U;
+        switch (msg.targetRole) {
+        case SuppDataRole::CALLING_HOME:
+            speakerNetId = msg.tagRfss.netId;
+            speakerSysId = msg.tagRfss.sysId;
+            refusal = SuppDataResult::SDE_CALLING_NR;
+            break;
+        case SuppDataRole::CALLED_HOME:
+            speakerNetId = src.netId;
+            speakerSysId = src.sysId;
+            refusal = SuppDataResult::SDE_CALLED_NOT_AUTH;
+            break;
+        case SuppDataRole::CALLED_SERVING:
+            speakerNetId = msg.groupDest ? msg.destGroup.netId : msg.destUnit.netId;
+            speakerSysId = msg.groupDest ? msg.destGroup.sysId : msg.destUnit.sysId;
+            refusal = msg.groupDest ? SuppDataResult::SDE_GROUP_UNKNOWN : SuppDataResult::SDE_SU_NR_AT_SERVING;
+            break;
+        default:
+            known = false;
+            break;
+        }
+
+        if (known && !m_roaming->admitLinkClaim(actions, ingress, msg.subFunc, speakerNetId, speakerSysId)) {
+            queueReject(actions, ingress, msg, refusal);
+            return;
+        }
+    }
+
     // the same request arriving on a second path for the same role is a loop or a duplicate, not a new request
     const TagKey tag(rfssKey(msg.tagRfss), msg.tagSeq, msg.targetRole, rfssKey(msg.serving));
     if (m_byTag.find(tag) != m_byTag.end()) {
@@ -1032,6 +1068,15 @@ void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25Roa
         // only another system's FNE registers interest (a site host has no serving RFSS of its own here)
         if (!ingressFne) {
             rsp.result = SuppDataInterestResult::GEN_PROC_UNSUPPORTED;
+            queueInterest(actions, ingress, rsp);
+            return;
+        }
+
+        // the serving RFSS named is the system the request speaks for: the one the link presented at login or one
+        //  configured behind it, checked at the group home and at every transit FNE before any record changes; a
+        //  registration is refused as one the group home disallows, a deregistration as one never registered
+        if (!m_roaming->admitLinkClaim(actions, ingress, msg.subFunc, msg.serving.netId, msg.serving.sysId)) {
+            rsp.result = reg ? SuppDataInterestResult::MME_OBJECT_REG_DISALLOWED : SuppDataInterestResult::MME_OBJ_NOT_REG_AT_SERV;
             queueInterest(actions, ingress, rsp);
             return;
         }

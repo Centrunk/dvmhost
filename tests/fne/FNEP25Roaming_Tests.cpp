@@ -3317,7 +3317,23 @@ TEST_CASE("FNE as group home shows an emergency alarm from another system to the
     }
 
     SECTION("Alarm_From_An_Own_Unit_Away_Reaches_Older_Hosts_As_A_Local_Alarm") {
-        req.source = SUID{ 0xDEE00U, 0x13BU, U2U_OWN_2 };
+        // an own unit away is registered here, its home, by the serving system $911; that system asks this FNE for
+        //  the calling home role (an FNE link never speaks for this system as a calling home)
+        RoamingMessage reg;
+        reg.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG;
+        reg.txnId = 0x00007801U;
+        reg.suid = SUID{ 0xDEE00U, 0x13BU, U2U_OWN_2 };
+        reg.serving = req.tagRfss;
+        reg.presence = RoamPresence::CONFIRMED;
+        uint8_t regBytes[MSG_ROAM_MAX_LEN];
+        const uint32_t regLength = P25Roaming::encode(reg, regBytes, sizeof(regBytes));
+        REQUIRE(regLength > 0U);
+        harness.traffic.roaming()->process(P25RoamingLink{ U2U_LINK_911, false }, reg.subFunc, regBytes, regLength, 0U);
+        P25RoamingService::HomeRecord home;
+        REQUIRE(harness.traffic.roaming()->homeRecord(reg.suid, home));
+
+        req.source = reg.suid;
+        req.targetRole = SuppDataRole::CALLING_HOME;
         const std::vector<FNETestHooks::PeerWrite> p25 = p25Writes(deliver(req));
         for (uint32_t peerId : { U2U_SITE_B, U2U_PLAIN, EMERG_CONSOLE }) {
             const std::vector<FNETestHooks::PeerWrite> to = writesTo(p25, peerId);

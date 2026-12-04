@@ -693,11 +693,14 @@ TEST_CASE("P25 roaming inhibit: a request naming a home unit as its source but s
     CHECK(refused[0U].result == SuppDataResult::SDE_CALLED_NOT_AUTH);
     CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
 
-    // positive control, differing only in the function: a call alert of the same shape is forwarded
+    // a call alert of the same shape is refused too, with the same answer: an FNE link never speaks for this system as
+    //  the calling home of one of its units (P25RoamingSuppDataBinding_Tests holds the positive controls)
     probe.rx.clear();
     probe.inject(SuppDataFunction::CALL_ALERT, SuppDataRole::CALLED_HOME, Z, Y);
-    CHECK(decodeAll(probe.rx, NET_SUBFUNC::ROAM_SD_RSP).empty());
-    CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ).function == SuppDataFunction::CALL_ALERT);
+    const std::vector<SuppDataMessage> alert = decodeAll(probe.rx, NET_SUBFUNC::ROAM_SD_RSP);
+    REQUIRE(alert.size() == 1U);
+    CHECK(alert[0U].result == SuppDataResult::SDE_CALLED_NOT_AUTH);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
 }
 
 TEST_CASE("P25 roaming inhibit: an own unit's inhibit and uninhibit are unaffected with and without the list",
@@ -781,16 +784,24 @@ TEST_CASE("P25 roaming inhibit: the serving system delivers a roamer's inhibit a
     }
 }
 
-TEST_CASE("P25 roaming inhibit: the serving system still delivers other functions for a roamer from any link",
+TEST_CASE("P25 roaming inhibit: the serving system delivers other functions for a roamer only from a link of its home",
     "[p25][fne][roaming][sd][inhibit]")
 {
-    // unchanged behaviour recorded: only r-inh and r-uinh are bound to the roamer's home link
+    // other functions are bound by the link rule to a link that speaks for the roamer's home system, not to the
+    //  roamer's home link itself as r-inh and r-uinh are
     Chain chain;
     Probe other(chain.s2, 5011U, WACN, 0x911U);
     other.inject(SuppDataFunction::RADIO_CHECK, SuppDataRole::CALLED_SERVING, X, Y);
-    CHECK(decodeAll(other.rx, NET_SUBFUNC::ROAM_SD_RSP).empty());
+    const std::vector<SuppDataMessage> refused = decodeAll(other.rx, NET_SUBFUNC::ROAM_SD_RSP);
+    REQUIRE(refused.size() == 1U);
+    CHECK(refused[0U].result == SuppDataResult::SDE_SU_NR_AT_SERVING);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+    CHECK(chain.s2.warnings == 1U);
+
+    // positive control, differing only in the arrival link: the same request on S2's link to H2 is delivered
+    injectOn(chain.s2, P25RoamingLink{ 5003U, true }, 0xA01U, SuppDataFunction::RADIO_CHECK, SuppDataRole::CALLED_SERVING, X, Y);
     CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ).function == SuppDataFunction::RADIO_CHECK);
-    CHECK(chain.s2.warnings == 0U);
+    CHECK(chain.s2.warnings == 1U);
 }
 
 TEST_CASE("P25 roaming inhibit: the configuration loader validates p25RoamingInhibitSystems", "[p25][fne][roaming][config][inhibit]")
