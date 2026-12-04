@@ -910,7 +910,7 @@ Supplementary data messages are the only ROAMING messages longer than 39 bytes (
 
 Presence is 0 Not Confirmed or 1 Confirmed; access is 0 none, 1 full or 2 emergency only (only 1 and 2
 admit a roamer; a decoder rejects an undefined access value or a flags value with bits other than bit 7,
-and the encoder does not check either, so a sender must not write them); interested is 1 or 0. A presence, a unit Home Deregistration qualifier or an interested
+and the encoder refuses either); interested is 1 or 0. A presence, a unit Home Deregistration qualifier or an interested
 value other than 0 or 1 is rejected on decode (the message is dropped) and refused on encode. Group status is 0 registering, 1 registered, 2 unreachable,
 3 disallowed, 4 unknown, 5 unsupported, 6 home deregistered or 7 rejected.
 
@@ -1080,8 +1080,8 @@ ROAM_SERVING_REG_RSP (0x01), 21 octets, or 27 octets with the unit service profi
 | 6-13 | 8 | SUID | the roaming unit |
 | 14 | 1 | Result | mobility result code (below); not range-checked |
 | 15-18 | 4 | Expires | home registration lifetime in seconds; meaningful with result 0x00, not checked by the codec |
-| 19 | 1 | Access | 0 none, 1 full, 2 emergency only; any other value is rejected on decode and not checked on encode |
-| 20 | 1 | Flags | bit 7 (`0x80`, `ROAM_FLAG_RADIO_INHIBITED`) radio inhibited; bits 6-0 are reserved, rejected on decode if set and not checked on encode |
+| 19 | 1 | Access | 0 none, 1 full, 2 emergency only; any other value is rejected on decode and refused on encode |
+| 20 | 1 | Flags | bit 7 (`0x80`, `ROAM_FLAG_RADIO_INHIBITED`) radio inhibited; bits 6-0 are reserved, rejected on decode and refused on encode if set |
 | 21-26 | 6 | Unit service profile | 27-octet form only; result must be 0x00 |
 
 ROAM_SERVING_DEREG (0x02), 20 octets, serving to home:

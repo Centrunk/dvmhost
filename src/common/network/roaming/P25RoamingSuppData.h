@@ -188,7 +188,9 @@ namespace network
             uint8_t targetRole = 0U;                    //!< Role asked of the receiver (SuppDataRole::E; SD_REQ).
             uint8_t result = 0U;                        //!< Result (SuppDataResult::E; SD_RSP and SD_SRSP).
             RfssIdentity serving;                       //!< Destination serving RFSS a group-addressed request is sent to (SD_REQ
-                                                        //!<  with target role CALLED_SERVING); all zero otherwise.
+                                                        //!<  with target role CALLED_SERVING). An SD_REQ of any target role
+                                                        //!<  carries all zero or an RFSS with an assigned WACN ID and System
+                                                        //!<  ID; SD_RSP and SD_SRSP carry all zero.
             uint8_t paramLen = 0U;                      //!< Number of parameter octets (BACD 3.9.6 Table 9).
             uint8_t params[ROAM_SD_MAX_PARAMS] = { 0U }; //!< Parameter octets, copied unchanged at every hop.
         };

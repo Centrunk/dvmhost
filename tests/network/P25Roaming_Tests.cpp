@@ -1203,7 +1203,7 @@ TEST_CASE("P25 roaming host group report and status codec", "[p25][network][roam
     }
 }
 
-TEST_CASE("P25 roaming presence, unit Home Deregistration qualifier and interested are range checked", "[p25][network][roaming][range]")
+TEST_CASE("P25 roaming presence, unit Home Deregistration qualifier, interested, access and flags are range checked", "[p25][network][roaming][range]")
 {
     // header (version 1, hop count 8, transaction ID $01020304), then SUID $DEE00.$911.$000001
     const std::vector<uint8_t> head = { 0x01U, 0x08U, 0x01U, 0x02U, 0x03U, 0x04U, 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x00U, 0x00U, 0x01U };
@@ -1289,6 +1289,56 @@ TEST_CASE("P25 roaming presence, unit Home Deregistration qualifier and interest
         RoamingMessage out;
         CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_QUERY_RSP, past.data(), (uint32_t)past.size(), out) == RoamDecode::OUT_OF_RANGE);
         msg.interested = 0x02U;
+        CHECK(encoded(msg).empty());
+    }
+
+    SECTION("Serving_Registration_Response_Access_And_Flags") {
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+        msg.txnId = 0x01020304U;
+        msg.suid = suid;
+        msg.result = RoamResult::SUCCESS;
+        msg.expires = 18000U;
+
+        // result at byte 14, expires 18000 ($00004650) at bytes 15 - 18, access at byte 19, flags at byte 20; the
+        //  highest defined access (2, emergency only) with the one defined flag (bit 7, radio inhibited)
+        const std::vector<uint8_t> highest = bytesOf({ 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x02U, 0x80U });
+        msg.access = RoamAccess::EMERGENCY_ONLY;
+        msg.flags = ROAM_FLAG_RADIO_INHIBITED;
+        CHECK(encoded(msg) == highest);
+        RoamingMessage out;
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, highest.data(), (uint32_t)highest.size(), out) == RoamDecode::OK);
+        CHECK(out.access == RoamAccess::EMERGENCY_ONLY);
+        CHECK(out.flags == ROAM_FLAG_RADIO_INHIBITED);
+
+        // one past the highest access is refused on encode, as it is rejected on decode
+        const std::vector<uint8_t> pastAccess = bytesOf({ 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x03U, 0x80U });
+        CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, pastAccess.data(), (uint32_t)pastAccess.size(), out) == RoamDecode::OUT_OF_RANGE);
+        msg.access = 0x03U;
+        CHECK(encoded(msg).empty());
+        msg.access = 0xFFU;
+        CHECK(encoded(msg).empty());
+
+        // any reserved flag bit (6 - 0) is refused on encode, alone or beside bit 7, as it is rejected on decode
+        msg.access = RoamAccess::FULL;
+        for (uint8_t flags : { (uint8_t)0x40U, (uint8_t)0x01U, (uint8_t)0xC0U, (uint8_t)0xFFU }) {
+            INFO("flags " << (uint32_t)flags);
+            const std::vector<uint8_t> bad = bytesOf({ 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x01U, flags });
+            CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bad.data(), (uint32_t)bad.size(), out) == RoamDecode::OUT_OF_RANGE);
+            msg.flags = flags;
+            CHECK(encoded(msg).empty());
+        }
+
+        // the 27-byte form carrying the unit service profile is refused the same way
+        msg.flags = 0x00U;
+        msg.hasUnitProfile = true;
+        msg.unitProfile.unitCall = RoamUnitCall::BOTH;
+        msg.unitProfile.availCheck = RoamAvailCheck::AVAILABILITY_ONLY;
+        CHECK(encoded(msg).size() == MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN);
+        msg.access = 0x03U;
+        CHECK(encoded(msg).empty());
+        msg.access = RoamAccess::FULL;
+        msg.flags = 0x40U;
         CHECK(encoded(msg).empty());
     }
 

@@ -316,9 +316,10 @@ uint32_t P25Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t
         return 0U;
     }
 
-    // presence, the Home Deregistration qualifier and interested are written only with a defined value, as the decoder
-    //  accepts no other
+    // presence, the Home Deregistration qualifier, interested, and the Serving Registration Response access and flags
+    //  are written only with a defined value, as the decoder accepts no other
     if ((msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG && msg.presence > RoamPresence::CONFIRMED) ||
+        (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP && (!validAccess(msg.access) || !validFlags(msg.flags))) ||
         ((msg.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG || msg.subFunc == NET_SUBFUNC::ROAM_GRP_HOME_DEREG) &&
             msg.qualifier > RoamQualifier::NON_ROAMED) ||
         (msg.subFunc == NET_SUBFUNC::ROAM_QUERY_RSP && msg.interested > ROAM_INTERESTED)) {
@@ -538,9 +539,8 @@ RoamDecode::E P25Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t 
         out.access = data[19U];
         out.flags = data[20U];
 
-        // access is 0 none, 1 full or 2 emergency only, and only flags bit 7 (radio inhibited) is defined; an
-        //  undefined value must not be read as a grant of service
-        if (out.access > RoamAccess::EMERGENCY_ONLY || (out.flags | ROAM_FLAG_RADIO_INHIBITED) != ROAM_FLAG_RADIO_INHIBITED) {
+        // an undefined access or flag value must not be read as a grant of service
+        if (!validAccess(out.access) || !validFlags(out.flags)) {
             return RoamDecode::OUT_OF_RANGE;
         }
 
@@ -1228,4 +1228,20 @@ bool P25Roaming::readAnnouncementEntry(bool withTalkgroup, const uint8_t* buffer
     entry.suid.unitId = unitId;
     entry.talkgroup = talkgroup;
     return true;
+}
+
+/* Checks a SERVING_REG_RSP access value. */
+
+bool P25Roaming::validAccess(uint8_t access)
+{
+    // 0 none, 1 full or 2 emergency only (BACA 3.8.2.1)
+    return access <= RoamAccess::EMERGENCY_ONLY;
+}
+
+/* Checks a SERVING_REG_RSP flags octet. */
+
+bool P25Roaming::validFlags(uint8_t flags)
+{
+    // only bit 7, radio inhibited, is defined (BACA 3.8.2.15)
+    return (flags & ~ROAM_FLAG_RADIO_INHIBITED) == 0U;
 }

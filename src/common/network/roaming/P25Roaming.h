@@ -84,8 +84,10 @@ namespace network
         const uint32_t MSG_ROAM_GRP_HOME_DEREG_LEN = 20U;
         /** @brief Total ROAM_GRP_QUERY length in bytes. */
         const uint32_t MSG_ROAM_GRP_QUERY_LEN = 20U;
-        /** @brief Largest ROAMING message of any sub-function, unit mobility, group mobility or unit call control
-         *  (ROAM_GRP_SERVING_REG_RSP), in bytes; the one write limit for every ROAMING message. */
+        /** @brief Largest ROAMING message of unit mobility, group mobility, unit call control, group call control and
+         *  Group SD interest registration (ROAM_GRP_SERVING_REG_RSP), in bytes; the write limit for every ROAMING
+         *  sub-function outside the supplementary data range, which is bounded by MSG_ROAM_SD_MAX_LEN instead because an
+         *  SD_REQ, SD_RSP or SD_SRSP carries parameter octets beyond this limit. */
         const uint32_t MSG_ROAM_ANY_MAX_LEN = 39U;
 
         /** @brief Total ROAM_HOST_GRP_AFFIL and ROAM_HOST_GRP_UNAFFIL length in bytes. */
@@ -952,6 +954,20 @@ namespace network
              *  attribute is zero; otherwise, false.
              */
             static bool readProfile(const uint8_t* buffer, uint32_t offset, GroupServiceProfile& profile);
+            /**
+             * @brief Checks a SERVING_REG_RSP access value (byte 19); the encoder writes and the decoder accepts only a
+             *  defined one, so an undefined value is never read as a grant of service.
+             * @param access Access value (RoamAccess::E).
+             * @returns bool True for RoamAccess::NONE, FULL or EMERGENCY_ONLY; otherwise, false.
+             */
+            static bool validAccess(uint8_t access);
+            /**
+             * @brief Checks a SERVING_REG_RSP flags octet (byte 20); the encoder writes and the decoder accepts only the
+             *  defined bit.
+             * @param flags Flags octet.
+             * @returns bool True if no bit other than ROAM_FLAG_RADIO_INHIBITED is set; otherwise, false.
+             */
+            static bool validFlags(uint8_t flags);
         };
     } // namespace roaming
 } // namespace network
