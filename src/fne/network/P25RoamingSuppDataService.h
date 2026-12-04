@@ -151,6 +151,15 @@ namespace network
      *  arrived on the link toward that system. As the destination serving FNE of a roamer, it delivers r-inh and r-uinh
      *  only when they arrive on the link toward the roamer's home (ServingRecord::homeLink), and otherwise answers
      *  SDE_SU_NR_AT_SERVING. A refused request is sent nowhere else, and the unit's inhibit state is not changed.
+     *  Link rule (local policy, P25RoamingService::admitLinkClaim): an SD_REQ from another FNE speaks for one system,
+     *  the calling serving RFSS (tag) for the calling home role, the source's home for the called home role, and the
+     *  destination's home (unit or group) for the called serving role; a Group SD interest registration or
+     *  deregistration speaks for the serving RFSS it names. At every FNE it reaches, home or transit, it is accepted only
+     *  from the link of that system or a link system.p25RoamingPeerSystems lists the system behind, and is otherwise
+     *  refused before any record changes or anything is sent on: SDE_CALLING_NR, SDE_CALLED_NOT_AUTH,
+     *  SDE_SU_NR_AT_SERVING (unit) or SDE_GROUP_UNKNOWN (group) by role, MME_OBJECT_REG_DISALLOWED for an interest
+     *  registration and MME_OBJ_NOT_REG_AT_SERV for an interest deregistration. Responses, secondary responses and
+     *  general responses are matched to the link of the transaction leg they answer and are not checked again.
      * @ingroup fne_network
      */
     class HOST_SW_API P25RoamingSuppDataService {

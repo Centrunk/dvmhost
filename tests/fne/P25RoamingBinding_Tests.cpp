@@ -528,6 +528,15 @@ TEST_CASE("Serving FNE delivers group supplementary data only from the link the 
     CHECK(refused.result == SuppDataResult::SDE_GROUP_UNKNOWN);
     CHECK(countSent(node, HOST, NET_SUBFUNC::ROAM_SD_REQ) == 0U);
 
+    // the group home $911 is configured behind the upstream link (system.p25RoamingPeerSystems behind)
+    P25RoamingPeerSystem relay;
+    relay.peerId = UPSTREAM.peerId;
+    relay.netId = WACN;
+    relay.sysId = 0x500U;
+    relay.upstream = true;
+    relay.behind = { RfssIdentity{ WACN, 0x911U, 0x00U } };
+    node.mobility.setPinnedSystems({ relay });
+
     req.txnId = 0x0052U;
     req.tagSeq = 8U;
     deliverSd(node, UPSTREAM, req, 2000U);

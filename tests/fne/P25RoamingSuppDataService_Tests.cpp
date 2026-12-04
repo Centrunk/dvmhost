@@ -455,6 +455,22 @@ namespace {
             h2Relay.upstream = true;
             h2Relay.behind = { RfssIdentity{ WACN, 0x13BU, 0x00U } };
             h2.mobility.setPinnedSystems({ h2Relay });
+            // each serving takes the far home's supplementary data over its one upstream link: $222 behind H1 at S1,
+            //  $911 behind H2 at S2
+            P25RoamingPeerSystem s1Relay;
+            s1Relay.peerId = 5001U;
+            s1Relay.netId = WACN;
+            s1Relay.sysId = 0x911U;
+            s1Relay.upstream = true;
+            s1Relay.behind = { RfssIdentity{ WACN, 0x222U, 0x00U } };
+            s1.mobility.setPinnedSystems({ s1Relay });
+            P25RoamingPeerSystem s2Relay;
+            s2Relay.peerId = 5003U;
+            s2Relay.netId = WACN;
+            s2Relay.sysId = 0x222U;
+            s2Relay.upstream = true;
+            s2Relay.behind = { RfssIdentity{ WACN, 0x911U, 0x00U } };
+            s2.mobility.setPinnedSystems({ s2Relay });
             connect(h1, s1, 5001U);
             connect(h1, h2, 5002U);
             connect(h2, s2, 5003U);
