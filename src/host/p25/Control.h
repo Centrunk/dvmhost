@@ -974,6 +974,15 @@ namespace p25
          */
         bool isPlainUnitVoice(uint32_t srcId, uint32_t dstId) const;
         /**
+         * @brief Tests whether the target of unit-to-unit voice from RF is a roaming SU or a unit of another system,
+         *  which is authorized by its home system rather than by this site's RID ACL.
+         * @param srcId On-air source address.
+         * @param dstId On-air destination address.
+         * @returns bool True if the voice can be named for the network and its destination is a unit of another
+         *  system; otherwise, false.
+         */
+        bool isRFForeignUnitTarget(uint32_t srcId, uint32_t dstId) const;
+        /**
          * @brief Names the source of a message from RF for the network: a roaming SU by its home Unit ID with its home
          *  system (NET_CTRL_SRC_SUID); any other source as received.
          * @param[in,out] netLC Link control for the network, holding the on-air source address; rewritten in place.
@@ -1051,6 +1060,50 @@ namespace p25
          */
         network::roaming::SUID networkGrantSource(uint32_t srcId) const;
         /**
+         * @brief Gets the source address this site shows on air for the source of the network message being
+         *  processed: a roaming source, named by its home identity, by networkSourceToAir(); any other source as the
+         *  message names it.
+         * @param srcId Source as the network message names it.
+         * @returns uint32_t Source address on air at this site.
+         */
+        uint32_t networkSourceAddress(uint32_t srcId) const;
+        /**
+         * @brief Applies the roaming rules to a trunking block from the network that names a group homed in another
+         *  system or a unit by its home identity. On a group homed in another system a group voice grant answers a
+         *  request of this site (GroupCallControl::processGranted()), an inbound emergency alarm is handled as one on
+         *  the talkgroup the group is served on here, and nothing else is aired; a block naming a unit destination by
+         *  its home identity, or a unit-to-unit block naming a roaming source, is not aired.
+         * @param tsbk Trunking block from the network; an inbound emergency alarm on a group homed elsewhere is
+         *  addressed to the local talkgroup in place.
+         * @param control Link control of the network message, holding the local talkgroup of a group homed elsewhere.
+         * @param inbound Flag indicating the block is an inbound (ISP) block.
+         * @param srcId Source address this site shows on air (networkSourceAddress()).
+         * @param[in,out] dstId Destination address; set to the local talkgroup for an inbound emergency alarm on a
+         *  group homed elsewhere.
+         * @returns bool True if the block was fully processed here and is not aired; otherwise, false.
+         */
+        bool processNetworkRoamingTSBK(lc::TSBK* tsbk, const lc::LC& control, bool inbound, uint32_t srcId, uint32_t& dstId);
+        /**
+         * @brief Tests whether the source of a network trunking block repeated on air is one this site never places
+         *  on air: a roaming SU named by its home Unit ID, or on a group homed elsewhere a source of a third system,
+         *  which has Unit ID 0.
+         * @param srcId Source address this site shows on air (networkSourceAddress()).
+         * @returns bool True if the block must not be aired; otherwise, false.
+         */
+        bool isUnairedNetworkSource(uint32_t srcId) const;
+        /**
+         * @brief Finds the Source ID of an explicit source ID link control for network voice, which carries the
+         *  complete SUID of the talker (TIA-102.AABF-D 7.3.32): with a roaming source's home WACN ID and System ID
+         *  its Source ID is the home Unit ID, never the WUID or 0 the voice-user link control shows as the source
+         *  address at this site.
+         * @param netId WACN ID the explicit source ID link control carries.
+         * @param sysId System ID the explicit source ID link control carries.
+         * @param[out] unitId Home Unit ID of the roaming source.
+         * @returns bool True if the source is roaming and the link control names its home system; otherwise, false
+         *  (the Source ID is left as the voice-user link control shows it).
+         */
+        bool explicitSourceHomeUnit(uint32_t netId, uint32_t sysId, uint32_t& unitId) const;
+        /**
          * @brief Fills the roaming fields of a group voice channel permit request. The voice channel has no WUID
          *  table, so the site's pool and the roaming source of the call are named, and a group homed in another
          *  system is named by its home identity.
@@ -1064,10 +1117,12 @@ namespace p25
          *  unit that is not an own unit named by its address (a roaming SU here by its WUID and home identity, a
          *  foreign SU elsewhere by its home identity).
          * @param[in,out] req Permit request.
-         * @param src Party named as the source of the permit.
-         * @param dst Party named as the destination of the permit.
+         * @param grantSrc Source party of the grant.
+         * @param grantDst Destination party of the grant.
+         * @param swapped Flag indicating the grant is held under the source party's address (the destination has no
+         *  address here), so the permit names its parties in that order: the destination party as the source.
          */
-        void fillUnitPermitRoaming(json::object& req, const UnitParty& src, const UnitParty& dst) const;
+        void fillUnitPermitRoaming(json::object& req, const UnitParty& grantSrc, const UnitParty& grantDst, bool swapped) const;
 
         /**
          * @brief Helper to process a unit de-registration from the affiliation table.

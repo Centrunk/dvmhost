@@ -21,6 +21,7 @@
 #include "common/Log.h"
 #include "common/Utils.h"
 #include "p25/packet/Data.h"
+#include "p25/RoamingUnitControl.h"
 
 using namespace p25;
 using namespace p25::defines;
@@ -955,9 +956,8 @@ bool Data::processConvDataReg(const uint8_t* pduUserData, uint32_t length)
         return false;
     }
 
-    // packet data is not served to a roaming SU, since no data service names its WUID by its home identity; data
-    //  registration is FNE-owned
-    if (m_p25->m_wuidLookup->isPoolWuid(registration.llId)) {
+    // packet data is not served to a roaming SU; data registration is FNE-owned
+    if (m_p25->m_roamingUnit->isPacketDataRefused(registration.llId)) {
         LogWarning(LOG_RF, P25_PDU_STR ", CONV_DATA_REG (Conventional Data Registration) denial, roaming unit packet data not supported, llId = %u",
             registration.llId);
         return false;
@@ -984,9 +984,8 @@ bool Data::processSNDCPControl(const uint8_t* pduUserData, uint32_t length)
 
     uint32_t llId = m_rfAssembler->dataHeader.getLLId();
 
-    // packet data is not served to a roaming SU, since no data service names its WUID by its home identity; no SNDCP
-    //  state is created for one
-    if (m_p25->m_wuidLookup->isPoolWuid(llId)) {
+    // packet data is not served to a roaming SU; no SNDCP state is created for one
+    if (m_p25->m_roamingUnit->isPacketDataRefused(llId)) {
         LogWarning(LOG_RF, P25_PDU_STR ", SNDCP_CTRL_DATA (SNDCP Control Data) denial, roaming unit packet data not supported, llId = %u",
             llId);
         return false;
@@ -1058,12 +1057,9 @@ void Data::writeNetwork(const uint8_t currentBlock, const uint8_t* data, uint32_
     if (m_p25->m_network == nullptr)
         return;
 
-    // packet data of a roaming SU does not cross the network, since no data service names its WUID by its home
-    // identity; the LLID is the source of an
-    // unextended PDU and the destination of an extended-address PDU, whose source is the source LLID
-    if (m_p25->m_wuidLookup->isPoolWuid(m_rfAssembler->dataHeader.getLLId()))
-        return;
-    if (m_rfAssembler->getExtendedAddress() && m_p25->m_wuidLookup->isPoolWuid(m_rfAssembler->dataHeader.getSrcLLId()))
+    // packet data of a roaming SU does not cross the network
+    if (m_p25->m_roamingUnit->isPacketDataLocal(m_rfAssembler->dataHeader.getLLId(), m_rfAssembler->getExtendedAddress(),
+            m_rfAssembler->dataHeader.getSrcLLId()))
         return;
 
     if (m_p25->m_rfTimeoutTimer.isRunning() && m_p25->m_rfTimeoutTimer.hasExpired())

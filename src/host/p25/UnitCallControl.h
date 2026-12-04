@@ -18,6 +18,7 @@
 
 #include "Defines.h"
 #include "common/network/roaming/P25RoamingCall.h"
+#include "common/p25/lc/TSBK.h"
 #include "common/Timer.h"
 #include "p25/DeferredActions.h"
 #include "p25/UnitParty.h"
@@ -64,7 +65,11 @@ namespace p25
      *  on air is applied by taking the mutex again and finding the record by its serial number. Only lookups of,
      *  and channel reservations in, the affiliation table and lookups of the roaming client are made under it;
      *  neither calls into this class while holding its own lock. Lock order: this mutex is outermost and is never
-     *  held together with the GroupCallControl or SuppDataControl mutex.
+     *  held together with the GroupCallControl or SuppDataControl mutex. processVoiceRequest(), requestParties()
+     *  and answerParties() also run on the modem RF frame thread, but take no mutex themselves: they choose the
+     *  parties of a request or answer and route it to the methods above and below, which take what they need.
+     *  grantParties() is a static, stateless choice of the grant table key and the parties of a grant, asked by
+     *  ControlSignaling on whichever thread writes the grant.
      *
      *  The class also holds the availability transactions of unit-to-unit calls between two own units named by
      *  their addresses (the existing unit-to-unit path). They are not guarded by the mutex, exactly as when they
@@ -109,6 +114,16 @@ namespace p25
         UnitCallControl& operator=(const UnitCallControl& other) = delete;
 
         /**
+         * @brief Routes a unit-to-unit voice service request from RF: a call with a roaming SU or an SU of another
+         *  system is set up with the FNE (processRequest()); a call between own units named by their addresses keeps
+         *  the existing unit-to-unit path (processAvailabilityRequest()).
+         * @param caller Requesting unit (its address is the RF source).
+         * @param called Target unit.
+         * @param serviceOptions Service options of the request (emergency $80, protected $40, priority $07).
+         * @param mfId Manufacturer ID of the request.
+         */
+        void processVoiceRequest(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions, uint8_t mfId);
+        /**
          * @brief Processes a unit-to-unit voice service request from RF whose parties run call control
          *  (calling serving role).
          * @param caller Requesting unit (its address is the RF source).
@@ -132,6 +147,53 @@ namespace p25
          * @returns bool True if such a check is pending; otherwise, false.
          */
         bool pendingCaller(uint32_t calledAddress, UnitParty& caller) const;
+        /**
+         * @brief Finds both parties of a unit-to-unit voice service request from RF. The requesting unit is named by
+         *  its address here; an abbreviated request names the target by its address here, and an extended request
+         *  by its full identity, which is a roaming SU's WUID here when that SU is registered at this site.
+         * @param tsbk Request; its WACN ID and System ID complete the target identity of an extended request.
+         * @param srcId Source address of the request.
+         * @param dstId Target of the request (its address here, or its Unit ID in an extended request).
+         * @param extended Flag indicating the request is in the extended format.
+         * @param[out] caller Requesting unit.
+         * @param[out] called Target unit; its address is set whenever the target is known here.
+         * @returns bool True if both units are known; otherwise, false.
+         */
+        bool requestParties(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId, bool extended, UnitParty& caller,
+            UnitParty& called) const;
+        /**
+         * @brief Finds both parties of a unit-to-unit answer response from RF. The answering unit is named by its
+         *  address here; an abbreviated response names the calling unit by its address here (0 for the unit of a
+         *  pending availability check that has no address here), and an extended response by its full identity.
+         * @param tsbk Response; its WACN ID and System ID complete the calling unit identity of an extended response.
+         * @param srcId Source address of the response (the answering unit).
+         * @param dstId Calling unit named by the response (its address here, or its Unit ID in an extended response).
+         * @param extended Flag indicating the response is in the extended format.
+         * @param[out] answerer Answering unit.
+         * @param[out] caller Calling unit.
+         * @returns bool True if both units are known; otherwise, false.
+         */
+        bool answerParties(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId, bool extended, UnitParty& answerer,
+            UnitParty& caller) const;
+        /**
+         * @brief Chooses the grant table key and the parties of a voice channel grant. A unit-to-unit grant with a
+         *  roaming or foreign unit is made only by this class; a foreign unit with no address here takes part as 0,
+         *  and the grant is then held under the other unit's address. Every other grant is held under its
+         *  destination and source as given.
+         * @param srcId Source address of the grant.
+         * @param dstId Destination address of the grant.
+         * @param grp Flag indicating a group grant.
+         * @param telInt Flag indicating a telephone interconnect grant.
+         * @param srcParty Source party of a unit-to-unit grant made by this class, or nullptr.
+         * @param dstParty Destination party of a unit-to-unit grant made by this class, or nullptr.
+         * @param[out] grantSrcId Source the grant is held with.
+         * @param[out] grantDstId Address the grant is held under.
+         * @param[out] remoteParty Set to true when a party of such a grant has no address here, so the grant on air
+         *  must name it by its home identity; otherwise, false.
+         * @returns bool True if the grant is a unit-to-unit grant with a roaming or foreign unit; otherwise, false.
+         */
+        static bool grantParties(uint32_t srcId, uint32_t dstId, bool grp, bool telInt, const UnitParty* srcParty,
+            const UnitParty* dstParty, uint32_t& grantSrcId, uint32_t& grantDstId, bool& remoteParty);
         /**
          * @brief Processes a cancel service request for unit-to-unit service from RF.
          * @param srcId Address of the cancelling unit.

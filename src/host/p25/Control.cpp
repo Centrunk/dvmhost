@@ -4177,6 +4177,89 @@ bool Control::isPlainUnitVoice(uint32_t srcId, uint32_t dstId) const
         !permit.dstParty.foreign && !permit.dstParty.wuid;
 }
 
+/* Tests whether the target of unit-to-unit voice from RF is a roaming SU or a unit of another system. */
+
+bool Control::isRFForeignUnitTarget(uint32_t srcId, uint32_t dstId) const
+{
+    UnitNaming naming;
+    return rfUnitVoiceNaming(srcId, dstId, naming) && naming.dstForeign;
+}
+
+/* Gets the source address this site shows on air for the source of the network message being processed. */
+
+uint32_t Control::networkSourceAddress(uint32_t srcId) const
+{
+    if (m_netSourceRoaming) {
+        return networkSourceToAir(m_netSourceSuid);
+    }
+
+    return srcId;
+}
+
+/* Applies the roaming rules to a trunking block from the network. */
+
+bool Control::processNetworkRoamingTSBK(lc::TSBK* tsbk, const lc::LC& control, bool inbound, uint32_t srcId, uint32_t& dstId)
+{
+    assert(tsbk != nullptr);
+
+    // a group homed in another system is named by its home identity; a group voice grant answers a request
+    //  of this site, an emergency alarm is handled as one on the talkgroup the group is served on here, and
+    //  nothing else naming such a group is aired
+    if (m_netDstGroup) {
+        if (m_enableControl && tsbk->getLCO() == TSBKO::IOSP_GRP_VCH) {
+            uint8_t serviceOptions = (tsbk->getEmergency() ? 0x80U : 0x00U) +   // Emergency Flag
+                (tsbk->getEncrypted() ? 0x40U : 0x00U) +                        // Encrypted Flag
+                (tsbk->getPriority() & 0x07U);                                  // Priority
+            m_groupCall->processGranted(srcId, control.getDstId(), serviceOptions);
+        }
+
+        if (!inbound || tsbk->getLCO() != TSBKO::ISP_EMERG_ALRM_REQ) {
+            return true;
+        }
+
+        dstId = control.getDstId();
+        tsbk->setDstId(dstId);
+    }
+
+    // a unit destination named by its home identity is not served by network trunking blocks
+    if (m_netDstRoaming) {
+        LogWarning(LOG_NET, P25_TSDU_STR ", %s, service to roaming unit $%05X.$%03X.%u not supported, not aired",
+            tsbk->toString(true).c_str(), m_netDstSuid.netId, m_netDstSuid.sysId, m_netDstSuid.unitId);
+        return true;
+    }
+
+    // unit-to-unit service with a roaming or foreign unit is set up by unit call control, never by grants
+    //  or answer blocks from the network
+    if (m_netSourceRoaming && (tsbk->getLCO() == TSBKO::IOSP_UU_VCH || tsbk->getLCO() == TSBKO::IOSP_UU_ANS)) {
+        LogWarning(LOG_NET, P25_TSDU_STR ", %s, unit-to-unit block naming roaming unit $%05X.$%03X.%u, not aired",
+            tsbk->toString(true).c_str(), m_netSourceSuid.netId, m_netSourceSuid.sysId, m_netSourceSuid.unitId);
+        return true;
+    }
+
+    return false;
+}
+
+/* Tests whether the source of a network trunking block repeated on air is one this site never places on air. */
+
+bool Control::isUnairedNetworkSource(uint32_t srcId) const
+{
+    // the block names a roaming SU by its home Unit ID, which is never placed on air; on a group
+    //  homed elsewhere a source of a third system is Unit ID 0
+    return m_netSourceRoaming || (m_netDstGroup && srcId == 0U);
+}
+
+/* Finds the Source ID of an explicit source ID link control for network voice. */
+
+bool Control::explicitSourceHomeUnit(uint32_t netId, uint32_t sysId, uint32_t& unitId) const
+{
+    if (m_netSourceRoaming && netId == m_netSourceSuid.netId && sysId == m_netSourceSuid.sysId) {
+        unitId = m_netSourceSuid.unitId;
+        return true;
+    }
+
+    return false;
+}
+
 /* Names the source of a message from RF for the network. */
 
 bool Control::rfSourceNetworkNaming(lc::LC& netLC, uint8_t& controlByte) const
@@ -4365,8 +4448,12 @@ void Control::fillGroupPermitRoaming(json::object& req, uint32_t srcId, uint32_t
 
 /* Fills the roaming fields of a unit-to-unit voice channel permit request. */
 
-void Control::fillUnitPermitRoaming(json::object& req, const UnitParty& src, const UnitParty& dst) const
+void Control::fillUnitPermitRoaming(json::object& req, const UnitParty& grantSrc, const UnitParty& grantDst, bool swapped) const
 {
+    // the permit names its parties in the order of the grant held for the call
+    const UnitParty& src = swapped ? grantDst : grantSrc;
+    const UnitParty& dst = swapped ? grantSrc : grantDst;
+
     // the voice channel has no WUID table; describe each unit that is not an own unit named by its
     //  address: a roaming SU here by its WUID and home identity, a foreign SU elsewhere by its identity
     if (m_wuidLookup->poolStart() != 0U) {

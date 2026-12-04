@@ -312,9 +312,7 @@ bool Voice::process(uint8_t* data, uint32_t len)
             // is this a group or individual operation?
             if (!group) {
                 // validate the target RID; a roaming or foreign target is authorized by its home system
-                UnitNaming naming;
-                const bool foreignTarget = m_p25->rfUnitVoiceNaming(srcId, dstId, naming) && naming.dstForeign;
-                if (!foreignTarget && !acl::AccessControl::validateSrcId(dstId)) {
+                if (!m_p25->isRFForeignUnitTarget(srcId, dstId) && !acl::AccessControl::validateSrcId(dstId)) {
                     if (m_lastRejectId == 0 || m_lastRejectId != dstId) {
                         LogWarning(LOG_RF, P25_HDU_STR " denial, RID rejection, dstId = %u", dstId);
                         if (m_p25->m_enableControl) {
@@ -2146,11 +2144,10 @@ void Voice::writeNet_LDU1()
         outboundLC.setSysId(sysId);
         outboundLC.setLCO(LCO::EXPLICIT_SOURCE_ID);
 
-        // this link control carries the complete SUID of the talker (TIA-102.AABF-D 7.3.32): with a roaming source's
-        // home WACN ID and System ID its Source ID is the home Unit ID, never the WUID or 0 the voice-user link control
-        // shows as the source address at this site
-        if (m_p25->m_netSourceRoaming && netId == m_p25->m_netSourceSuid.netId && sysId == m_p25->m_netSourceSuid.sysId) {
-            outboundLC.setSrcId(m_p25->m_netSourceSuid.unitId);
+        // this link control carries the complete SUID of the talker (TIA-102.AABF-D 7.3.32)
+        uint32_t homeUnitId = 0U;
+        if (m_p25->explicitSourceHomeUnit(netId, sysId, homeUnitId)) {
+            outboundLC.setSrcId(homeUnitId);
         }
     }
 

@@ -33,6 +33,29 @@ RoamingUnitControl::RoamingUnitControl(Control* p25) :
     assert(p25 != nullptr);
 }
 
+/* Classifies the source of an inbound TSBK and applies the roaming SU service policy to it and to its target. */
+
+bool RoamingUnitControl::processInbound(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId, bool extendedUnitTarget, bool& roamingSrc)
+{
+    assert(tsbk != nullptr);
+
+    // roaming SUs are served locally; U_REG_REQ and U_DE_REG_REQ carry the SUID rather than the WUID
+    //  (TIA-102.AABC-D 2.3.28) and are classified by their own processing
+    roamingSrc = tsbk->getLCO() != TSBKO::IOSP_U_REG && tsbk->getLCO() != TSBKO::ISP_U_DEREG_REQ &&
+        m_p25->m_wuidLookup->isPoolWuid(srcId);
+    if (roamingSrc && !processUnit(tsbk, srcId, dstId)) {
+        return false;
+    }
+
+    // services addressed to a roaming SU would carry its pool WUID to the network as the target; an extended
+    //  unit-to-unit request or answer names the other unit by its full identity, not by an address here
+    if (!extendedUnitTarget && m_p25->m_wuidLookup->isPoolWuid(dstId) && !processTarget(tsbk, srcId, dstId)) {
+        return false;
+    }
+
+    return true;
+}
+
 /* Applies the roaming SU service policy to an inbound TSBK from a pool WUID. */
 
 bool RoamingUnitControl::processUnit(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId)
@@ -203,10 +226,63 @@ void RoamingUnitControl::processRegistration(const lookups::P25WuidLookup::SUID&
     }
 }
 
+/* Processes the roaming part of a unit registration request. */
+
+bool RoamingUnitControl::processRegistrationRequest(uint32_t netId, uint32_t sysId, uint32_t unitId)
+{
+    // without roaming the request is handled as before and the SUID is not examined
+    if (!m_p25->m_allowRoaming) {
+        return false;
+    }
+
+    return processRegistrationResponse(netId, sysId, unitId);
+}
+
+/* Classifies a unit registration request by its SUID and answers every request that is not a plain Home SU registration. */
+
+bool RoamingUnitControl::processRegistrationResponse(uint32_t netId, uint32_t sysId, uint32_t unitId)
+{
+    const lookups::P25WuidLookup::SUID suid = { netId, sysId, unitId };
+
+    /*
+    ** Roaming admission failures answer REG_DENY rather than REG_REFUSED. REG_REFUSED may place the SU
+    ** in the "Invalid ID" state awaiting user input (TIA-102.AABD-B 6.4.1.2 e), stranding a roaming SU on
+    ** a system that will not serve it; REG_DENY returns it to control channel hunting (6.4.1.2 b).
+    */
+
+    // a SU from another WACN requires the extended format response (TIA-102.AABC-D 6.2.21.2)
+    if (suid.netId != m_p25->m_siteData.netId()) {
+        m_p25->m_control->writeRF_TSDU_U_Reg_Rsp_Foreign_WACN(suid);
+        return true;
+    }
+
+    // roaming SU -- same WACN, different home System ID (TIA-102.AABD-B 6.2)
+    if (suid.sysId != m_p25->m_siteData.sysId()) {
+        // local admission checks and the Serving Registration request toward the home
+        processRegistration(suid);
+        return true;
+    }
+
+    // Home SU -- the WUID is the Unit ID (TIA-102.AABD-B 6.2)
+
+    // a home Unit ID inside the roaming pool would collide with roaming WUIDs
+    if (m_p25->m_wuidLookup->isPoolWuid(unitId)) {
+        m_p25->m_control->writeRF_TSDU_U_Reg_Rsp_Pool_Conflict(unitId);
+        return true;
+    }
+
+    return false;
+}
+
 /* Processes the roaming part of a unit de-registration request. */
 
 bool RoamingUnitControl::processDeregistration(lc::TSBK* tsbk, uint32_t srcId)
 {
+    // without roaming every request is a home request and is handled as before
+    if (!m_p25->m_allowRoaming) {
+        return false;
+    }
+
     packet::ControlSignaling* control = m_p25->m_control;
 
     // the request carries the SUID (TIA-102.AABC-D 6.1.17); an SU homed to another system is
@@ -244,6 +320,50 @@ bool RoamingUnitControl::processDeregistration(lc::TSBK* tsbk, uint32_t srcId)
             tsbk->toString(true).c_str(), srcId);
         return true;
     }
+
+    return false;
+}
+
+/* Tests whether a unit registration request is a home request. */
+
+bool RoamingUnitControl::isHomeRegistration(uint32_t netId, uint32_t sysId) const
+{
+    return !m_p25->m_allowRoaming || ((netId == m_p25->m_siteData.netId()) && (sysId == m_p25->m_siteData.sysId()));
+}
+
+/* Tests whether an address at this site is the WUID of a roaming SU. */
+
+bool RoamingUnitControl::isRoamingUnit(uint32_t address) const
+{
+    return m_p25->m_wuidLookup->isPoolWuid(address);
+}
+
+/* Finds the home identity of the roaming SU holding a WUID at this site. */
+
+bool RoamingUnitControl::homeIdentity(uint32_t wuid, lookups::P25WuidLookup::SUID& suid) const
+{
+    return m_p25->m_wuidLookup->isPoolWuid(wuid) && m_p25->m_wuidLookup->findByWuid(wuid, suid);
+}
+
+/* Tests whether packet data service is refused to a logical link. */
+
+bool RoamingUnitControl::isPacketDataRefused(uint32_t llId) const
+{
+    // packet data is not served to a roaming SU, since no data service names its WUID by its home identity
+    return m_p25->m_wuidLookup->isPoolWuid(llId);
+}
+
+/* Tests whether a packet data unit from RF is kept off the network because it names a roaming SU. */
+
+bool RoamingUnitControl::isPacketDataLocal(uint32_t llId, bool extendedAddress, uint32_t srcLLId) const
+{
+    // packet data of a roaming SU does not cross the network, since no data service names its WUID by its home
+    // identity; the LLID is the source of an unextended PDU and the destination of an extended-address PDU, whose
+    // source is the source LLID
+    if (m_p25->m_wuidLookup->isPoolWuid(llId))
+        return true;
+    if (extendedAddress && m_p25->m_wuidLookup->isPoolWuid(srcLLId))
+        return true;
 
     return false;
 }

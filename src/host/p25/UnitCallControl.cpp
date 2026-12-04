@@ -256,6 +256,21 @@ bool UnitCallControl::processAnswer(const UnitParty& answerer, const UnitParty& 
     return true;
 }
 
+/* Routes a unit-to-unit voice service request from RF to call control or to the existing unit-to-unit path. */
+
+void UnitCallControl::processVoiceRequest(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions, uint8_t mfId)
+{
+    // a call with a roaming SU or an SU of another system is set up with the FNE by call control;
+    //  calls between own units keep the path below
+    if (!UnitParty::isPlainPair(caller, called)) {
+        processRequest(caller, called, serviceOptions);
+        return;
+    }
+
+    // a call between own units continues an active call, or starts an availability check
+    processAvailabilityRequest(caller, called, serviceOptions, mfId);
+}
+
 /* Finds the calling unit of an availability check aired to a unit when the calling unit has no address here. */
 
 bool UnitCallControl::pendingCaller(uint32_t calledAddress, UnitParty& caller) const
@@ -270,6 +285,73 @@ bool UnitCallControl::pendingCaller(uint32_t calledAddress, UnitParty& caller) c
     }
 
     return false;
+}
+
+/* Finds both parties of a unit-to-unit voice service request from RF. */
+
+bool UnitCallControl::requestParties(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId, bool extended, UnitParty& caller,
+    UnitParty& called) const
+{
+    assert(tsbk != nullptr);
+
+    // an abbreviated request names the target by its address here; an extended request by its full
+    //  identity, which is a roaming SU's WUID here when that SU is registered at this site
+    bool calledKnown = false;
+    if (extended) {
+        SUID target;
+        target.netId = tsbk->getNetId();
+        target.sysId = tsbk->getSysId();
+        target.unitId = dstId;
+        calledKnown = m_p25->homeUnitParty(target, called);
+    }
+    else {
+        calledKnown = m_p25->airUnitParty(dstId, called);
+    }
+
+    return m_p25->airUnitParty(srcId, caller) && calledKnown;
+}
+
+/* Finds both parties of a unit-to-unit answer response from RF. */
+
+bool UnitCallControl::answerParties(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId, bool extended, UnitParty& answerer,
+    UnitParty& caller) const
+{
+    assert(tsbk != nullptr);
+
+    // the answering unit is the source; an abbreviated response names the calling unit by its address
+    //  here and an extended response by its full identity
+    bool callerKnown = false;
+    if (extended) {
+        SUID target;
+        target.netId = tsbk->getNetId();
+        target.sysId = tsbk->getSysId();
+        target.unitId = dstId;
+        callerKnown = m_p25->homeUnitParty(target, caller);
+    }
+    else if (dstId == 0U) {
+        // a calling unit with no address here is the one this unit was asked to answer
+        callerKnown = pendingCaller(srcId, caller);
+    }
+    else {
+        callerKnown = m_p25->airUnitParty(dstId, caller);
+    }
+
+    return m_p25->airUnitParty(srcId, answerer) && callerKnown;
+}
+
+/* Chooses the grant table key and the parties of a voice channel grant. */
+
+bool UnitCallControl::grantParties(uint32_t srcId, uint32_t dstId, bool grp, bool telInt, const UnitParty* srcParty,
+    const UnitParty* dstParty, uint32_t& grantSrcId, uint32_t& grantDstId, bool& remoteParty)
+{
+    // a unit-to-unit grant with a roaming or foreign unit (made only by unit call control); a foreign unit with no
+    //  address here takes part as 0 and the grant is then held under the other unit's address
+    const bool unitParties = !grp && !telInt && srcParty != nullptr && dstParty != nullptr && !UnitParty::isPlainPair(*srcParty, *dstParty);
+    remoteParty = unitParties && (srcParty->address == 0U || dstParty->address == 0U);
+
+    grantDstId = (unitParties && dstId == 0U) ? srcId : dstId;
+    grantSrcId = (unitParties && dstId == 0U) ? 0U : srcId;
+    return unitParties;
 }
 
 /* Processes a cancel service request for unit-to-unit service from RF. */
@@ -634,7 +716,7 @@ void UnitCallControl::clockU2UAvailabilityTransactions(uint32_t ms)
                 m_p25->m_control->m_lastMFID = m_p25->m_control->transactionMFId(it->callerId, it->calledId,
                     TSBKO::IOSP_UU_VCH, previousMFId);
                 m_p25->m_control->writeRF_TSDU_Deny(it->calledId, it->callerId, ReasonCode::DENY_TGT_UNIT_REFUSED, TSBKO::IOSP_UU_VCH,
-                    false, false, !ControlSignaling::isPlainUnitPair(it->caller, it->called));
+                    false, false, !UnitParty::isPlainPair(it->caller, it->called));
                 m_p25->m_control->m_lastMFID = previousMFId;
             }
 

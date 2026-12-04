@@ -253,16 +253,13 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
             return true;
         }
 
-        // roaming SUs are served locally; U_REG_REQ and U_DE_REG_REQ carry the SUID rather than the WUID
-        //  (TIA-102.AABC-D 2.3.28) and are classified in their own cases below
-        // services addressed to a roaming SU would carry its pool WUID to the network as the target
-        const bool roamingSrc = tsbk->getLCO() != TSBKO::IOSP_U_REG && tsbk->getLCO() != TSBKO::ISP_U_DEREG_REQ &&
-            m_p25->m_wuidLookup->isPoolWuid(srcId);
         // an extended unit-to-unit request or answer names the other unit by its full identity, not by an address here
         const bool extendedUnitTarget = dynamic_cast<lc::AMBT*>(tsbk.get()) != nullptr &&
             (tsbk->getLCO() == TSBKO::IOSP_UU_VCH || tsbk->getLCO() == TSBKO::IOSP_UU_ANS);
-        if ((roamingSrc && !m_p25->m_roamingUnit->processUnit(tsbk.get(), srcId, dstId)) ||
-            (!extendedUnitTarget && m_p25->m_wuidLookup->isPoolWuid(dstId) && !m_p25->m_roamingUnit->processTarget(tsbk.get(), srcId, dstId))) {
+
+        // roaming SUs, and services addressed to them, are served locally by roaming unit control
+        bool roamingSrc = false;
+        if (!m_p25->m_roamingUnit->processInbound(tsbk.get(), srcId, dstId, extendedUnitTarget, roamingSrc)) {
             if (!m_p25->m_ccRunning) {
                 m_p25->writeRF_Nulls();
             }
@@ -302,11 +299,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                     (tsbk->getPriority() & 0x07U);                                      // Priority
 
                 // a group homed in another system is granted only when the FNE grants it the floor, never locally
-                network::roaming::SGID groupSgid;
-                uint8_t groupStatus = network::roaming::RoamGroupStatus::REGISTERING;
-                network::roaming::GroupServiceProfile groupProfile;
-                if (m_p25->m_roamingGroupClient->acceptedGroup(srcId, dstId, groupSgid, groupStatus, groupProfile)) {
-                    m_p25->m_groupCall->processRequest(srcId, dstId, groupSgid, serviceOptions);
+                if (m_p25->m_roamingGroup->processVoiceRequest(srcId, dstId, serviceOptions)) {
                     break;
                 }
 
@@ -324,23 +317,10 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 // make sure control data is supported
                 IS_SUPPORT_CONTROL_CHECK(tsbk->toString(true), TSBKO::IOSP_UU_VCH, srcId);
 
-                // an abbreviated request names the target by its address here; an extended request by its full
-                //  identity, which is a roaming SU's WUID here when that SU is registered at this site
+                // the target is named by its address here, or by its full identity in an extended request
                 UnitParty caller;
                 UnitParty called;
-                bool calledKnown = false;
-                if (extendedUnitTarget) {
-                    network::roaming::SUID target;
-                    target.netId = tsbk->getNetId();
-                    target.sysId = tsbk->getSysId();
-                    target.unitId = dstId;
-                    calledKnown = m_p25->homeUnitParty(target, called);
-                }
-                else {
-                    calledKnown = m_p25->airUnitParty(dstId, called);
-                }
-
-                if (!m_p25->airUnitParty(srcId, caller) || !calledKnown) {
+                if (!m_p25->m_unitCall->requestParties(tsbk.get(), srcId, dstId, extendedUnitTarget, caller, called)) {
                     LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, unit not valid, srcId = %u, dstId = %u, extended = %u",
                         tsbk->toString(true).c_str(), srcId, dstId, extendedUnitTarget);
                     writeRF_TSDU_Deny(srcId, called.address, ReasonCode::DENY_TGT_UNIT_NOT_VALID, TSBKO::IOSP_UU_VCH, false, false, true);
@@ -349,12 +329,12 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 }
 
                 // validate the source RID; a roaming SU is authorized by its home system, not by this site's RID ACL
-                if (!caller.foreign && !caller.wuid) {
+                if (caller.isPlain()) {
                     VALID_SRCID(tsbk->toString(true), TSBKO::IOSP_UU_VCH, srcId);
                 }
 
                 // validate the target RID; the site RID ACL only lists units of this system
-                if (!called.foreign && !called.wuid) {
+                if (called.isPlain()) {
                     VALID_DSTID(tsbk->toString(true), TSBKO::IOSP_UU_VCH, srcId, called.address);
                 }
 
@@ -366,15 +346,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                     (tsbk->getEncrypted() ? 0x40U : 0x00U) +
                     (tsbk->getPriority() & 0x07U);
 
-                // a call with a roaming SU or an SU of another system is set up with the FNE by unit call control;
-                //  calls between own units keep the path below
-                if (!isPlainUnitPair(caller, called)) {
-                    m_p25->m_unitCall->processRequest(caller, called, serviceOptions);
-                    break;
-                }
-
-                // a call between own units continues an active call, or starts an availability check
-                m_p25->m_unitCall->processAvailabilityRequest(caller, called, serviceOptions, tsbk->getMFId());
+                m_p25->m_unitCall->processVoiceRequest(caller, called, serviceOptions, tsbk->getMFId());
             }
             break;
             case TSBKO::IOSP_UU_ANS:
@@ -382,43 +354,27 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 // make sure control data is supported
                 IS_SUPPORT_CONTROL_CHECK(tsbk->toString(true), TSBKO::IOSP_UU_ANS, srcId);
 
-                // the answering unit is the source; an abbreviated response names the calling unit by its address
-                //  here and an extended response by its full identity
+                // the answering unit is the source; the calling unit is named by its address here, or by its full
+                //  identity in an extended response
                 UnitParty answerer;
                 UnitParty caller;
-                bool callerKnown = false;
-                if (extendedUnitTarget) {
-                    network::roaming::SUID target;
-                    target.netId = tsbk->getNetId();
-                    target.sysId = tsbk->getSysId();
-                    target.unitId = dstId;
-                    callerKnown = m_p25->homeUnitParty(target, caller);
-                }
-                else if (dstId == 0U) {
-                    // a calling unit with no address here is the one this unit was asked to answer
-                    callerKnown = m_p25->m_unitCall->pendingCaller(srcId, caller);
-                }
-                else {
-                    callerKnown = m_p25->airUnitParty(dstId, caller);
-                }
-
-                if (!m_p25->airUnitParty(srcId, answerer) || !callerKnown) {
+                if (!m_p25->m_unitCall->answerParties(tsbk.get(), srcId, dstId, extendedUnitTarget, answerer, caller)) {
                     LogWarning(LOG_RF, P25_TSDU_STR ", %s ignored, unit not valid, srcId = %u, dstId = %u, extended = %u",
                         tsbk->toString(true).c_str(), srcId, dstId, extendedUnitTarget);
                     break;
                 }
 
                 // validate the source RID; a roaming SU is authorized by its home system, not by this site's RID ACL
-                if (!answerer.foreign && !answerer.wuid) {
+                if (answerer.isPlain()) {
                     VALID_SRCID(tsbk->toString(true), TSBKO::IOSP_UU_ANS, srcId);
                 }
 
                 // validate the target RID; the site RID ACL only lists units of this system
-                if (!caller.foreign && !caller.wuid) {
+                if (caller.isPlain()) {
                     VALID_DSTID(tsbk->toString(true), TSBKO::IOSP_UU_ANS, srcId, caller.address);
                 }
 
-                const bool plain = !extendedUnitTarget && isPlainUnitPair(answerer, caller);
+                const bool plain = !extendedUnitTarget && UnitParty::isPlainPair(answerer, caller);
                 const uint8_t response = tsbk->getResponse();
                 if (m_verbose) {
                     LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, response = $%02X, srcId = %u, dstId = %u",
@@ -851,17 +807,11 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                     writeRF_TSDU_ACK_FNE_WUID(srcId, TSBKO::IOSP_GRP_AFF, true);
                 }
 
-                // an extended request names the group by its home WACN ID, System ID and Group ID; the abbreviated request
-                // names a group of this site's WACN by its home System ID (TIA-102.AABC-D 6.1.9.1), so a registered
-                // roamer's abbreviated request carrying another System ID names a group homed in another system of this
-                // WACN.
+                // a group homed in another system is mapped to its working talkgroup here by roaming group control
                 const bool extended = dynamic_cast<MBT_IOSP_GRP_AFF*>(tsbk.get()) != nullptr;
-                const uint32_t reqNetId = extended ? tsbk->getNetId() : m_p25->m_siteData.netId();
-                const uint32_t reqSysId = tsbk->getSysId();
                 uint32_t grpNetId = 0U, grpSysId = 0U;
                 const uint32_t groupId = dstId;
-                if (!m_p25->m_roamingGroup->processAffiliation(tsbk.get(), srcId, extended, reqNetId, reqSysId, groupId, dstId,
-                        grpNetId, grpSysId)) {
+                if (!m_p25->m_roamingGroup->processAffiliation(tsbk.get(), srcId, extended, groupId, dstId, grpNetId, grpSysId)) {
                     break;
                 }
 
@@ -940,8 +890,8 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 // make sure control data is supported
                 IS_SUPPORT_CONTROL_CHECK(tsbk->toString(true), TSBKO::ISP_U_DEREG_REQ, srcId);
 
-                // without roaming every request is a home request and is handled as before
-                if (m_p25->m_allowRoaming && m_p25->m_roamingUnit->processDeregistration(tsbk.get(), srcId)) {
+                // a request of an SU homed to another system is processed by roaming unit control
+                if (m_p25->m_roamingUnit->processDeregistration(tsbk.get(), srcId)) {
                     break;
                 }
 
@@ -973,11 +923,10 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 }
 
                 // without roaming the request is handled as before and the SUID is not examined
-                const bool homeSU = !m_p25->m_allowRoaming || ((tsbk->getNetId() == m_p25->m_siteData.netId()) &&
-                    (tsbk->getSysId() == m_p25->m_siteData.sysId()));
+                const bool homeSU = m_p25->m_roamingUnit->isHomeRegistration(tsbk->getNetId(), tsbk->getSysId());
 
-                // a roaming SU that passes the local checks is acknowledged by writeRF_TSDU_U_Reg_Rsp() even when
-                //  ackRequests is off, because its answer waits for the home system
+                // a roaming SU that passes the local checks is acknowledged by RoamingUnitControl::processRegistration()
+                //  even when ackRequests is off, because its answer waits for the home system
                 if (m_p25->m_ackTSBKRequests) {
                     if (homeSU) {
                         writeRF_TSDU_ACK_FNE(srcId, TSBKO::IOSP_U_REG, true, true);
@@ -992,12 +941,8 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 if (m_requireLLAForReg && homeSU) {
                     writeRF_TSDU_Auth_Dmd(srcId);
                 }
-                else if (!m_p25->m_allowRoaming) {
+                else if (!m_p25->m_roamingUnit->processRegistrationRequest(tsbk->getNetId(), tsbk->getSysId(), srcId)) {
                     writeRF_TSDU_U_Reg_Rsp(srcId, tsbk->getSysId());
-                }
-                else {
-                    lookups::P25WuidLookup::SUID suid = { tsbk->getNetId(), tsbk->getSysId(), srcId };
-                    writeRF_TSDU_U_Reg_Rsp(suid);
                 }
             }
             break;
@@ -1066,8 +1011,10 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                     delete aes;
 
                     if (!authFailed) {
-                        lookups::P25WuidLookup::SUID suid = { m_p25->m_siteData.netId(), m_p25->m_siteData.sysId(), srcId };
-                        writeRF_TSDU_U_Reg_Rsp(suid);
+                        // a home Unit ID inside the roaming WUID pool is answered by roaming unit control
+                        if (!m_p25->m_roamingUnit->processRegistrationResponse(m_p25->m_siteData.netId(), m_p25->m_siteData.sysId(), srcId)) {
+                            writeRF_TSDU_U_Reg_Rsp(srcId, m_p25->m_siteData.sysId());
+                        }
                     }
                     else {
                         LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, AUTH failed, src = %u", isp->toString().c_str(), srcId);
@@ -1215,9 +1162,7 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                 uint32_t dstId = tsbk->getDstId();
 
                 // a roaming source is named by its home identity; use the address this site shows for it on air
-                if (m_p25->m_netSourceRoaming) {
-                    srcId = m_p25->networkSourceToAir(m_p25->m_netSourceSuid);
-                }
+                srcId = m_p25->networkSourceAddress(srcId);
 
                 // handle internal / Omaha Communication Systems DVM TSDUs
                 if (tsbk->getMFId() == MFG_DVM_OCS) {
@@ -1252,37 +1197,9 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                     return true;
                 }
 
-                // a group homed in another system is named by its home identity; a group voice grant answers a request
-                //  of this site, an emergency alarm is handled as one on the talkgroup the group is served on here, and
-                //  nothing else naming such a group is aired
-                if (m_p25->m_netDstGroup) {
-                    if (m_p25->m_enableControl && tsbk->getLCO() == TSBKO::IOSP_GRP_VCH) {
-                        uint8_t serviceOptions = (tsbk->getEmergency() ? 0x80U : 0x00U) +   // Emergency Flag
-                            (tsbk->getEncrypted() ? 0x40U : 0x00U) +                        // Encrypted Flag
-                            (tsbk->getPriority() & 0x07U);                                  // Priority
-                        m_p25->m_groupCall->processGranted(srcId, control.getDstId(), serviceOptions);
-                    }
-
-                    if (!inbound || tsbk->getLCO() != TSBKO::ISP_EMERG_ALRM_REQ) {
-                        return true;
-                    }
-
-                    dstId = control.getDstId();
-                    tsbk->setDstId(dstId);
-                }
-
-                // a unit destination named by its home identity is not served by network trunking blocks
-                if (m_p25->m_netDstRoaming) {
-                    LogWarning(LOG_NET, P25_TSDU_STR ", %s, service to roaming unit $%05X.$%03X.%u not supported, not aired",
-                        tsbk->toString(true).c_str(), m_p25->m_netDstSuid.netId, m_p25->m_netDstSuid.sysId, m_p25->m_netDstSuid.unitId);
-                    return true;
-                }
-
-                // unit-to-unit service with a roaming or foreign unit is set up by unit call control, never by grants
-                //  or answer blocks from the network
-                if (m_p25->m_netSourceRoaming && (tsbk->getLCO() == TSBKO::IOSP_UU_VCH || tsbk->getLCO() == TSBKO::IOSP_UU_ANS)) {
-                    LogWarning(LOG_NET, P25_TSDU_STR ", %s, unit-to-unit block naming roaming unit $%05X.$%03X.%u, not aired",
-                        tsbk->toString(true).c_str(), m_p25->m_netSourceSuid.netId, m_p25->m_netSourceSuid.sysId, m_p25->m_netSourceSuid.unitId);
+                // a block naming a group homed in another system or a party by its home identity is processed, and
+                //  kept off the air, by the roaming rules for network trunking blocks
+                if (m_p25->processNetworkRoamingTSBK(tsbk.get(), control, inbound, srcId, dstId)) {
                     return true;
                 }
 
@@ -1506,9 +1423,8 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                                 return true; // do not repeat an inbound request on a trunking control channel
                             }
 
-                            // the block names a roaming SU by its home Unit ID, which is never placed on air; on a group
-                            //  homed elsewhere a source of a third system is Unit ID 0
-                            if (m_p25->m_netSourceRoaming || (m_p25->m_netDstGroup && srcId == 0U)) {
+                            // a source named by its home identity with no address here is never placed on air
+                            if (m_p25->isUnairedNetworkSource(srcId)) {
                                 return true;
                             }
                         }
@@ -2794,16 +2710,12 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
     bool encryption = ((serviceOptions & 0xFFU) & 0x40U) == 0x40U;          // Encryption Flag
     uint8_t priority = ((serviceOptions & 0xFFU) & 0x07U);                  // Priority
 
-    // a unit-to-unit grant with a roaming or foreign unit (made only by unit call control); a foreign unit with no
-    //  address here takes part as 0 and the grant is then held under the other unit's address
-    const bool unitParties = !grp && !telInt && srcParty != nullptr && dstParty != nullptr && !isPlainUnitPair(*srcParty, *dstParty);
-    const UnitParty* remoteParty = nullptr;
-    if (unitParties) {
-        remoteParty = (srcParty->address == 0U) ? srcParty : ((dstParty->address == 0U) ? dstParty : nullptr);
-    }
-
-    const uint32_t grantDstId = (unitParties && dstId == 0U) ? srcId : dstId;
-    const uint32_t grantSrcId = (unitParties && dstId == 0U) ? 0U : srcId;
+    // the grant table key, and the parties of a unit-to-unit grant made by unit call control
+    uint32_t grantDstId = dstId;
+    uint32_t grantSrcId = srcId;
+    bool remoteParty = false;
+    const bool unitParties = UnitCallControl::grantParties(srcId, dstId, grp, telInt, srcParty, dstParty, grantSrcId, grantDstId,
+        remoteParty);
 
     const bool rfGrantSteering = m_p25->m_allowRFGrantTGSteering && m_p25->m_enableControl && !m_p25->m_dedicatedControl && !net && grp;
     uint32_t activeGrantDstId = 0U;
@@ -3192,8 +3104,7 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
 
                     // the permit names its parties in the order of the grant held for the call
                     if (unitParties) {
-                        const bool swapped = grantDstId != dstId;
-                        m_p25->fillUnitPermitRoaming(req, swapped ? *dstParty : *srcParty, swapped ? *srcParty : *dstParty);
+                        m_p25->fillUnitPermitRoaming(req, *srcParty, *dstParty, grantDstId != dstId);
                     }
 
                     // send blocking RPC request
@@ -3309,7 +3220,7 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
 
                 // a unit with no address here is named on air by the extended grant, which carries each roaming or
                 //  foreign unit's home identity beside its address here (WUID, or 0 for none)
-                if (remoteParty != nullptr || voiceChData.isExplicitCh()) {
+                if (remoteParty || voiceChData.isExplicitCh()) {
                     std::unique_ptr<MBT_OSP_UU_VCH_GRANT> osp = std::make_unique<MBT_OSP_UU_VCH_GRANT>();
                     osp->setMFId(grantMFId);
                     osp->setSrcId(srcId);
@@ -3322,10 +3233,10 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
                     osp->setEncrypted(encryption);
                     osp->setPriority(priority);
                     osp->setForceChannelId(true);
-                    if (srcParty->foreign || srcParty->wuid) {
+                    if (!srcParty->isPlain()) {
                         osp->setSrcIdentity(srcParty->suid.netId, srcParty->suid.sysId, srcParty->suid.unitId);
                     }
-                    if (dstParty->foreign || dstParty->wuid) {
+                    if (!dstParty->isPlain()) {
                         osp->setDstIdentity(dstParty->suid.netId, dstParty->suid.sysId, dstParty->suid.unitId);
                     }
 
@@ -3666,7 +3577,7 @@ void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const Un
     iosp->setDstId(dstId);
 
     VERBOSE_LOG_TSBK(iosp->toString(), srcId, dstId);
-    if (isPlainUnitPair(caller, called)) {
+    if (UnitParty::isPlainPair(caller, called)) {
         writeRF_TSDU_SBF_Imm(iosp.get(), noNetwork);
         return;
     }
@@ -3739,7 +3650,7 @@ void ControlSignaling::writeRF_TSDU_ACK_FNE_WUID(uint32_t srcId, uint32_t servic
     //  a roaming SU's WUID is not its SUID Unit ID, and paired with the site's WACN ID and System ID it would name
     //  another unit, so the roaming SU is named by its home identity as on registration and de-registration
     lookups::P25WuidLookup::SUID suid;
-    if (m_p25->m_wuidLookup->isPoolWuid(srcId) && m_p25->m_wuidLookup->findByWuid(srcId, suid)) {
+    if (m_p25->m_roamingUnit->homeIdentity(srcId, suid)) {
         writeRF_TSDU_ACK_FNE(suid.unitId, service, true, noNetwork, false, suid.netId, suid.sysId);
         m_p25->m_affiliations->touchUnitRegTimer(srcId);
         return;
@@ -3798,8 +3709,8 @@ uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstI
 
     bool noNet = false;
 
-    // roaming SUs (pool WUIDs) are local only; they are not in the RID ACL and are not announced
-    const bool roaming = m_p25->m_wuidLookup->isPoolWuid(srcId);
+    // roaming SUs are local only; they are not in the RID ACL and are not announced
+    const bool roaming = m_p25->m_roamingUnit->isRoamingUnit(srcId);
     if (roaming) {
         noNet = true;
     }
@@ -3881,7 +3792,7 @@ uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstI
     }
 
     // a group homed in another system is accepted only while the FNE holds its registration with the group home
-    if (iosp->getResponse() == ResponseCode::ACCEPT && (grpNetId != 0U || grpSysId != 0U) && groupProfile == nullptr) {
+    if (iosp->getResponse() == ResponseCode::ACCEPT && RoamingGroupControl::awaitsGroupHome(grpNetId, grpSysId, groupProfile)) {
         return m_p25->m_roamingGroup->processForeignAffiliation(srcId, dstId, grpNetId, grpSysId, groupId);
     }
 
@@ -3935,8 +3846,7 @@ void ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp_Ext(uint32_t srcId, uint32_t dst
     uint32_t groupId, uint8_t response, const network::roaming::GroupServiceProfile* groupProfile)
 {
     // an accepted group homed elsewhere belongs to the announcement group its home names, not to this site's
-    const uint32_t anncId = (groupProfile != nullptr && response == ResponseCode::ACCEPT) ?
-        m_p25->m_roamingGroup->announcementGroup(*groupProfile, dstId) : m_announcementGroup;
+    const uint32_t anncId = m_p25->m_roamingGroup->responseAnnouncementGroup(groupProfile, response, dstId, m_announcementGroup);
 
     std::unique_ptr<MBT_IOSP_GRP_AFF> osp = std::make_unique<MBT_IOSP_GRP_AFF>();
     osp->setMFId(MFG_STANDARD);
@@ -4003,60 +3913,40 @@ void ControlSignaling::writeRF_TSDU_U_Reg_Rsp(uint32_t srcId, uint32_t sysId)
     }
 }
 
-/* Helper to write a unit registration response packet for a SUID. */
+/* Helper to write an extended format unit registration denial to an SU of another WACN. */
 
-void ControlSignaling::writeRF_TSDU_U_Reg_Rsp(const lookups::P25WuidLookup::SUID& suid)
+void ControlSignaling::writeRF_TSDU_U_Reg_Rsp_Foreign_WACN(const lookups::P25WuidLookup::SUID& suid)
 {
     const uint32_t unitId = suid.unitId;
 
-    /*
-    ** Roaming admission failures answer REG_DENY rather than REG_REFUSED. REG_REFUSED may place the SU
-    ** in the "Invalid ID" state awaiting user input (TIA-102.AABD-B 6.4.1.2 e), stranding a roaming SU on
-    ** a system that will not serve it; REG_DENY returns it to control channel hunting (6.4.1.2 b).
-    */
+    std::unique_ptr<MBT_OSP_U_REG_RSP> osp = std::make_unique<MBT_OSP_U_REG_RSP>();
+    osp->setMFId(transactionMFId(unitId, unitId, TSBKO::IOSP_U_REG, m_lastMFID));
+    osp->setSUIDNetId(suid.netId);
+    osp->setSUIDSysId(suid.sysId);
+    osp->setDstId(unitId);
+    osp->setSrcId(0U);                                                              // "No one" (TIA-102.BAAC-C), no WUID assigned
+    osp->setResponse(ResponseCode::DENY);
 
-    // a SU from another WACN requires the extended format response (TIA-102.AABC-D 6.2.21.2)
-    if (suid.netId != m_p25->m_siteData.netId()) {
-        std::unique_ptr<MBT_OSP_U_REG_RSP> osp = std::make_unique<MBT_OSP_U_REG_RSP>();
-        osp->setMFId(transactionMFId(unitId, unitId, TSBKO::IOSP_U_REG, m_lastMFID));
-        osp->setSUIDNetId(suid.netId);
-        osp->setSUIDSysId(suid.sysId);
-        osp->setDstId(unitId);
-        osp->setSrcId(0U);                                                          // "No one" (TIA-102.BAAC-C), no WUID assigned
-        osp->setResponse(ResponseCode::DENY);
+    LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, WACN rejection, netId = $%05X, sysId = $%03X, unitId = %u",
+        osp->toString().c_str(), suid.netId, suid.sysId, unitId);
+    ::ActivityLogEx(LOG_P25, true, "unit registration request from %u ($%05X.$%03X) denied, foreign WACN", unitId, suid.netId, suid.sysId);
 
-        LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, WACN rejection, netId = $%05X, sysId = $%03X, unitId = %u",
-            osp->toString().c_str(), suid.netId, suid.sysId, unitId);
-        ::ActivityLogEx(LOG_P25, true, "unit registration request from %u ($%05X.$%03X) denied, foreign WACN", unitId, suid.netId, suid.sysId);
+    writeRF_TSDU_AMBT(osp.get(), true);
+}
 
-        writeRF_TSDU_AMBT(osp.get(), true);
-        return;
-    }
+/* Helper to write a unit registration refusal to a home SU whose Unit ID lies inside the roaming WUID pool. */
 
-    // roaming SU -- same WACN, different home System ID (TIA-102.AABD-B 6.2)
-    if (suid.sysId != m_p25->m_siteData.sysId()) {
-        // local admission checks and the Serving Registration request toward the home
-        m_p25->m_roamingUnit->processRegistration(suid);
-        return;
-    }
+void ControlSignaling::writeRF_TSDU_U_Reg_Rsp_Pool_Conflict(uint32_t unitId)
+{
+    std::unique_ptr<IOSP_U_REG> iosp = std::make_unique<IOSP_U_REG>();
+    iosp->setMFId(transactionMFId(unitId, unitId, TSBKO::IOSP_U_REG, m_lastMFID));
+    iosp->setResponse(ResponseCode::REFUSED);
+    iosp->setDstId(unitId);                                                         // Source ID (SUID Unit ID)
+    iosp->setSrcId(unitId);
 
-    // Home SU -- the WUID is the Unit ID (TIA-102.AABD-B 6.2)
-
-    // a home Unit ID inside the roaming pool would collide with roaming WUIDs
-    if (m_p25->m_wuidLookup->isPoolWuid(unitId)) {
-        std::unique_ptr<IOSP_U_REG> iosp = std::make_unique<IOSP_U_REG>();
-        iosp->setMFId(transactionMFId(unitId, unitId, TSBKO::IOSP_U_REG, m_lastMFID));
-        iosp->setResponse(ResponseCode::REFUSED);
-        iosp->setDstId(unitId);                                                     // Source ID (SUID Unit ID)
-        iosp->setSrcId(unitId);
-
-        LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, home unit ID inside roaming WUID pool, unitId = %u", iosp->toString().c_str(), unitId);
-        ::ActivityLogEx(LOG_P25, true, "unit registration request from %u refused, unit ID conflicts with roaming WUID pool", unitId);
-        writeRF_TSDU_SBF_Imm(iosp.get(), true);
-        return;
-    }
-
-    writeRF_TSDU_U_Reg_Rsp(unitId, suid.sysId);
+    LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, home unit ID inside roaming WUID pool, unitId = %u", iosp->toString().c_str(), unitId);
+    ::ActivityLogEx(LOG_P25, true, "unit registration request from %u refused, unit ID conflicts with roaming WUID pool", unitId);
+    writeRF_TSDU_SBF_Imm(iosp.get(), true);
 }
 
 /* Writes an abbreviated U_REG_RSP for a roaming SU. */
@@ -4097,10 +3987,10 @@ void ControlSignaling::writeRF_TSDU_U_Dereg_Ack(uint32_t srcId)
     bool dereged = false;
 
     // a roaming SU is acknowledged by its SUID (TIA-102.AABC-D 6.2.22); look it up before de-registration releases the WUID
-    const bool roaming = m_p25->m_wuidLookup->isPoolWuid(srcId);
+    const bool roaming = m_p25->m_roamingUnit->isRoamingUnit(srcId);
     lookups::P25WuidLookup::SUID suid = { SUID_SITE_DEFAULT, SUID_SITE_DEFAULT, srcId };  // Home SU: the site WACN and System ID
     lookups::P25WuidLookup::SUID assigned;
-    if (roaming && m_p25->m_wuidLookup->findByWuid(srcId, assigned)) {
+    if (m_p25->m_roamingUnit->homeIdentity(srcId, assigned)) {
         suid = assigned;
     }
 
@@ -4168,8 +4058,8 @@ bool ControlSignaling::writeRF_TSDU_Loc_Reg_Rsp(uint32_t srcId, uint32_t dstId, 
 
     bool noNet = false;
 
-    // roaming SUs (pool WUIDs) are local only; they are not in the RID ACL and are not announced
-    const bool roaming = m_p25->m_wuidLookup->isPoolWuid(srcId);
+    // roaming SUs are local only; they are not in the RID ACL and are not announced
+    const bool roaming = m_p25->m_roamingUnit->isRoamingUnit(srcId);
     if (roaming) {
         noNet = true;
     }
@@ -4351,12 +4241,6 @@ void ControlSignaling::denialInhibit(uint32_t srcId)
     }
 }
 
-/* Tests whether both units are own units named by their addresses. */
-
-bool ControlSignaling::isPlainUnitPair(const UnitParty& first, const UnitParty& second)
-{
-    return !first.foreign && !first.wuid && !second.foreign && !second.wuid;
-}
 
 /* Produces the ordered key for retained transaction MFID state. */
 
