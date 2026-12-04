@@ -270,7 +270,7 @@ uint32_t P25Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t
     }
 
     const uint32_t length = withProfile ? MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN : messageLength(msg.subFunc);
-    if (buffer == nullptr || length == 0U || bufferLen < length) {
+    if (buffer == nullptr || length == 0U || bufferLen < length || !knownVersion(msg.version)) {
         return 0U;
     }
 
@@ -313,6 +313,15 @@ uint32_t P25Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t
     }
 
     if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP && !msg.profile.valid()) {
+        return 0U;
+    }
+
+    // presence, the Home Deregistration qualifier and interested are written only with a defined value, as the decoder
+    //  accepts no other
+    if ((msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG && msg.presence > RoamPresence::CONFIRMED) ||
+        ((msg.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG || msg.subFunc == NET_SUBFUNC::ROAM_GRP_HOME_DEREG) &&
+            msg.qualifier > RoamQualifier::NON_ROAMED) ||
+        (msg.subFunc == NET_SUBFUNC::ROAM_QUERY_RSP && msg.interested > ROAM_INTERESTED)) {
         return 0U;
     }
 
@@ -425,7 +434,7 @@ RoamDecode::E P25Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t 
     out.hopCount = data[1U];
     out.txnId = GET_UINT32(data, 2U);
 
-    if (out.version != ROAM_VERSION) {
+    if (!knownVersion(out.version)) {
         return RoamDecode::BAD_VERSION;
     }
 
@@ -515,7 +524,13 @@ RoamDecode::E P25Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t 
         if (!readRfss(data, 14U, out.serving)) {
             return RoamDecode::OUT_OF_RANGE;
         }
+
+        // only Not Confirmed (0) and Confirmed (1) are defined (BACA 5.5.1(1)); an undefined value must not be read as
+        //  a confirmed presence
         out.presence = data[20U];
+        if (out.presence > RoamPresence::CONFIRMED) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
         break;
     case NET_SUBFUNC::ROAM_SERVING_REG_RSP:
         out.result = data[14U];
@@ -553,14 +568,23 @@ RoamDecode::E P25Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t 
         out.result = data[14U];
         break;
     case NET_SUBFUNC::ROAM_HOME_DEREG:
+        // only Roamed (0) and Non-Roamed (1) are defined (BACA 5.5.5)
         out.qualifier = data[14U];
+        if (out.qualifier > RoamQualifier::NON_ROAMED) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
         break;
     case NET_SUBFUNC::ROAM_QUERY:
+        // an undefined query type is answered GEN_PROC_UNSUPPORTED by the serving side, not dropped here
         out.queryType = data[14U];
         break;
     case NET_SUBFUNC::ROAM_QUERY_RSP:
+        // interested is a boolean; the result is any code, an undefined one reads as a failure
         out.result = data[14U];
         out.interested = data[15U];
+        if (out.interested > ROAM_INTERESTED) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
         break;
     default:
         break;
@@ -762,7 +786,8 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
     uint32_t netId = 0U;
     uint32_t sysId = 0U;
     uint32_t rfssId = 0U;
-    if (!readConfigNumber(roam, "version", true, version) || version != ROAM_CONFIG_VERSION) {
+    // a later version is accepted and negotiated down to the one this build implements, so a newer peer still roams
+    if (!readConfigNumber(roam, "version", true, version) || version < ROAM_MIN_VERSION) {
         return false;
     }
 
@@ -790,24 +815,26 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
         offersRoaming = roamingIt->second.get<bool>();
     }
 
-    // an absent unitCall member offers no unit call control; a present but non-numeric one is rejected, and only the
-    //  version this build implements is accepted as an offer
+    // an absent unitCall member offers no unit call control; a present but non-numeric one is rejected, and any version
+    //  from the one this build implements upward is an offer (the link uses the version this build implements)
     uint32_t unitCall = 0U;
     if (!readConfigNumber(roam, "unitCall", false, unitCall)) {
         return false;
     }
 
-    peer.unitCall = offersRoaming && unitCall == ROAM_CONFIG_UNIT_CALL_VERSION;
+    peer.unitCall = offersRoaming && unitCall >= ROAM_CONFIG_UNIT_CALL_VERSION;
     peer.roaming = offersRoaming;
     peer.netId = netId;
     peer.sysId = sysId;
     peer.rfssId = (uint8_t)rfssId;
+    peer.version = (version < ROAM_VERSION) ? (uint8_t)version : ROAM_VERSION;
     return true;
 }
 
 /* Encodes the RPTC ACK payload. */
 
-uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId, bool unitCall)
+uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId, bool unitCall,
+    uint8_t version)
 {
     if (payload == nullptr || payloadLen < 1U) {
         return 0U;
@@ -818,21 +845,23 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
         return 1U;
     }
 
-    if (payloadLen < CONFIG_ACK_ROAMING_LEN || !SUID::validIdentity(netId, sysId)) {
+    if (payloadLen < CONFIG_ACK_ROAMING_LEN || !SUID::validIdentity(netId, sysId) || !knownVersion(version)) {
         return 0U;
     }
 
-    // older peers read only bits 7 and 6 of byte 0, so the unit call control bit is invisible to them
+    // older peers read only bits 7 and 6 of byte 0, so the unit call control bit is invisible to them; a peer built
+    //  before the version octet reads bytes 0 - 5 and ignores byte 6
     payload[0U] = CONFIG_ACK_ALT_DIAG_PORT | CONFIG_ACK_ROAMING_CAPABLE | (unitCall ? CONFIG_ACK_UNIT_CALL : 0U); // Flags
     SET_UINT24(netId, payload, 1U);                                                 // Master WACN ID
     SET_UINT16(sysId, payload, 4U);                                                 // Master System ID
+    payload[6U] = version;                                                          // Negotiated Version
     return CONFIG_ACK_ROAMING_LEN;
 }
 
 /* Decodes the RPTC ACK payload. */
 
 bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
-    bool* unitCall)
+    bool* unitCall, uint8_t* version)
 {
     if (payload == nullptr || length < 1U) {
         return false;
@@ -846,7 +875,7 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
         return true;
     }
 
-    if (length < CONFIG_ACK_ROAMING_LEN) {
+    if (length < CONFIG_ACK_ROAMING_V1_LEN) {
         return false;
     }
 
@@ -856,13 +885,48 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
         return false;
     }
 
+    // A master built before the version octet negotiated version 1. Its RPTC ACK still runs past byte 5, because the
+    //  ACK frame always carries 4 zero bytes after the payload, so a zero byte 6 is that padding and reads as version 1;
+    //  a later master states the link's version, which is never 0.
+    uint8_t masterVersion = ROAM_MIN_VERSION;
+    if (length >= CONFIG_ACK_ROAMING_LEN && payload[6U] != 0x00U) {
+        masterVersion = payload[6U];
+    }
+
     capable = true;
     netId = masterNetId;
     sysId = masterSysId;
     if (unitCall != nullptr) {
         *unitCall = (payload[0U] & CONFIG_ACK_UNIT_CALL) != 0x00U;
     }
+    if (version != nullptr) {
+        *version = (masterVersion < ROAM_VERSION) ? masterVersion : ROAM_VERSION;
+    }
     return true;
+}
+
+/* Checks whether a ROAMING protocol version is one this build implements. */
+
+bool P25Roaming::knownVersion(uint8_t version)
+{
+    return version >= ROAM_MIN_VERSION && version <= ROAM_VERSION;
+}
+
+/* Answers a received ROAMING message whose version this build does not implement. */
+
+uint32_t P25Roaming::encodeVersionReject(uint8_t subFunc, const uint8_t* data, uint32_t length, uint8_t* buffer, uint32_t bufferLen)
+{
+    // the transaction ID sits at the same offset in every version's common header; only a request is answered
+    if (data == nullptr || length < ROAM_HEADER_LEN || knownVersion(data[0U]) || !isRequest(subFunc)) {
+        return 0U;
+    }
+
+    RoamingMessage rsp;
+    rsp.subFunc = NET_SUBFUNC::ROAM_GEN_RSP;
+    rsp.txnId = GET_UINT32(data, 2U);
+    rsp.rejectedSubFunc = subFunc;
+    rsp.result = RoamResult::GEN_PROC_UNSUPPORTED;
+    return encode(rsp, buffer, bufferLen);
 }
 
 /* Writes the source WACN ID and System ID into a GRANT_REQ message. */

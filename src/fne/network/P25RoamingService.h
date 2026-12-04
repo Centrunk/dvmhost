@@ -60,6 +60,17 @@ namespace network
     }
 
     /**
+     * @brief Most records one link may hold in each table of the P25RoamingService that a peer grows by its own
+     *  requests: open forwarded transactions that arrived on the link, served-roamer records and group transit records
+     *  behind it, and the group affiliation reports of one host peer. It is eight times the 2047 foreign SUs one peer
+     *  may announce (fne_lookups::FOREIGN_MAX_SUIDS_PER_PEER), so a site full of roamers and their refreshes never
+     *  reaches it, while a peer flooding requests holds a bounded few megabytes per table. A request past it is
+     *  refused as one without a route would be.
+     * @ingroup fne_network
+     */
+    const uint32_t ROAM_MAX_LINK_RECORDS = 16384U;
+
+    /**
      * @brief Deferred sends and host updates a roaming service runs with runActions() after its lock is released.
      * @ingroup fne_network
      */
@@ -185,6 +196,14 @@ namespace network
          * @returns bool True if the unit is radio inhibited; otherwise, false.
          */
         virtual bool isHomeUnitInhibited(uint32_t unitId) { (void)unitId; return false; }
+        /**
+         * @brief Rate-limits the warning for P25 roaming input from a peer that is dropped or refused (shared with the
+         *  FNE's other P25 roaming ingress drops). Called with no roaming service lock held. The default logs every one.
+         * @param peerId Peer ID.
+         * @param[out] suppressed Number of such warnings for the peer suppressed since the last one logged.
+         * @returns bool True if the warning should be logged now; otherwise, false.
+         */
+        virtual bool ingressDropWarn(uint32_t peerId, uint32_t& suppressed) { (void)peerId; suppressed = 0U; return true; }
     };
 
     // ---------------------------------------------------------------------------
@@ -227,6 +246,8 @@ namespace network
         struct ServingRecord {
             roaming::SUID suid;                         //!< Roaming SU.
             P25RoamingLink link;                        //!< Link toward the serving host.
+            P25RoamingLink homeLink;                    //!< Link the accepted Serving Registration was forwarded toward the
+                                                        //!<  home on; the home's requests for the SU arrive only on it.
             uint64_t requestSeq = 0U;                   //!< Arrival order of the Serving Registration that created the record.
             roaming::RfssIdentity serving;              //!< Serving RFSS identity the Serving Registration named.
             bool hasProfile = false;                    //!< Flag indicating the home gave a unit service profile.
@@ -276,6 +297,8 @@ namespace network
             roaming::SGID sgid;                         //!< Group homed in another system.
             roaming::RfssIdentity serving;              //!< Registered serving RFSS.
             P25RoamingLink link;                        //!< Link toward the serving RFSS.
+            P25RoamingLink homeLink;                    //!< Link the accepted registration was forwarded toward the group
+                                                        //!<  home on; the group home's requests arrive only on it.
             uint64_t expiresAtMs = 0U;                  //!< Expiry of the relayed registration in milliseconds.
         };
 
@@ -324,17 +347,23 @@ namespace network
         bool enabled() const;
         /**
          * @brief Records a link that completed login. An FNE link carrying this system's own identity is recorded as
-         *  not roaming capable (exactly one FNE per system holds the identity). A host link logging in again starts
-         *  without group affiliations: the reports and affiliations it held before are dropped, and the host reports
-         *  again.
+         *  not roaming capable (exactly one FNE per system holds the identity). So is an FNE link claiming a system
+         *  another link that is up already holds (the first holder keeps it; the same link logging in again replaces
+         *  its own claim), and an upstream link claiming a system pinned to downstream peers
+         *  (system.p25RoamingPeerSystems). A host link logging in again starts without group affiliations: the reports
+         *  and affiliations it held before are dropped, and the host reports again.
          * @param link Link.
          * @param capable Flag indicating P25 roaming was negotiated on the link.
          * @param fne Flag indicating the far end is an FNE (another system) rather than a host.
          * @param netId Far-end WACN ID.
          * @param sysId Far-end System ID.
          * @param unitCall Flag indicating unit call control was negotiated on the link as well.
+         * @param version ROAMING protocol version negotiated on the link.
+         * @returns bool True if the link was recorded roaming capable; false if it was not offered, or was refused (an
+         *  FNE carrying this system's identity, a system already held, or a pinned system).
          */
-        void linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall = false);
+        bool linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall = false,
+            uint8_t version = roaming::ROAM_VERSION);
         /**
          * @brief Removes a link; its pending transactions complete as FAILED (a group Serving Registration as a
          *  timeout), its served and transit records are dropped, and the group affiliations of a host link are removed.
@@ -354,6 +383,12 @@ namespace network
          * @returns bool True if the link negotiated both; otherwise, false.
          */
         bool linkCallControl(const P25RoamingLink& link, bool& fne) const;
+        /**
+         * @brief Gets the ROAMING protocol version negotiated on a link; messages sent on it are encoded in this version.
+         * @param link Link.
+         * @returns uint8_t Negotiated version (roaming::ROAM_VERSION for a link not recorded).
+         */
+        uint8_t linkVersion(const P25RoamingLink& link) const;
         /**
          * @brief Gets this FNE's system identity.
          * @param[out] netId WACN ID.
@@ -451,6 +486,17 @@ namespace network
          * @param systems Allowed serving systems and their talkgroups.
          */
         void setGroupSystems(const std::vector<P25RoamingGroupSystem>& systems);
+        /**
+         * @brief Sets the systems pinned to downstream FNE peers (system.p25RoamingPeerSystems). Only a pinned peer may
+         *  hold a pinned system; the login check refuses other downstream claims, and linkUp() refuses an upstream one.
+         * @param systems Pinned peers.
+         */
+        void setPinnedSystems(const std::vector<P25RoamingPeerSystem>& systems);
+        /**
+         * @brief Sets the per-link record cap (tests only; the default is ROAM_MAX_LINK_RECORDS).
+         * @param cap Records one link may hold in each table.
+         */
+        void setLinkRecordCap(uint32_t cap);
         /**
          * @brief Records the affiliation of a unit at one of this FNE's peers to a group homed in another system. The
          *  first affiliation to the group registers it with its group home (BACA 5.5.1); a further affiliation by a new
@@ -551,6 +597,7 @@ namespace network
             uint32_t netId = 0U;                        //!< Far-end WACN ID.
             uint32_t sysId = 0U;                        //!< Far-end System ID.
             bool unitCall = false;                      //!< Unit call control negotiated.
+            uint8_t version = roaming::ROAM_VERSION;    //!< ROAMING protocol version negotiated.
         };
 
         /**
@@ -585,6 +632,7 @@ namespace network
         uint64_t m_requestSeq;
         std::mt19937 m_random;
         std::unordered_map<uint32_t, std::set<uint32_t>> m_groupSystems;
+        std::set<uint32_t> m_pinnedSystems;             //!< System keys pinned to downstream peers.
         std::map<GroupRfssKey, GroupHomeRecord> m_groupHome;
         std::unordered_map<uint64_t, GroupServingRecord> m_groupServing;
         std::map<GroupRfssKey, GroupTransitRecord> m_groupTransit;
@@ -614,6 +662,7 @@ namespace network
             uint64_t serial = 0U;                       //!< Home-site registrations of the unit seen since the entry was made.
         };
         std::unordered_map<uint32_t, LocalRegWatch> m_localRegWatch;                    //!< Keyed by home Unit ID.
+        uint32_t m_linkRecordCap;                       //!< Records one link may hold in each table (ROAM_MAX_LINK_RECORDS).
 
         /**
          * @brief Checks a WACN ID and System ID against this system (caller holds m_mutex).
@@ -652,7 +701,24 @@ namespace network
          */
         uint32_t nextTxnId(const P25RoamingLink& link);
         /**
-         * @brief Encodes a message and queues its send.
+         * @brief Checks whether a request from a link fits the per-link caps (caller holds m_mutex): its open forwarded
+         *  transactions and, for a new Serving Registration, its served-roamer records or, for a new group Serving
+         *  Registration, its group transit records.
+         * @param ingress Link the request arrived on.
+         * @param msg Request to be forwarded.
+         * @returns bool True if there is room; otherwise, false.
+         */
+        bool linkHasRoom(const P25RoamingLink& ingress, const roaming::RoamingMessage& msg) const;
+        /**
+         * @brief Queues the rate-limited warning for a request refused at a per-link cap.
+         * @param actions Action list.
+         * @param ingress Link the request arrived on.
+         * @param subFunc Request sub-function.
+         * @param txnId Request transaction ID.
+         */
+        void queueCapWarning(ActionList& actions, const P25RoamingLink& ingress, uint8_t subFunc, uint32_t txnId) const;
+        /**
+         * @brief Encodes a message in the link's negotiated version and queues its send (caller holds m_mutex).
          * @param actions Action list.
          * @param link Destination link.
          * @param msg Message.

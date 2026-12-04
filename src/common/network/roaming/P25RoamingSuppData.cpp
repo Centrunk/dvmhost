@@ -81,7 +81,7 @@ uint32_t P25RoamingSuppData::interestLength(uint8_t subFunc)
 
 uint32_t P25RoamingSuppData::encode(const SuppDataMessage& msg, uint8_t* buffer, uint32_t bufferLen)
 {
-    if (buffer == nullptr || !isTransaction(msg.subFunc) || msg.paramLen > ROAM_SD_MAX_PARAMS || !validate(msg)) {
+    if (buffer == nullptr || !P25Roaming::knownVersion(msg.version) || !isTransaction(msg.subFunc) || msg.paramLen > ROAM_SD_MAX_PARAMS || !validate(msg)) {
         return 0U;
     }
 
@@ -143,7 +143,7 @@ RoamDecode::E P25RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, u
     out.version = data[0U];
     out.hopCount = data[1U];
     out.txnId = GET_UINT32(data, 2U);
-    if (out.version != ROAM_VERSION) {
+    if (!P25Roaming::knownVersion(out.version)) {
         return RoamDecode::BAD_VERSION;
     }
 
@@ -206,7 +206,7 @@ RoamDecode::E P25RoamingSuppData::decode(uint8_t subFunc, const uint8_t* data, u
 uint32_t P25RoamingSuppData::encodeInterest(const SuppDataInterestMessage& msg, uint8_t* buffer, uint32_t bufferLen)
 {
     const uint32_t length = interestLength(msg.subFunc);
-    if (buffer == nullptr || length == 0U || bufferLen < length || !validateInterest(msg)) {
+    if (buffer == nullptr || !P25Roaming::knownVersion(msg.version) || length == 0U || bufferLen < length || !validateInterest(msg)) {
         return 0U;
     }
 
@@ -247,7 +247,7 @@ RoamDecode::E P25RoamingSuppData::decodeInterest(uint8_t subFunc, const uint8_t*
     out.version = data[0U];
     out.hopCount = data[1U];
     out.txnId = GET_UINT32(data, 2U);
-    if (out.version != ROAM_VERSION) {
+    if (!P25Roaming::knownVersion(out.version)) {
         return RoamDecode::BAD_VERSION;
     }
 

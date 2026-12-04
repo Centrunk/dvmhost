@@ -48,7 +48,9 @@ namespace network
                                                         //!<  ignored
             INVALID_GROUP_SYSTEMS = 5U,                 //!< P25 roaming enabled with a malformed p25RoamingGroupSystems entry;
                                                         //!<  startup must fail
-            UNIT_CALL_INVALID = 6U                      //!< p25RoamingUnitCall outside 0 - 3; startup must fail
+            UNIT_CALL_INVALID = 6U,                     //!< p25RoamingUnitCall outside 0 - 3; startup must fail
+            INVALID_PEER_SYSTEMS = 7U                   //!< P25 roaming enabled with a malformed p25RoamingPeerSystems entry;
+                                                        //!<  startup must fail
         };
     }
 
@@ -65,7 +67,10 @@ namespace network
                                                         //!<  from this system
             SAME_SYSTEM_FNE = 3U,                       //!< Accept without P25 roaming: a downstream FNE offered this system's
                                                         //!<  own identity (exactly one FNE per system holds it, the home)
-            REJECT_PROTECTED_WACN = 4U                  //!< Reject: the offered WACN ID lies in the protected BEE00 - BEEFF range
+            REJECT_PROTECTED_WACN = 4U,                 //!< Reject: the offered WACN ID lies in the protected BEE00 - BEEFF range
+            PIN_REFUSED = 5U                            //!< Accept without P25 roaming: a downstream FNE offered a system other
+                                                        //!<  than the one pinned to its peer ID, or a system pinned to other
+                                                        //!<  peers (p25RoamingPeerSystems)
         };
     }
 
@@ -82,6 +87,20 @@ namespace network
         uint32_t netId = 0U;                            //!< WACN ID of the serving system.
         uint32_t sysId = 0U;                            //!< System ID of the serving system.
         std::vector<uint32_t> talkgroups;               //!< Group IDs of this system the serving system may register.
+    };
+
+    // ---------------------------------------------------------------------------
+    //  Structure Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief The one other P25 system a downstream FNE peer may claim in its login (system.p25RoamingPeerSystems).
+     * @ingroup fne_network
+     */
+    struct HOST_SW_API P25RoamingPeerSystem {
+        uint32_t peerId = 0U;                           //!< Peer ID of the downstream FNE.
+        uint32_t netId = 0U;                            //!< WACN ID the peer may claim.
+        uint32_t sysId = 0U;                            //!< System ID the peer may claim.
     };
 
     // ---------------------------------------------------------------------------
@@ -102,7 +121,7 @@ namespace network
         /**
          * @brief Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId,
          *  system.p25RoamingExpires, system.p25RoamingUnitCall, system.p25RoamingUnitSecure and, while roaming is
-         *  enabled, system.p25RoamingGroupSystems.
+         *  enabled, system.p25RoamingGroupSystems and system.p25RoamingPeerSystems.
          * @param systemConf FNE system configuration node.
          * @returns RoamingConfigLoad::E Load result; roaming is enabled only on OK with enforcement on and a
          *  non-zero System ID.
@@ -149,6 +168,34 @@ namespace network
          */
         const std::vector<P25RoamingGroupSystem>& groupSystems() const { return m_groupSystems; }
         /**
+         * @brief Gets the downstream FNE peers pinned to the one system each may claim (empty pins none).
+         * @returns const std::vector<P25RoamingPeerSystem>& Pinned peers.
+         */
+        const std::vector<P25RoamingPeerSystem>& peerSystems() const { return m_peerSystems; }
+        /**
+         * @brief Sets the pinned downstream FNE peers directly (used by tests and harnesses); applies the same
+         *  validation as load().
+         * @param systems Pinned peers.
+         * @returns bool True if every entry is valid and roaming is enabled (the pins are taken); otherwise, false (the
+         *  pins are left unchanged).
+         */
+        bool setPeerSystems(const std::vector<P25RoamingPeerSystem>& systems);
+        /**
+         * @brief Gets the system pinned to a downstream FNE peer.
+         * @param peerId Peer ID.
+         * @param[out] netId Pinned WACN ID; written only on success.
+         * @param[out] sysId Pinned System ID; written only on success.
+         * @returns bool True if the peer is pinned; otherwise, false.
+         */
+        bool peerPin(uint32_t peerId, uint32_t& netId, uint32_t& sysId) const;
+        /**
+         * @brief Checks whether a system is pinned to any downstream FNE peer.
+         * @param netId WACN ID.
+         * @param sysId System ID.
+         * @returns bool True if some peer is pinned to the system; otherwise, false.
+         */
+        bool systemPinned(uint32_t netId, uint32_t sysId) const;
+        /**
          * @brief Gets the unit-to-unit service profile this home states for its units (BACA 3.8.2): u-ucall from
          *  p25RoamingUnitCall, u-sec from p25RoamingUnitSecure, BACA's absent values for the other attributes.
          * @returns const roaming::UnitProfile& Unit service profile.
@@ -164,19 +211,25 @@ namespace network
          * @brief Evaluates the p25Roaming object of an RPTC configuration.
          * @param peerConfig RPTC configuration JSON.
          * @param neighbor Flag indicating the peer is a downstream FNE (expected to be another system; one offering this
-         *  system's identity is answered SAME_SYSTEM_FNE).
+         *  system's identity is answered SAME_SYSTEM_FNE, one offering a system its pin does not allow PIN_REFUSED).
          * @param[out] peer Offered identity (zeroed when none was offered).
+         * @param peerId Peer ID of the login, checked against p25RoamingPeerSystems (0 checks no pin).
          * @returns RoamingLogin::E Login decision.
          */
-        RoamingLogin::E evaluateLogin(const json::object& peerConfig, bool neighbor, roaming::RoamingPeerConfig& peer) const;
+        RoamingLogin::E evaluateLogin(const json::object& peerConfig, bool neighbor, roaming::RoamingPeerConfig& peer,
+            uint32_t peerId = 0U) const;
         /**
-         * @brief Builds the RPTC ACK payload (bits 6 and 5 and identity when enabled; this build supports unit call
-         *  control whenever it negotiates P25 roaming).
+         * @brief Builds the RPTC ACK payload (bits 6 and 5, identity and version when enabled and not refused; this build
+         *  supports unit call control whenever it negotiates P25 roaming).
          * @param[out] payload Output buffer.
          * @param payloadLen Output buffer length in bytes.
-         * @returns uint32_t Payload length (1 or 6), or 0 on a short buffer.
+         * @param refused Flag indicating the link's roaming was refused (pin or duplicate claim); the payload is then the
+         *  1 byte form a peer without roaming gets.
+         * @param version ROAMING protocol version negotiated for the link.
+         * @returns uint32_t Payload length (1 or roaming::CONFIG_ACK_ROAMING_LEN), or 0 on a short buffer.
          */
-        uint32_t buildConfigAck(uint8_t* payload, uint32_t payloadLen) const;
+        uint32_t buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused = false,
+            uint8_t version = roaming::ROAM_VERSION) const;
 
         /**
          * @brief Parses a hexadecimal identity string (optional 0x prefix, hex digits only).
@@ -195,6 +248,7 @@ namespace network
         uint32_t m_expires;
         std::vector<P25RoamingGroupSystem> m_groupSystems;
         roaming::UnitProfile m_unitProfile;
+        std::vector<P25RoamingPeerSystem> m_peerSystems;   //!< Downstream FNE peers pinned to one system each.
 
         /**
          * @brief Parses system.p25RoamingGroupSystems: a sequence of entries, each with netId and sysId (hexadecimal
@@ -212,6 +266,22 @@ namespace network
          * @returns bool True if the text is 1 - 65535 in decimal; otherwise, false.
          */
         static bool parseGroupId(const std::string& text, uint32_t& value);
+        /**
+         * @brief Parses system.p25RoamingPeerSystems: a sequence of entries, each with peerId (decimal, 1 - 999999999)
+         *  and netId and sysId (hexadecimal strings naming another system).
+         * @param node p25RoamingPeerSystems node (absent or an empty sequence pins no peer).
+         * @param[out] systems Parsed entries; written only on success.
+         * @returns bool True if every entry is well formed; false for a malformed entry, a WACN ID in BEE00 - BEEFF, this
+         *  system's own identity, or a peer ID listed twice.
+         */
+        bool parsePeerSystems(yaml::Node& node, std::vector<P25RoamingPeerSystem>& systems) const;
+        /**
+         * @brief Validates pinned peers: each peer ID 1 - 999999999 listed once, each system assigned, outside BEE00 -
+         *  BEEFF and not this system.
+         * @param systems Pinned peers.
+         * @returns bool True if every entry is valid; otherwise, false.
+         */
+        bool validPeerSystems(const std::vector<P25RoamingPeerSystem>& systems) const;
     };
 } // namespace network
 

@@ -215,8 +215,6 @@ TEST_CASE("P25 roaming call control decoder rejects truncation and out-of-range 
         CHECK(rejects(NET_SUBFUNC::ROAM_CALL_SETUP));
         bytes = withBody({ 0x00U, 0x00U, 0x00U, 0x00U, 0x03U });                     // initial transmitter 3
         CHECK(rejects(NET_SUBFUNC::ROAM_CALL_SETUP));
-        bytes = withBody({ 0x00U });                                                 // progress 0
-        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_PROGRESS));
         bytes = withBody({ 0x00U, 0x80U, 0x00U });                                   // success without initial transmitter
         CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RESULT));
         bytes = withBody({ 0x29U, 0x80U, 0x00U });                                   // failure with flags
@@ -228,8 +226,6 @@ TEST_CASE("P25 roaming call control decoder rejects truncation and out-of-range 
         bytes = withBody({ 0x40U });                                                 // confirm flag other than RF
         CHECK(rejects(NET_SUBFUNC::ROAM_CALL_CONFIRM));
         bytes = withBody({ 0x02U, 0x00U });                                          // direction 2
-        CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RELEASE));
-        bytes = withBody({ 0x00U, 0x07U });                                          // reason 7
         CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RELEASE));
 
         bytes = withBody({ 0x00U, 0x00U });
@@ -245,6 +241,39 @@ TEST_CASE("P25 roaming call control decoder rejects truncation and out-of-range 
         bytes[10U] = 0x10U;                                                          // origin WACN over 20 bits
         CHECK(rejects(NET_SUBFUNC::ROAM_CALL_RELEASE));
         CHECK(untouched.callId == 0xDEADBEEFU);
+
+        // informational fields read leniently: an undefined progress is unspecified, an undefined release reason normal
+        CallMessage lenient;
+        bytes = withBody({ 0x00U });                                                 // progress 0 (unspecified)
+        REQUIRE(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_PROGRESS, bytes.data(), (uint32_t)bytes.size(), lenient) == RoamDecode::OK);
+        CHECK(lenient.progress == CallProgress::UNSPECIFIED);
+        bytes = withBody({ 0x02U });                                                 // progress 2 (maximum)
+        REQUIRE(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_PROGRESS, bytes.data(), (uint32_t)bytes.size(), lenient) == RoamDecode::OK);
+        CHECK(lenient.progress == CallProgress::NO_RF_AT_CALLED_SERV);
+        bytes = withBody({ 0x03U });                                                 // progress 3 (one past)
+        REQUIRE(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_PROGRESS, bytes.data(), (uint32_t)bytes.size(), lenient) == RoamDecode::OK);
+        CHECK(lenient.progress == CallProgress::UNSPECIFIED);
+        bytes = withBody({ 0x00U, 0x06U });                                          // reason 6 (maximum)
+        REQUIRE(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_RELEASE, bytes.data(), (uint32_t)bytes.size(), lenient) == RoamDecode::OK);
+        CHECK(lenient.reason == CallReleaseReason::ROAMED);
+        bytes = withBody({ 0x00U, 0x07U });                                          // reason 7 (one past)
+        REQUIRE(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_RELEASE, bytes.data(), (uint32_t)bytes.size(), lenient) == RoamDecode::OK);
+        CHECK(lenient.reason == CallReleaseReason::NORMAL);
+        bytes = withBody({ 0x01U, 0xFFU });
+        REQUIRE(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_RELEASE, bytes.data(), (uint32_t)bytes.size(), lenient) == RoamDecode::OK);
+        CHECK(lenient.direction == CallReleaseDir::TOWARD_CALLING);
+        CHECK(lenient.reason == CallReleaseReason::NORMAL);
+
+        // the encoder stays strict
+        uint8_t out[MSG_ROAM_CALL_MAX_LEN];
+        lenient.reason = 7U;
+        CHECK(P25RoamingCall::encode(lenient, out, sizeof(out)) == 0U);
+        lenient.subFunc = NET_SUBFUNC::ROAM_CALL_PROGRESS;
+        lenient.progress = 3U;
+        CHECK(P25RoamingCall::encode(lenient, out, sizeof(out)) == 0U);
+        lenient.version = 2U;
+        lenient.progress = CallProgress::RINGING;
+        CHECK(P25RoamingCall::encode(lenient, out, sizeof(out)) == 0U);
     }
 
     SECTION("Encoder_Refuses_Invalid_Messages") {
@@ -379,11 +408,17 @@ TEST_CASE("P25 roaming login negotiates unit call control compatibly", "[p25][ne
         REQUIRE(P25Roaming::parseConfig(config, peer));
         CHECK_FALSE(peer.unitCall);
 
-        // an unknown version is no offer; a non-numeric value fails the object
+        // a later version is an offer (the link uses version 1); 0 is none; a non-numeric value fails the object
         json::object future = plain;
         uint32_t two = 2U;
         future["unitCall"].set<uint32_t>(two);
         config["p25Roaming"].set<json::object>(future);
+        REQUIRE(P25Roaming::parseConfig(config, peer));
+        CHECK(peer.unitCall);
+        json::object none = plain;
+        uint32_t zero = 0U;
+        none["unitCall"].set<uint32_t>(zero);
+        config["p25Roaming"].set<json::object>(none);
         REQUIRE(P25Roaming::parseConfig(config, peer));
         CHECK_FALSE(peer.unitCall);
 
@@ -395,9 +430,9 @@ TEST_CASE("P25 roaming login negotiates unit call control compatibly", "[p25][ne
     }
 
     SECTION("ACK_Flag_Is_Bit_5_And_Ignored_By_Older_Peers") {
-        uint8_t payload[6U];
-        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, true) == 6U);
-        CHECK(std::vector<uint8_t>(payload, payload + 6U) == std::vector<uint8_t>({ 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU }));
+        uint8_t payload[CONFIG_ACK_ROAMING_LEN];
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, true) == 7U);
+        CHECK(std::vector<uint8_t>(payload, payload + 7U) == std::vector<uint8_t>({ 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U }));
 
         bool capable = false;
         bool unitCall = false;

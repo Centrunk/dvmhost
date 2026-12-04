@@ -38,6 +38,7 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_requestSeq(0U),
     m_random(),
     m_groupSystems(),
+    m_pinnedSystems(),
     m_groupHome(),
     m_groupServing(),
     m_groupTransit(),
@@ -46,7 +47,8 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_nextReportMember(ROAM_MAX_UNIT_ID + 1U),
     m_groupRetryHold(),
     m_groupStatusSent(),
-    m_localRegWatch()
+    m_localRegWatch(),
+    m_linkRecordCap(ROAM_MAX_LINK_RECORDS)
 {
     assert(host != nullptr);
 
@@ -74,10 +76,11 @@ bool P25RoamingService::enabled() const
 
 /* Records a link that completed login. */
 
-void P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall)
+bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall,
+    uint8_t version)
 {
     if (!link.valid()) {
-        return;
+        return false;
     }
 
     ActionList actions;
@@ -97,6 +100,24 @@ void P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
         capable = false;
     }
 
+    // A downstream FNE's system identity is self-declared, so a system is held by the first link that is up and claims
+    //  it; a later claim by another link is refused until the holder goes down. The same link logging in again replaces
+    //  its own claim. A system pinned to downstream peers is never held over an upstream link.
+    const uint32_t claimKey = SUID::systemKey(netId, sysId);
+    if (capable && fne && netId != 0U && sysId != 0U) {
+        auto held = m_systems.find(claimKey);
+        if (held != m_systems.end() && !(held->second == link) && m_links.find(held->second.key()) != m_links.end()) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u claims netId = $%05X, sysId = $%03X already held by %s %u, link is not roaming capable",
+                linkName(link), link.peerId, netId, sysId, linkName(held->second), held->second.peerId);
+            capable = false;
+        }
+        else if (link.upstream && m_pinnedSystems.find(claimKey) != m_pinnedSystems.end()) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u claims netId = $%05X, sysId = $%03X pinned to downstream peers, link is not roaming capable",
+                linkName(link), link.peerId, netId, sysId);
+            capable = false;
+        }
+    }
+
     // a reconnecting link may carry a new identity
     for (auto it = m_systems.begin(); it != m_systems.end();) {
         if (it->second == link) {
@@ -114,11 +135,12 @@ void P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
     state.netId = netId;
     state.sysId = sysId;
     state.unitCall = capable && unitCall;
+    state.version = P25Roaming::knownVersion(version) ? version : ROAM_VERSION;
     m_links[link.key()] = state;
 
     // each FNE keeps a table (WACN, System ID) -> peer link
     if (capable && fne && netId != 0U && sysId != 0U && !isOwnSystem(netId, sysId)) {
-        m_systems[SUID::systemKey(netId, sysId)] = link;
+        m_systems[claimKey] = link;
     }
 
     if (capable && link.upstream && !m_upstreamDefault.valid()) {
@@ -137,6 +159,7 @@ void P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
 
     lock.unlock();
     runActions(actions);
+    return capable;
 }
 
 /* Removes a link. */
@@ -183,6 +206,15 @@ bool P25RoamingService::linkCallControl(const P25RoamingLink& link, bool& fne) c
 
     fne = it->second.fne;
     return true;
+}
+
+/* Gets the ROAMING protocol version negotiated on a link. */
+
+uint8_t P25RoamingService::linkVersion(const P25RoamingLink& link) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_links.find(link.key());
+    return (it == m_links.end()) ? ROAM_VERSION : it->second.version;
 }
 
 /* Gets this FNE's system identity. */
@@ -264,13 +296,30 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
 
     ActionList actions;
 
+    // a version this build does not implement: a request is answered GEN_PROC_UNSUPPORTED, a response is dropped
+    if (!P25Roaming::knownVersion(data[0U])) {
+        uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
+        const uint32_t len = P25Roaming::encodeVersionReject(subFunc, data, length, buffer, sizeof(buffer));
+        if (len > 0U) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u unsupported version = %u, subFunc = $%02X, answered GEN_PROC_UNSUPPORTED",
+                linkName(ingress), ingress.peerId, (uint32_t)data[0U], subFunc);
+            queueRoamingSend(actions, m_host, ingress, NET_SUBFUNC::ROAM_GEN_RSP, buffer, len);
+        }
+        else {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u unsupported version = %u, subFunc = $%02X, len = %u, dropped",
+                linkName(ingress), ingress.peerId, (uint32_t)data[0U], subFunc, length);
+        }
+
+        runActions(actions);
+        return;
+    }
+
     // an unknown request is answered GEN_PROC_UNSUPPORTED; an unknown response is dropped (BACA 5.5 Gen Req 4-5)
     if (P25Roaming::messageLength(subFunc) == 0U) {
         uint8_t version = 0U;
         uint8_t hopCount = 0U;
         uint32_t txnId = 0U;
-        if (P25Roaming::isRequest(subFunc) && P25Roaming::decodeHeader(data, length, version, hopCount, txnId) == RoamDecode::OK &&
-            version == ROAM_VERSION) {
+        if (P25Roaming::isRequest(subFunc) && P25Roaming::decodeHeader(data, length, version, hopCount, txnId) == RoamDecode::OK) {
             LogWarning(LOG_MASTER, "P25 ROAMING, %s %u unsupported request subFunc = $%02X, txnId = %08X, answered GEN_PROC_UNSUPPORTED",
                 linkName(ingress), ingress.peerId, subFunc, txnId);
             RoamingMessage rsp;
@@ -278,6 +327,8 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
             rsp.txnId = txnId;
             rsp.rejectedSubFunc = subFunc;
             rsp.result = RoamResult::GEN_PROC_UNSUPPORTED;
+
+            std::lock_guard<std::mutex> lock(m_mutex);
             queueSend(actions, ingress, rsp);
         }
         else {
@@ -691,6 +742,25 @@ void P25RoamingService::setGroupSystems(const std::vector<P25RoamingGroupSystem>
     }
 }
 
+/* Sets the systems pinned to downstream FNE peers. */
+
+void P25RoamingService::setPinnedSystems(const std::vector<P25RoamingPeerSystem>& systems)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_pinnedSystems.clear();
+    for (const P25RoamingPeerSystem& system : systems) {
+        m_pinnedSystems.insert(SUID::systemKey(system.netId, system.sysId));
+    }
+}
+
+/* Sets the per-link record cap. */
+
+void P25RoamingService::setLinkRecordCap(uint32_t cap)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_linkRecordCap = cap;
+}
+
 /* Records the affiliation of a unit to a group homed in another system. */
 
 bool P25RoamingService::groupAffiliation(const SGID& sgid, uint32_t peerId, uint32_t unitId, uint64_t nowMs)
@@ -943,14 +1013,76 @@ uint32_t P25RoamingService::nextTxnId(const P25RoamingLink& link)
 
 void P25RoamingService::queueSend(ActionList& actions, const P25RoamingLink& link, const RoamingMessage& msg) const
 {
+    RoamingMessage out = msg;
+    auto it = m_links.find(link.key());
+    out.version = (it == m_links.end()) ? ROAM_VERSION : it->second.version;
+
     uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
-    const uint32_t length = P25Roaming::encode(msg, buffer, sizeof(buffer));
+    const uint32_t length = P25Roaming::encode(out, buffer, sizeof(buffer));
     if (length == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING, failed to encode subFunc = $%02X, txnId = %08X", msg.subFunc, msg.txnId);
         return;
     }
 
     queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, length);
+}
+
+/* Checks whether a request from a link fits the per-link caps. */
+
+bool P25RoamingService::linkHasRoom(const P25RoamingLink& ingress, const RoamingMessage& msg) const
+{
+    uint32_t pending = 0U;
+    for (const auto& entry : m_pending) {
+        if (entry.second.ingress == ingress && ++pending >= m_linkRecordCap) {
+            return false;
+        }
+    }
+
+    // a refresh of a record already behind the link adds nothing
+    if (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG) {
+        auto held = m_serving.find(msg.suid.pack());
+        if (held != m_serving.end() && held->second.link == ingress) {
+            return true;
+        }
+
+        uint32_t served = 0U;
+        for (const auto& entry : m_serving) {
+            if (entry.second.link == ingress && ++served >= m_linkRecordCap) {
+                return false;
+            }
+        }
+    }
+    else if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG) {
+        auto held = m_groupTransit.find(std::make_pair(msg.sgid.pack(), rfssKey(msg.serving)));
+        if (held != m_groupTransit.end() && held->second.link == ingress) {
+            return true;
+        }
+
+        uint32_t transit = 0U;
+        for (const auto& entry : m_groupTransit) {
+            if (entry.second.link == ingress && ++transit >= m_linkRecordCap) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+/* Queues the rate-limited warning for a request refused at a per-link cap. */
+
+void P25RoamingService::queueCapWarning(ActionList& actions, const P25RoamingLink& ingress, uint8_t subFunc, uint32_t txnId) const
+{
+    // the limiter takes a TrafficNetwork lock, so it runs after the service lock is released
+    P25RoamingServiceHost* host = m_host;
+    const uint32_t cap = m_linkRecordCap;
+    actions.push_back([host, ingress, subFunc, txnId, cap]() {
+        uint32_t suppressed = 0U;
+        if (host->ingressDropWarn(ingress.peerId, suppressed)) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u holds %u records, subFunc = $%02X, txnId = %08X, refused (%u similar suppressed)",
+                linkName(ingress), ingress.peerId, cap, subFunc, txnId, suppressed);
+        }
+    });
 }
 
 /* Queues the response to a request with a result. */
@@ -1007,6 +1139,18 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
         LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X names this system as serving RFSS, sgid = $%05X.$%03X.$%04X, txnId = %08X, dropped",
             linkName(ingress), ingress.peerId, msg.subFunc, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.txnId);
         return;
+    }
+
+    // A unit Serving Registration or Deregistration names the serving RFSS that sent it. A site host is an RFSS of this
+    //  system and never relays, so it names this system; one from another FNE naming this system is a loop or a forgery.
+    if (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG || msg.subFunc == NET_SUBFUNC::ROAM_SERVING_DEREG) {
+        const bool servingOwn = isOwnSystem(msg.serving.netId, msg.serving.sysId);
+        if (linkIsFne(ingress) == servingOwn) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X names serving RFSS $%05X.$%03X RFSS $%02X, which this link cannot speak for, suid = $%05X.$%03X.$%06X, txnId = %08X, dropped",
+                linkName(ingress), ingress.peerId, msg.subFunc, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.suid.netId,
+                msg.suid.sysId, msg.suid.unitId, msg.txnId);
+            return;
+        }
     }
 
     switch (msg.subFunc) {
@@ -1239,6 +1383,17 @@ void P25RoamingService::forwardTowardServing(ActionList& actions, const P25Roami
         return;
     }
 
+    // The home's requests retrace the accepted registration: the home sends on the link the registration reached it on,
+    //  and each FNE between relays on the link the success came back on. A request on any other link did not come from
+    //  the home that accepted the SU, and is answered as for an SU not served here.
+    if (it->second.homeLink.valid() && !(it->second.homeLink == ingress)) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X for an SU registered toward its home over %s %u, suid = $%05X.$%03X.$%06X, txnId = %08X, answered MME_SU_UNKNOWN",
+            linkName(ingress), ingress.peerId, msg.subFunc, linkName(it->second.homeLink), it->second.homeLink.peerId, msg.suid.netId,
+            msg.suid.sysId, msg.suid.unitId, msg.txnId);
+        queueReply(actions, ingress, msg, RoamResult::MME_SU_UNKNOWN);
+        return;
+    }
+
     forward(actions, ingress, it->second.link, msg, nowMs);
 }
 
@@ -1254,6 +1409,18 @@ void P25RoamingService::forward(ActionList& actions, const P25RoamingLink& ingre
     const std::pair<uint64_t, uint32_t> key = std::make_pair(egress.key(), msg.txnId);
     if (m_pending.find(key) != m_pending.end()) {
         LogWarning(LOG_MASTER, "P25 ROAMING, duplicate transaction txnId = %08X toward %s %u, dropped", msg.txnId, linkName(egress), egress.peerId);
+        return;
+    }
+
+    // a link past its caps is refused as if there were no route: an FNE gets the failure, a host times out as FAILED
+    if (!linkHasRoom(ingress, msg)) {
+        queueCapWarning(actions, ingress, msg.subFunc, msg.txnId);
+        if (P25Roaming::isGroup(msg.subFunc)) {
+            queueReply(actions, ingress, msg, RoamResult::MME_SG_UNKNOWN);
+        }
+        else if (linkIsFne(ingress)) {
+            queueReply(actions, ingress, msg, RoamResult::MME_SU_UNKNOWN);
+        }
         return;
     }
 
@@ -1372,6 +1539,7 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
             ServingRecord rec;
             rec.suid = msg.suid;
             rec.link = pending.ingress;
+            rec.homeLink = from;
             rec.requestSeq = pending.requestSeq;
             rec.serving = pending.serving;
             rec.hasProfile = msg.hasUnitProfile;
@@ -1394,6 +1562,7 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
             rec.sgid = msg.sgid;
             rec.serving = pending.serving;
             rec.link = pending.ingress;
+            rec.homeLink = from;
             rec.expiresAtMs = nowMs + ((uint64_t)msg.expires * 1000U);
             m_groupTransit[key] = rec;
         }
@@ -1667,6 +1836,15 @@ void P25RoamingService::forwardGroupTowardServing(ActionList& actions, const P25
         LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X for a serving RFSS $%05X.$%03X RFSS $%02X not registered behind another link, sgid = $%05X.$%03X.$%04X, txnId = %08X, answered MME_SG_UNKNOWN",
             linkName(ingress), ingress.peerId, msg.subFunc, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.sgid.netId,
             msg.sgid.sysId, msg.sgid.groupId, msg.txnId);
+        queueReply(actions, ingress, msg, RoamResult::MME_SG_UNKNOWN);
+        return;
+    }
+
+    // the group home's requests retrace the accepted registration (see forwardTowardServing)
+    if (it->second.homeLink.valid() && !(it->second.homeLink == ingress)) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X for a serving RFSS $%05X.$%03X RFSS $%02X registered toward the group home over %s %u, sgid = $%05X.$%03X.$%04X, txnId = %08X, answered MME_SG_UNKNOWN",
+            linkName(ingress), ingress.peerId, msg.subFunc, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId,
+            linkName(it->second.homeLink), it->second.homeLink.peerId, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.txnId);
         queueReply(actions, ingress, msg, RoamResult::MME_SG_UNKNOWN);
         return;
     }
@@ -2185,6 +2363,22 @@ void P25RoamingService::handleHostGroupReport(ActionList& actions, const P25Roam
         queueGroupStatus(actions, ingress, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, msg.txnId, msg.sgid, RoamGroupStatus::REJECTED,
             GroupServiceProfile());
         return;
+    }
+
+    // a host past its cap is refused before anything changes
+    if (it == m_hostGroupReports.end()) {
+        auto first = m_hostGroupReports.lower_bound(std::make_pair(ingress.peerId, (uint64_t)0U));
+        uint32_t held = 0U;
+        for (auto r = first; r != m_hostGroupReports.end() && r->first.first == ingress.peerId; ++r) {
+            ++held;
+        }
+
+        if (held >= m_linkRecordCap) {
+            queueCapWarning(actions, ingress, msg.subFunc, msg.txnId);
+            queueGroupStatus(actions, ingress, NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, msg.txnId, msg.sgid, RoamGroupStatus::REJECTED,
+                GroupServiceProfile());
+            return;
+        }
     }
 
     // A report holds one member ID per (host, unit) for its lifetime, so a report naming another group moves the

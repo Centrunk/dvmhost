@@ -799,6 +799,7 @@ TEST_CASE("Transit FNE relays group mobility and routes the group home's request
     REQUIRE(transit.groupTransitRecords().size() == 1U);
     CHECK(transit.groupTransitRecords()[0U].serving == SERVING_13B);
     CHECK(transit.groupTransitRecords()[0U].link == FNE_A);
+    CHECK(transit.groupTransitRecords()[0U].homeLink == UPSTREAM);
     const std::vector<P25RoamingService::GroupHomeRecord> links = home.groupServingLinks(SG);
     CHECK(std::any_of(links.begin(), links.end(), [](const P25RoamingService::GroupHomeRecord& rec) { return rec.link == FNE_B; }));
     CHECK(transit.groupServingRecords().empty());                                       // transit holds no interest
@@ -844,6 +845,17 @@ TEST_CASE("Transit FNE relays group mobility and routes the group home's request
         CHECK(transit.groupTransitRecords().size() == 1U);
         transit.clock(18000000U);
         CHECK(transit.groupTransitRecords().empty());
+    }
+
+    SECTION("a group home request on a link the registration was not forwarded on is refused")
+    {
+        // another system's FNE asks for the serving RFSS whose registration went toward the group home over UPSTREAM
+        transit.linkUp(FNE_B, true, true, 0xDEE00U, 0x777U);
+        deliver(transit, FNE_B, groupRequest(NET_SUBFUNC::ROAM_GRP_HOME_DEREG, SG, SERVING_13B, 0x0603U, RoamQualifier::NON_ROAMED), 3000U);
+        CHECK(lastSent(transitHost, FNE_B, NET_SUBFUNC::ROAM_GRP_HOME_DEREG_RSP).result == RoamResult::MME_SG_UNKNOWN);
+        CHECK(transit.pendingCount() == 0U);
+        CHECK(transit.groupTransitRecords().size() == 1U);
+        CHECK(stateOf(serving, SG) == GroupRegState::REGISTERED);
     }
 
     SECTION("a group request naming this system as its serving RFSS is dropped")

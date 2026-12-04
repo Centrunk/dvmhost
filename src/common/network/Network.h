@@ -494,6 +494,12 @@ namespace network
          */
         bool isMasterP25UnitCall() const { return m_masterP25UnitCall; }
         /**
+         * @brief Gets the ROAMING protocol version negotiated with the master (the version octet of its RPTC ACK; a
+         *  6 byte roaming payload means version 1).
+         * @returns uint8_t Negotiated version, valid while P25 roaming is active.
+         */
+        uint8_t getMasterP25Version() const { return m_masterP25Version; }
+        /**
          * @brief Gets whether the master this peer is logged in to answered P25 roaming capable, that is whether it
          *  understands P25 parties named by their home identity (NET_CTRL_SRC_SUID / NET_CTRL_DST_SUID and the home
          *  system of a grant request or release), whether or not this peer offered roaming. The same rule decides
@@ -735,6 +741,8 @@ namespace network
         std::atomic<uint32_t> m_masterP25SysId;
         /** @brief Flag indicating the master confirmed unit call control in the RPTC ACK. */
         std::atomic<bool> m_masterP25UnitCall;
+        /** @brief ROAMING protocol version negotiated in the RPTC ACK. */
+        std::atomic<uint8_t> m_masterP25Version;
         /**
          * @brief Flag indicating the RPTC ACK carried the P25 roaming capability bit, whether or not this peer offered
          *  roaming; such a master understands parties named by their home identity and protocol-tagged unit

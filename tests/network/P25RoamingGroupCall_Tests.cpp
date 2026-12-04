@@ -276,11 +276,26 @@ TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[p25]
         bytes[13U] = 0x10U;                                                     // SGID System ID above $FFF
         CHECK(decodeDeny(bytes) == RoamDecode::OUT_OF_RANGE);
 
+        // the deny reason is informational: 0 is unspecified and an undefined reason reads as unspecified
+        GroupCallMessage deny;
         bytes = good;
         bytes[35U] = 0x00U;                                                     // deny reason 0
-        CHECK(decodeDeny(bytes) == RoamDecode::OUT_OF_RANGE);
+        REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_DENY, bytes.data(), (uint32_t)bytes.size(), deny) == RoamDecode::OK);
+        CHECK(deny.reason == GroupPttDeny::UNSPECIFIED);
+        bytes[35U] = 0x05U;                                                     // the last reason
+        REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_DENY, bytes.data(), (uint32_t)bytes.size(), deny) == RoamDecode::OK);
+        CHECK(deny.reason == GroupPttDeny::PREEMPTED);
         bytes[35U] = 0x06U;                                                     // one past the last reason
-        CHECK(decodeDeny(bytes) == RoamDecode::OUT_OF_RANGE);
+        REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_DENY, bytes.data(), (uint32_t)bytes.size(), deny) == RoamDecode::OK);
+        CHECK(deny.reason == GroupPttDeny::UNSPECIFIED);
+
+        // the encoder stays strict
+        uint8_t out[MSG_ROAM_GRP_CALL_MAX_LEN];
+        deny.reason = 0x06U;
+        CHECK(P25RoamingGroupCall::encode(deny, out, sizeof(out)) == 0U);
+        deny.reason = GroupPttDeny::UNSPECIFIED;
+        CHECK(P25RoamingGroupCall::encode(deny, out, sizeof(out)) == MSG_ROAM_GRP_PTT_DENY_LEN);
+        CHECK(out[35U] == 0x00U);
 
         bytes = good;
         bytes[23U] = bytes[24U] = bytes[25U] = bytes[26U] = bytes[27U] = bytes[28U] = bytes[29U] = bytes[30U] = 0x00U;
@@ -330,20 +345,14 @@ TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[p25]
     }
 }
 
-TEST_CASE("Group call release accepts exactly the defined reasons", "[p25][network][roaming][grpcall]")
+TEST_CASE("Group call release reasons are contiguous and an undefined one reads as normal", "[p25][network][roaming][grpcall]")
 {
     // hand-assembled release: common 23 bytes, scope SEGMENT, then the reason byte under test
-    auto decodeReason = [](uint8_t reason) {
+    auto decodeReason = [](uint8_t reason, uint8_t& decoded) {
         const std::vector<uint8_t> bytes = expected({ 0x00U, reason });
         GroupCallMessage msg;
-        msg.callId = 0x55555555U;
         const RoamDecode::E status = P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, bytes.data(), (uint32_t)bytes.size(), msg);
-        if (status == RoamDecode::OK) {
-            CHECK(msg.reason == reason);
-        }
-        else {
-            CHECK(msg.callId == 0x55555555U);
-        }
+        decoded = msg.reason;
         return status;
     };
 
@@ -352,22 +361,37 @@ TEST_CASE("Group call release accepts exactly the defined reasons", "[p25][netwo
     uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
 
     SECTION("Defined") {
-        for (uint8_t reason : { (uint8_t)GroupReleaseReason::NORMAL, (uint8_t)GroupReleaseReason::HANG_TIME,
-                (uint8_t)GroupReleaseReason::NO_RESPONSE, (uint8_t)GroupReleaseReason::LINK_DOWN,
-                (uint8_t)GroupReleaseReason::DEREGISTERED, (uint8_t)GroupReleaseReason::NO_MEMBERS }) {
-            CHECK(decodeReason(reason) == RoamDecode::OK);
+        // the wire values 0 - 5, in order
+        CHECK((uint8_t)GroupReleaseReason::NORMAL == 0x00U);
+        CHECK((uint8_t)GroupReleaseReason::HANG_TIME == 0x01U);
+        CHECK((uint8_t)GroupReleaseReason::NO_RESPONSE == 0x02U);
+        CHECK((uint8_t)GroupReleaseReason::LINK_DOWN == 0x03U);
+        CHECK((uint8_t)GroupReleaseReason::DEREGISTERED == 0x04U);
+        CHECK((uint8_t)GroupReleaseReason::NO_MEMBERS == 0x05U);
+        for (uint8_t reason = 0x00U; reason <= 0x05U; reason++) {
+            uint8_t decoded = 0xAAU;
+            CHECK(decodeReason(reason, decoded) == RoamDecode::OK);
+            CHECK(decoded == reason);
             msg.reason = reason;
             CHECK(encode(msg) == expected({ 0x00U, reason }));
         }
     }
 
     SECTION("Undefined") {
-        // 4 is unassigned, 7 is one past the last reason
-        for (uint8_t reason : { (uint8_t)0x04U, (uint8_t)0x07U, (uint8_t)0xFFU }) {
-            CHECK(decodeReason(reason) == RoamDecode::OUT_OF_RANGE);
+        // 6 is one past the last reason
+        for (uint8_t reason : { (uint8_t)0x06U, (uint8_t)0x07U, (uint8_t)0xFFU }) {
+            uint8_t decoded = 0xAAU;
+            CHECK(decodeReason(reason, decoded) == RoamDecode::OK);
+            CHECK(decoded == GroupReleaseReason::NORMAL);
             msg.reason = reason;
             CHECK(P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer)) == 0U);
         }
+    }
+
+    SECTION("Scope_Stays_Strict") {
+        const std::vector<uint8_t> bytes = expected({ 0x02U, 0x00U });
+        GroupCallMessage out;
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, bytes.data(), (uint32_t)bytes.size(), out) == RoamDecode::OUT_OF_RANGE);
     }
 }
 

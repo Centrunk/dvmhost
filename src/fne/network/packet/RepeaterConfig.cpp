@@ -105,7 +105,7 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         // the neighbor decision uses the same precedence as the peer class assigned below
                         const bool neighborOffer = resolveOfferedPeerClass(offered) == PEER_CONN_CLASS_NEIGHBOR;
                         roaming::RoamingPeerConfig peerRoaming;
-                        const RoamingLogin::E roamingLogin = network->m_roamingConfig.evaluateLogin(offered, neighborOffer, peerRoaming);
+                        const RoamingLogin::E roamingLogin = network->m_roamingConfig.evaluateLogin(offered, neighborOffer, peerRoaming, peerId);
                         if (roamingLogin == RoamingLogin::REJECT_MISMATCH) {
                             LogError(LOG_MASTER, "PEER %u RPTC NAK, P25 identity mismatch, peer netId = $%05X, sysId = $%03X, system netId = $%05X, sysId = $%03X",
                                 peerId, peerRoaming.netId, peerRoaming.sysId, network->m_roamingConfig.netId(), network->m_roamingConfig.sysId());
@@ -131,6 +131,19 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
 
                             LogWarning(LOG_MASTER, "PEER %u (%s) downstream FNE offers this system's own P25 identity, netId = $%05X, sysId = $%03X, link is not roaming capable",
                                 peerId, offeredIdentity.c_str(), peerRoaming.netId, peerRoaming.sysId);
+                        }
+
+                        // a pin refuses roaming only; the peer logs in as one without it
+                        if (roamingLogin == RoamingLogin::PIN_REFUSED) {
+                            uint32_t pinNetId = 0U, pinSysId = 0U;
+                            if (network->m_roamingConfig.peerPin(peerId, pinNetId, pinSysId)) {
+                                LogWarning(LOG_MASTER, "PEER %u downstream FNE claims P25 netId = $%05X, sysId = $%03X, pinned to netId = $%05X, sysId = $%03X, link is not roaming capable",
+                                    peerId, peerRoaming.netId, peerRoaming.sysId, pinNetId, pinSysId);
+                            }
+                            else {
+                                LogWarning(LOG_MASTER, "PEER %u downstream FNE claims P25 netId = $%05X, sysId = $%03X, pinned to other peers, link is not roaming capable",
+                                    peerId, peerRoaming.netId, peerRoaming.sysId);
+                            }
                         }
 
                         connection->config(v.get<json::object>());
@@ -161,20 +174,13 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                             homeIdentity->second.get<bool>();
                         const bool roamingAware = homeIdentityPeer || offered.find("p25Roaming") != offered.end();
 
-                        uint8_t buffer[roaming::CONFIG_ACK_ROAMING_LEN];
-                        ::memset(buffer, 0x00U, sizeof(buffer));
-                        uint32_t ackLength = roamingAware ? network->m_roamingConfig.buildConfigAck(buffer, sizeof(buffer)) : 0U;
-                        if (ackLength == 0U) {
-                            buffer[0U] = roaming::CONFIG_ACK_ALT_DIAG_PORT;
-                            ackLength = 1U;
-                        }
+                        // the payload is built once the mobility service has recorded the link (below), as a
+                        //  claim of a system another link already holds is refused there
+                        bool roamingRefused = roamingLogin == RoamingLogin::PIN_REFUSED;
 
-                        connection->p25RoamingCapable(roamingLogin == RoamingLogin::CAPABLE);
+                        // roaming capability is raised once the mobility service has recorded the link
+                        connection->p25RoamingCapable(false);
                         connection->p25HomeIdentity(homeIdentityPeer);
-                        if (roamingLogin == RoamingLogin::CAPABLE) {
-                            LogInfoEx(LOG_MASTER, "PEER %u >> P25 Roaming [netId $%05X, sysId $%03X, rfssId $%02X]", peerId,
-                                peerRoaming.netId, peerRoaming.sysId, peerRoaming.rfssId);
-                        }
 
                         json::object peerConfig = connection->config();
 
@@ -365,8 +371,27 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         P25RoamingLink roamingLink;
                         roamingLink.peerId = peerId;
                         roamingLink.upstream = false;
-                        network->m_roaming->linkUp(roamingLink, roamingLogin == RoamingLogin::CAPABLE, neighborOffer,
-                            peerRoaming.netId, peerRoaming.sysId, peerRoaming.unitCall);
+                        const bool roamingCapable = network->m_roaming->linkUp(roamingLink, roamingLogin == RoamingLogin::CAPABLE,
+                            neighborOffer, peerRoaming.netId, peerRoaming.sysId, peerRoaming.unitCall, peerRoaming.version);
+                        if (roamingLogin == RoamingLogin::CAPABLE && !roamingCapable && neighborOffer) {
+                            roamingRefused = true;
+                        }
+
+                        connection->p25RoamingCapable(roamingCapable);
+                        if (roamingCapable) {
+                            LogInfoEx(LOG_MASTER, "PEER %u >> P25 Roaming [netId $%05X, sysId $%03X, rfssId $%02X, version %u]", peerId,
+                                peerRoaming.netId, peerRoaming.sysId, peerRoaming.rfssId, (uint32_t)peerRoaming.version);
+                        }
+
+                        // a refused claim gets the 1 byte payload a peer without roaming gets
+                        uint8_t buffer[roaming::CONFIG_ACK_ROAMING_LEN];
+                        ::memset(buffer, 0x00U, sizeof(buffer));
+                        uint32_t ackLength = roamingAware ? network->m_roamingConfig.buildConfigAck(buffer, sizeof(buffer), roamingRefused,
+                            peerRoaming.version) : 0U;
+                        if (ackLength == 0U) {
+                            buffer[0U] = roaming::CONFIG_ACK_ALT_DIAG_PORT;
+                            ackLength = 1U;
+                        }
 
                         network->writePeerACK(peerId, streamId, buffer, ackLength);
                         LogInfoEx(LOG_MASTER, "PEER %u RPTC ACK, completed the configuration exchange", peerId);

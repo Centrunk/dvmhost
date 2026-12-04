@@ -585,6 +585,13 @@ namespace network
              * @returns bool True if the unit has a RID ACL entry that is disabled; otherwise, false.
              */
             bool isHomeUnitInhibited(uint32_t unitId) override;
+            /**
+             * @brief Rate-limits the warning for P25 roaming input from a peer that is refused (roamingIngressDropWarn()).
+             * @param peerId Peer ID.
+             * @param[out] suppressed Number of such warnings for the peer suppressed since the last one logged.
+             * @returns bool True if the warning should be logged now; otherwise, false.
+             */
+            bool ingressDropWarn(uint32_t peerId, uint32_t& suppressed) override;
 
         private:
             TrafficNetwork* m_network;

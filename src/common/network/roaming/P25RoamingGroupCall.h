@@ -114,12 +114,14 @@ namespace network
         }
 
         /**
-         * @brief PTT_DENY reasons (DVM; a BACA PTT Transmit Deny carries no reason).
+         * @brief PTT_DENY reasons (DVM; a BACA PTT Transmit Deny carries no reason). The reason is informational: the
+         *  decoder reads an undefined value as UNSPECIFIED, so a denial from a newer peer still takes effect.
          * @ingroup network_core
          */
         namespace GroupPttDeny {
             /** @brief Reasons */
             enum E : uint8_t {
+                UNSPECIFIED = 0U,                       //!< The floor is denied for a reason not stated (or an undefined value)
                 BUSY = 1U,                              //!< Another talker holds the floor and may not be interrupted
                 PROTECTION = 2U,                        //!< The protected state of the talk spurt is not allowed (g-sec)
                 NOT_ALLOWED = 3U,                       //!< The group service profile does not allow the talk spurt
@@ -141,19 +143,19 @@ namespace network
         }
 
         /**
-         * @brief GRP_CALL_RELEASE reasons (DVM; a SIP BYE carries no reason).
+         * @brief GRP_CALL_RELEASE reasons (DVM; a SIP BYE carries no reason). The reason is informational: the decoder
+         *  reads a value above NO_MEMBERS as NORMAL, so a release from a newer peer still ends the segment or call.
          * @ingroup network_core
          */
         namespace GroupReleaseReason {
             /** @brief Reasons */
             enum E : uint8_t {
-                NORMAL = 0U,                            //!< Ended normally
+                NORMAL = 0U,                            //!< Ended normally (also an undefined value)
                 HANG_TIME = 1U,                         //!< Tgchhangtime expired at the group home
                 NO_RESPONSE = 2U,                       //!< A neighbour did not answer in time
                 LINK_DOWN = 3U,                         //!< Connectivity to a neighbour was lost
-                // 4 is unassigned; encode and decode reject it
-                DEREGISTERED = 5U,                     //!< The serving RFSS is no longer registered for the group
-                NO_MEMBERS = 6U                         //!< The serving RFSS holds no affiliation to the group
+                DEREGISTERED = 4U,                      //!< The serving RFSS is no longer registered for the group
+                NO_MEMBERS = 5U                         //!< The serving RFSS holds no affiliation to the group
             };
         }
 
@@ -249,12 +251,6 @@ namespace network
              * @returns bool True if every field the sub-function carries is in range; otherwise, false.
              */
             static bool validate(const GroupCallMessage& msg);
-            /**
-             * @brief Checks whether a reason is a defined release reason (GroupReleaseReason::E).
-             * @param reason Release reason.
-             * @returns bool True if defined; otherwise, false (including the unassigned value 4).
-             */
-            static bool validReleaseReason(uint8_t reason);
         };
     } // namespace roaming
 } // namespace network

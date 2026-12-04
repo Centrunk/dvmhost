@@ -301,6 +301,7 @@ void TrafficNetwork::setP25RoamingConfig(const P25RoamingConfig& config)
     // a zero identity disables the mobility service
     m_roaming->setIdentity(config.netId(), config.sysId(), config.expires());
     m_roaming->setGroupSystems(config.groupSystems());
+    m_roaming->setPinnedSystems(config.peerSystems());
 }
 
 /* Helper to set configuration options. */
@@ -2141,6 +2142,20 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
                 if (findPeer(peerId) != connection)
                     return false;
 
+                // a peer holds at most what its bulk snapshot can restore; an SU it already holds is always updated
+                if (subFunc != NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID) {
+                    fne_lookups::P25ForeignAffiliationLookup::Entry held;
+                    const bool known = m_foreignAffiliations.find(entry.suid, held) && held.peerId == peerId;
+                    if (!known && m_foreignAffiliations.peerCount(peerId) >= fne_lookups::FOREIGN_MAX_SUIDS_PER_PEER) {
+                        uint32_t suppressed = 0U;
+                        if (roamingIngressDropWarn(peerId, suppressed)) {
+                            LogWarning(LOG_MASTER, "PEER %u SUID announcement past %u foreign SUs, suid = $%05X.$%03X.$%06X, dropped (%u similar suppressed)",
+                                peerId, fne_lookups::FOREIGN_MAX_SUIDS_PER_PEER, entry.suid.netId, entry.suid.sysId, entry.suid.unitId, suppressed);
+                        }
+                        return false;
+                    }
+                }
+
                 if (subFunc == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID) {
                     m_foreignAffiliations.registerUnit(entry.suid, peerId);
                     m_unitRouteRegistry.updateSuid(entry.suid, peerId, ssrc, now);
@@ -2384,7 +2399,9 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
         link.peerId = entry.first;
         link.upstream = true;
         if (active) {
-            m_roaming->linkUp(link, true, true, peer->getMasterP25NetId(), peer->getMasterP25SysId(), peer->isMasterP25UnitCall());
+            // a refused claim (a system another link holds, or one pinned to downstream peers) is logged by the service
+            m_roaming->linkUp(link, true, true, peer->getMasterP25NetId(), peer->getMasterP25SysId(), peer->isMasterP25UnitCall(),
+                peer->getMasterP25Version());
         }
         else {
             roamingLinkDown(link);
@@ -2407,6 +2424,13 @@ bool TrafficNetwork::RoamingHostAdapter::sendRoaming(const P25RoamingLink& link,
 
     return m_network->writePeer(link.peerId, m_network->m_peerId, { NET_FUNC::ROAMING, (NET_SUBFUNC::ENUM)subFunc }, data, length,
         RTP_END_OF_CALL_SEQ, m_network->createStreamId());
+}
+
+/* Rate-limits the warning for P25 roaming input from a peer that is refused. */
+
+bool TrafficNetwork::RoamingHostAdapter::ingressDropWarn(uint32_t peerId, uint32_t& suppressed)
+{
+    return m_network->roamingIngressDropWarn(peerId, suppressed);
 }
 
 /* Checks the RID ACL: the unit must be present and enabled. */

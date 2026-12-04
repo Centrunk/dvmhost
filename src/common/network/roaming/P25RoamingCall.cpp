@@ -139,7 +139,7 @@ RoamDecode::E P25RoamingCall::decode(uint8_t subFunc, const uint8_t* data, uint3
     out.version = data[0U];
     out.hopCount = data[1U];
     out.segmentId = GET_UINT32(data, 2U);
-    if (out.version != ROAM_VERSION) {
+    if (!P25Roaming::knownVersion(out.version)) {
         return RoamDecode::BAD_VERSION;
     }
 
@@ -158,7 +158,11 @@ RoamDecode::E P25RoamingCall::decode(uint8_t subFunc, const uint8_t* data, uint3
         out.initialTx = data[36U];
         break;
     case NET_SUBFUNC::ROAM_CALL_PROGRESS:
+        // progress is informational: an undefined value still restarts the setup timer
         out.progress = data[32U];
+        if (out.progress > CallProgress::NO_RF_AT_CALLED_SERV) {
+            out.progress = CallProgress::UNSPECIFIED;
+        }
         break;
     case NET_SUBFUNC::ROAM_CALL_RESULT:
         out.result = data[32U];
@@ -169,8 +173,13 @@ RoamDecode::E P25RoamingCall::decode(uint8_t subFunc, const uint8_t* data, uint3
         out.flags = data[32U];
         break;
     case NET_SUBFUNC::ROAM_CALL_RELEASE:
+        // the direction selects the side the release tears down and stays strict; the reason is informational, so an
+        //  undefined one still ends the call
         out.direction = data[32U];
         out.reason = data[33U];
+        if (out.reason > CallReleaseReason::ROAMED) {
+            out.reason = CallReleaseReason::NORMAL;
+        }
         break;
     default:
         break;
@@ -225,7 +234,8 @@ bool P25RoamingCall::isKnownResult(uint8_t result)
 bool P25RoamingCall::validate(const CallMessage& msg)
 {
     // every call names its parties and its calling serving RFSS by assigned, in-range identities (BACA Table 6)
-    if (!P25Roaming::validParty(msg.calling) || !P25Roaming::validParty(msg.called) || !SUID::validIdentity(msg.origin.netId, msg.origin.sysId)) {
+    if (!P25Roaming::knownVersion(msg.version) || !P25Roaming::validParty(msg.calling) || !P25Roaming::validParty(msg.called) ||
+        !SUID::validIdentity(msg.origin.netId, msg.origin.sysId)) {
         return false;
     }
 
@@ -234,7 +244,7 @@ bool P25RoamingCall::validate(const CallMessage& msg)
         return msg.targetRole <= CallRole::CALLED_SERVING && (msg.flags & ~SETUP_FLAGS_DEFINED) == 0U &&
             msg.priority <= ROAM_CALL_MAX_PRIORITY && msg.initialTx <= CallInitialTx::CALLED;
     case NET_SUBFUNC::ROAM_CALL_PROGRESS:
-        return msg.progress == CallProgress::RINGING || msg.progress == CallProgress::NO_RF_AT_CALLED_SERV;
+        return msg.progress <= CallProgress::NO_RF_AT_CALLED_SERV;
     case NET_SUBFUNC::ROAM_CALL_RESULT:
         // a failure carries no parameters; a success always names the initial transmitter (BACA 6.5.2.3(15c))
         if (!isKnownResult(msg.result) || (msg.flags & ~RESULT_FLAGS_DEFINED) != 0U || msg.initialTx > CallInitialTx::CALLED) {

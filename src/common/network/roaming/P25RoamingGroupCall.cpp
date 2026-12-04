@@ -156,7 +156,7 @@ RoamDecode::E P25RoamingGroupCall::decode(uint8_t subFunc, const uint8_t* data, 
     out.version = data[0U];
     out.hopCount = data[1U];
     out.segmentId = GET_UINT32(data, 2U);
-    if (out.version != ROAM_VERSION) {
+    if (!P25Roaming::knownVersion(out.version)) {
         return RoamDecode::BAD_VERSION;
     }
 
@@ -193,12 +193,21 @@ RoamDecode::E P25RoamingGroupCall::decode(uint8_t subFunc, const uint8_t* data, 
             out.serviceOptions = data[35U];
         }
         else if (subFunc == NET_SUBFUNC::ROAM_GRP_PTT_DENY) {
+            // the deny reason is informational: an undefined one still denies the floor
             out.reason = data[35U];
+            if (out.reason > GroupPttDeny::PREEMPTED) {
+                out.reason = GroupPttDeny::UNSPECIFIED;
+            }
         }
         break;
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE:
+        // the scope selects what ends and stays strict; the reason is informational, so an undefined one still ends
+        //  the segment or call
         out.scope = data[23U];
         out.reason = data[24U];
+        if (out.reason > GroupReleaseReason::NO_MEMBERS) {
+            out.reason = GroupReleaseReason::NORMAL;
+        }
         break;
     default:
         break;
@@ -241,7 +250,7 @@ bool P25RoamingGroupCall::validate(const GroupCallMessage& msg)
 {
     // every message names its call, its group and the serving RFSS of its segment by assigned identities (BACA
     //  Table 6); segment ID and call ID zero are never assigned
-    if (msg.segmentId == 0U || msg.callId == 0U || !msg.sgid.valid() || msg.sgid.groupId == 0U ||
+    if (!P25Roaming::knownVersion(msg.version) || msg.segmentId == 0U || msg.callId == 0U || !msg.sgid.valid() || msg.sgid.groupId == 0U ||
         !SUID::validIdentity(msg.sgid.netId, msg.sgid.sysId) || !SUID::validIdentity(msg.serving.netId, msg.serving.sysId)) {
         return false;
     }
@@ -263,32 +272,14 @@ bool P25RoamingGroupCall::validate(const GroupCallMessage& msg)
     case NET_SUBFUNC::ROAM_GRP_PTT_GRANT:
         return P25Roaming::validParty(msg.talker) && msg.streamId != 0U;
     case NET_SUBFUNC::ROAM_GRP_PTT_DENY:
-        return P25Roaming::validParty(msg.talker) && msg.streamId != 0U && msg.reason >= GroupPttDeny::BUSY &&
-            msg.reason <= GroupPttDeny::PREEMPTED;
+        return P25Roaming::validParty(msg.talker) && msg.streamId != 0U && msg.reason <= GroupPttDeny::PREEMPTED;
     case NET_SUBFUNC::ROAM_GRP_PTT_START:
         // the talker is the full SUID, or all zero when unknown (BACA 4.3.4)
         return (zeroTalker || P25Roaming::validParty(msg.talker)) && msg.streamId != 0U && (msg.serviceOptions & ~GRP_SVC_DEFINED) == 0U;
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
         return (zeroTalker || P25Roaming::validParty(msg.talker)) && msg.streamId != 0U;
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE:
-        return msg.scope <= GroupReleaseScope::CALL && validReleaseReason(msg.reason);
-    default:
-        return false;
-    }
-}
-
-/* Checks whether a reason is a defined release reason. */
-
-bool P25RoamingGroupCall::validReleaseReason(uint8_t reason)
-{
-    switch (reason) {
-    case GroupReleaseReason::NORMAL:
-    case GroupReleaseReason::HANG_TIME:
-    case GroupReleaseReason::NO_RESPONSE:
-    case GroupReleaseReason::LINK_DOWN:
-    case GroupReleaseReason::DEREGISTERED:
-    case GroupReleaseReason::NO_MEMBERS:
-        return true;
+        return msg.scope <= GroupReleaseScope::CALL && msg.reason <= GroupReleaseReason::NO_MEMBERS;
     default:
         return false;
     }

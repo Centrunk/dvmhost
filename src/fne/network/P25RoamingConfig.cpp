@@ -28,13 +28,15 @@ P25RoamingConfig::P25RoamingConfig() :
     m_sysId(0U),
     m_expires(ROAM_DEFAULT_EXPIRES),
     m_groupSystems(),
-    m_unitProfile()
+    m_unitProfile(),
+    m_peerSystems()
 {
     /* stub */
 }
 
 /* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId, system.p25RoamingExpires,
-   system.p25RoamingUnitCall, system.p25RoamingUnitSecure and system.p25RoamingGroupSystems. */
+   system.p25RoamingUnitCall, system.p25RoamingUnitSecure, system.p25RoamingGroupSystems and
+   system.p25RoamingPeerSystems. */
 
 RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
 {
@@ -43,6 +45,7 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
     m_netId = 0U;
     m_sysId = 0U;
     m_groupSystems.clear();
+    m_peerSystems.clear();
     m_expires = systemConf["p25RoamingExpires"].as<uint32_t>(ROAM_DEFAULT_EXPIRES);
 
     // BACA gives no permissive default for u-ucall (3.8.2.5: absent means no unit-to-unit permission), so the home
@@ -108,7 +111,13 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
         return RoamingConfigLoad::INVALID_GROUP_SYSTEMS;
     }
 
+    std::vector<P25RoamingPeerSystem> peerSystems;
+    if (!parsePeerSystems(systemConf["p25RoamingPeerSystems"], peerSystems)) {
+        return RoamingConfigLoad::INVALID_PEER_SYSTEMS;
+    }
+
     m_groupSystems = groupSystems;
+    m_peerSystems = peerSystems;
     m_enabled = true;
     return RoamingConfigLoad::OK;
 }
@@ -123,6 +132,7 @@ bool P25RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
     m_sysId = 0U;
     m_expires = expires;
     m_groupSystems.clear();
+    m_peerSystems.clear();
 
     if (!SUID::validIdentity(netId, sysId) || expires <= ROAM_MIN_EXPIRES ||
         (netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END)) {
@@ -145,9 +155,49 @@ void P25RoamingConfig::setUnitProfile(const UnitProfile& profile)
     }
 }
 
+/* Sets the pinned downstream FNE peers directly. */
+
+bool P25RoamingConfig::setPeerSystems(const std::vector<P25RoamingPeerSystem>& systems)
+{
+    if (!m_enabled || !validPeerSystems(systems)) {
+        return false;
+    }
+
+    m_peerSystems = systems;
+    return true;
+}
+
+/* Gets the system pinned to a downstream FNE peer. */
+
+bool P25RoamingConfig::peerPin(uint32_t peerId, uint32_t& netId, uint32_t& sysId) const
+{
+    for (const P25RoamingPeerSystem& pin : m_peerSystems) {
+        if (pin.peerId == peerId) {
+            netId = pin.netId;
+            sysId = pin.sysId;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Checks whether a system is pinned to any downstream FNE peer. */
+
+bool P25RoamingConfig::systemPinned(uint32_t netId, uint32_t sysId) const
+{
+    for (const P25RoamingPeerSystem& pin : m_peerSystems) {
+        if (pin.netId == netId && pin.sysId == sysId) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /* Evaluates the p25Roaming object of an RPTC configuration. */
 
-RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, bool neighbor, RoamingPeerConfig& peer) const
+RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, bool neighbor, RoamingPeerConfig& peer, uint32_t peerId) const
 {
     peer = RoamingPeerConfig();
     const bool offered = P25Roaming::parseConfig(peerConfig, peer);
@@ -181,14 +231,33 @@ RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, 
     }
 
     // an identity offered for the login check only never negotiates roaming
-    return (offered && peer.roaming) ? RoamingLogin::CAPABLE : RoamingLogin::NOT_CAPABLE;
+    if (!offered || !peer.roaming) {
+        return RoamingLogin::NOT_CAPABLE;
+    }
+
+    // A downstream FNE's system identity is self-declared. A pinned peer may claim only its pinned system, and a pinned
+    //  system may be claimed only by a peer pinned to it; any other claim logs in without roaming.
+    if (neighbor) {
+        uint32_t pinNetId = 0U, pinSysId = 0U;
+        if (peerPin(peerId, pinNetId, pinSysId)) {
+            if (peer.netId != pinNetId || peer.sysId != pinSysId) {
+                return RoamingLogin::PIN_REFUSED;
+            }
+        }
+        else if (systemPinned(peer.netId, peer.sysId)) {
+            return RoamingLogin::PIN_REFUSED;
+        }
+    }
+
+    return RoamingLogin::CAPABLE;
 }
 
 /* Builds the RPTC ACK payload. */
 
-uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen) const
+uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused, uint8_t version) const
 {
-    return P25Roaming::encodeConfigAck(payload, payloadLen, m_enabled, m_netId, m_sysId, m_enabled);
+    const bool capable = m_enabled && !refused;
+    return P25Roaming::encodeConfigAck(payload, payloadLen, capable, m_netId, m_sysId, capable, version);
 }
 
 /* Parses a hexadecimal identity string. */
@@ -284,6 +353,85 @@ bool P25RoamingConfig::parseGroupSystems(yaml::Node& node, std::vector<P25Roamin
     }
 
     systems.swap(out);
+    return true;
+}
+
+/* Parses system.p25RoamingPeerSystems. */
+
+bool P25RoamingConfig::parsePeerSystems(yaml::Node& node, std::vector<P25RoamingPeerSystem>& systems) const
+{
+    std::vector<P25RoamingPeerSystem> out;
+
+    // an absent key pins no peer
+    if (node.isNone()) {
+        systems.swap(out);
+        return true;
+    }
+
+    if (!node.isSequence()) {
+        return false;
+    }
+
+    for (size_t i = 0U; i < node.size(); i++) {
+        yaml::Node& entry = node[i];
+        if (!entry.isMap()) {
+            return false;
+        }
+
+        // at most 9 decimal digits fit 999999999, the largest peer ID
+        const std::string peerText = entry["peerId"].as<std::string>("");
+        if (peerText.empty() || peerText.size() > 9U) {
+            return false;
+        }
+
+        for (char c : peerText) {
+            if (::isdigit(static_cast<unsigned char>(c)) == 0) {
+                return false;
+            }
+        }
+
+        P25RoamingPeerSystem system;
+        system.peerId = (uint32_t)::strtoul(peerText.c_str(), nullptr, 10);
+        if (!parseHex(entry["netId"].as<std::string>(""), ROAM_MAX_WACN, system.netId) ||
+            !parseHex(entry["sysId"].as<std::string>(""), ROAM_MAX_SYSID, system.sysId)) {
+            return false;
+        }
+
+        out.push_back(system);
+    }
+
+    if (!validPeerSystems(out)) {
+        return false;
+    }
+
+    systems.swap(out);
+    return true;
+}
+
+/* Validates pinned peers. */
+
+bool P25RoamingConfig::validPeerSystems(const std::vector<P25RoamingPeerSystem>& systems) const
+{
+    for (size_t i = 0U; i < systems.size(); i++) {
+        const P25RoamingPeerSystem& system = systems[i];
+        if (system.peerId == 0U || system.peerId > 999999999U || !SUID::validIdentity(system.netId, system.sysId)) {
+            return false;
+        }
+
+        // the protected range is refused here as everywhere else (see AGENTS.md); this system is never another system
+        if ((system.netId >= ROAM_WACN_PROTECTED_START && system.netId <= ROAM_WACN_PROTECTED_END) ||
+            (system.netId == m_netId && system.sysId == m_sysId)) {
+            return false;
+        }
+
+        // a peer is pinned to one system
+        for (size_t j = 0U; j < i; j++) {
+            if (systems[j].peerId == system.peerId) {
+                return false;
+            }
+        }
+    }
+
     return true;
 }
 

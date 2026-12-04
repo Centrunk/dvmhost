@@ -49,6 +49,7 @@ lies inside the pool is refused.
 | `p25SysId` | unset (example: `0`) | This system's System ID (hexadecimal, 0 - FFF). `0` or unset accepts hosts with any System ID in the WACN and disables roaming. |
 | `p25RoamingExpires` | `18000` | Seconds a home registration, or a group registration this system grants as group home, lasts. Must be greater than 14400 while roaming is available. |
 | `p25RoamingGroupSystems` | absent | Other systems allowed to register this system's talkgroups (see [Group mobility between FNEs](#group-mobility-between-fnes)). Absent allows none. Read only while roaming is available; a malformed entry stops the FNE from starting. |
+| `p25RoamingPeerSystems` | absent | Downstream FNE peers pinned to the one other system each may claim: a list of `peerId` (decimal) with `netId` and `sysId` (hexadecimal). A pinned peer claiming another system, or an unpinned peer claiming a pinned system, logs in without roaming (1 byte RPTC ACK) and one warning names the peer and both identities. Absent pins nothing. Read only while roaming is available; a malformed entry, a WACN ID in BEE00 - BEEFF, this system's own identity or a peer ID listed twice stops the FNE from starting. |
 | `p25RoamingUnitCall` | `0` | Unit-to-unit permission (u-ucall) stated for this system's roaming SUs: `0` none, `1` receive, `2` initiate, `3` both. Another value stops the FNE from starting. |
 | `p25RoamingUnitSecure` | `false` | This system's roaming SUs can take protected unit-to-unit calls (u-sec). |
 
@@ -76,6 +77,13 @@ WACN ID and System ID (TIA-102.BACA-B 2.1.3.1.1). Downstream FNEs of the same sy
 same pair. A downstream FNE that offers this FNE's own identity at login, or an upstream master that
 answers with it, is logged as a warning naming the peer and the link is treated as not roaming
 capable.
+
+The identity another system's FNE offers is its own claim, so a system is held by the first link that is
+up and claims it: another link claiming the same system logs in without roaming (1 byte RPTC ACK, one
+warning naming both links) until the holder goes down, while the same peer logging in again replaces its
+own claim. `p25RoamingPeerSystems` pins a downstream peer to one system, and a pinned system to its
+peers (see [TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md) for the message
+bindings that hold across transit FNEs and the claims that remain unbound).
 
 While enforcement is on, a host that offers a `rfssConfig` WACN ID different from `p25NetId`, or a
 System ID different from a non-zero `p25SysId`, is rejected at login (RPTC NAK, logged as an identity
@@ -734,7 +742,9 @@ RFSS identity (23 bytes). A setup and its result add the originating RFSS; a set
 confirmed and RF-available flags and the service options (emergency `0x80`, protected `0x40`,
 priority level in the low three bits). The PTT messages add the talker by full SUID and the
 stream ID that will carry its voice; a PTT start or end may name an all-zero talker when it is
-not known. A release adds its scope (segment `0`, call `1`) and a reason. Lengths are fixed per
+not known. A release adds its scope (segment `0`, call `1`) and a reason (`0` normal, `1` hang time,
+`2` no response, `3` link down, `4` deregistered, `5` no members; an undefined reason is read as
+normal, while an undefined scope drops the message). Lengths are fixed per
 message (25 to 36 bytes); a message of any other length, a zero segment, call or Group ID, an
 invalid identity or reserved service option bits is dropped.
 
@@ -772,7 +782,7 @@ invalid identity or reserved service option bits is dropped.
   host and, for a group homed elsewhere, to every voice channel that host announced. For a group homed
   elsewhere, header byte 13 (reserved, never read by older hosts) carries the group home's
   `ROAM_GRP_PTT_DENY` reason (1 busy, 2 protection, 3 not allowed, 4 no segment, 5 preempted), or 0 for
-  any other denial; a denial on a group of this system carries no reason.
+  any other denial (an undefined reason received from the group home is read as 0); a denial on a group of this system carries no reason.
 - `VCE_SG_NOT_REG` or `VCE_SG_UNKNOWN` makes the FNE treat the group as unregistered and send a
   new serving registration.
 - PTT starts and voice from the home are delivered to this FNE's host peers that reported the
@@ -1336,6 +1346,13 @@ not sent".
   replaced with an older one is still served on RF, but nothing about it reaches the network.
 - FNE to an older host, bridge, patch or downstream FNE: flagged headers, `ROAMING` messages and
   SUID announcements. SysView and console peers still receive flagged traffic, as before.
+
+**Known limitation: bridge, patch, SysView and consoles.** No release of `dvmbridge` or `dvmpatch`
+offers `p25Roaming` or `p25HomeIdentity`, so the drop above applies to every bridge and patch, not only
+older ones: a call whose source or destination is a roamer, or a group of another system, is never
+bridged or patched. SysView (`dvmsysview`) and console peers receive flagged traffic but no build of them
+reads `NET_CTRL_SRC_SUID` or `NET_CTRL_DST_SUID`, so they show the party by its home Unit ID or Group ID
+as if it were one of this system's. This is a known limitation; no code change addresses it.
 - FNE to an older upstream FNE: the same, plus the protocol byte of the unit registration
   announcement.
 - A neighbor FNE link that has not negotiated roaming receives no flagged header, even from a

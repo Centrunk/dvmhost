@@ -842,7 +842,8 @@ TEST_CASE("Roaming called serving answers for registrations it does not hold", "
         // the called home sends to S2 for a unit S2 never registered (a stale home record is simulated by a probe)
         std::vector<Received> sent;
         const P25RoamingLink probe = { 6001U, false };
-        chain.s2.mobility.linkUp(probe, true, true, WACN, 0x222U, true);
+        // the probe claims a system no other link holds (the link toward system 222 holds that one, S2 is 333)
+        chain.s2.mobility.linkUp(probe, true, true, WACN, 0x777U, true);
         chain.s2.links[probe.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) { sent.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
 
         CallMessage setup;
@@ -1586,7 +1587,8 @@ TEST_CASE("Roaming call control refuses in-call roaming setups it cannot take", 
 
     std::vector<Received> sent;
     const P25RoamingLink probe = { 6001U, false };
-    chain.s2.mobility.linkUp(probe, true, true, WACN, 0x222U, true);
+    // the probe claims a system no other link holds (the link toward system 222 holds that one, S2 is 333)
+    chain.s2.mobility.linkUp(probe, true, true, WACN, 0x777U, true);
     chain.s2.links[probe.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) { sent.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
     auto ask = [&](uint8_t role, uint32_t segmentId) {
         CallMessage msg;
@@ -1691,4 +1693,25 @@ TEST_CASE("Roaming call control creates no call for a link that went down while 
     REQUIRE(dropped);
     CHECK(chain.h1.calls.callCount() == 0U);
     CHECK(second.received(NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+}
+
+TEST_CASE("Roaming call control answers a request of an unknown version and drops a response", "[p25][fne][roaming][call][harness][version]")
+{
+    Chain chain;
+    std::vector<Received> sent;
+    const P25RoamingLink probe = { 6001U, false };
+    chain.s2.mobility.linkUp(probe, true, true, WACN, 0x777U, true);
+    chain.s2.links[probe.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) { sent.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
+
+    // a CALL_SETUP header of version 2, transaction (segment) $00000700, the body is never read
+    const std::vector<uint8_t> request = { 0x02U, 0x08U, 0x00U, 0x00U, 0x07U, 0x00U, 0x00U, 0x00U };
+    chain.s2.receive(probe, NET_SUBFUNC::ROAM_CALL_SETUP, request.data(), (uint32_t)request.size());
+    REQUIRE(sent.size() == 1U);
+    CHECK(sent[0U].subFunc == NET_SUBFUNC::ROAM_GEN_RSP);
+    // version 1, hop count 8, transaction $00000700, rejected sub-function $40, General Procedure Unsupported
+    CHECK(sent[0U].data == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x07U, 0x00U, 0x40U, 0x1CU }));
+
+    sent.clear();
+    chain.s2.receive(probe, NET_SUBFUNC::ROAM_CALL_RESULT, request.data(), (uint32_t)request.size());
+    CHECK(sent.empty());
 }

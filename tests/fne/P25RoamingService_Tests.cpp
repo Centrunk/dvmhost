@@ -492,7 +492,8 @@ TEST_CASE("P25RoamingService routes Serving Registration toward the home system"
     }
 
     SECTION("Never_Forwarded_Out_The_Ingress_Link") {
-        deliver(service, UPSTREAM, servingReg(other, SERVING_13B, 0x1003U), 0U);
+        // an FNE link relays registrations of other serving systems only
+        deliver(service, UPSTREAM, servingReg(other, SERVING_222, 0x1003U), 0U);
         REQUIRE(host.sent.size() == 1U);
         CHECK(host.sent[0U].link == UPSTREAM);
         const RoamingMessage rsp = decodeSent(host.sent[0U]);
@@ -621,10 +622,19 @@ TEST_CASE("P25RoamingService answers unknown requests and drops malformed messag
     std::vector<uint8_t> badWacn = reg;
     badWacn[6U] = 0x10U;
     service.process(FNE_A, NET_SUBFUNC::ROAM_SERVING_REG, badWacn.data(), (uint32_t)badWacn.size(), 0U);
+    CHECK(host.sent.size() == 1U);
+
+    // a request stating a version this build does not implement is answered GEN_PROC_UNSUPPORTED, a response dropped
     std::vector<uint8_t> badVersion = reg;
     badVersion[0U] = 0x02U;
     service.process(FNE_A, NET_SUBFUNC::ROAM_SERVING_REG, badVersion.data(), (uint32_t)badVersion.size(), 0U);
-    CHECK(host.sent.size() == 1U);
+    REQUIRE(host.sent.size() == 2U);
+    CHECK(host.sent[1U].link == FNE_A);
+    CHECK(host.sent[1U].data == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x12U, 0x01U, 0x00U, 0x1CU }));
+    std::vector<uint8_t> badVersionRsp = encode(simple(NET_SUBFUNC::ROAM_SERVING_REG_RSP, ROAMER, 0x1202U, RoamResult::SUCCESS));
+    badVersionRsp[0U] = 0x02U;
+    service.process(FNE_A, NET_SUBFUNC::ROAM_SERVING_REG_RSP, badVersionRsp.data(), (uint32_t)badVersionRsp.size(), 0U);
+    CHECK(host.sent.size() == 2U);
     CHECK(service.pendingCount() == 0U);
 }
 
@@ -1318,5 +1328,245 @@ TEST_CASE("P25RoamingService keeps a home SU's route on the link of its home rec
         P25RoamingLink route;
         REQUIRE(host.route(ROAMER, route));
         CHECK(route == rec.link);
+    }
+}
+
+TEST_CASE("P25RoamingService gives a system to the first link that claims it", "[p25][fne][roaming][service][identity]")
+{
+    FakeRoamingHost host;
+    P25RoamingService service(&host);
+    service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+    P25RoamingLink link;
+
+    // first claim wins; a second link claiming the same system is recorded as not roaming capable
+    CHECK(service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U));
+    CHECK_FALSE(service.linkUp(FNE_B, true, true, 0xDEE00U, 0x911U));
+    CHECK_FALSE(service.isLinkCapable(FNE_B));
+    REQUIRE(service.systemLink(0xDEE00U, 0x911U, link));
+    CHECK(link == FNE_A);
+
+    // the same peer logging in again replaces its own claim
+    CHECK(service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U));
+    CHECK(service.isLinkCapable(FNE_A));
+    CHECK(service.linkUp(FNE_A, true, true, 0xDEE00U, 0x222U));
+    CHECK_FALSE(service.systemLink(0xDEE00U, 0x911U, link));
+    CHECK(service.linkUp(FNE_B, true, true, 0xDEE00U, 0x911U));
+
+    // the claim is released when its link goes down
+    service.linkDown(FNE_A);
+    CHECK(service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x222U));
+    REQUIRE(service.systemLink(0xDEE00U, 0x222U, link));
+    CHECK(link == UPSTREAM);
+
+    // an upstream master is held to the same rule
+    service.linkDown(UPSTREAM);
+    CHECK_FALSE(service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x911U));
+    CHECK_FALSE(service.isLinkCapable(UPSTREAM));
+
+    // a host link carries this system's identity and is never refused as a duplicate
+    CHECK(service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU));
+    CHECK(service.linkUp(P25RoamingLink{ 1002U, false }, true, false, 0xDEE00U, 0x13BU));
+}
+
+TEST_CASE("P25RoamingService keeps a pinned system off an upstream link", "[p25][fne][roaming][service][identity][pin]")
+{
+    FakeRoamingHost host;
+    P25RoamingService service(&host);
+    service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+
+    P25RoamingPeerSystem pin;
+    pin.peerId = FNE_A.peerId;
+    pin.netId = 0xDEE00U;
+    pin.sysId = 0x911U;
+    service.setPinnedSystems({ pin });
+
+    CHECK_FALSE(service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x911U));
+    CHECK(service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x500U));
+    CHECK(service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U));
+
+    // without pins the upstream claim is taken
+    service.setPinnedSystems({});
+    service.linkDown(FNE_A);
+    CHECK(service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x911U));
+}
+
+TEST_CASE("P25RoamingService stores the negotiated version per link", "[p25][fne][roaming][service][version]")
+{
+    FakeRoamingHost host;
+    P25RoamingService service(&host);
+    service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+    service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U, true, 1U);
+    service.linkUp(FNE_B, true, true, 0xDEE00U, 0x222U, true, 9U);
+    CHECK(service.linkVersion(FNE_A) == 1U);
+    CHECK(service.linkVersion(FNE_B) == ROAM_VERSION);
+    CHECK(service.linkVersion(UPSTREAM) == ROAM_VERSION);
+
+    // every message is sent in the link's version
+    deliver(service, FNE_B, servingReg(ROAMER, SERVING_222, 0x1301U), 0U);
+    REQUIRE(host.sent.size() == 1U);
+    CHECK(host.sent[0U].link == FNE_A);
+    CHECK(host.sent[0U].data[0U] == 0x01U);
+}
+
+TEST_CASE("P25RoamingService binds mobility messages to the links they can arrive on", "[p25][fne][roaming][service][binding]")
+{
+    FakeRoamingHost host;
+    P25RoamingService service(&host);
+    service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+    service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
+    service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U);                         // toward the roamer's home
+    service.linkUp(FNE_B, true, true, 0xDEE00U, 0x222U);                         // a serving system beyond this one
+    service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x500U);
+
+    SECTION("A_Host_Names_This_System_As_Serving") {
+        deliver(service, HOST_LINK, servingReg(ROAMER, SERVING_222, 0x1401U), 0U);
+        deliver(service, HOST_LINK, servingDereg(ROAMER, SERVING_222, 0x1402U), 0U);
+        CHECK(host.sent.empty());
+        CHECK(service.pendingCount() == 0U);
+
+        deliver(service, HOST_LINK, servingReg(ROAMER, SERVING_13B, 0x1403U), 0U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].link == FNE_A);
+    }
+
+    SECTION("An_FNE_Never_Names_This_System_As_Serving") {
+        deliver(service, FNE_B, servingReg(ROAMER, SERVING_13B, 0x1411U), 0U);
+        deliver(service, FNE_B, servingDereg(ROAMER, SERVING_13B, 0x1412U), 0U);
+        CHECK(host.sent.empty());
+        CHECK(service.pendingCount() == 0U);
+    }
+
+    SECTION("The_Home_Requests_Retrace_The_Accepted_Registration") {
+        // transit: the registration of a roamer served beyond FNE_B goes toward its home over FNE_A
+        deliver(service, FNE_B, servingReg(ROAMER, SERVING_222, 0x1421U), 0U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].link == FNE_A);
+        deliver(service, FNE_A, simple(NET_SUBFUNC::ROAM_SERVING_REG_RSP, ROAMER, 0x1421U, RoamResult::SUCCESS), 0U);
+        P25RoamingService::ServingRecord record;
+        REQUIRE(service.servingRecord(ROAMER, record));
+        CHECK(record.link == FNE_B);
+        CHECK(record.homeLink == FNE_A);
+        host.sent.clear();
+
+        // the home's query on the registration's path is relayed (the transit case)
+        deliver(service, FNE_A, simple(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x1422U, RoamQueryType::NORMAL_HOME), 0U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].link == FNE_B);
+        host.sent.clear();
+
+        // the same request from any other link did not come from the home and is answered Not Found
+        deliver(service, UPSTREAM, simple(NET_SUBFUNC::ROAM_HOME_DEREG, ROAMER, 0x1423U, RoamQualifier::NON_ROAMED), 0U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].link == UPSTREAM);
+        const RoamingMessage rsp = decodeSent(host.sent[0U]);
+        CHECK(rsp.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG_RSP);
+        CHECK(rsp.result == RoamResult::MME_SU_UNKNOWN);
+        REQUIRE(service.servingRecord(ROAMER, record));
+        CHECK(record.link == FNE_B);
+    }
+}
+
+TEST_CASE("P25RoamingService caps what one link can make it hold", "[p25][fne][roaming][service][caps]")
+{
+    FakeRoamingHost host;
+    P25RoamingService service(&host);
+    service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+    service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
+    service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U);
+    service.linkUp(FNE_B, true, true, 0xDEE00U, 0x222U);
+    service.setLinkRecordCap(2U);
+    CHECK(ROAM_MAX_LINK_RECORDS == 16384U);
+    auto roamer = [](uint32_t unitId) { return SUID{ 0xDEE00U, 0x911U, unitId }; };
+
+    SECTION("Open_Forwarded_Transactions") {
+        // at the cap
+        deliver(service, FNE_B, servingReg(roamer(1U), SERVING_222, 0x1501U), 0U);
+        deliver(service, FNE_B, servingReg(roamer(2U), SERVING_222, 0x1502U), 0U);
+        CHECK(service.pendingCount() == 2U);
+        REQUIRE(host.sent.size() == 2U);
+        host.sent.clear();
+
+        // cap + 1 is refused as one without a route would be
+        deliver(service, FNE_B, servingReg(roamer(3U), SERVING_222, 0x1503U), 0U);
+        CHECK(service.pendingCount() == 2U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].link == FNE_B);
+        CHECK(decodeSent(host.sent[0U]).result == RoamResult::MME_SU_UNKNOWN);
+        host.sent.clear();
+
+        // another link is not affected, and an answer frees room
+        deliver(service, HOST_LINK, servingReg(roamer(4U), SERVING_13B, 0x1504U), 0U);
+        CHECK(service.pendingCount() == 3U);
+        deliver(service, FNE_A, simple(NET_SUBFUNC::ROAM_SERVING_REG_RSP, roamer(1U), 0x1501U, RoamResult::MME_SU_REG_DISALLOWED), 0U);
+        CHECK(service.pendingCount() == 2U);
+        host.sent.clear();
+        deliver(service, FNE_B, servingReg(roamer(3U), SERVING_222, 0x1505U), 0U);
+        CHECK(service.pendingCount() == 3U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].link == FNE_A);
+    }
+
+    SECTION("Served_Roamer_Records") {
+        for (uint32_t unit = 1U; unit <= 2U; unit++) {
+            deliver(service, FNE_B, servingReg(roamer(unit), SERVING_222, 0x1510U + unit), 0U);
+            deliver(service, FNE_A, simple(NET_SUBFUNC::ROAM_SERVING_REG_RSP, roamer(unit), 0x1510U + unit, RoamResult::SUCCESS), 0U);
+        }
+        CHECK(service.servingRecords().size() == 2U);
+        CHECK(service.pendingCount() == 0U);
+        host.sent.clear();
+
+        // a new roamer past the cap is refused; a refresh of one already held is forwarded
+        deliver(service, FNE_B, servingReg(roamer(3U), SERVING_222, 0x1521U), 0U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].link == FNE_B);
+        CHECK(decodeSent(host.sent[0U]).result == RoamResult::MME_SU_UNKNOWN);
+        host.sent.clear();
+        deliver(service, FNE_B, servingReg(roamer(1U), SERVING_222, 0x1522U), 0U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].link == FNE_A);
+        deliver(service, FNE_A, simple(NET_SUBFUNC::ROAM_SERVING_REG_RSP, roamer(1U), 0x1522U, RoamResult::SUCCESS), 0U);
+        host.sent.clear();
+
+        // a deregistration frees room
+        deliver(service, FNE_B, servingDereg(roamer(2U), SERVING_222, 0x1523U), 0U);
+        deliver(service, FNE_A, simple(NET_SUBFUNC::ROAM_SERVING_DEREG_RSP, roamer(2U), 0x1523U, RoamResult::SUCCESS), 0U);
+        CHECK(service.servingRecords().size() == 1U);
+        host.sent.clear();
+        deliver(service, FNE_B, servingReg(roamer(3U), SERVING_222, 0x1524U), 0U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].link == FNE_A);
+    }
+
+    SECTION("Host_Group_Reports") {
+        auto report = [&](uint32_t unitId, uint32_t txnId) {
+            RoamingMessage msg;
+            msg.subFunc = NET_SUBFUNC::ROAM_HOST_GRP_AFFIL;
+            msg.txnId = txnId;
+            msg.sgid = SGID{ 0xDEE00U, 0x911U, 0x0FA1U };
+            msg.suid = SUID{ 0xDEE00U, 0x13BU, unitId };
+            host.sent.clear();
+            deliver(service, HOST_LINK, msg, 0U);
+            for (const SentMessage& sent : host.sent) {
+                if (sent.link == HOST_LINK && sent.subFunc == NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP) {
+                    return decodeSent(sent).groupStatus;
+                }
+            }
+            return (uint8_t)0xFFU;
+        };
+
+        CHECK(report(1U, 0x1531U) != RoamGroupStatus::REJECTED);
+        CHECK(report(2U, 0x1532U) != RoamGroupStatus::REJECTED);
+        CHECK(report(3U, 0x1533U) == RoamGroupStatus::REJECTED);
+        // a repeat of a held report is never refused
+        CHECK(report(1U, 0x1534U) != RoamGroupStatus::REJECTED);
+
+        // a removal frees room
+        RoamingMessage unaffil;
+        unaffil.subFunc = NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL;
+        unaffil.txnId = 0x1535U;
+        unaffil.sgid = SGID{ 0xDEE00U, 0x911U, 0x0FA1U };
+        unaffil.suid = SUID{ 0xDEE00U, 0x13BU, 2U };
+        deliver(service, HOST_LINK, unaffil, 0U);
+        CHECK(report(3U, 0x1536U) != RoamGroupStatus::REJECTED);
     }
 }

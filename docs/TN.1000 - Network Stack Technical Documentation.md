@@ -746,7 +746,7 @@ Reserved (6 bytes) + Peer ID (4 bytes) + Reason Code (2 bytes)
 | 0x04 | ANNC_SUBFUNC_UNIT_REG_SUID | Foreign unit registration: Unit ID (3), WACN (3), System ID (2) |
 | 0x05 | ANNC_SUBFUNC_UNIT_DEREG_SUID | Foreign unit deregistration: Unit ID (3), WACN (3), System ID (2) |
 | 0x06 | ANNC_SUBFUNC_GRP_AFFIL_SUID | Foreign group affiliation: Unit ID (3), talkgroup (3), WACN (3), System ID (2) |
-| 0x07 | ANNC_SUBFUNC_GRP_UNAFFIL_SUID | Reserved: classified as roaming content (never written to a link that did not negotiate P25 roaming), but never sent and never handled; an FNE logs a received one as an unsupported announcement |
+| 0x07 | (reserved, `roaming::ROAM_ANNC_SUBFUNC_RESERVED`) | Reserved, with no enumerator and no message format: classified as roaming content (never written to a link that did not negotiate P25 roaming), but never sent and never handled; an FNE logs a received one as an unsupported announcement |
 | 0x90 | ANNC_SUBFUNC_AFFILS | Complete affiliation update |
 | 0x91 | ANNC_SUBFUNC_UNIT_REGS | Complete unit registration update |
 | 0x92 | ANNC_SUBFUNC_UNIT_REGS_SUID | Complete foreign registration update: count (4), then 8-byte entries |
@@ -759,7 +759,9 @@ big-endian), then the protocol the unit (de)registered on at offset 3, using the
 `PROTOCOL_SUBFUNC_*` values (`0x00` DMR, `0x01` P25, `0x02` NXDN). Older hosts send only
 the 3-byte Source ID (`MSG_ANNC_UNIT_REG`), meaning "protocol unknown". Older FNEs accept
 `length >= 3` and ignore the extra byte. Because DMR is `0x00`, a receiver decides whether the
-byte is present by length (`length >= 4`), never by a nonzero value.
+byte is present by length (`length >= 4`), never by a nonzero value. An FNE relaying a
+registration it received in the 3-byte form relays the 3-byte form (it never invents a protocol byte),
+and the 4-byte form carries only `0x00`, `0x01` or `0x02`.
 
 The FNE uses the protocol only for P25 roaming: a P25-tagged registration from a host releases
 a home unit's registration at a serving RFSS (see `docs/P25 Roaming Registration.md`).
@@ -800,7 +802,9 @@ voice channel) offers the object only with `allowRoaming` true and a valid roami
 (including the WUID pool); it is then identity-checked like a control channel host. A downstream FNE offers the object only when
 `system.systemIdentityEnforcement` is on and its `system.p25NetId` and `system.p25SysId` are set (with
 `rfssId` 0). An absent `roaming` member means roaming is offered; a present one must be a boolean. A
-missing object, a `version` other than 1 or a malformed member means the peer offered nothing.
+missing object, a missing or non-numeric `version`, a `version` of 0 or a malformed member means the peer
+offered nothing. Any `version` of 1 or higher is accepted: the link uses the lower of the offered
+version and the highest version the master implements (currently 1).
 
 Two further login keys belong to roaming:
 
@@ -808,20 +812,44 @@ Two further login keys belong to roaming:
   A control channel host adds it with its roaming offer, and an FNE always adds it toward its upstream
   master. The master sets RPTC ACK payload byte 0 bit 5 (`0x20`) whenever it sets bit 6; a link carries
   call control only when the peer offered `unitCall` and the ACK carries bit 5. An absent member means no
-  call control; a present one must be a number (otherwise the whole object is ignored), and only `1`
-  offers call control.
+  call control; a present one must be a number (otherwise the whole object is ignored), and any value
+  of `1` or higher offers call control.
 - `"p25HomeIdentity": true` (top level of the RPTC configuration) is sent by every current host. It says
   the host understands parties named by home identity (`NET_CTRL_SRC_SUID`, `NET_CTRL_DST_SUID`, and
   `GRANT_REQ`/`GRANT_REL` bytes 4-8) without negotiating roaming. An FNE with P25 roaming available
-  answers a peer that sent `p25Roaming` or `p25HomeIdentity` with the 6-byte ACK payload (flags, master
-  WACN ID, master System ID); every other peer, and every peer of an FNE without roaming, gets the 1-byte
-  `0x80` payload.
+  answers a peer that sent `p25Roaming` or `p25HomeIdentity` with the 7-byte ACK payload (flags, master
+  WACN ID, master System ID, then at byte 6 the ROAMING version negotiated for the link); every other
+  peer, and every peer of an FNE without roaming, gets the 1-byte `0x80` payload. The ACK frame always
+  carries 4 zero bytes after the payload, so a peer reads a zero byte 6 (an FNE built before the version
+  byte sent a 6-byte roaming payload) as version 1; version 0 is never sent. Both ends store the negotiated version per link and encode every ROAMING message they send on it in
+  that version; decoders accept only versions they implement.
+
+**System identity of a downstream FNE.** The identity a downstream FNE offers is its own claim. A claim
+is refused (the login proceeds with the 1-byte `0x80` payload, the link carries no roaming, and one
+warning names the peer ID and the identities) when:
+
+- `system.p25RoamingPeerSystems` pins the peer ID to another system, or pins the claimed system to
+  other peer IDs (an unconfigured FNE pins nothing); or
+- another link that is still up already holds the claimed system: the first holder keeps it until it goes
+  down. The same peer logging in again replaces its own claim. An upstream master claiming a pinned
+  system, or one a downstream link holds, is likewise recorded as not roaming capable.
+
+Further checks bind messages to the links they can legitimately arrive on, because each holds across any
+number of transit FNEs: a unit Serving Registration or Deregistration from a site host must name this
+system as its serving RFSS, and one from another FNE must not; a Home Deregistration or Query (unit or
+group) for a roamer this FNE relayed is accepted only on the link the accepted Serving Registration was
+forwarded toward the home on, and is otherwise answered 0x22 (0x21 for a group). The serving system a
+relayed Serving Registration names is not bound to the link it arrived on, since a transit FNE relays
+registrations of systems beyond it.
 
 All fields are big-endian; a WACN ID is 3 bytes holding 20 bits and a System ID 2 bytes holding 12
 bits. Every message starts with version (1), hop count (originator sets 8, each forwarding FNE
 decrements, dropped at 0) and a 4-byte transaction ID echoed in the response (unit and group call
-control messages carry a 4-byte segment ID there instead, followed by a 4-byte call ID). SUID = WACN (3), System ID (2), Unit ID (3); SGID = WACN (3),
-System ID (2), Group ID (2); RFSS = WACN (3), System ID (2), RFSS ID (1). Every length is exact.
+control messages carry a 4-byte segment ID there instead, followed by a 4-byte call ID). Inside ROAMING
+messages SUID = WACN (3), System ID (2), Unit ID (3); SGID = WACN (3), System ID (2), Group ID (2);
+RFSS = WACN (3), System ID (2), RFSS ID (1). The SUID announcements (`ANNOUNCE` 0x04-0x06, 0x92, 0x93)
+use a different order, Unit ID (3) first, then WACN (3) and System ID (2), as listed above. Every length
+is exact.
 
 | Code | Name | Direction | Body after the 6-byte header | Total |
 |------|------|-----------|------------------------------|-------|
@@ -867,7 +895,11 @@ System ID (2), Group ID (2); RFSS = WACN (3), System ID (2), RFSS ID (1). Every 
 | 0x67 | ROAM_SD_INTEREST_DEREG_RSP | group home to serving | its response | 20 |
 | 0x7F | ROAM_GEN_RSP | answers an unsupported request | rejected sub-function, result | 8 |
 
-Sub-function 0x57 is unassigned. Sub-functions 0x40-0x4F, 0x50-0x5F and 0x60-0x6F are handled by
+**Sub-function numbering.** An even sub-function is a request or an unsolicited message that may be
+answered with ROAM_GEN_RSP; an odd one is a response or an indication, which is never answered. A new
+sub-function must follow that rule. Unassigned values inside the assigned ranges: 0x42, 0x45, 0x47-0x4F,
+0x57, 0x59-0x5F, 0x62 and 0x68-0x6F. Free ranges: 0x14-0x3F and 0x70-0x7E (0x7F is ROAM_GEN_RSP), and
+0x80-0xFF. Sub-functions 0x40-0x4F, 0x50-0x5F and 0x60-0x6F are handled by
 unit call control, group call control and supplementary data respectively. Unit and group call control
 are used only on a link that also negotiated call control (`unitCall`); supplementary data needs only
 P25 roaming. The field layouts of these messages and of the host group reports are given in
@@ -877,15 +909,30 @@ Supplementary data messages are the only ROAMING messages longer than 39 bytes (
 
 Presence is 0 Not Confirmed or 1 Confirmed; access is 0 none, 1 full or 2 emergency only (only 1 and 2
 admit a roamer; an undefined access value or a flags value with bits other than bit 7 is rejected by
-the codec); interested is 1 or 0. Group status is 0 registering, 1 registered, 2 unreachable,
+the codec); interested is 1 or 0. A presence, a unit Home Deregistration qualifier or an interested
+value other than 0 or 1 is rejected on decode (the message is dropped) and refused on encode. Group status is 0 registering, 1 registered, 2 unreachable,
 3 disallowed, 4 unknown, 5 unsupported, 6 home deregistered or 7 rejected.
 
 Results: 0x00 success, 0x18 MME_SU_REG_DISALLOWED, 0x1A MME_SG_REG_DISALLOWED,
 0x1B MME_MUST_CONFIRM_SU_PRESENCE, 0x1C GEN_PROC_UNSUPPORTED, 0x21 MME_SG_UNKNOWN, 0x22 MME_SU_UNKNOWN
 (also Not Found), 0x2F MME_SU_AUTHEN_REQUIRED, 0x57 MME_OBJ_NOT_REG_AT_SERV. Call control and
-supplementary data use their own `VCE_*` and `SDE_*` result codes. Among unit and group mobility
-sub-functions an unknown request (even sub-function) is answered with ROAM_GEN_RSP and 0x1C and an
-unknown response is dropped. A message whose length does not match its sub-function, or
+supplementary data use their own `VCE_*` and `SDE_*` result codes. A result code is not range-checked:
+an undefined one reads as a failure. In every range an unknown request (even sub-function) is answered
+with ROAM_GEN_RSP and 0x1C and an unknown response is dropped. The same holds for a message whose
+version byte names a version the receiver does not implement: a request with a complete 6-byte header is
+answered ROAM_GEN_RSP 0x1C (sent in the link's version, naming the rejected sub-function and echoing
+bytes 2-5), and a response is dropped. Informational fields read leniently: an undefined unit call
+progress reads as 0 (unspecified), an undefined unit call or group call release reason as 0 (normal), and
+an undefined group floor denial reason as 0 (unspecified); every field that grants or selects a service
+stays strict. Group call release reasons are 0 normal, 1 hang time, 2 no response, 3 link down,
+4 deregistered and 5 no members.
+
+Per-link caps bound what one peer can make an FNE hold: 16384 (`ROAM_MAX_LINK_RECORDS`) open forwarded
+transactions that arrived on a link, served-roamer records and group transit records behind it, and group
+affiliation reports of one host; and 2047 (`FOREIGN_MAX_SUIDS_PER_PEER`, the entries one bulk
+UNIT_REGS_SUID snapshot holds) foreign SUs announced by one peer. A request past a cap is refused as one
+without a route is (0x22 or 0x21 to an FNE, nothing to a host, group status 7 rejected to a host group
+report); a new SU past the announcement cap is dropped. The warning is rate limited per peer. A message whose length does not match its sub-function, or
 whose WACN or System ID is out of range, is dropped, as is any ROAMING message that arrives on a link
 that did not negotiate roaming. FAILED (timeout, no route) is a local outcome and is never sent: an
 FNE with no route toward a home sends nothing to the requesting host (the host's

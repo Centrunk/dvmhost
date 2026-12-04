@@ -35,8 +35,12 @@ namespace network
          * @{
          */
 
-        /** @brief ROAMING message version carried in common header byte 0. */
+        /** @brief Highest ROAMING protocol version this build implements, carried in common header byte 0. A link uses
+         *  the version negotiated at login (the lower of both ends' offers, never above this); the decoders accept only a
+         *  version this build implements. */
         const uint8_t ROAM_VERSION = 1U;
+        /** @brief Lowest ROAMING protocol version; a login offering a lower version offers nothing. */
+        const uint8_t ROAM_MIN_VERSION = 1U;
         /** @brief Hop count set by a ROAMING message originator; each forwarding FNE decrements it. */
         const uint8_t ROAM_DEFAULT_HOP_COUNT = 8U;
 
@@ -95,6 +99,11 @@ namespace network
          *  (three refresh intervals). */
         const uint32_t ROAM_HOST_GRP_EXPIRY_MS = 180000U;
 
+        /** @brief ANNOUNCE sub-function 0x07, reserved: it has no message format, is never sent and is never handled (an
+         *  FNE logs a received one as unsupported). It is classified as P25 roaming content like the SUID announcements,
+         *  so it is never written to a link that did not negotiate P25 roaming. */
+        const uint8_t ROAM_ANNC_SUBFUNC_RESERVED = 0x07U;
+
         /** @brief Length of UNIT_REG_SUID and UNIT_DEREG_SUID announcements in bytes. */
         const uint32_t MSG_ANNC_UNIT_REG_SUID_LEN = 8U;
         /** @brief Length of a GRP_AFFIL_SUID announcement in bytes. */
@@ -140,19 +149,29 @@ namespace network
         /** @brief Time after which an FNE discards a forwarded transaction with no response, in milliseconds. */
         const uint32_t ROAM_FNE_PENDING_TIMEOUT_MS = 10000U;
 
-        /** @brief Version of the RPTC p25Roaming JSON object. */
-        const uint32_t ROAM_CONFIG_VERSION = 1U;
+        /** @brief Version this build offers in the RPTC p25Roaming JSON object: the ROAMING protocol version
+         *  (ROAM_VERSION). A peer may offer any version of at least ROAM_MIN_VERSION; the link uses the lower of the two. */
+        const uint32_t ROAM_CONFIG_VERSION = ROAM_VERSION;
         /** @brief RPTC ACK payload byte 0 flag: master uses the alternate diagnostics port. */
         const uint8_t CONFIG_ACK_ALT_DIAG_PORT = 0x80U;
         /** @brief RPTC ACK payload byte 0 flag: master is P25 roaming capable. */
         const uint8_t CONFIG_ACK_ROAMING_CAPABLE = 0x40U;
-        /** @brief Length of the extended RPTC ACK payload (flags 1, WACN 3, System ID 2) in bytes. */
-        const uint32_t CONFIG_ACK_ROAMING_LEN = 6U;
+        /** @brief Length of the extended RPTC ACK payload (flags 1, WACN 3, System ID 2, negotiated ROAMING protocol
+         *  version 1) in bytes. */
+        const uint32_t CONFIG_ACK_ROAMING_LEN = 7U;
+        /** @brief Length of the extended RPTC ACK payload sent by a master built before the version octet (flags 1, WACN
+         *  3, System ID 2) in bytes; such a payload negotiates ROAMING protocol version 1. */
+        const uint32_t CONFIG_ACK_ROAMING_V1_LEN = 6U;
         /** @brief RPTC ACK payload byte 0 flag: master supports unit call control (the unit service profile in the
          *  Serving Registration Response and the CALL_* sub-functions); meaningful only with CONFIG_ACK_ROAMING_CAPABLE. */
         const uint8_t CONFIG_ACK_UNIT_CALL = 0x20U;
-        /** @brief Value of the RPTC p25Roaming "unitCall" member offering unit call control. */
+        /** @brief Value of the RPTC p25Roaming "unitCall" member this build offers; any value of at least 1 offers unit
+         *  call control. */
         const uint32_t ROAM_CONFIG_UNIT_CALL_VERSION = 1U;
+
+        /** @brief QUERY_RSP interested value: the serving side still needs the SU registered (0 means it does not; no
+         *  other value is defined). */
+        const uint8_t ROAM_INTERESTED = 1U;
 
         /** @brief SERVING_REG_RSP flags bit 7: radio inhibited (BACA 3.8.2.15 u-radinhib). */
         const uint8_t ROAM_FLAG_RADIO_INHIBITED = 0x80U;
@@ -343,7 +362,8 @@ namespace network
             enum E : uint8_t {
                 OK = 0U,                                //!< Decoded
                 MALFORMED_LENGTH = 1U,                  //!< Length does not match the sub-function
-                BAD_VERSION = 2U,                       //!< Version is not ROAM_VERSION
+                BAD_VERSION = 2U,                       //!< Version is not one this build implements (ROAM_MIN_VERSION -
+                                                        //!<  ROAM_VERSION)
                 OUT_OF_RANGE = 3U,                      //!< WACN ID, System ID, access or flags out of range
                 UNKNOWN_SUBFUNC = 4U                    //!< Sub-function is not a known ROAMING sub-function
             };
@@ -602,6 +622,8 @@ namespace network
             bool roaming = true;                        //!< Flag indicating the peer offers P25 roaming; false when the
                                                         //!<  identity is offered for the login identity check only.
             bool unitCall = false;                      //!< Flag indicating the peer offers unit call control.
+            uint8_t version = ROAM_VERSION;             //!< ROAMING protocol version the link uses: the lower of the peer's
+                                                        //!<  offered version and ROAM_VERSION.
         };
 
         // ---------------------------------------------------------------------------
@@ -738,29 +760,36 @@ namespace network
              */
             static json::object buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming = true, bool unitCall = false);
             /**
-             * @brief Parses the RPTC p25Roaming object; a missing object or version other than 1 means not capable.
+             * @brief Parses the RPTC p25Roaming object; a missing object or a version below ROAM_MIN_VERSION means not
+             *  capable.
              * @param config RPTC configuration JSON.
-             * @param[out] peer Offered identity; written only on success.
-             * @returns bool True if a valid version 1 object with non-zero, in-range identity was found; otherwise, false.
-             *  An absent "roaming" member means the peer offers roaming; a present one must be a boolean. An absent
-             *  "unitCall" member means no unit call control; a present one must be a number, and only
-             *  ROAM_CONFIG_UNIT_CALL_VERSION offers it.
+             * @param[out] peer Offered identity; written only on success. Its version is the lower of the offered version
+             *  and ROAM_VERSION.
+             * @returns bool True if an object of version ROAM_MIN_VERSION or later with non-zero, in-range identity was
+             *  found; otherwise, false. An absent "roaming" member means the peer offers roaming; a present one must be a
+             *  boolean. An absent "unitCall" member means no unit call control; a present one must be a number, and any
+             *  value of at least ROAM_CONFIG_UNIT_CALL_VERSION offers it (the link uses the one version this build has).
              */
             static bool parseConfig(const json::object& config, RoamingPeerConfig& peer);
             /**
              * @brief Encodes the RPTC ACK payload.
              * @param[out] payload Output buffer (payload byte 0 is packet byte 6).
              * @param payloadLen Output buffer length in bytes.
-             * @param capable Flag indicating the master is P25 roaming capable.
+             * @param capable Flag indicating the master answers P25 roaming capable.
              * @param netId Master WACN ID.
              * @param sysId Master System ID.
              * @param unitCall Flag indicating the master supports unit call control (sets CONFIG_ACK_UNIT_CALL when capable).
-             * @returns uint32_t 1 (not capable) or 6 (capable), or 0 on a short buffer or out-of-range identity.
+             * @param version ROAMING protocol version negotiated for the link (ROAM_MIN_VERSION - ROAM_VERSION), written as
+             *  payload byte 6 when capable.
+             * @returns uint32_t 1 (not capable) or CONFIG_ACK_ROAMING_LEN (capable), or 0 on a short buffer, out-of-range
+             *  identity or version.
              */
             static uint32_t encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId,
-                bool unitCall = false);
+                bool unitCall = false, uint8_t version = ROAM_VERSION);
             /**
-             * @brief Decodes the RPTC ACK payload.
+             * @brief Decodes the RPTC ACK payload. A capable payload of CONFIG_ACK_ROAMING_V1_LEN bytes, or one whose byte
+             *  6 is zero (the ACK frame's trailing zero padding behind a master built before the version octet),
+             *  negotiates version 1; bytes after the version octet are ignored.
              * @param[in] payload Payload bytes (packet byte 6 onward).
              * @param length Available payload length in bytes.
              * @param[out] capable Flag indicating the master is P25 roaming capable.
@@ -768,10 +797,33 @@ namespace network
              * @param[out] sysId Master System ID (when capable).
              * @param[out] unitCall Optional flag indicating the master supports unit call control (written on success;
              *  false when not capable).
-             * @returns bool True if the payload is well formed (capable or not); false if empty, truncated or out of range.
+             * @param[out] version Optional ROAMING protocol version for the link (written on success when capable): the lower
+             *  of the master's version octet and ROAM_VERSION.
+             * @returns bool True if the payload is well formed (capable or not); false if empty, truncated or out of
+             *  range.
              */
             static bool decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
-                bool* unitCall = nullptr);
+                bool* unitCall = nullptr, uint8_t* version = nullptr);
+            /**
+             * @brief Checks whether a ROAMING protocol version is one this build implements.
+             * @param version Version from a message's common header.
+             * @returns bool True for ROAM_MIN_VERSION - ROAM_VERSION; otherwise, false.
+             */
+            static bool knownVersion(uint8_t version);
+            /**
+             * @brief Answers a received ROAMING message whose version this build does not implement: a request (even
+             *  sub-function) carrying a complete common header is answered GEN_RSP GEN_PROC_UNSUPPORTED naming it, with
+             *  its transaction ID (bytes 2-5); a response is dropped. The answer is encoded in ROAM_VERSION.
+             * @param subFunc Received sub-function.
+             * @param[in] data Received message.
+             * @param length Received message length in bytes.
+             * @param[out] buffer GEN_RSP output buffer.
+             * @param bufferLen Output buffer length in bytes.
+             * @returns uint32_t GEN_RSP length, or 0 when the message is not answered (a response, a short header, or
+             *  a known version).
+             */
+            static uint32_t encodeVersionReject(uint8_t subFunc, const uint8_t* data, uint32_t length, uint8_t* buffer,
+                uint32_t bufferLen);
             /**
              * @brief Writes the source WACN ID and System ID into a GRANT_REQ message (bytes 4-6 and 7-8).
              * @param[in,out] buffer GRANT_REQ buffer.
