@@ -247,6 +247,8 @@ class DVMMgmtCLI(Cmd):
     for report in ('version', 'peer-list', 'peer-count', 'tgid-list', 'affiliations', 'grants'):
         show_fne_subparsers.add_parser(report, help=f'Show FNE {report}')
     show_fne_subparsers.add_parser('unit-registrations', aliases=['unit-regs'], help='Show registered units')
+    show_fne_subparsers.add_parser('roaming-locations', help='Show P25 roaming home location table')
+    show_fne_subparsers.add_parser('roaming-served', help='Show roaming units served by this FNE')
     show_rids_parser = show_subparsers.add_parser('radio-ids', help='Show configured system radio IDs')
     show_calls_parser = show_subparsers.add_parser('call-records', help='Show completed calls from SQLite')
     show_calls_parser.add_argument('--tgid', type=int)
@@ -700,6 +702,12 @@ Press [Enter] to continue or Ctrl+C to cancel: """
     # fne force-update
     fne_forceupdate_parser = fne_subparsers.add_parser('force-update', help='Force FNE list update (requires enable)')
     
+    # fne roaming-query
+    fne_roamingquery_parser = fne_subparsers.add_parser('roaming-query', help='Send a P25 roaming Forced query for a home unit (requires enable)')
+    fne_roamingquery_parser.add_argument('net_id', type=int, help='Home WACN (decimal, 0-1048575)')
+    fne_roamingquery_parser.add_argument('sys_id', type=int, help='Home System ID (decimal, 0-4095)')
+    fne_roamingquery_parser.add_argument('unit_id', type=int, help='Unit ID (decimal, 0-16777215)')
+
     # fne reset-peer
     fne_resetpeer_parser = fne_subparsers.add_parser('reset-peer', help='Reset peer connection (requires enable)')
     fne_resetpeer_parser.add_argument('peer_id', type=int, help='Peer ID')
@@ -739,6 +747,11 @@ Press [Enter] to continue or Ctrl+C to cancel: """
                 self._display_fne_result(result)
                 if result.get('success'):
                     self.poutput("[  OK  ] FNE list update forced")
+            elif args.fne_cmd == 'roaming-query':
+                result = self.system_api.call('fne-p25-roaming-query', args.net_id, args.sys_id, args.unit_id)
+                self._display_fne_result(result)
+                if result.get('success'):
+                    self.poutput(f"[  OK  ] Forced query sent for WACN {args.net_id} SYS {args.sys_id} RID {args.unit_id}")
             elif args.fne_cmd == 'reset-peer':
                 result = self.system_api.call('fne-reset-peer', args.peer_id)
                 self._display_fne_result(result)
@@ -806,6 +819,8 @@ Press [Enter] to continue or Ctrl+C to cancel: """
                 'unit-registrations': ('fne-unitregs', self._format_unit_regs_output),
                 'unit-regs': ('fne-unitregs', self._format_unit_regs_output),
                 'grants': ('fne-grants', self._format_grants_output),
+                'roaming-locations': ('fne-p25-roaming-locations', self._format_roaming_locations_output),
+                'roaming-served': ('fne-p25-roaming-served', self._format_roaming_served_output),
             }
             command, formatter = commands[args.show_fne_cmd]
             result = api.call(command)
@@ -1032,6 +1047,16 @@ Press [Enter] to continue or Ctrl+C to cancel: """
             table.add_column("Peer ID", style="cyan", no_wrap=True)
             table.add_column("Radio ID", style="magenta", no_wrap=True)
             table.add_column("TGID", style="green", no_wrap=True)
+
+            # netId/sysId are only reported by an FNE with P25 roaming enabled
+            has_suid = any(
+                'netId' in aff
+                for peer_affs in affiliations
+                for aff in peer_affs.get('affiliations', [])
+            )
+            if has_suid:
+                table.add_column("WACN", style="yellow", no_wrap=True)
+                table.add_column("System ID", style="yellow", no_wrap=True)
             
             for peer_affs in affiliations:
                 peer_id = str(peer_affs.get('peerId', 'N/A'))
@@ -1040,7 +1065,11 @@ Press [Enter] to continue or Ctrl+C to cancel: """
                 for aff in aff_list:
                     src_id = str(aff.get('srcId', 'N/A'))
                     dst_id = str(aff.get('dstId', 'N/A'))
-                    table.add_row(peer_id, src_id, dst_id)
+                    if has_suid:
+                        table.add_row(peer_id, src_id, dst_id,
+                                      str(aff.get('netId', 'N/A')), str(aff.get('sysId', 'N/A')))
+                    else:
+                        table.add_row(peer_id, src_id, dst_id)
             
             self.poutput(table)
         except Exception as e:
@@ -1052,8 +1081,9 @@ Press [Enter] to continue or Ctrl+C to cancel: """
             from rich.table import Table
 
             units = data.get('units', [])
+            suid_units = data.get('suidUnits', [])
 
-            if not units:
+            if not units and not suid_units:
                 self.poutput("No registered units")
                 return
 
@@ -1069,6 +1099,25 @@ Press [Enter] to continue or Ctrl+C to cancel: """
             self.poutput(table)
             total_units = data.get('totalUnits', len(sorted_units))
             self.poutput(f"Total registered units: {total_units}")
+
+            # suidUnits is only reported by an FNE with P25 roaming enabled
+            if suid_units:
+                suid_table = Table(title="Registered Units by SUID (P25 roaming)")
+                suid_table.add_column("Peer ID", style="cyan", no_wrap=True)
+                suid_table.add_column("WACN", style="yellow", no_wrap=True)
+                suid_table.add_column("System ID", style="yellow", no_wrap=True)
+                suid_table.add_column("Unit ID", style="magenta", no_wrap=True)
+
+                for unit in sorted(suid_units, key=lambda x: (int(x.get('peerId', 0)), int(x.get('netId', 0)),
+                                                              int(x.get('sysId', 0)), int(x.get('unitId', 0)))):
+                    suid_table.add_row(
+                        str(unit.get('peerId', 'N/A')),
+                        str(unit.get('netId', 'N/A')),
+                        str(unit.get('sysId', 'N/A')),
+                        str(unit.get('unitId', 'N/A')),
+                    )
+
+                self.poutput(suid_table)
         except Exception as e:
             self.poutput(f"Error formatting unit registrations output: {e}")
 
@@ -1105,6 +1154,88 @@ Press [Enter] to continue or Ctrl+C to cancel: """
         except Exception as e:
             self.poutput(f"Error formatting grants output: {e}")
     
+    def _format_roaming_locations_output(self, data: dict):
+        """Format P25 roaming home location table from JSON response."""
+        try:
+            from rich.table import Table
+
+            locations = data.get('locations', [])
+
+            if not locations:
+                self.poutput("No roaming home locations")
+                return
+
+            sorted_locations = sorted(
+                locations,
+                key=lambda x: (int(x.get('netId', 0)), int(x.get('sysId', 0)), int(x.get('unitId', 0)))
+            )
+
+            table = Table(title="P25 Roaming Home Locations")
+            table.add_column("WACN", style="yellow", no_wrap=True)
+            table.add_column("System ID", style="yellow", no_wrap=True)
+            table.add_column("Unit ID", style="magenta", no_wrap=True)
+            table.add_column("Serving WACN", style="yellow", no_wrap=True)
+            table.add_column("Serving System ID", style="yellow", no_wrap=True)
+            table.add_column("Serving RFSS ID", style="green", no_wrap=True)
+            table.add_column("Peer ID", style="cyan", no_wrap=True)
+            table.add_column("Upstream", no_wrap=True)
+            table.add_column("Expires In (s)", justify="right", no_wrap=True)
+
+            for loc in sorted_locations:
+                table.add_row(
+                    str(loc.get('netId', 'N/A')),
+                    str(loc.get('sysId', 'N/A')),
+                    str(loc.get('unitId', 'N/A')),
+                    str(loc.get('servingNetId', 'N/A')),
+                    str(loc.get('servingSysId', 'N/A')),
+                    str(loc.get('servingRfssId', 'N/A')),
+                    str(loc.get('peerId', 'N/A')),
+                    "yes" if loc.get('upstream') else "no",
+                    str(loc.get('expiresIn', 'N/A')),
+                )
+
+            self.poutput(table)
+            self.poutput(f"Total roaming home locations: {len(sorted_locations)}")
+        except Exception as e:
+            self.poutput(f"Error formatting roaming locations output: {e}")
+
+    def _format_roaming_served_output(self, data: dict):
+        """Format served P25 roaming units from JSON response."""
+        try:
+            from rich.table import Table
+
+            served = data.get('served', [])
+
+            if not served:
+                self.poutput("No served roaming units")
+                return
+
+            sorted_served = sorted(
+                served,
+                key=lambda x: (int(x.get('netId', 0)), int(x.get('sysId', 0)), int(x.get('unitId', 0)))
+            )
+
+            table = Table(title="P25 Roaming Units Served")
+            table.add_column("WACN", style="yellow", no_wrap=True)
+            table.add_column("System ID", style="yellow", no_wrap=True)
+            table.add_column("Unit ID", style="magenta", no_wrap=True)
+            table.add_column("Peer ID", style="cyan", no_wrap=True)
+            table.add_column("Upstream", no_wrap=True)
+
+            for unit in sorted_served:
+                table.add_row(
+                    str(unit.get('netId', 'N/A')),
+                    str(unit.get('sysId', 'N/A')),
+                    str(unit.get('unitId', 'N/A')),
+                    str(unit.get('peerId', 'N/A')),
+                    "yes" if unit.get('upstream') else "no",
+                )
+
+            self.poutput(table)
+            self.poutput(f"Total served roaming units: {len(sorted_served)}")
+        except Exception as e:
+            self.poutput(f"Error formatting roaming served output: {e}")
+
     def _format_stats_output(self, data: dict, fne_version: str = 'N/A'):
         """Format FNE statistics output from GET /stats API.
         

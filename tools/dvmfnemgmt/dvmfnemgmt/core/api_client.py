@@ -53,6 +53,8 @@ class DVMAPIClient:
         "fne-unitregs": ("GET", "/report-unit-regs"),
         "fne-affs": ("GET", "/report-affiliations"),
         "fne-grants": ("GET", "/report-grants"),
+        "fne-p25-roaming-locations": ("GET", "/p25/roaming/locations"),
+        "fne-p25-roaming-served": ("GET", "/p25/roaming/served"),
         "fne-reload-tgs": ("GET", "/reload-tgs"),
         "fne-reload-rids": ("GET", "/reload-rids"),
         "fne-reload-peerlist": ("GET", "/reload-peers"),
@@ -429,6 +431,22 @@ class DVMAPIClient:
                 payload={'peerId': int(args[0])},
             )
 
+        if command == 'fne-p25-roaming-query':
+            if len(args) < 3 or args[0] is None or args[1] is None or args[2] is None:
+                raise ValueError('fne-p25-roaming-query requires <netId> <sysId> <unitId>')
+            net_id, sys_id, unit_id = int(args[0]), int(args[1]), int(args[2])
+            if not 0 <= net_id <= 0xFFFFF:
+                raise ValueError('netId (WACN) must be 0-1048575 (20 bits)')
+            if not 0 <= sys_id <= 0xFFF:
+                raise ValueError('sysId must be 0-4095 (12 bits)')
+            if not 0 <= unit_id <= 0xFFFFFF:
+                raise ValueError('unitId must be 0-16777215 (24 bits)')
+            return RequestSpec(
+                method='PUT',
+                endpoint='/p25/roaming/query',
+                payload={'netId': net_id, 'sysId': sys_id, 'unitId': unit_id},
+            )
+
         if command == 'fne-peer-nak':
             if len(args) < 3 or args[0] is None or args[1] is None or args[2] is None:
                 raise ValueError('fne-peer-nak requires <peerId> <tag> <reason>')
@@ -552,6 +570,18 @@ class DVMAPIClient:
     def dmr_rid_uninhibit(self, slot: int, rid: int, peer_id: Optional[int] = None) -> Dict[str, Any]:
         """Uninhibit a DMR radio ID."""
         return self.call("fne-dmr-rid-uninhibit", slot, rid, peer_id)
+
+    def p25_roaming_locations(self) -> Dict[str, Any]:
+        """Get the P25 roaming home location table."""
+        return self.call("fne-p25-roaming-locations")
+
+    def p25_roaming_served(self) -> Dict[str, Any]:
+        """Get the roaming SUs served behind this FNE."""
+        return self.call("fne-p25-roaming-served")
+
+    def p25_roaming_query(self, net_id: int, sys_id: int, unit_id: int) -> Dict[str, Any]:
+        """Send a P25 roaming Forced query for one of this system's SUs."""
+        return self.call("fne-p25-roaming-query", net_id, sys_id, unit_id)
 
     def peer_reset_conn(self, peer_id: int) -> Dict[str, Any]:
         """Reset an upstream peer connection."""
