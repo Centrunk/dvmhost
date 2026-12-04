@@ -453,6 +453,15 @@ namespace p25
              */
             void writeRF_TSDU_ACK_FNE(uint32_t dstId, uint32_t service, bool extended, bool noNetwork,
                 bool refreshRegistration = true, uint32_t suidNetId = defines::SUID_SITE_DEFAULT, uint32_t suidSysId = defines::SUID_SITE_DEFAULT);
+            /**
+             * @brief Helper to write an extended acknowledge packet to the SU holding a WUID at this site.
+             *  The extended form names the SU by its SUID, so a roaming SU is named by the home identity its WUID
+             *  was assigned to; any other SU is named by the site WACN ID and System ID and its WUID.
+             * @param srcId WUID of the SU being acknowledged.
+             * @param service Service being acknowledged.
+             * @param noNetwork Flag indicating the acknowledgement must not be forwarded to the network.
+             */
+            void writeRF_TSDU_ACK_FNE_WUID(uint32_t srcId, uint32_t service, bool noNetwork);
 
             /**
              * @brief Emits a group-affiliation query without changing transaction state.

@@ -2139,9 +2139,10 @@ void Voice::writeNet_LDU1()
         outboundLC.setSysId(sysId);
         outboundLC.setLCO(LCO::EXPLICIT_SOURCE_ID);
 
-        // a roaming source that is not registered here has no address at this site; its full home identity
-        // is carried here while the voice-user link control shows source address 0
-        if (m_p25->m_netSourceRoaming && outboundLC.getSrcId() == 0U) {
+        // this link control carries the complete SUID of the talker (TIA-102.AABF-D 7.3.32): with a roaming source's
+        // home WACN ID and System ID its Source ID is the home Unit ID, never the WUID or 0 the voice-user link control
+        // shows as the source address at this site
+        if (m_p25->m_netSourceRoaming && netId == m_p25->m_netSourceSuid.netId && sysId == m_p25->m_netSourceSuid.sysId) {
             outboundLC.setSrcId(m_p25->m_netSourceSuid.unitId);
         }
     }

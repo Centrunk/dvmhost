@@ -713,8 +713,10 @@ public:
      * @param control Link control carried by the frame.
      * @param duid P25 data-unit identifier to queue.
      * @param controlByte Message header control byte.
+     * @param corruptLDU1Frames Flag indicating every DFSI voice frame of an LDU1 is corrupted (its frame type cleared),
+     *  so the receiver finds none of them and keeps the link control of the message header.
      */
-    void queueVoice(const p25::lc::LC& control, p25::defines::DUID::E duid, uint8_t controlByte = 0U)
+    void queueVoice(const p25::lc::LC& control, p25::defines::DUID::E duid, uint8_t controlByte = 0U, bool corruptLDU1Frames = false)
     {
         p25::data::LowSpeedData lsd;
         uint32_t length = 0U;
@@ -724,6 +726,21 @@ public:
             createP25_LDU2Message(length, control, lsd, CAL_P25_LDU2_1K, controlByte);
         REQUIRE(message != nullptr);
         REQUIRE(length > 0U);
+
+        if (corruptLDU1Frames && duid == p25::defines::DUID::LDU1) {
+            // the DFSI voice frames follow the 24-byte message header, each led by its frame type
+            const uint32_t frameLengths[9U] = { P25DFSIDEF::DFSI_LDU1_VOICE1_FRAME_LENGTH_BYTES, P25DFSIDEF::DFSI_LDU1_VOICE2_FRAME_LENGTH_BYTES,
+                P25DFSIDEF::DFSI_LDU1_VOICE3_FRAME_LENGTH_BYTES, P25DFSIDEF::DFSI_LDU1_VOICE4_FRAME_LENGTH_BYTES,
+                P25DFSIDEF::DFSI_LDU1_VOICE5_FRAME_LENGTH_BYTES, P25DFSIDEF::DFSI_LDU1_VOICE6_FRAME_LENGTH_BYTES,
+                P25DFSIDEF::DFSI_LDU1_VOICE7_FRAME_LENGTH_BYTES, P25DFSIDEF::DFSI_LDU1_VOICE8_FRAME_LENGTH_BYTES,
+                P25DFSIDEF::DFSI_LDU1_VOICE9_FRAME_LENGTH_BYTES };
+            uint32_t offset = 24U;
+            for (uint32_t i = 0U; i < 9U; i++) {
+                REQUIRE(offset < length);
+                message[offset] = 0x00U;
+                offset += frameLengths[i];
+            }
+        }
 
         if (length >= 254U) {
             const uint8_t marker = 254U;
@@ -4398,6 +4415,189 @@ TEST_CASE("P25 voice and data network writes name a roamer by its home identity 
     p25::lc::TSBK::setSiteData(previous);
 }
 
+/**
+ * @brief Link control of an LDU1 aired by the host, as decoded from the on-air frame.
+ */
+struct AiredLDU1LC {
+    uint8_t lco = 0U;                           //!< Link control opcode (octet 0, b5-b0).
+    bool protect = false;                       //!< Protect flag (octet 0, b7).
+    ulong64_t octets = 0U;                      //!< Link control octets 1-8, octet 1 in the most significant byte.
+    uint32_t srcId = 0U;                        //!< Source address or Source ID as decoded for the LCO.
+};
+
+/**
+ * @brief Drains queued RF frames and decodes the link control of every aired LDU1.
+ * @param control P25 controller.
+ * @returns std::vector<AiredLDU1LC> Link controls of the aired LDU1s, in queue order.
+ */
+static std::vector<AiredLDU1LC> drainAiredLDU1LCs(p25::Control& control)
+{
+    std::vector<AiredLDU1LC> lcs;
+
+    uint8_t frame[p25::defines::P25_PDU_FRAME_LENGTH_BYTES + 2U];
+    uint32_t len = 0U;
+    while ((len = control.getFrame(frame)) > 0U) {
+        if (frame[0U] == modem::TAG_EOT || len != p25::defines::P25_LDU_FRAME_LENGTH_BYTES + 2U) {
+            continue;
+        }
+
+        p25::NID nid(0x293U);
+        if (!nid.decode(frame + 2U) || nid.getDUID() != p25::defines::DUID::LDU1) {
+            continue;
+        }
+
+        p25::lc::LC lc;
+        REQUIRE(lc.decodeLDU1(frame + 2U));
+        AiredLDU1LC aired;
+        aired.lco = lc.getLCO();
+        aired.protect = lc.getProtect();
+        aired.octets = lc.getRS();
+        aired.srcId = lc.getSrcId();
+        lcs.push_back(aired);
+    }
+
+    return lcs;
+}
+
+TEST_CASE("P25 explicit source ID link control on network voice from a roamer carries its complete home identity",
+    "[p25][host][roaming][voice][explicit-source]")
+{
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+
+    // a voice channel of site $BB800.$001 with the roaming WUID pool, permitted for talkgroup 4001; its FNE answered
+    //  as capable of home identities
+    P25HostHarness harness(false, true, 0U, 1U, false, false, true);
+    harness.network()->activateForTest();
+    harness.network()->setMasterP25CapableForTest(true);
+    HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+    REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U, false));
+    HostTestHooks::p25SetAllowExplicitSourceId(*harness.m_control, true);
+    harness.m_control->permittedTG(4001U);
+
+    // plays three network superframes of a group call to talkgroup 4001 and returns the aired LDU1 link controls
+    //  (with corruptLDU1Frames the host finds none of the LDU1 DFSI voice frames and airs the message header's
+    //  addresses, the source as this site shows it)
+    auto airCall = [&](uint32_t srcId, uint32_t netId, uint32_t sysId, uint8_t controlByte, bool corruptLDU1Frames = false) {
+        p25::lc::LC lc;
+        lc.setLCO(LCO::GROUP);
+        lc.setMFId(MFG_STANDARD);
+        lc.setGroup(true);
+        lc.setSrcId(srcId);
+        lc.setDstId(4001U);
+        lc.setNetId(netId);
+        lc.setSysId(sysId);
+        for (uint32_t i = 0U; i < 3U; i++) {
+            harness.network()->queueVoice(lc, DUID::LDU1, controlByte, corruptLDU1Frames);
+            HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+            harness.network()->queueVoice(lc, DUID::LDU2, controlByte);
+            HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+        }
+        REQUIRE(HostTestHooks::p25NetState(*harness.m_control) == RS_NET_AUDIO);
+        return drainAiredLDU1LCs(*harness.m_control);
+    };
+
+    auto findLCO = [](const std::vector<AiredLDU1LC>& lcs, uint8_t lco) {
+        const AiredLDU1LC* found = nullptr;
+        for (const AiredLDU1LC& lc : lcs) {
+            if (lc.lco == lco) {
+                found = &lc;
+                break;
+            }
+        }
+        return found;
+    };
+
+    /*
+    ** Source ID Extension (TIA-102.AABF-D 7.3.32, LCO 9, SF=1): octet 1 reserved, octets 2-4 (b3-b0) Network ID,
+    ** octet 4 (b3-b0) and octet 5 System ID, octets 6-8 Source ID. For SUID $BB800.$002.1001 ($0003E9):
+    ** 00 | BB 80 0 | 0 02 | 00 03 E9.
+    */
+    const ulong64_t roamerSuid = 0x00BB8000020003E9ULL;
+
+    SECTION("Roamer_Registered_Here_Is_Named_By_Its_Home_Unit_ID_Not_Its_WUID") {
+        const p25::lookups::P25WuidLookup::SUID suid = { 0xBB800U, 0x002U, 1001U };
+        const uint32_t wuid = HostTestHooks::p25WuidLookup(*harness.m_control)->allocate(suid);
+        REQUIRE(wuid == 9000000U);
+
+        // the voice-user link control carries the WUID as the source address at this site, flagged S; the Source
+        //  ID Extension must not pair it with the home WACN ID and System ID (00 BB 80 00 02 89 54 40)
+        const std::vector<AiredLDU1LC> lcs = airCall(1001U, 0xBB800U, 0x002U, network::NET_CTRL_SRC_SUID, true);
+        const AiredLDU1LC* user = findLCO(lcs, LCO::GROUP);
+        REQUIRE(user != nullptr);
+        CHECK(user->srcId == wuid);
+        CHECK(((user->octets >> 40) & 0x01U) == 0x01U);                            // octet 3 (b0): S (AABF-D 7.3.1)
+
+        const AiredLDU1LC* ext = findLCO(lcs, LCO::EXPLICIT_SOURCE_ID);
+        REQUIRE(ext != nullptr);
+        CHECK_FALSE(ext->protect);
+        CHECK(ext->octets == roamerSuid);
+    }
+
+    SECTION("Roamer_Not_Registered_Here_Is_Named_By_Its_Home_Unit_ID") {
+        // with no address at this site the voice-user link control shows source address 0
+        const std::vector<AiredLDU1LC> lcs = airCall(1001U, 0xBB800U, 0x002U, network::NET_CTRL_SRC_SUID, true);
+        const AiredLDU1LC* user = findLCO(lcs, LCO::GROUP);
+        REQUIRE(user != nullptr);
+        CHECK(user->srcId == 0U);
+
+        const AiredLDU1LC* ext = findLCO(lcs, LCO::EXPLICIT_SOURCE_ID);
+        REQUIRE(ext != nullptr);
+        CHECK(ext->octets == roamerSuid);
+    }
+
+    SECTION("Roamer_With_Intact_Voice_Frames_Is_Named_By_Its_Home_Unit_ID") {
+        // the call as the FNE relays it: the link control the Source ID Extension replaces names the roamer by its
+        //  WUID, which the extension must not pair with the home WACN ID and System ID
+        const p25::lookups::P25WuidLookup::SUID suid = { 0xBB800U, 0x002U, 1001U };
+        REQUIRE(HostTestHooks::p25WuidLookup(*harness.m_control)->allocate(suid) == 9000000U);
+        const std::vector<AiredLDU1LC> lcs = airCall(1001U, 0xBB800U, 0x002U, network::NET_CTRL_SRC_SUID);
+        const AiredLDU1LC* ext = findLCO(lcs, LCO::EXPLICIT_SOURCE_ID);
+        REQUIRE(ext != nullptr);
+        CHECK(ext->octets == roamerSuid);
+    }
+
+    SECTION("Ordinary_Source_Of_Another_System_Keeps_The_Source_Address_It_Was_Sent_With") {
+        // a source not flagged as named by its home identity, in traffic whose header names System $003 (a sender
+        //  of that system), is carried as sent: 00 | BB 80 0 | 0 03 | 00 07 D1 for $BB800.$003 and 2001 ($0007D1)
+        p25::lc::LC::setSiteData(p25::SiteData(0xBB800U, 0x003U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+        p25::lc::LC lc;
+        lc.setLCO(LCO::GROUP);
+        lc.setMFId(MFG_STANDARD);
+        lc.setGroup(true);
+        lc.setSrcId(2001U);
+        lc.setDstId(4001U);
+        harness.network()->queueVoice(lc, DUID::LDU1, 0U);
+        harness.network()->queueVoice(lc, DUID::LDU2, 0U);
+        harness.network()->queueVoice(lc, DUID::LDU1, 0U);
+        harness.network()->queueVoice(lc, DUID::LDU2, 0U);
+        harness.network()->queueVoice(lc, DUID::LDU1, 0U);
+        harness.network()->queueVoice(lc, DUID::LDU2, 0U);
+        p25::lc::LC::setSiteData(p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+        for (uint32_t i = 0U; i < 6U; i++) {
+            HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+        }
+        REQUIRE(HostTestHooks::p25NetState(*harness.m_control) == RS_NET_AUDIO);
+
+        const std::vector<AiredLDU1LC> lcs = drainAiredLDU1LCs(*harness.m_control);
+        const AiredLDU1LC* ext = findLCO(lcs, LCO::EXPLICIT_SOURCE_ID);
+        REQUIRE(ext != nullptr);
+        CHECK(ext->octets == 0x00BB8000030007D1ULL);
+    }
+
+    SECTION("Source_Of_This_System_Draws_No_Explicit_Source_ID") {
+        const std::vector<AiredLDU1LC> lcs = airCall(2001U, 0U, 0U, 0U);
+        CHECK(findLCO(lcs, LCO::EXPLICIT_SOURCE_ID) == nullptr);
+        const AiredLDU1LC* user = findLCO(lcs, LCO::GROUP);
+        REQUIRE(user != nullptr);
+        CHECK(user->srcId == 2001U);
+        CHECK(((user->octets >> 40) & 0x01U) == 0x00U);                            // octet 3 (b0): S clear
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
 TEST_CASE("P25 RF TDULC from a roamer reaches the network named by its home identity", "[p25][host][roaming][tdulc]")
 {
     const p25::SiteData previous = p25::lc::TSBK::getSiteData();
@@ -4586,6 +4786,7 @@ struct ExtGroupAffRsp {
     uint32_t anncId = 0U;                       //!< Announcement Group Address.
     uint8_t response = 0xFFU;                   //!< Affiliation response (ResponseCode).
     uint8_t mfId = 0xFFU;                       //!< Manufacturer ID of the PDU header.
+    std::vector<uint8_t> block;                 //!< Decoded first data block (octets 0-11).
 };
 
 /**
@@ -4651,6 +4852,7 @@ static void drainFrames(p25::Control& control, std::vector<std::vector<uint8_t>>
         rsp.dstId = GET_UINT16(block, 6U);
         rsp.response = block[8U] & 0x03U;
         rsp.mfId = header.getMFId();
+        rsp.block.assign(block, block + P25_PDU_UNCONFIRMED_LENGTH_BYTES);
         rsps.push_back(rsp);
     }
 
@@ -4758,7 +4960,7 @@ TEST_CASE("P25 extended group affiliation maps a group homed in another system t
     const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1001U);
     REQUIRE(wuid == 9000000U);
 
-    SECTION("Mapped_Group_Fails_Without_A_Roaming_Capable_FNE_Link") {
+    SECTION("Mapped_Group_Is_Denied_Without_A_Roaming_Capable_FNE_Link") {
         // the group is served on its mapped talkgroup only once registered with its group home, which this link cannot do
         REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
         REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(wuid, 0xBB800U, 0x002U, 500U)));
@@ -4772,7 +4974,7 @@ TEST_CASE("P25 extended group affiliation maps a group homed in another system t
         drainFrames(*harness.m_control, tsbks, rsps);
         CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_GRP_AFF) == nullptr);
         REQUIRE(rsps.size() == 1U);
-        CHECK(rsps[0U].response == p25::defines::ResponseCode::FAIL);
+        CHECK(rsps[0U].response == p25::defines::ResponseCode::DENY);
         CHECK(rsps[0U].netId == 0xBB800U);
         CHECK(rsps[0U].sysId == 0x002U);
         CHECK(rsps[0U].groupId == 500U);
@@ -4813,7 +5015,7 @@ TEST_CASE("P25 extended group affiliation maps a group homed in another system t
         std::vector<ExtGroupAffRsp> rsps;
         drainFrames(*harness.m_control, tsbks, rsps);
         REQUIRE(rsps.size() == 1U);
-        CHECK(rsps[0U].response == p25::defines::ResponseCode::FAIL);
+        CHECK(rsps[0U].response == p25::defines::ResponseCode::DENY);
         CHECK(rsps[0U].groupId == 501U);
     }
 
@@ -7482,6 +7684,63 @@ TEST_CASE("P25 affiliation to a group homed elsewhere waits for the FNE and is a
     p25::lc::TSBK::setSiteData(previous);
 }
 
+TEST_CASE("P25 acknowledgement of an affiliation waiting on the group home names the SU by its SUID", "[p25][host][roaming][group][hostgroup][ack]")
+{
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+
+    std::vector<std::vector<uint8_t>> tsbks;
+    std::vector<ExtGroupAffRsp> rsps;
+
+    /*
+    ** ACK_RSP_FNE, AIV=1/EX=1 (TIA-102.AABC-E 6.2.1.1, Figures 6.2.1-1 and 6.2.1-2): octet 0 LB=1, P=0, opcode
+    ** %100000 = $A0; octet 1 MFID $00; octet 2 AIV=1, EX=1, Service Type $28 (GRP_AFF) = $E8; octets 3-6 the target
+    ** SU's WACN ID (20 bits) and System ID (12 bits); octets 7-9 the Target ID, its SUID Unit ID; octets 10-11 CRC.
+    */
+    auto checkAck = [&](const uint8_t (&expected)[10U]) {
+        const std::vector<uint8_t>* ack = findTSBK(tsbks, p25::defines::TSBKO::IOSP_ACK_RSP);
+        REQUIRE(ack != nullptr);
+        for (uint32_t i = 0U; i < 10U; i++) {
+            INFO("octet " << i);
+            CHECK((*ack)[i] == expected[i]);
+        }
+        CHECK(edac::CRC::checkCCITT162(ack->data(), p25::defines::P25_TSBK_LENGTH_BYTES));
+        CHECK(rsps.empty());
+    };
+
+    // roamer SUID $BB800.$002.1001 ($0003E9) holding WUID 9000000 ($895440) on site $BB800.$001:
+    //  A0 00 E8 | BB 80 00 02 | 00 03 E9, not the site's $BB800.$001 with the WUID (BB 80 00 01 | 89 54 40)
+    const uint8_t roamer[10U] = { 0xA0U, 0x00U, 0xE8U, 0xBBU, 0x80U, 0x00U, 0x02U, 0x00U, 0x03U, 0xE9U };
+    // home SU 1001 of site $BB800.$001: its SUID Unit ID is its WUID, A0 00 E8 | BB 80 00 01 | 00 03 E9
+    const uint8_t home[10U] = { 0xA0U, 0x00U, 0xE8U, 0xBBU, 0x80U, 0x00U, 0x01U, 0x00U, 0x03U, 0xE9U };
+
+    for (const bool ackRequests : { false, true }) {
+        DYNAMIC_SECTION("Roamer_" << (ackRequests ? "With" : "Without") << "_AckRequests") {
+            const uint32_t wuid = registerRoamer(harness, 1001U);
+            REQUIRE(wuid == 9000000U);
+            HostTestHooks::p25SetAckTSBKRequests(*harness.m_control, ackRequests);
+
+            REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(wuid, 0xBB800U, 0x002U, 0x01F4U)));
+            drainFrames(*harness.m_control, tsbks, rsps);
+            checkAck(roamer);
+            CHECK(HostTestHooks::p25RoamingGroupClient(*harness.m_control)->isPending(wuid));
+        }
+
+        DYNAMIC_SECTION("Home_SU_" << (ackRequests ? "With" : "Without") << "_AckRequests") {
+            REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+            HostTestHooks::p25SetAckTSBKRequests(*harness.m_control, ackRequests);
+
+            REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1001U, 0xBB800U, 0x002U, 0x01F4U)));
+            drainFrames(*harness.m_control, tsbks, rsps);
+            checkAck(home);
+            CHECK(HostTestHooks::p25RoamingGroupClient(*harness.m_control)->isPending(1001U));
+        }
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
 TEST_CASE("P25 affiliation to a group homed elsewhere is refused or fails closed unless registered", "[p25][host][roaming][group][hostgroup]")
 {
     using namespace network::roaming;
@@ -7498,7 +7757,9 @@ TEST_CASE("P25 affiliation to a group homed elsewhere is refused or fails closed
 
     std::vector<std::vector<uint8_t>> tsbks;
     std::vector<ExtGroupAffRsp> rsps;
-    uint8_t expected = p25::defines::ResponseCode::FAIL;
+    // a group this site cannot serve now is denied with the null group address (TIA-102.AABD-B 6.7.2.1 d), never
+    //  AFF_FAIL, whose group address the SU would take as its WGID (6.7.2.2 c)
+    uint8_t expected = p25::defines::ResponseCode::DENY;
 
     SECTION("not capable") {
         harness.network()->deactivateRoamingForTest();
@@ -7563,6 +7824,23 @@ TEST_CASE("P25 affiliation to a group homed elsewhere is refused or fails closed
     CHECK(rsps[0U].response == expected);
     CHECK(rsps[0U].dstId == 0U);
     CHECK(rsps[0U].groupId == 0x01F4U);
+
+    /*
+    ** Extended GRP_AFF_RSP (TIA-102.AABC-E Figure 6.2.8-2) to unit 1001: header LLID the target address, header
+    ** octets 8-9 the group WACN ID (b19-b4) $BB80; first data block octet 0 WACN ID (b3-b0) 0 and System ID
+    ** (b11-b8) 0, octet 1 System ID $02, octets 2-3 Group ID $01F4, octets 4-5 Announcement Group Address (this
+    ** site's $FFFE), octets 6-7 Group Address (null), octet 8 GAV in b1-b0 (%10 AFF_DENY, %11 AFF_REFUSED).
+    */
+    CHECK(rsps[0U].srcId == 1001U);
+    CHECK(rsps[0U].netId == 0xBB800U);
+    REQUIRE(rsps[0U].block.size() == p25::defines::P25_PDU_UNCONFIRMED_LENGTH_BYTES);
+    const uint8_t block[8U] = { 0x00U, 0x02U, 0x01U, 0xF4U, 0xFFU, 0xFEU, 0x00U, 0x00U };
+    for (uint32_t i = 0U; i < 8U; i++) {
+        INFO("data octet " << i);
+        CHECK(rsps[0U].block[i] == block[i]);
+    }
+    CHECK((rsps[0U].block[8U] & 0x03U) == expected);
+
     CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
     // an affiliation that is not accepted removes the prior one
     CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 500U));

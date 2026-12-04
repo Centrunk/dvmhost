@@ -103,7 +103,7 @@ uint8_t RoamingGroupControl::processForeignAffiliation(uint32_t srcId, uint32_t 
     case RoamingGroupClient::AffResult::PENDING:
         // quiet SU retries while the group home is asked (TIA-102.AABD-B 6.7)
         if (!m_p25->m_ackTSBKRequests) {
-            m_p25->m_control->writeRF_TSDU_ACK_FNE(srcId, TSBKO::IOSP_GRP_AFF, true, true);
+            m_p25->m_control->writeRF_TSDU_ACK_FNE_WUID(srcId, TSBKO::IOSP_GRP_AFF, true);
         }
 
         LogInfoEx(LOG_RF, P25_TSDU_STR ", IOSP_GRP_AFF (Group Affiliation), group $%05X.$%03X.$%04X registration pending, srcId = %u, dstId = %u",
@@ -118,13 +118,15 @@ uint8_t RoamingGroupControl::processForeignAffiliation(uint32_t srcId, uint32_t 
         m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp_Ext(srcId, 0U, grpNetId, grpSysId, groupId, ResponseCode::DENY);
         return ResponseCode::DENY;
     default:
-        // fail closed: a group whose registration cannot be asked for is not served
-        LogWarning(LOG_RF, P25_TSDU_STR ", IOSP_GRP_AFF (Group Affiliation) failed, group $%05X.$%03X.$%04X cannot be registered (no roaming capable FNE link or no registration identity), srcId = %u, dstId = %u",
+        // fail closed: a group whose registration cannot be asked for is not served at this site. AFF_FAIL would have
+        //  the SU take the response's group address as its WGID (TIA-102.AABD-B 6.7.2.2 c), and no WGID is served here;
+        //  AFF_DENY may carry the null group address (6.7.2.1 d) and lets the SU try again or another site (6.7.2.2 d)
+        LogWarning(LOG_RF, P25_TSDU_STR ", IOSP_GRP_AFF (Group Affiliation) denial, group $%05X.$%03X.$%04X cannot be registered (no roaming capable FNE link or no registration identity), srcId = %u, dstId = %u",
             grpNetId, grpSysId, groupId, srcId, dstId);
-        ::ActivityLogEx(LOG_P25, true, "group affiliation request from %u to %s %u failed", srcId, "TG ", dstId);
+        ::ActivityLogEx(LOG_P25, true, "group affiliation request from %u to %s %u denied", srcId, "TG ", dstId);
         release(srcId);
-        m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp_Ext(srcId, 0U, grpNetId, grpSysId, groupId, ResponseCode::FAIL);
-        return ResponseCode::FAIL;
+        m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp_Ext(srcId, 0U, grpNetId, grpSysId, groupId, ResponseCode::DENY);
+        return ResponseCode::DENY;
     }
 }
 
@@ -164,12 +166,13 @@ bool RoamingGroupControl::processOutcome(uint32_t wuid, uint32_t wgid, const net
     }
 
     // DISALLOWED and UNKNOWN: the group is not valid for this system (REFUSED: the SU need not hunt for it here);
-    //  anything else leaves the group's registration unknown, which is a failure, never an acceptance
+    //  anything else leaves the group not served at this site, which is never an acceptance: AFF_DENY with the null
+    //  group address (TIA-102.AABD-B 6.7.2.1 d), as AFF_FAIL would have the SU take that address as its WGID (6.7.2.2 c)
     const uint8_t response = (status == RoamGroupStatus::DISALLOWED || status == RoamGroupStatus::UNKNOWN) ? ResponseCode::REFUSED :
-        ResponseCode::FAIL;
+        ResponseCode::DENY;
 
     LogWarning(LOG_RF, P25_TSDU_STR ", IOSP_GRP_AFF (Group Affiliation) %s, group $%05X.$%03X.$%04X status %u, srcId = %u, dstId = %u",
-        (response == ResponseCode::REFUSED) ? "refused" : "failed", sgid.netId, sgid.sysId, sgid.groupId, (uint32_t)status, wuid, wgid);
+        (response == ResponseCode::REFUSED) ? "refused" : "denial", sgid.netId, sgid.sysId, sgid.groupId, (uint32_t)status, wuid, wgid);
     ::ActivityLogEx(LOG_P25, true, "group affiliation request from %u to %s %u denied", wuid, "TG ", wgid);
 
     release(wuid);

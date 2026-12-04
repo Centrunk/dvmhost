@@ -297,9 +297,9 @@ status.
 | registered | `ACCEPT` | the unit's own checks run again first |
 | `MME_SG_REG_DISALLOWED` at the group home | `AFF_REFUSED` | |
 | `MME_SG_UNKNOWN` at the group home | `AFF_REFUSED` | AABC GAV %11: the group address is invalid |
-| unreachable, unsupported, home deregistered, rejected by the FNE | `AFF_FAIL` | |
-| no answer within `roamingHomeTimeout`, or the FNE link lost | `AFF_FAIL` | |
-| no FNE link that negotiated roaming, or no registration identity | `AFF_FAIL` | at once |
+| unreachable, unsupported, home deregistered, rejected by the FNE | `AFF_DENY` | null group address |
+| no answer within `roamingHomeTimeout`, or the FNE link lost | `AFF_DENY` | null group address |
+| no FNE link that negotiated roaming, or no registration identity | `AFF_DENY` | null group address; at once |
 | another group homed elsewhere holds the local talkgroup at this site | `AFF_DENY` | logged |
 
 A response other than `ACCEPT` removes the unit's previous affiliation (TIA-102.AABD-B 6.7). A group
@@ -471,7 +471,7 @@ affiliation every second and sends a removal when it is gone (deregistration, re
 another group, site reset); a host logging in again, or its link going down, drops all of its
 reports at the FNE; and a host whose roaming link returns reports every accepted unit again. An
 FNE whose ROAMING function predates these messages answers a report with `GEN_PROC_UNSUPPORTED`,
-which the site treats as unsupported (`AFF_FAIL`).
+which the site treats as unsupported (`AFF_DENY`).
 
 **Transit.** An FNE between the two relays group requests like unit mobility requests, and learns
 from each successful registration it relays which link leads back to the serving RFSS, so the group

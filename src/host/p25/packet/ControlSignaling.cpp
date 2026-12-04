@@ -848,7 +848,7 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
 
                 VERBOSE_LOG_TSBK(tsbk->toString(true), srcId, dstId);
                 if (m_p25->m_ackTSBKRequests) {
-                    writeRF_TSDU_ACK_FNE(srcId, TSBKO::IOSP_GRP_AFF, true, true);
+                    writeRF_TSDU_ACK_FNE_WUID(srcId, TSBKO::IOSP_GRP_AFF, true);
                 }
 
                 // an extended request names the group by its home WACN ID, System ID and Group ID; the abbreviated request
@@ -3729,6 +3729,23 @@ void ControlSignaling::writeRF_TSDU_ACK_FNE(uint32_t dstId, uint32_t service, bo
     if (refreshRegistration) {
         m_p25->m_affiliations->touchUnitRegTimer(dstId);
     }
+}
+
+/* Helper to write an extended acknowledge packet to the SU holding a WUID at this site. */
+
+void ControlSignaling::writeRF_TSDU_ACK_FNE_WUID(uint32_t srcId, uint32_t service, bool noNetwork)
+{
+    // AIV=1/EX=1 names the target by WACN ID, System ID and Target ID, its SUID (TIA-102.AABC-E 6.2.1.1, Figure 6.2.1-2);
+    //  a roaming SU's WUID is not its SUID Unit ID, and paired with the site's WACN ID and System ID it would name
+    //  another unit, so the roaming SU is named by its home identity as on registration and de-registration
+    lookups::P25WuidLookup::SUID suid;
+    if (m_p25->m_wuidLookup->isPoolWuid(srcId) && m_p25->m_wuidLookup->findByWuid(srcId, suid)) {
+        writeRF_TSDU_ACK_FNE(suid.unitId, service, true, noNetwork, false, suid.netId, suid.sysId);
+        m_p25->m_affiliations->touchUnitRegTimer(srcId);
+        return;
+    }
+
+    writeRF_TSDU_ACK_FNE(srcId, service, true, noNetwork);
 }
 
 /* Helper to write a deny packet. */
