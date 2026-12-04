@@ -51,6 +51,7 @@ PeerNetwork::PeerNetwork(const std::string& address, uint16_t port, uint16_t loc
     m_peerReplicaCallback(nullptr),
     m_patchStatusCallback(nullptr),
     m_subscriberOperationProxyCallback(nullptr),
+    m_p25RoamingAdmissionCallback(nullptr),
     m_masterPeerId(0U),
     m_ridAliasLookup(nullptr),
     m_pidLookup(nullptr),
@@ -778,8 +779,11 @@ bool PeerNetwork::writeConfig()
 
 bool PeerNetwork::masterAcceptsP25Roaming(P25_ROAMING_CONTENT::ENUM content) const
 {
-    if (content == P25_ROAMING_CONTENT::HOME_IDENTITY) {
-        return isP25RoamingActive();
+    // Roaming content goes up only on a link the mobility service holds as roaming capable: a link it refused (a
+    //  system another link holds, or one pinned to downstream peers) stays negotiated here but carries none of it,
+    //  as nothing roaming-specific is taken from it either.
+    if (content == P25_ROAMING_CONTENT::HOME_IDENTITY || content == P25_ROAMING_CONTENT::NEGOTIATED) {
+        return isP25RoamingActive() && (!m_p25RoamingAdmissionCallback || m_p25RoamingAdmissionCallback());
     }
 
     return Network::masterAcceptsP25Roaming(content);

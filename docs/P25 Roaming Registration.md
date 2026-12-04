@@ -82,8 +82,10 @@ The identity another system's FNE offers is its own claim, so a system is held b
 up and claims it: another link claiming the same system logs in without roaming (1 byte RPTC ACK, one
 warning naming both links) until the holder goes down, while the same peer logging in again replaces its
 own claim. `p25RoamingPeerSystems` pins a downstream peer to one system, and a pinned system to its
-peers (see [TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md) for the message
-bindings that hold across transit FNEs and the claims that remain unbound).
+peers. A refused link, downstream or upstream, carries no roaming content in either direction: no
+ROAMING message, SUID announcement or party named by home identity is taken from it or sent on it (see
+[TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md) for the message bindings that
+hold across transit FNEs and the claims that remain unbound).
 
 While enforcement is on, a host that offers a `rfssConfig` WACN ID different from `p25NetId`, or a
 System ID different from a non-zero `p25SysId`, is rejected at login (RPTC NAK, logged as an identity

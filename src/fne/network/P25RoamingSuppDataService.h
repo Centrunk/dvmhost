@@ -262,6 +262,8 @@ namespace network
             roaming::SGID sgid;                         //!< Group homed in another system.
             uint8_t state = SdInterestState::REGISTERING; //!< Registration state (SdInterestState::E).
             P25RoamingLink link;                        //!< Link toward the group home used by the last request.
+            P25RoamingLink homeLink;                    //!< Link the group home's last successful answer arrived on (invalid
+                                                        //!<  until one does); its group deliveries arrive only on it.
             uint32_t txnId = 0U;                        //!< Transaction ID of the open registration, or 0.
             uint64_t sentMs = 0U;                       //!< Time the open registration was sent in milliseconds.
             uint64_t refreshAtMs = 0U;                  //!< Time of the next refresh in milliseconds (REGISTERED).

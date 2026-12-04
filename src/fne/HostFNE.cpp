@@ -1033,6 +1033,17 @@ bool HostFNE::createPeerNetworks()
                     m_network->processUpstreamRoaming(id, subFunc, data, length);
                 }
             });
+            // nothing P25 roaming-specific goes up a link the mobility service has not accepted (or refused)
+            network->setP25RoamingAdmissionCallback([this, id]() {
+                if (m_network == nullptr || m_network->roaming() == nullptr) {
+                    return false;
+                }
+
+                network::P25RoamingLink link;
+                link.peerId = id;
+                link.upstream = true;
+                return m_network->roaming()->isLinkCapable(link);
+            });
 
             network->enable(enabled);
             if (enabled) {

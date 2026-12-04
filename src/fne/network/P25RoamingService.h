@@ -276,6 +276,8 @@ namespace network
             roaming::SGID sgid;                         //!< Group homed in another system.
             uint8_t state = GroupRegState::REGISTERING; //!< Registration state (GroupRegState::E).
             P25RoamingLink link;                        //!< Link toward the group home the last Serving Registration used.
+            P25RoamingLink homeLink;                    //!< Link the group home's last successful answer arrived on (invalid
+                                                        //!<  until one does); the group home's requests arrive only on it.
             uint32_t txnId = 0U;                        //!< Transaction ID of the open Serving Registration, or 0.
             uint64_t expiresAtMs = 0U;                  //!< Expiry of the group home's registration in milliseconds (REGISTERED).
             uint64_t refreshAtMs = 0U;                  //!< Time of the next refresh in milliseconds (REGISTERED).

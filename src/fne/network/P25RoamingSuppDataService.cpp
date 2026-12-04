@@ -713,11 +713,12 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
         case SuppDataRole::CALLED_SERVING:
         {
             if (msg.groupDest) {
-                // a group serving RFSS delivers only with its interest registered (BACD 5.4.4(2)); another FNE relays
-                //  toward the serving RFSS whose registration it carried
+                // a group serving RFSS delivers only with its interest registered (BACD 5.4.4(2)), and only what arrives
+                //  on the link the group home's successful answer came back on; another FNE relays toward the serving
+                //  RFSS whose registration it carried
                 if (msg.serving == ownServing()) {
                     auto it = m_interestServing.find(msg.destGroup.pack());
-                    if (it == m_interestServing.end() || it->second.state != SdInterestState::REGISTERED) {
+                    if (it == m_interestServing.end() || it->second.state != SdInterestState::REGISTERED || it->second.homeLink != ingress) {
                         queueReject(actions, ingress, msg, SuppDataResult::SDE_GROUP_UNKNOWN);
                         return;
                     }
@@ -1135,6 +1136,7 @@ void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25Roa
         {
             const uint64_t expiresMs = (uint64_t)msg.expires * 1000U;
             rec.state = SdInterestState::REGISTERED;
+            rec.homeLink = ingress;
             rec.expiresAtMs = nowMs + expiresMs;
             rec.refreshAtMs = nowMs + ((expiresMs * ROAM_REFRESH_PERCENT) / 100U);
             break;

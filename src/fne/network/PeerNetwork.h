@@ -181,6 +181,13 @@ namespace network
          * @param callback Callback receiving the packed proxy response.
          */
         void setSubscriberOperationProxyCallback(std::function<void(PeerNetwork* peer, const uint8_t* data, uint32_t length, uint32_t peerId)>&& callback) { m_subscriberOperationProxyCallback = callback; }
+        /**
+         * @brief Sets the check of whether this FNE's P25 mobility service accepted the upstream master as a P25 roaming
+         *  link. Set once, before the link is opened; without it, P25 roaming negotiated with the master is enough.
+         * @param callback Callback returning true while the mobility service holds the link as roaming capable; it may
+         *  take the mobility service's lock, and is called from any thread that writes to the master.
+         */
+        void setP25RoamingAdmissionCallback(std::function<bool()>&& callback) { m_p25RoamingAdmissionCallback = callback; }
 
         /**
          * @brief Writes a complete update of this CFNE's active peer list to the network.
@@ -371,6 +378,11 @@ namespace network
          * @brief Subscriber operation proxy response callback.
          */
         std::function<void(PeerNetwork* peer, const uint8_t* data, uint32_t length, uint32_t peerId)> m_subscriberOperationProxyCallback;
+        /**
+         * @brief P25 roaming admission callback: true while the mobility service holds the upstream link as roaming
+         *  capable (a link it refused carries no P25 roaming content).
+         */
+        std::function<bool()> m_p25RoamingAdmissionCallback;
 
         /**
          * @brief User overrideable handler that allows user code to process network packets not handled by this class.
@@ -401,7 +413,9 @@ namespace network
         /**
          * @brief Tests whether the upstream master accepts a message carrying P25 roaming content. A party named by its
          *  home identity crosses an FNE link only when P25 roaming is negotiated on it; an upstream FNE that did not
-         *  negotiate it (an older FNE, or one of this system) would read the home Unit ID as one of its own units.
+         *  negotiate it (an older FNE, or one of this system) would read the home Unit ID as one of its own units. A
+         *  party named by home identity, a ROAMING message or a SUID announcement also needs the mobility service to
+         *  have accepted the link (setP25RoamingAdmissionCallback); one it refused carries none of them.
          * @param content P25 roaming content of the message.
          * @returns bool True, if the upstream master accepts the content; otherwise, false.
          */
