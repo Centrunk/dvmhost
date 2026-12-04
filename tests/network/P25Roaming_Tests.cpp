@@ -607,7 +607,7 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
     SECTION("Grant_Request_Source_System") {
         uint8_t grant[ROAM_GRANT_REQ_LEN];
         ::memset(grant, 0x00U, sizeof(grant));
-        REQUIRE(Roaming::encodeGrantSource(grant, 0xDEE00U, 0x911U));
+        REQUIRE(Roaming::encodeGrantSource(grant, sizeof(grant), 0xDEE00U, 0x911U));
         const uint8_t expected[5U] = { 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
         for (uint32_t i = 0U; i < ROAM_GRANT_REQ_LEN; i++) {
             INFO("byte " << i);
@@ -632,8 +632,24 @@ TEST_CASE("P25 roaming announcement, login and grant codecs", "[p25][network][ro
 
         uint8_t untouched[ROAM_GRANT_REQ_LEN];
         ::memset(untouched, 0x00U, sizeof(untouched));
-        CHECK_FALSE(Roaming::encodeGrantSource(untouched, 0x100000U, 0x911U));
+        CHECK_FALSE(Roaming::encodeGrantSource(untouched, sizeof(untouched), 0x100000U, 0x911U));
         CHECK(untouched[4U] == 0x00U);
+    }
+
+    SECTION("Grant_Request_Source_Buffer_Length") {
+        // exactly ROAM_GRANT_REQ_LEN bytes is enough; one byte short writes nothing
+        uint8_t grant[ROAM_GRANT_REQ_LEN];
+        ::memset(grant, 0x00U, sizeof(grant));
+        CHECK_FALSE(Roaming::encodeGrantSource(grant, ROAM_GRANT_REQ_LEN - 1U, 0xDEE00U, 0x911U));
+        for (uint32_t i = 0U; i < ROAM_GRANT_REQ_LEN; i++) {
+            INFO("byte " << i);
+            CHECK(grant[i] == 0x00U);
+        }
+
+        CHECK_FALSE(Roaming::encodeGrantSource(nullptr, ROAM_GRANT_REQ_LEN, 0xDEE00U, 0x911U));
+        REQUIRE(Roaming::encodeGrantSource(grant, ROAM_GRANT_REQ_LEN, 0xDEE00U, 0x911U));
+        const uint8_t expected[5U] = { 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U };
+        CHECK(::memcmp(grant + 4U, expected, sizeof(expected)) == 0);
     }
 }
 

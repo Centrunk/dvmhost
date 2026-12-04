@@ -151,7 +151,8 @@ namespace network
                 HANG_TIME = 1U,                         //!< Tgchhangtime expired at the group home
                 NO_RESPONSE = 2U,                       //!< A neighbour did not answer in time
                 LINK_DOWN = 3U,                         //!< Connectivity to a neighbour was lost
-                DEREGISTERED = 5U,                      //!< The serving RFSS is no longer registered for the group
+                // 4 is unassigned; encode and decode reject it
+                DEREGISTERED = 5U,                     //!< The serving RFSS is no longer registered for the group
                 NO_MEMBERS = 6U                         //!< The serving RFSS holds no affiliation to the group
             };
         }
@@ -248,6 +249,12 @@ namespace network
              * @returns bool True if every field the sub-function carries is in range; otherwise, false.
              */
             static bool validate(const GroupCallMessage& msg);
+            /**
+             * @brief Checks whether a reason is a defined release reason (GroupReleaseReason::E).
+             * @param reason Release reason.
+             * @returns bool True if defined; otherwise, false (including the unassigned value 4).
+             */
+            static bool validReleaseReason(uint8_t reason);
         };
     } // namespace roaming
 } // namespace network
