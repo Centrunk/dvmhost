@@ -416,7 +416,8 @@ host link are dropped.
 
 A group is named by its SGID: the WACN ID and System ID of its group home and a 16-bit Group ID.
 A peer whose ROAMING function predates group mobility answers these requests with
-`GEN_PROC_UNSUPPORTED`, and the serving side stops until a new trigger.
+`GEN_PROC_UNSUPPORTED`, and the serving side stops until a new trigger. The octet layouts of these
+messages are in [TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md).
 
 **Group home.** A group is homed here when an active talkgroup rule holds its Group ID. A serving
 system must be listed in `p25RoamingGroupSystems` with that talkgroup; any other system is answered
@@ -466,7 +467,9 @@ identity at bytes 13 - 20 (WACN ID, System ID, Unit ID): the home SUID of a roam
 system's identity and the unit's address. A response or status carries the group status at byte
 13 (0 registering, 1 registered, 2 unreachable, 3 disallowed, 4 unknown, 5 unsupported, 6 home
 deregistered, 7 rejected) and the group service profile at bytes 14 - 34, in the layout of the
-Group Serving Registration response; it is all zero unless the status is registered.
+Group Serving Registration response; it is all zero unless the status is registered. The octet layouts,
+including the 21-byte group service profile, are in
+[TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md).
 
 The FNE answers each report at once with the group's current status, and pushes a status whenever
 the status or profile of a group changes afterwards (never "registering") to every host holding
@@ -498,7 +501,8 @@ A home that answers a Serving Registration with success sends the SU's unit prof
 negotiated unit call control: u-ucall (`p25RoamingUnitCall`), u-upri (absent), u-dup (half
 duplex), u-sec (`p25RoamingUnitSecure`), u-availcheck (both) and u-prefsetup (availability check).
 The extended response is 27 bytes; the 21-byte form carries no profile and is still accepted. A
-roamer without a profile, or with u-ucall `0`, has no unit-to-unit service.
+roamer without a profile, or with u-ucall `0`, has no unit-to-unit service. The octet layout of the
+response and of the profile is in [TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md).
 
 Unit call control is negotiated at login: a peer adds `"unitCall": 1` to its RPTC `p25Roaming`
 object and the master sets bit `0x20` in the configuration ACK. A link without it never receives
@@ -516,7 +520,9 @@ the extended response or a call message; a call that would need such a link fail
 | `ROAM_CALL_RELEASE` | `0x46` | Ends or cancels the call in one direction. |
 
 Each message names its hop segment, the call ID, the originating RFSS, and both parties by full
-SUID. Each FNE allocates its own segment ID toward the next hop.
+SUID. Each FNE allocates its own segment ID toward the next hop. The octet layouts and the flag, role,
+result, progress and release values are in
+[TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md).
 
 ### Checks and timers
 
@@ -746,7 +752,9 @@ not known. A release adds its scope (segment `0`, call `1`) and a reason (`0` no
 `2` no response, `3` link down, `4` deregistered, `5` no members; an undefined reason is read as
 normal, while an undefined scope drops the message). Lengths are fixed per
 message (25 to 36 bytes); a message of any other length, a zero segment, call or Group ID, an
-invalid identity or reserved service option bits is dropped.
+invalid identity or reserved service option bits is dropped. The octet layouts and the flag, result,
+deny reason and release values are in
+[TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md).
 
 ### Group home
 
@@ -1005,7 +1013,9 @@ octets, at most 60): version, hop count, hop transaction ID, SD tag (calling ser
 and a 32-bit sequence), source SUID, destination flags (bit 7 = group), destination SUID or SGID,
 affiliated SGID (all zero when not affiliated), function, target role or result, the destination
 serving RFSS of a group request, the parameter count and the parameter octets. These are the only
-ROAMING messages larger than 39 bytes; an upstream link accepts them up to 60 bytes.
+ROAMING messages larger than 39 bytes; an upstream link accepts them up to 60 bytes. The octet layouts of
+these messages and of the interest messages, with the function, role and result values, are in
+[TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md).
 
 ### Roles, checks and timers
 
