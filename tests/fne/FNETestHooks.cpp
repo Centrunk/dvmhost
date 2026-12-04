@@ -1499,3 +1499,145 @@ size_t FNETestHooks::groupCallTransitSegmentCount(const P25RoamingGroupCallServi
 {
     return calls.transitSegmentCount();
 }
+
+/* Replaces the UDP socket (and the frame queue built on it) of a traffic network. */
+
+void FNETestHooks::installLoopbackSocket(TrafficNetwork& network, udp::Socket* socket)
+{
+    delete network.m_frameQueue;
+    delete network.m_socket;
+    network.m_socket = socket;
+    network.m_frameQueue = new FrameQueue(socket, network.m_peerId, false);
+}
+
+/* Sets the traffic and metadata networks of the FNE host owning a traffic network. */
+
+void FNETestHooks::attachFNEHost(TrafficNetwork& network, MetadataNetwork* metadata)
+{
+    network.m_host->m_network = &network;
+    network.m_host->m_mdNetwork = metadata;
+}
+
+/* Reads one frame from the traffic network's socket through its real frame queue and processes it on the calling thread. */
+
+bool FNETestHooks::processLoopbackFrame(TrafficNetwork& network, MetadataNetwork* metadata, bool metadataPort)
+{
+    sockaddr_storage address;
+    uint32_t addrLen = 0U;
+    frame::RTPHeader rtpHeader;
+    frame::RTPFNEHeader fneHeader;
+    int length = 0;
+
+    UInt8Array buffer = network.m_frameQueue->read(length, address, addrLen, &rtpHeader, &fneHeader);
+    if (length <= 0 || buffer == nullptr) {
+        return false;
+    }
+
+    // the request TrafficNetwork::clock() and MetadataNetwork::clock() build for a received frame
+    NetPacketRequest* req = new NetPacketRequest();
+    req->obj = &network;
+    req->metadataObj = metadata;
+    req->peerId = fneHeader.getPeerId();
+    req->address = address;
+    req->addrLen = addrLen;
+    req->rtpHeader = rtpHeader;
+    req->fneHeader = fneHeader;
+    req->healthMetadataTracked = metadataPort;
+    req->pktRxTime = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    req->length = length;
+    req->buffer = new uint8_t[length];
+    ::memcpy(req->buffer, buffer.get(), length);
+
+    if (metadataPort) {
+        MetadataNetwork::taskNetworkRx(req);
+        return true;
+    }
+
+    // an encapsulated P25 frame: the zero-latency path of the protocol handler (Protocol.cpp), then the frame handler
+    //  the ordered frame queue runs on its worker pool
+    if (fneHeader.getFunction() == NET_FUNC::PROTOCOL && fneHeader.getSubFunction() == NET_SUBFUNC::PROTOCOL_SUBFUNC_P25) {
+        const uint32_t peerId = fneHeader.getPeerId();
+        TrafficNetwork::PeerConnectionPtr connection = network.findPeer(peerId);
+        if (peerId > 0U && connection != nullptr) {
+            const uint64_t now = req->pktRxTime;
+            connection->lastPing(now);
+            if (connection->connected() && connection->address() == udp::Socket::address(address) && network.m_p25Enabled &&
+                network.m_tagP25 != nullptr && fneHeader.getStreamId() != 0U) {
+                network.m_tagP25->processFrame(req->buffer, (uint32_t)req->length, peerId, rtpHeader.getSSRC(), rtpHeader.getSequence(),
+                    fneHeader.getStreamId(), false);
+            }
+        }
+
+        delete[] req->buffer;
+        delete req;
+        return true;
+    }
+
+    network.processNetworkRx(req);
+    return true;
+}
+
+/* Registers an upstream peer link with the FNE host owning a traffic network. */
+
+void FNETestHooks::attachUpstreamPeer(TrafficNetwork& network, uint32_t id, PeerNetwork* peer)
+{
+    HostFNE* host = network.m_host;
+    TrafficNetwork* traffic = &network;
+
+    // the callbacks HostFNE::createPeerNetworks() installs; the P25 frame goes to the handler the ordered frame queue
+    //  would run (HostFNE::processPeerP25())
+    peer->setP25Callback([host, traffic](PeerNetwork* peerNetwork, const uint8_t* data, uint32_t length, uint32_t streamId,
+        const frame::RTPFNEHeader& fneHeader, const frame::RTPHeader& rtpHeader) {
+        if (peerNetwork == nullptr || !peerNetwork->isEnabled() || peerNetwork->getStatus() != NET_STAT_RUNNING || !host->m_p25Enabled) {
+            return;
+        }
+
+        if (length > 0U) {
+            traffic->m_tagP25->processFrame(data, length, peerNetwork->getPeerId(), rtpHeader.getSSRC(), rtpHeader.getSequence(),
+                streamId, true);
+        }
+    });
+    peer->setP25RoamingCallback([traffic, id](uint8_t subFunc, const uint8_t* data, uint32_t length) {
+        traffic->processUpstreamRoaming(id, subFunc, data, length);
+    });
+
+    host->m_peerNetworks[id] = peer;
+}
+
+/* Removes every upstream peer link from the FNE host owning a traffic network. */
+
+void FNETestHooks::detachUpstreamPeers(TrafficNetwork& network)
+{
+    network.m_host->m_peerNetworks.clear();
+}
+
+/* Raises or drops the P25 roaming service's upstream links from the upstream peer links' negotiated state. */
+
+void FNETestHooks::updateUpstreamRoamingLinks(TrafficNetwork& network)
+{
+    network.updateUpstreamRoamingLinks();
+}
+
+/* Clocks every P25 roaming service of a traffic network with an explicit wall clock time. */
+
+void FNETestHooks::clockRoamingServices(TrafficNetwork& network, uint64_t now)
+{
+    network.m_roaming->clock(now);
+    network.m_roamingCall->clock(now);
+    network.m_roamingGroupCall->clock(now);
+    network.m_roamingSuppData->clock(now);
+}
+
+/* Enables or disables the peer spanning tree of a traffic network. */
+
+void FNETestHooks::setSpanningTree(TrafficNetwork& network, bool enabled)
+{
+    network.m_enableSpanningTree = enabled;
+}
+
+/* Gets the roaming supplementary data service of a traffic network. */
+
+P25RoamingSuppDataService* FNETestHooks::roamingSuppData(TrafficNetwork& network)
+{
+    return network.m_roamingSuppData;
+}

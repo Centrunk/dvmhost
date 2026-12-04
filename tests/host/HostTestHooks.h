@@ -1295,6 +1295,25 @@ public:
      */
     static bool nxdnStartNetCall(nxdn::Control& control, const nxdn::lc::RTCH& lc);
     /** @} */
+
+    /**
+     * @name P25 loopback harness
+     * @brief Helpers used by the P25 roaming loopback harness.
+     */
+    /** @{ */
+    /**
+     * @brief Clocks the P25 data handler, which dispatches an RF PDU held by the native modem pacing guard.
+     * @param control P25 controller.
+     * @param ms Milliseconds.
+     */
+    static void p25ClockData(p25::Control& control, uint32_t ms);
+    /**
+     * @brief Tests whether an RF PDU is held by, or still spaced by, the native modem pacing guard.
+     * @param control P25 controller.
+     * @returns bool True if a PDU is held or the guard is running.
+     */
+    static bool p25RFPDUPaced(p25::Control& control);
+    /** @} */
 };
 
 #endif // __HOST_TEST_ACCESS_H__

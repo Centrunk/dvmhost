@@ -899,6 +899,78 @@ public:
      * @returns size_t Segments.
      */
     static size_t groupCallTransitSegmentCount(const network::P25RoamingGroupCallService& calls);
+
+    /**
+     * @name Socket-free loopback transport
+     * @brief Hooks that let real hosts, real upstream peer links and real FNEs exchange their real wire frames in one
+     *  process without sockets or worker threads.
+     */
+    /** @{ */
+    /**
+     * @brief Replaces the UDP socket (and the frame queue built on it) of a traffic network, so every frame the FNE
+     *  writes reaches the given socket and every frame read comes from it.
+     * @param network The TrafficNetwork instance.
+     * @param socket Replacement socket; the traffic network takes ownership and deletes it.
+     */
+    static void installLoopbackSocket(network::TrafficNetwork& network, network::udp::Socket* socket);
+    /**
+     * @brief Sets the traffic and metadata networks of the FNE host owning a traffic network, as HostFNE does when it
+     *  creates them, so announcements on the traffic port and upstream peer callbacks reach them.
+     * @param network The TrafficNetwork instance.
+     * @param metadata The MetadataNetwork instance of the same FNE.
+     */
+    static void attachFNEHost(network::TrafficNetwork& network, network::MetadataNetwork* metadata);
+    /**
+     * @brief Reads one frame from the traffic network's socket through its real frame queue and processes it on the
+     *  calling thread, as TrafficNetwork::clock() or MetadataNetwork::clock() does with a received frame.
+     * @note An encapsulated P25 frame takes the protocol handler's checks and is then handed to the P25 call handler
+     *  directly instead of through the ordered frame queue's worker pool (the jitter buffer is not used).
+     * @param network The TrafficNetwork instance.
+     * @param metadata The MetadataNetwork instance of the same FNE.
+     * @param metadataPort Flag indicating the frame was addressed to the metadata port.
+     * @returns bool True if a frame was read; otherwise, false.
+     */
+    static bool processLoopbackFrame(network::TrafficNetwork& network, network::MetadataNetwork* metadata, bool metadataPort);
+    /**
+     * @brief Registers an upstream peer link with the FNE host owning a traffic network and installs the P25 and
+     *  roaming peer link callbacks HostFNE installs (not the in-call control one); encapsulated P25 frames are handed
+     *  to the P25 call handler on the calling thread.
+     * @param network The TrafficNetwork instance.
+     * @param id Peer ID of the upstream link (the HostFNE peer network key).
+     * @param peer Upstream peer link; the caller keeps ownership.
+     */
+    static void attachUpstreamPeer(network::TrafficNetwork& network, uint32_t id, network::PeerNetwork* peer);
+    /**
+     * @brief Removes every upstream peer link from the FNE host owning a traffic network, without deleting them.
+     * @param network The TrafficNetwork instance.
+     */
+    static void detachUpstreamPeers(network::TrafficNetwork& network);
+    /**
+     * @brief Raises or drops the P25 roaming service's upstream links from the upstream peer links' negotiated state,
+     *  as TrafficNetwork::clock() does.
+     * @param network The TrafficNetwork instance.
+     */
+    static void updateUpstreamRoamingLinks(network::TrafficNetwork& network);
+    /**
+     * @brief Clocks every P25 roaming service of a traffic network with an explicit wall clock time.
+     * @param network The TrafficNetwork instance.
+     * @param now Wall clock time in milliseconds since the epoch.
+     */
+    static void clockRoamingServices(network::TrafficNetwork& network, uint64_t now);
+    /**
+     * @brief Enables or disables the peer spanning tree of a traffic network. The spanning tree registry is process
+     *  wide, so two FNEs in one process would see each other's root node as an existing connection.
+     * @param network The TrafficNetwork instance.
+     * @param enabled Flag indicating the spanning tree is enabled.
+     */
+    static void setSpanningTree(network::TrafficNetwork& network, bool enabled);
+    /**
+     * @brief Gets the roaming supplementary data service of a traffic network.
+     * @param network The TrafficNetwork instance.
+     * @returns network::P25RoamingSuppDataService* Supplementary data service (owned by the traffic network).
+     */
+    static network::P25RoamingSuppDataService* roamingSuppData(network::TrafficNetwork& network);
+    /** @} */
 };
 
 #endif // __FNE_TEST_HOOKS_H__
