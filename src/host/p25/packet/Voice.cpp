@@ -1294,6 +1294,13 @@ bool Voice::processNetwork(uint8_t* data, uint32_t len, lc::LC& control, data::L
                     m_dfsiLC.control()->setDstId(control.getDstId());
                 }
 
+                // a source named by its home identity carries its home Unit ID in the frame's link control; restore the
+                // source address this site shows for it (its WUID, or 0), so that every LDU1 of the call names it alike
+                // and a foreign Unit ID is never aired as a source address
+                if (m_p25->m_netSourceRoaming && m_dfsiLC.control()->getSrcId() != control.getSrcId()) {
+                    m_dfsiLC.control()->setSrcId(control.getSrcId());
+                }
+
                 m_netLastLDU1 = control;
                 m_netLastFrameType = frameType;
 

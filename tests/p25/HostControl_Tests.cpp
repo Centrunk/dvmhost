@@ -4604,6 +4604,93 @@ TEST_CASE("P25 explicit source ID link control on network voice from a roamer ca
     p25::lc::TSBK::setSiteData(previous);
 }
 
+TEST_CASE("P25 network voice from a roamer names the source alike in every LDU1 of the call",
+    "[p25][host][roaming][voice][explicit-source]")
+{
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+
+    // a voice channel of site $BB800.$001 with the roaming WUID pool, permitted for talkgroup 4001; its FNE answered
+    //  as capable of home identities
+    P25HostHarness harness(false, true, 0U, 1U, false, false, true);
+    harness.network()->activateForTest();
+    harness.network()->setMasterP25CapableForTest(true);
+    HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+    REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U, false));
+    HostTestHooks::p25SetAllowExplicitSourceId(*harness.m_control, true);
+    harness.m_control->permittedTG(4001U);
+
+    // plays four network superframes of a group call to talkgroup 4001 whose header and intact LDU1 voice frames both
+    //  carry srcId as the source, and returns the link controls of the four aired LDU1s
+    auto airCall = [&](uint32_t srcId, uint32_t netId, uint32_t sysId, uint8_t controlByte) {
+        p25::lc::LC lc;
+        lc.setLCO(LCO::GROUP);
+        lc.setMFId(MFG_STANDARD);
+        lc.setGroup(true);
+        lc.setSrcId(srcId);
+        lc.setDstId(4001U);
+        lc.setNetId(netId);
+        lc.setSysId(sysId);
+        for (uint32_t i = 0U; i < 4U; i++) {
+            harness.network()->queueVoice(lc, DUID::LDU1, controlByte);
+            HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+            harness.network()->queueVoice(lc, DUID::LDU2, controlByte);
+            HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+        }
+        REQUIRE(HostTestHooks::p25NetState(*harness.m_control) == RS_NET_AUDIO);
+        return drainAiredLDU1LCs(*harness.m_control);
+    };
+
+    // octet 3 (b0) of the Group Voice Channel User LC: S, Explicit Source ID Required (TIA-102.AABF-D 7.3.1)
+    auto sBit = [](const AiredLDU1LC& lc) { return (uint32_t)((lc.octets >> 40) & 0x01U); };
+
+    // Source ID Extension (AABF-D 7.3.32) for SUID $BB800.$002.1001 ($0003E9): 00 | BB 80 0 | 0 02 | 00 03 E9
+    const ulong64_t roamerSuid = 0x00BB8000020003E9ULL;
+
+    /*
+    ** With explicit source signaling the LDU1s rotate through a voice-user LC flagged S (the next LC is the Source
+    ** ID Extension), the Source ID Extension, then a signaling slot that keeps the voice-user LC unflagged. The
+    ** Source Address of every voice-user LC is the address this site shows for the source: its WUID, or 0 when it
+    ** has none (AABF-D 7.3.1: an unassigned Source Address is 0); the home Unit ID appears only in the extension.
+    */
+    auto checkRoamerCall = [&](const std::vector<AiredLDU1LC>& lcs, uint32_t address) {
+        REQUIRE(lcs.size() == 4U);
+        for (uint32_t i : { 0U, 2U, 3U }) {
+            INFO("LDU1 " << (i + 1U));
+            CHECK(lcs[i].lco == LCO::GROUP);
+            CHECK(lcs[i].srcId == address);
+            CHECK(sBit(lcs[i]) == ((i == 2U) ? 0U : 1U));
+        }
+
+        CHECK(lcs[1U].lco == LCO::EXPLICIT_SOURCE_ID);
+        CHECK(lcs[1U].octets == roamerSuid);
+    };
+
+    SECTION("Roamer_Registered_Here_Is_Its_WUID_In_Every_LDU1") {
+        const p25::lookups::P25WuidLookup::SUID suid = { 0xBB800U, 0x002U, 1001U };
+        REQUIRE(HostTestHooks::p25WuidLookup(*harness.m_control)->allocate(suid) == 9000000U);
+        checkRoamerCall(airCall(1001U, 0xBB800U, 0x002U, network::NET_CTRL_SRC_SUID), 9000000U);
+    }
+
+    SECTION("Roamer_Not_Registered_Here_Is_Source_Address_0_In_Every_LDU1") {
+        checkRoamerCall(airCall(1001U, 0xBB800U, 0x002U, network::NET_CTRL_SRC_SUID), 0U);
+    }
+
+    SECTION("Source_Of_This_System_Keeps_Its_Unit_ID_Unflagged_In_Every_LDU1") {
+        const std::vector<AiredLDU1LC> lcs = airCall(2001U, 0U, 0U, 0U);
+        REQUIRE(lcs.size() == 4U);
+        for (uint32_t i = 0U; i < 4U; i++) {
+            INFO("LDU1 " << (i + 1U));
+            CHECK(lcs[i].lco == LCO::GROUP);
+            CHECK(lcs[i].srcId == 2001U);
+            CHECK(sBit(lcs[i]) == 0U);
+        }
+    }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
 TEST_CASE("P25 RF TDULC from a roamer reaches the network named by its home identity", "[p25][host][roaming][tdulc]")
 {
     const p25::SiteData previous = p25::lc::TSBK::getSiteData();
