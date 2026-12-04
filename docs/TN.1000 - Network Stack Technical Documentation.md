@@ -829,10 +829,12 @@ is refused (the login proceeds with the 1-byte `0x80` payload, the link carries 
 warning names the peer ID and the identities) when:
 
 - `system.p25RoamingPeerSystems` pins the peer ID to another system, or pins the claimed system to
-  other peer IDs (an unconfigured FNE pins nothing); or
+  other links (an unconfigured FNE pins nothing); or
 - another link that is still up already holds the claimed system: the first holder keeps it until it goes
-  down. The same peer logging in again replaces its own claim. An upstream master claiming a pinned
-  system, or one a downstream link holds, is likewise recorded as not roaming capable.
+  down. The same peer logging in again replaces its own claim. An upstream master claiming a system
+  pinned to other links, one a downstream link holds, or (for an entry with `upstream: true` naming this
+  FNE's peer ID on that connection) a system other than the one pinned to it, is likewise recorded as not
+  roaming capable.
 
 A refused link, downstream or upstream, carries no roaming content in either direction: no ROAMING
 message, SUID announcement or party named by home identity (`NET_CTRL_SRC_SUID`, `NET_CTRL_DST_SUID`,
@@ -853,9 +855,35 @@ is answered `VCE_SG_UNKNOWN`, and a group supplementary data delivery is accepte
 successful Group SD interest answer arrived on (otherwise `SDE_GROUP_UNKNOWN`). A response matches only
 an open transaction and only on the link its request went out on; a transit FNE relays a group call result
 only from the side the setup was relayed to, and a floor grant or denial only from the group home side.
-The serving system a relayed Serving Registration names is not bound to the link it arrived on, since a
-transit FNE relays registrations of systems beyond it, and the hop count does not bind it either: the
-sender sets it and a relay only lowers it, so it does not tell an originating FNE from a relaying one.
+The system a message from another FNE speaks for is bound to the link it arrived on. A link speaks for the
+system its far end presented at login (downstream: the RPTC `p25Roaming` identity, checked against any
+pin; upstream: the master's identity in the RPTC ACK), and also for the systems
+`system.p25RoamingPeerSystems` lists under `behind` in the entry for that link; never for this system, and
+a link not yet recorded as roaming capable, or refused, speaks for none. Every FNE that receives such a
+message applies the rule on its inbound side, the home and each transit FNE alike, before any record,
+route or transaction changes, so a registration relayed across a chain needs a `behind` entry at every hop
+whose inbound link is not the serving system's own. The bound identity is the WACN ID and System ID; the
+RFSS ID is not bound. A refused message is answered and logged once (rate limited per peer, naming the
+peer, the claimed system and the link's system):
+
+| Message (receiving role) | System it speaks for | Refusal |
+|--------------------------|----------------------|---------|
+| ROAM_SERVING_REG (home, transit) | serving RFSS | 0x18 `MME_SU_REG_DISALLOWED` |
+| ROAM_SERVING_DEREG (home, transit) | serving RFSS | 0x57 `MME_OBJ_NOT_REG_AT_SERV` |
+| ROAM_GRP_SERVING_REG (group home, transit) | serving RFSS | 0x1A `MME_SG_REG_DISALLOWED` |
+| ROAM_GRP_SERVING_DEREG (group home, transit) | serving RFSS | 0x57 `MME_OBJ_NOT_REG_AT_SERV` |
+| ROAM_CALL_SETUP, calling home role | origin (calling serving RFSS) | result `GEN_PROC_UNSUPPORTED` |
+| ROAM_CALL_SETUP, called home role | calling SU's home | result `GEN_PROC_UNSUPPORTED` |
+| ROAM_CALL_SETUP, called serving role, or in-call roaming | home of the SU the segment serves | result `GEN_PROC_UNSUPPORTED` |
+| ROAM_GRP_CALL_SETUP toward the group home (transit) | serving RFSS | result `VCE_SG_NOT_REG` |
+
+The other messages need no such check: a response is bound to its transaction, the home's and group
+home's requests and the later call control messages are bound to the link of the registration or segment
+they belong to (above), and a call setup or group call setup at the home is accepted only for a
+registration that itself passed the rule. The hop count binds nothing: the sender sets it and a relay only
+lowers it, so it does not tell an originating FNE from a relaying one. The rule is local policy: the
+standard binds no serving identity to a link, but lets a home refuse any registration it has not
+authorized.
 
 All fields are big-endian; a WACN ID is 3 bytes holding 20 bits and a System ID 2 bytes holding 12
 bits. Every message starts with version (1), hop count (originator sets 8, each forwarding FNE

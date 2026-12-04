@@ -49,7 +49,7 @@ lies inside the pool is refused.
 | `p25SysId` | unset (example: `0`) | This system's System ID (hexadecimal, 0 - FFF). `0` or unset accepts hosts with any System ID in the WACN and disables roaming. |
 | `p25RoamingExpires` | `18000` | Seconds a home registration, or a group registration this system grants as group home, lasts. Must be greater than 14400 while roaming is available. |
 | `p25RoamingGroupSystems` | absent | Other systems allowed to register this system's talkgroups (see [Group mobility between FNEs](#group-mobility-between-fnes)). Absent allows none. Read only while roaming is available; a malformed entry stops the FNE from starting. |
-| `p25RoamingPeerSystems` | absent | Downstream FNE peers pinned to the one other system each may claim: a list of `peerId` (decimal) with `netId` and `sysId` (hexadecimal). A pinned peer claiming another system, or an unpinned peer claiming a pinned system, logs in without roaming (1 byte RPTC ACK) and one warning names the peer and the system it claimed (for a pinned peer also the system it is pinned to). Absent pins nothing. Read only while roaming is available; a malformed entry, a WACN ID in BEE00 - BEEFF, this system's own identity or a peer ID listed twice stops the FNE from starting. |
+| `p25RoamingPeerSystems` | absent | FNE links pinned to the one other system each may claim: a list of `peerId` (decimal) with `netId` and `sysId` (hexadecimal), an optional `upstream` (`true` when `peerId` is this FNE's own peer ID on an upstream connection in `peers`, default `false`, a downstream peer) and an optional `behind` list of `netId` and `sysId` naming the other systems reachable through that link (see [FNE system identity](#fne-system-identity-system)). A pinned peer claiming another system, or an unpinned peer claiming a pinned system, logs in without roaming (1 byte RPTC ACK) and one warning names the peer and the system it claimed (for a pinned peer also the system it is pinned to); an upstream master is held to its entry the same way. Absent pins nothing and lists nothing behind any link. Read only while roaming is available; a malformed entry, a WACN ID in BEE00 - BEEFF (pinned or behind), this system's own identity (pinned or behind), a peer ID listed twice in one direction or a system listed twice behind one link stops the FNE from starting. |
 | `p25RoamingUnitCall` | `0` | Unit-to-unit permission (u-ucall) stated for this system's roaming SUs: `0` none, `1` receive, `2` initiate, `3` both. Another value stops the FNE from starting. |
 | `p25RoamingUnitSecure` | `false` | This system's roaming SUs can take protected unit-to-unit calls (u-sec). |
 | `p25RoamingInhibitSystems` | absent | Other systems allowed to inhibit and uninhibit this system's SUs: a list of `netId` and `sysId` (hexadecimal) (see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). Absent refuses every other system. An entry naming this system is accepted and has no effect. Read only while roaming is available; a malformed entry, a WACN ID or System ID of 0 or out of range, a WACN ID in BEE00 - BEEFF or a system listed twice stops the FNE from starting. |
@@ -82,11 +82,36 @@ capable.
 The identity another system's FNE offers is its own claim, so a system is held by the first link that is
 up and claims it: another link claiming the same system logs in without roaming (1 byte RPTC ACK, one
 warning naming both links) until the holder goes down, while the same peer logging in again replaces its
-own claim. `p25RoamingPeerSystems` pins a downstream peer to one system, and a pinned system to its
-peers. A refused link, downstream or upstream, carries no roaming content in either direction: no
-ROAMING message, SUID announcement or party named by home identity is taken from it or sent on it (see
+own claim. `p25RoamingPeerSystems` pins a downstream peer (or, with `upstream: true`, an upstream
+connection) to one system, and a pinned system to its link. A refused link, downstream or upstream,
+carries no roaming content in either direction: no ROAMING message, SUID announcement or party named by
+home identity is taken from it or sent on it (see
 [TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md) for the message bindings that
-hold across transit FNEs and the claims that remain unbound).
+hold across transit FNEs).
+
+A message from another FNE that names a serving system (a unit or group Serving Registration or
+Deregistration, a group call setup toward the group home) or that speaks for a home (a unit call setup) is
+taken only when that system is the one the link it arrived on presented at login, or one listed under
+`behind` in the link's `p25RoamingPeerSystems` entry. A downstream peer's system is known from its RPTC
+login (and checked against its pin), an upstream master's from its RPTC ACK; until the link is recorded
+as roaming capable it speaks for no system, and a link never speaks for this system. Otherwise the
+message is refused before anything is recorded, relayed or deregistered: a registration is answered
+`MME_SU_REG_DISALLOWED` (`MME_SG_REG_DISALLOWED` for a group), a deregistration
+`MME_OBJ_NOT_REG_AT_SERV`, a unit call setup `GEN_PROC_UNSUPPORTED`, a group call setup `VCE_SG_NOT_REG`,
+with one warning per peer at a time naming the peer, the claimed system and the link's system. So a
+neighbour cannot register one of this system's units as served by a third system, take the unit from
+where it is, or have its calls routed to itself. Two directly linked systems need no configuration.
+
+Registrations travel directly from the serving system to the home in the standard; DVM also lets them
+cross a chain of FNEs. Every FNE in the chain applies the rule to the link a message arrives on, so each
+hop whose inbound link is not the serving system's own needs that system under `behind`. For systems A,
+B and C linked A - B - C, A lists C behind its link to B, C lists A behind its link to B, and B lists
+nothing (both its neighbours are direct). Listing the link's own system under `behind` changes nothing;
+a system may be listed behind several links (redundant paths). A system listed behind a link can still
+be named by that link's neighbour for any of this system's authorized units, so list only systems the
+neighbour actually relays. The rule binds the WACN ID and System ID, not the RFSS ID. It is local policy,
+which the standard permits (a home may refuse any registration it has not authorized), not a standard
+mechanism.
 
 While enforcement is on, a host that offers a `rfssConfig` WACN ID different from `p25NetId`, or a
 System ID different from a non-zero `p25SysId`, is rejected at login (RPTC NAK, logged as an identity

@@ -468,6 +468,14 @@ TEST_CASE("P25RoamingService routes Serving Registration toward the home system"
     FakeRoamingHost host;
     P25RoamingService service(&host);
     service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+    // system $222 is configured behind the upstream link (system.p25RoamingPeerSystems behind)
+    P25RoamingPeerSystem relay;
+    relay.peerId = UPSTREAM.peerId;
+    relay.netId = 0xDEE00U;
+    relay.sysId = 0x500U;
+    relay.upstream = true;
+    relay.behind = { SERVING_222 };
+    service.setPinnedSystems({ relay });
     service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
     service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U);
     service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x500U);

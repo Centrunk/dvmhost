@@ -708,7 +708,7 @@ bool HostFNE::createMasterNetwork()
         identityError = "system.p25RoamingGroupSystems entries require netId and sysId (hexadecimal) naming another system, outside BEE00 - BEEFF and listed once, and a non-empty talkgroups list (1 - 65535)";
         break;
     case network::RoamingConfigLoad::INVALID_PEER_SYSTEMS:
-        identityError = "system.p25RoamingPeerSystems entries require peerId (decimal, 1 - 999999999, listed once) and netId and sysId (hexadecimal) naming another system, outside BEE00 - BEEFF";
+        identityError = "system.p25RoamingPeerSystems entries require peerId (decimal, 1 - 999999999, listed once per direction) and netId and sysId (hexadecimal) naming another system, outside BEE00 - BEEFF, an optional upstream flag (true or false) and an optional behind list of netId and sysId naming other systems, each listed once";
         break;
     case network::RoamingConfigLoad::INVALID_INHIBIT_SYSTEMS:
         identityError = "system.p25RoamingInhibitSystems entries require netId (hexadecimal, 1 - FFFFF, outside BEE00 - BEEFF) and sysId (hexadecimal, 1 - FFF), each system listed once";
@@ -742,7 +742,12 @@ bool HostFNE::createMasterNetwork()
             LogInfo("    P25 Roaming Group System: $%05X.$%03X, %u talkgroup(s)", system.netId, system.sysId, (uint32_t)system.talkgroups.size());
         }
         for (const network::P25RoamingPeerSystem& system : roamingConfig.peerSystems()) {
-            LogInfo("    P25 Roaming Peer System: PEER %u may claim only $%05X.$%03X", system.peerId, system.netId, system.sysId);
+            LogInfo("    P25 Roaming Peer System: %s %u may claim only $%05X.$%03X", system.upstream ? "UPSTREAM" : "PEER", system.peerId,
+                system.netId, system.sysId);
+            for (const network::roaming::RfssIdentity& other : system.behind) {
+                LogInfo("    P25 Roaming Peer System: %s %u may relay for $%05X.$%03X", system.upstream ? "UPSTREAM" : "PEER", system.peerId,
+                    other.netId, other.sysId);
+            }
         }
         for (const network::P25RoamingInhibitSystem& system : roamingConfig.inhibitSystems()) {
             LogInfo("    P25 Roaming Inhibit System: $%05X.$%03X may inhibit and uninhibit this system's units%s", system.netId, system.sysId,

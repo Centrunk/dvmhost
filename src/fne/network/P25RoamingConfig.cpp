@@ -182,7 +182,7 @@ bool P25RoamingConfig::setPeerSystems(const std::vector<P25RoamingPeerSystem>& s
 bool P25RoamingConfig::peerPin(uint32_t peerId, uint32_t& netId, uint32_t& sysId) const
 {
     for (const P25RoamingPeerSystem& pin : m_peerSystems) {
-        if (pin.peerId == peerId) {
+        if (!pin.upstream && pin.peerId == peerId) {
             netId = pin.netId;
             sysId = pin.sysId;
             return true;
@@ -437,6 +437,36 @@ bool P25RoamingConfig::parsePeerSystems(yaml::Node& node, std::vector<P25Roaming
             return false;
         }
 
+        // an absent flag names a downstream peer; anything but true or false is malformed rather than read as false
+        yaml::Node& upstream = entry["upstream"];
+        if (!upstream.isNone()) {
+            const std::string text = upstream.as<std::string>("");
+            if (!upstream.isScalar() || (text != "true" && text != "false")) {
+                return false;
+            }
+
+            system.upstream = (text == "true");
+        }
+
+        // an absent or empty list lets the link speak only for its own system
+        yaml::Node& behind = entry["behind"];
+        if (!behind.isNone()) {
+            if (!behind.isSequence()) {
+                return false;
+            }
+
+            for (size_t b = 0U; b < behind.size(); b++) {
+                yaml::Node& item = behind[b];
+                RfssIdentity other;
+                if (!item.isMap() || !parseHex(item["netId"].as<std::string>(""), ROAM_MAX_WACN, other.netId) ||
+                    !parseHex(item["sysId"].as<std::string>(""), ROAM_MAX_SYSID, other.sysId)) {
+                    return false;
+                }
+
+                system.behind.push_back(other);
+            }
+        }
+
         out.push_back(system);
     }
 
@@ -464,10 +494,27 @@ bool P25RoamingConfig::validPeerSystems(const std::vector<P25RoamingPeerSystem>&
             return false;
         }
 
-        // a peer is pinned to one system
+        // a link (peer ID in one direction) is pinned to one system
         for (size_t j = 0U; j < i; j++) {
-            if (systems[j].peerId == system.peerId) {
+            if (systems[j].peerId == system.peerId && systems[j].upstream == system.upstream) {
                 return false;
+            }
+        }
+
+        // the systems behind a link follow the same rules as the pinned system; the pinned system itself may be listed
+        //  (it changes nothing), and a system may sit behind several links (redundant paths)
+        for (size_t b = 0U; b < system.behind.size(); b++) {
+            const RfssIdentity& other = system.behind[b];
+            if (!SUID::validIdentity(other.netId, other.sysId) ||
+                (other.netId >= ROAM_WACN_PROTECTED_START && other.netId <= ROAM_WACN_PROTECTED_END) ||
+                (other.netId == m_netId && other.sysId == m_sysId)) {
+                return false;
+            }
+
+            for (size_t c = 0U; c < b; c++) {
+                if (system.behind[c].netId == other.netId && system.behind[c].sysId == other.sysId) {
+                    return false;
+                }
             }
         }
     }

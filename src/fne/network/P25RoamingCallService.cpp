@@ -999,6 +999,27 @@ void P25RoamingCallService::handleSetup(ActionList& actions, const P25RoamingLin
         return;
     }
 
+    // An FNE sends a setup on behalf of one system: the calling serving RFSS (the origin) toward the calling home, the
+    //  calling home toward the called home, a home toward the serving RFSS of its own SU. That system must be the one
+    //  the link presented at login or one configured behind it; the setup is refused as a foreign origin from a host is,
+    //  before the collision rule or any record changes anything.
+    if (ingressFne) {
+        uint32_t speakerNetId = msg.origin.netId, speakerSysId = msg.origin.sysId;
+        if (msg.targetRole == CallRole::CALLED_HOME || (inCallRoaming && msg.targetRole == CallRole::CALLING_SERVING)) {
+            speakerNetId = msg.calling.netId;
+            speakerSysId = msg.calling.sysId;
+        }
+        else if (msg.targetRole == CallRole::CALLED_SERVING) {
+            speakerNetId = msg.called.netId;
+            speakerSysId = msg.called.sysId;
+        }
+
+        if (!m_roaming->admitLinkClaim(actions, ingress, msg.subFunc, speakerNetId, speakerSysId)) {
+            queueFailure(actions, ingress, msg.segmentId, msg, CallResult::GEN_PROC_UNSUPPORTED);
+            return;
+        }
+    }
+
     // an in-call roaming segment moves a call already set up, so it never collides with a new one
     if (!inCallRoaming && !resolveCollision(actions, ingress, msg)) {
         return;

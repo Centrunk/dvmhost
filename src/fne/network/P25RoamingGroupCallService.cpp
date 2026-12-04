@@ -1527,7 +1527,15 @@ void P25RoamingGroupCallService::handleTransit(ActionList& actions, const P25Roa
             egress = servingLink;
         }
         else {
-            // a serving RFSS's setup toward the group home; without a link the setup is left unanswered and times out
+            // A serving RFSS's setup toward the group home names that serving RFSS, which must be the system the link
+            //  presented at login or one configured behind it; otherwise it is answered as from a serving RFSS not
+            //  registered for the group, as the group home itself would answer it, and nothing is recorded.
+            if (!m_roaming->admitLinkClaim(actions, ingress, msg.subFunc, msg.serving.netId, msg.serving.sysId)) {
+                queueResult(actions, ingress, msg, GroupCallResult::VCE_SG_NOT_REG, 0U);
+                return;
+            }
+
+            // without a link toward the group home the setup is left unanswered and times out
             if (!hasHomeLink) {
                 LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, no link toward the group home of $%05X.$%03X.$%04X, setup dropped",
                     msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId);

@@ -777,6 +777,13 @@ TEST_CASE("Transit FNE relays group mobility and routes the group home's request
     allowed.sysId = 0x13BU;
     allowed.talkgroups = { SG.groupId };
     home.setGroupSystems({ allowed });
+    // the serving system $13B is configured behind the transit link at the group home
+    P25RoamingPeerSystem relay;
+    relay.peerId = FNE_B.peerId;
+    relay.netId = 0xDEE00U;
+    relay.sysId = 0x555U;
+    relay.behind = { RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U } };
+    home.setPinnedSystems({ relay });
 
     serving.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x555U);
     transit.linkUp(FNE_A, true, true, 0xDEE00U, 0x13BU);

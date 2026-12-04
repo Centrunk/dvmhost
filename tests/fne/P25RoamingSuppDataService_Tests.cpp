@@ -441,6 +441,20 @@ namespace {
             hostS2(s2, 4001U, 1U)
         {
             g_now = 1000U;
+            // each home relays for the serving system behind the other: S2 behind H2 at H1, S1 behind H1 at H2
+            P25RoamingPeerSystem h1Relay;
+            h1Relay.peerId = 5002U;
+            h1Relay.netId = WACN;
+            h1Relay.sysId = 0x222U;
+            h1Relay.behind = { RfssIdentity{ WACN, 0x333U, 0x00U } };
+            h1.mobility.setPinnedSystems({ h1Relay });
+            P25RoamingPeerSystem h2Relay;
+            h2Relay.peerId = 5002U;
+            h2Relay.netId = WACN;
+            h2Relay.sysId = 0x911U;
+            h2Relay.upstream = true;
+            h2Relay.behind = { RfssIdentity{ WACN, 0x13BU, 0x00U } };
+            h2.mobility.setPinnedSystems({ h2Relay });
             connect(h1, s1, 5001U);
             connect(h1, h2, 5002U);
             connect(h2, s2, 5003U);

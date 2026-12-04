@@ -496,10 +496,25 @@ system:
     #   names the peer and the system it claimed (for a pinned peer also the system it is pinned to). Absent, no peer is pinned; a system is then held by the first link that
     #   claims it while that link is up. A malformed entry stops the FNE from starting. Read only while P25 roaming
     #   is available. Restart required.
+    #   A ROAMING message from another FNE naming a serving system (or speaking for a home) is taken only for the
+    #   system the link it arrived on presented at login; two directly linked systems need no entry. An entry may
+    #   add upstream (true when peerId is this FNE's own peer ID on an upstream connection in peers; default false,
+    #   a downstream peer; a peer ID may then be listed once per direction) and behind, a list of netId/sysId
+    #   (hexadecimal strings, outside BEE00 - BEEFF, not this system, each once per entry) naming other systems
+    #   whose messages that link relays to this FNE. In a chain, every FNE lists the systems beyond its neighbour
+    #   behind the link to that neighbour. A message naming any other system is refused and logged.
     #p25RoamingPeerSystems:
     #    - peerId: 9119001
     #      netId: "DEE00"
     #      sysId: "911"
+    #    # optional: an upstream connection (this FNE's peer ID 9001001 in peers) relaying for system DEE00.444
+    #    - peerId: 9001001
+    #      netId: "DEE00"
+    #      sysId: "500"
+    #      upstream: true
+    #      behind:
+    #          - netId: "DEE00"
+    #            sysId: "444"
     # Unit-to-unit call permission (u-ucall, TIA-102.BACA-B 5.2) this system states for its SUs roaming on other
     #   systems: 0 = none, 1 = receive only, 2 = initiate only, 3 = initiate and receive. The home sends it in
     #   the Serving Registration response and checks it on every unit-to-unit call it controls. Valid range

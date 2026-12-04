@@ -919,6 +919,13 @@ TEST_CASE("Transit FNE relays group call control and the granted voice", "[p25][
         systems.push_back(allowed);
     }
     home.mobility.setGroupSystems(systems);
+    // S1 is configured behind the transit link at the group home
+    P25RoamingPeerSystem relay;
+    relay.peerId = 2005U;
+    relay.netId = WACN;
+    relay.sysId = SYS_TRANSIT;
+    relay.behind = { RfssIdentity{ WACN, SYS_S1, 0x00U } };
+    home.mobility.setPinnedSystems({ relay });
 
     // S1 reaches the group home only through the transit FNE; S2 is directly attached
     net.connect(home, 2005U, transit);

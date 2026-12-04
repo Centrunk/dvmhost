@@ -842,7 +842,14 @@ TEST_CASE("Roaming called serving answers for registrations it does not hold", "
         // the called home sends to S2 for a unit S2 never registered (a stale home record is simulated by a probe)
         std::vector<Received> sent;
         const P25RoamingLink probe = { 6001U, false };
-        // the probe claims a system no other link holds (the link toward system 222 holds that one, S2 is 333)
+        // the probe claims a system no other link holds (the link toward system 222 holds that one, S2 is 333); the
+        //  called home's system 222 is configured behind it, so it may speak for that home
+        P25RoamingPeerSystem probePin;
+        probePin.peerId = probe.peerId;
+        probePin.netId = WACN;
+        probePin.sysId = 0x777U;
+        probePin.behind = { RfssIdentity{ WACN, 0x222U, 0x00U } };
+        chain.s2.mobility.setPinnedSystems({ probePin });
         chain.s2.mobility.linkUp(probe, true, true, WACN, 0x777U, true);
         chain.s2.links[probe.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) { sent.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
 
@@ -1130,6 +1137,14 @@ TEST_CASE("Roaming call control passes a transit FNE in the middle", "[p25][fne]
     CallFne h1(WACN, 0x911U);
     FakeHost hostS1(s1, 1001U, 1U);
     FakeHost hostH1(h1, 2001U, 1U);
+    // S1 is configured behind H1's upstream link to T
+    P25RoamingPeerSystem relay;
+    relay.peerId = 5002U;
+    relay.netId = WACN;
+    relay.sysId = 0x500U;
+    relay.upstream = true;
+    relay.behind = { RfssIdentity{ WACN, 0x13BU, 0x00U } };
+    h1.mobility.setPinnedSystems({ relay });
     connect(t, s1, 5001U);
     connect(t, h1, 5002U);
     h1.authorized.insert(X.unitId);
@@ -1359,6 +1374,20 @@ TEST_CASE("Roaming in-call roaming moves the call to the calling SU's new servin
     }
 
     SECTION("Through_A_Transit_FNE") {
+        // S3 is configured behind H1's link to T, and H1 behind S3's upstream link to T
+        P25RoamingPeerSystem atHome;
+        atHome.peerId = 5007U;
+        atHome.netId = WACN;
+        atHome.sysId = 0x500U;
+        atHome.behind = { RfssIdentity{ WACN, 0x444U, 0x00U } };
+        chain.h1.mobility.setPinnedSystems({ atHome });
+        P25RoamingPeerSystem atServing;
+        atServing.peerId = 5008U;
+        atServing.netId = WACN;
+        atServing.sysId = 0x500U;
+        atServing.upstream = true;
+        atServing.behind = { RfssIdentity{ WACN, 0x911U, 0x00U } };
+        s3.mobility.setPinnedSystems({ atServing });
         connect(chain.h1, t, 5007U);
         connect(t, s3, 5008U);
         h1ToNew = P25RoamingLink{ 5007U, false };
@@ -1588,6 +1617,13 @@ TEST_CASE("Roaming call control refuses in-call roaming setups it cannot take", 
     std::vector<Received> sent;
     const P25RoamingLink probe = { 6001U, false };
     // the probe claims a system no other link holds (the link toward system 222 holds that one, S2 is 333)
+    // both parties' homes are configured behind the probe, so it may speak for either home
+    P25RoamingPeerSystem probePin;
+    probePin.peerId = probe.peerId;
+    probePin.netId = WACN;
+    probePin.sysId = 0x777U;
+    probePin.behind = { RfssIdentity{ WACN, 0x911U, 0x00U }, RfssIdentity{ WACN, 0x222U, 0x00U } };
+    chain.s2.mobility.setPinnedSystems({ probePin });
     chain.s2.mobility.linkUp(probe, true, true, WACN, 0x777U, true);
     chain.s2.links[probe.key()] = [&](uint8_t s, const uint8_t* d, uint32_t l) { sent.push_back({ s, std::vector<uint8_t>(d, d + l) }); };
     auto ask = [&](uint8_t role, uint32_t segmentId) {
