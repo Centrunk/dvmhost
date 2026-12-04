@@ -699,6 +699,13 @@ p25::RoamingClient* HostTestHooks::p25RoamingClient(p25::Control& control)
     return control.m_roamingClient;
 }
 
+/* Gets the ROAMING protocol version the host encodes its messages with. */
+
+uint8_t HostTestHooks::p25RoamingVersion(const p25::Control& control)
+{
+    return control.roamingVersion();
+}
+
 /* Gets the P25 roaming group client. */
 
 p25::RoamingGroupClient* HostTestHooks::p25RoamingGroupClient(p25::Control& control)

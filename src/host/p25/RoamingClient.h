@@ -112,6 +112,12 @@ namespace p25
          */
         void setSender(std::function<bool(uint8_t, const uint8_t*, uint32_t)>&& sender);
         /**
+         * @brief Sets the callback that gets the ROAMING protocol version negotiated with the FNE at login.
+         * @param provider Returns the version every message is encoded with; a version this build does not implement,
+         *  or no provider, selects network::roaming::ROAM_VERSION.
+         */
+        void setVersionProvider(std::function<uint8_t()>&& provider);
+        /**
          * @brief Sets the callback that applies a Serving Registration outcome on air.
          * @param callback Receives the SUID, outcome, profile and on-air flag; returns true if the SU is admitted.
          */
@@ -232,6 +238,7 @@ namespace p25
         std::mt19937 m_random;
         std::function<bool(network::roaming::RfssIdentity&)> m_provider;
         std::function<bool(uint8_t, const uint8_t*, uint32_t)> m_sender;
+        std::function<uint8_t()> m_versionProvider;
         std::function<bool(const network::roaming::SUID&, Outcome, const Profile&, bool)> m_outcome;
         std::function<bool(const network::roaming::SUID&, uint8_t)> m_homeDereg;
         std::function<bool(const network::roaming::SUID&)> m_regCmd;

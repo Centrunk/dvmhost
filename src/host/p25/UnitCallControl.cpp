@@ -331,6 +331,23 @@ void UnitCallControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
         return;
     }
 
+    // a version this build does not implement: a request is answered GEN_PROC_UNSUPPORTED, a response is dropped
+    if (!P25Roaming::knownVersion(data[0U])) {
+        uint8_t buffer[MSG_ROAM_ANY_MAX_LEN];
+        const uint32_t len = P25Roaming::encodeVersionReject(subFunc, data, length, buffer, sizeof(buffer));
+        if (len > 0U) {
+            LogWarning(LOG_NET, "P25 ROAMING CALL, unsupported version = %u, subFunc = $%02X, answered GEN_PROC_UNSUPPORTED", (uint32_t)data[0U], subFunc);
+            if (m_p25->m_network != nullptr) {
+                m_p25->m_network->writeRoaming(NET_SUBFUNC::ROAM_GEN_RSP, buffer, len);
+            }
+        }
+        else {
+            LogWarning(LOG_NET, "P25 ROAMING CALL, unsupported version = %u, subFunc = $%02X, len = %u, dropped", (uint32_t)data[0U], subFunc, length);
+        }
+
+        return;
+    }
+
     // a general response rejecting one of our call control messages
     if (subFunc == NET_SUBFUNC::ROAM_GEN_RSP) {
         RoamingMessage gen;
@@ -737,8 +754,12 @@ bool UnitCallControl::send(const CallMessage& msg)
         return false;
     }
 
+    // encoded in the version negotiated on the link
+    CallMessage out = msg;
+    out.version = m_p25->roamingVersion();
+
     uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
-    const uint32_t len = P25RoamingCall::encode(msg, buffer, MSG_ROAM_CALL_MAX_LEN);
+    const uint32_t len = P25RoamingCall::encode(out, buffer, MSG_ROAM_CALL_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_NET, "P25 ROAMING CALL, subFunc = $%02X could not be encoded, callId = %08X", msg.subFunc, msg.callId);
         return false;

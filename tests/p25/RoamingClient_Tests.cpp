@@ -61,6 +61,8 @@ namespace {
             admit(true),
             regCmdFound(true),
             homeDeregFound(true),
+            version(ROAM_VERSION),
+            versionCalls(0U),
             sends(),
             outcomes(),
             homeDeregs(),
@@ -78,6 +80,10 @@ namespace {
                 send.data.assign(data, data + length);
                 sends.push_back(send);
                 return true;
+            });
+            client.setVersionProvider([this]() {
+                ++versionCalls;
+                return version;
             });
             client.setOutcomeCallback([this](const SUID& suid, RoamingClient::Outcome outcome, const RoamingClient::Profile& profile, bool onAir) {
                 OutcomeCall call;
@@ -203,6 +209,8 @@ namespace {
         bool admit;
         bool regCmdFound;
         bool homeDeregFound;
+        uint8_t version;                        //!< ROAMING protocol version the provider reports.
+        uint32_t versionCalls;                  //!< Number of times the client asked for the version.
         std::vector<ClientSend> sends;
         std::vector<OutcomeCall> outcomes;
         std::vector<std::pair<SUID, uint8_t>> homeDeregs;
@@ -715,4 +723,144 @@ TEST_CASE("P25 roaming client does not hold a roamer deregistered while its outc
     rig.client.clock(14400000U);
     CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == regs);
     CHECK_FALSE(rig.client.isRoamer(ROAMER));
+}
+
+TEST_CASE("P25 roaming client answers a request of an unknown version with the version reject and drops a response", "[p25][roaming][client]")
+{
+    ClientRig rig;
+
+    // a Home Deregistration request, exactly as the home would encode it
+    RoamingMessage request;
+    request.subFunc = NET_SUBFUNC::ROAM_HOME_DEREG;
+    request.txnId = 0x01020304U;
+    request.suid = ROAMER;
+    request.qualifier = RoamQualifier::ROAMED;
+    uint8_t buffer[MSG_ROAM_MAX_LEN];
+    const uint32_t length = P25Roaming::encode(request, buffer, sizeof(buffer));
+    REQUIRE(length > 0U);
+
+    SECTION("Request_Of_Unknown_Version_Is_Answered_GEN_PROC_UNSUPPORTED") {
+        // version 0 and every version above the one this build implements are unknown
+        for (const uint8_t version : { 0x00U, 0x02U, 0xFFU }) {
+            INFO("version " << (uint32_t)version);
+            rig.sends.clear();
+            buffer[0U] = version;
+            rig.client.processMessage(NET_SUBFUNC::ROAM_HOME_DEREG, buffer, length);
+
+            // the answer names the request's sub-function and transaction ID, and is a version 1 message
+            REQUIRE(rig.sends.size() == 1U);
+            CHECK(rig.sends[0U].subFunc == NET_SUBFUNC::ROAM_GEN_RSP);
+            CHECK(rig.sends[0U].data == std::vector<uint8_t>({ 0x01U, 0x08U, 0x01U, 0x02U, 0x03U, 0x04U, 0x04U, 0x1CU }));
+            CHECK(rig.homeDeregs.empty());
+        }
+
+        // a Query is answered the same way, and so is a sub-function this build does not know
+        rig.sends.clear();
+        const uint8_t query[6U] = { 0x02U, 0x08U, 0x00U, 0x00U, 0x00U, 0x42U };
+        rig.client.processMessage(NET_SUBFUNC::ROAM_QUERY, query, sizeof(query));
+        rig.client.processMessage(0x1EU, query, sizeof(query));
+        REQUIRE(rig.sends.size() == 2U);
+        CHECK(rig.sends[0U].data == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x42U, 0x06U, 0x1CU }));
+        CHECK(rig.sends[1U].data == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x42U, 0x1EU, 0x1CU }));
+        CHECK(rig.regCmds.empty());
+    }
+
+    SECTION("Request_Without_A_Complete_Header_Is_Dropped") {
+        buffer[0U] = 0x02U;
+        rig.client.processMessage(NET_SUBFUNC::ROAM_HOME_DEREG, buffer, ROAM_HEADER_LEN - 1U);
+        CHECK(rig.sends.empty());
+    }
+
+    SECTION("Response_Of_Unknown_Version_Is_Dropped") {
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+        const RoamingMessage reg = rig.last(NET_SUBFUNC::ROAM_SERVING_REG);
+        const size_t sentBefore = rig.sends.size();
+
+        RoamingMessage rsp;
+        rsp.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+        rsp.txnId = reg.txnId;
+        rsp.suid = reg.suid;
+        rsp.result = RoamResult::SUCCESS;
+        rsp.expires = ROAM_DEFAULT_EXPIRES;
+        rsp.access = RoamAccess::FULL;
+        uint8_t rspBuffer[MSG_ROAM_MAX_LEN];
+        const uint32_t rspLength = P25Roaming::encode(rsp, rspBuffer, sizeof(rspBuffer));
+        REQUIRE(rspLength > 0U);
+        rspBuffer[0U] = 0x02U;
+        rig.client.processMessage(NET_SUBFUNC::ROAM_SERVING_REG_RSP, rspBuffer, rspLength);
+
+        // no answer, no outcome, and the transaction is still pending for a response it understands
+        CHECK(rig.sends.size() == sentBefore);
+        CHECK(rig.outcomes.empty());
+        CHECK_FALSE(rig.client.isRoamer(ROAMER));
+        rig.respond(RoamResult::SUCCESS);
+        CHECK(rig.client.isRoamer(ROAMER));
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::SUCCESS);
+
+        // a general response of an unknown version is dropped too
+        const uint8_t genRsp[8U] = { 0x02U, 0x08U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x1CU };
+        rig.sends.clear();
+        rig.outcomes.clear();
+        rig.client.processMessage(NET_SUBFUNC::ROAM_GEN_RSP, genRsp, sizeof(genRsp));
+        CHECK(rig.sends.empty());
+        CHECK(rig.outcomes.empty());
+    }
+}
+
+TEST_CASE("P25 roaming client encodes its messages in the version the link negotiated", "[p25][roaming][client]")
+{
+    ClientRig rig;
+
+    SECTION("Provider_Is_Consulted_For_Every_Message") {
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+        CHECK(rig.versionCalls == 1U);
+        REQUIRE(rig.sends.size() == 1U);
+        CHECK(rig.sends[0U].data[0U] == ROAM_VERSION);
+
+        // the answer to a request is encoded with it as well
+        const uint8_t unknown[ROAM_HEADER_LEN] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x42U };
+        rig.client.processMessage(0x1EU, unknown, sizeof(unknown));
+        CHECK(rig.versionCalls == 2U);
+        REQUIRE(rig.sends.size() == 2U);
+        CHECK(rig.sends[1U].data[0U] == ROAM_VERSION);
+
+        // only version 1 exists, so the bytes on the wire are those the unversioned client produced
+        RoamingMessage reg;
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG, rig.sends[0U].data.data(), (uint32_t)rig.sends[0U].data.size(), reg) ==
+            RoamDecode::OK);
+        CHECK(reg.version == ROAM_VERSION);
+        CHECK(reg.suid == ROAMER);
+    }
+
+    SECTION("A_Version_This_Build_Does_Not_Implement_Falls_Back_To_The_Implemented_One") {
+        for (const uint8_t version : { 0x00U, 0x02U, 0xFFU }) {
+            INFO("version " << (uint32_t)version);
+            rig.sends.clear();
+            rig.version = version;
+            REQUIRE(rig.client.requestRegistration(SUID{ 0xBB800U, 0x002U, 1000U + version }, true) == RoamingClient::RequestResult::SENT);
+            REQUIRE(rig.sends.size() == 1U);
+            CHECK(rig.sends[0U].subFunc == NET_SUBFUNC::ROAM_SERVING_REG);
+            CHECK(rig.sends[0U].data[0U] == ROAM_VERSION);
+        }
+    }
+
+    SECTION("Without_A_Provider_The_Implemented_Version_Is_Used") {
+        RoamingClient bare(5000U);
+        std::vector<ClientSend> sent;
+        bare.setContextProvider([](RfssIdentity& serving) {
+            serving = RfssIdentity{ 0xBB800U, 0x001U, 0x01U };
+            return true;
+        });
+        bare.setSender([&sent](uint8_t subFunc, const uint8_t* data, uint32_t length) {
+            ClientSend send;
+            send.subFunc = subFunc;
+            send.data.assign(data, data + length);
+            sent.push_back(send);
+            return true;
+        });
+        REQUIRE(bare.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+        REQUIRE(sent.size() == 1U);
+        CHECK(sent[0U].data[0U] == ROAM_VERSION);
+    }
 }
