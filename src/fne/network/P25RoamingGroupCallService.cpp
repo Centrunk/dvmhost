@@ -157,8 +157,10 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
         handleHome(actions, ingress, msg, known, profile, registered, nowMs);
     }
     else if (msg.serving == own) {
+        // the group home invites on the link its successful answer to this FNE's registration came back on; an
+        //  invitation on any other link is answered as for a group not known here
         P25RoamingService::GroupServingRecord reg;
-        const bool interest = m_roaming->groupRegistration(msg.sgid, reg);
+        const bool interest = m_roaming->groupRegistration(msg.sgid, reg) && reg.homeLink == ingress;
 
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!ingressCapable(ingress, subFunc)) {
@@ -1521,6 +1523,7 @@ void P25RoamingGroupCallService::handleTransit(ActionList& actions, const P25Roa
             }
             seg.towardHome = ingress;
             seg.towardServing = servingLink;
+            seg.invited = true;
             egress = servingLink;
         }
         else {
@@ -1542,6 +1545,17 @@ void P25RoamingGroupCallService::handleTransit(ActionList& actions, const P25Roa
         if (!fromHome && ingress != seg.towardServing) {
             LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u subFunc = $%02X from a link the relayed segment does not use, dropped",
                 linkName(ingress), ingress.peerId, msg.subFunc);
+            return;
+        }
+
+        // an answer comes back from the side the request was relayed to: the result of a setup from the far side of
+        //  the setup, and a floor grant or denial only from the group home
+        const bool answer = msg.subFunc == NET_SUBFUNC::ROAM_GRP_CALL_RESULT || msg.subFunc == NET_SUBFUNC::ROAM_GRP_PTT_GRANT ||
+            msg.subFunc == NET_SUBFUNC::ROAM_GRP_PTT_DENY;
+        const bool answerFromHome = (msg.subFunc == NET_SUBFUNC::ROAM_GRP_CALL_RESULT) ? !seg.invited : true;
+        if (answer && fromHome != answerFromHome) {
+            LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u subFunc = $%02X from the side of the relayed segment that asked, dropped, segmentId = %08X",
+                linkName(ingress), ingress.peerId, msg.subFunc, msg.segmentId);
             return;
         }
 

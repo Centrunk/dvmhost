@@ -347,6 +347,7 @@ namespace network
             roaming::RfssIdentity origin;               //!< Originating RFSS of the relayed setup.
             P25RoamingLink towardHome;                  //!< Link toward the group home.
             P25RoamingLink towardServing;               //!< Link toward the serving RFSS.
+            bool invited = false;                       //!< Flag indicating the relayed setup came from the group home.
             uint32_t upStream = 0U;                     //!< Stream ID of a granted talk spurt toward the group home, or 0.
             uint32_t downStream = 0U;                   //!< Stream ID of an announced talk spurt toward the serving RFSS, or 0.
             uint64_t lastActivityMs = 0U;               //!< Time of the last voice or call control in milliseconds.

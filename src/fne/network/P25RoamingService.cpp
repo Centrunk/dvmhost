@@ -1214,6 +1214,18 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
     case NET_SUBFUNC::ROAM_GRP_QUERY:
         // group home requests travel from the group home toward the serving RFSS they name
         if (msg.serving == ownRfss(m_netId, m_sysId)) {
+            // The group home's requests retrace the registration it accepted: they arrive on the link its successful
+            //  answer came back on. A request on any other link, or before any answer was accepted, did not come from
+            //  the group home that holds this FNE's registration, and is answered as for a group not served here.
+            auto rec = m_groupServing.find(msg.sgid.pack());
+            if (rec != m_groupServing.end() && !(rec->second.homeLink == ingress)) {
+                LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X for a group whose registration was accepted over %s %u, sgid = $%05X.$%03X.$%04X, txnId = %08X, answered MME_SG_UNKNOWN",
+                    linkName(ingress), ingress.peerId, msg.subFunc, linkName(rec->second.homeLink), rec->second.homeLink.peerId, msg.sgid.netId,
+                    msg.sgid.sysId, msg.sgid.groupId, msg.txnId);
+                queueReply(actions, ingress, msg, RoamResult::MME_SG_UNKNOWN);
+                break;
+            }
+
             if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_HOME_DEREG) {
                 handleGroupServingHomeDereg(actions, ingress, msg, nowMs);
             }
@@ -2174,6 +2186,9 @@ void P25RoamingService::groupRegistrationOutcome(ActionList& actions, const Pend
         }
         return;
     }
+
+    // the group home's requests for the group retrace the registration it accepted (see handleRequest)
+    rec.homeLink = pending.egress;
 
     // refresh well inside expires, never sooner than RetryTime
     const uint64_t expiresMs = (uint64_t)rsp->expires * 1000U;

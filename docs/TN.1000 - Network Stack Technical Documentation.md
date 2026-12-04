@@ -834,13 +834,28 @@ warning names the peer ID and the identities) when:
   down. The same peer logging in again replaces its own claim. An upstream master claiming a pinned
   system, or one a downstream link holds, is likewise recorded as not roaming capable.
 
+A refused link, downstream or upstream, carries no roaming content in either direction: no ROAMING
+message, SUID announcement or party named by home identity (`NET_CTRL_SRC_SUID`, `NET_CTRL_DST_SUID`,
+`GRANT_REQ`/`GRANT_REL` bytes 4-8) is taken from it or written to it. An upstream master stays
+negotiated in its `PeerNetwork`, so the `PeerNetwork` asks the mobility service before writing such
+content, and writes it only while the service holds the link as roaming capable (not before the service
+has recorded the link, and not after it went down).
+
 Further checks bind messages to the links they can legitimately arrive on, because each holds across any
 number of transit FNEs: a unit Serving Registration or Deregistration from a site host must name this
-system as its serving RFSS, and one from another FNE must not; a Home Deregistration or Query (unit or
-group) for a roamer this FNE relayed is accepted only on the link the accepted Serving Registration was
-forwarded toward the home on, and is otherwise answered 0x22 (0x21 for a group). The serving system a
-relayed Serving Registration names is not bound to the link it arrived on, since a transit FNE relays
-registrations of systems beyond it.
+system as its serving RFSS, and one from another FNE must not. A Home
+Deregistration or Query (unit or group) for a roamer this FNE relayed is accepted only on the link the
+accepted Serving Registration was forwarded toward the home on, and is otherwise answered 0x22 (0x21 for
+a group). At the serving FNE itself, the group home's Home Deregistration and Query are accepted only on
+the link the group home's last successful answer to this FNE's group Serving Registration arrived on (none
+before the first such answer) and are otherwise answered 0x21; a group call invitation on any other link
+is answered `VCE_SG_UNKNOWN`, and a group supplementary data delivery is accepted only on the link the
+successful Group SD interest answer arrived on (otherwise `SDE_GROUP_UNKNOWN`). A response matches only
+an open transaction and only on the link its request went out on; a transit FNE relays a group call result
+only from the side the setup was relayed to, and a floor grant or denial only from the group home side.
+The serving system a relayed Serving Registration names is not bound to the link it arrived on, since a
+transit FNE relays registrations of systems beyond it, and the hop count does not bind it either: the
+sender sets it and a relay only lowers it, so it does not tell an originating FNE from a relaying one.
 
 All fields are big-endian; a WACN ID is 3 bytes holding 20 bits and a System ID 2 bytes holding 12
 bits. Every message starts with version (1), hop count (originator sets 8, each forwarding FNE
