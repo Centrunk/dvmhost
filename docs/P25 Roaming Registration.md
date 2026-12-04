@@ -606,7 +606,12 @@ A control channel host offers unit call control with its roaming offer at login.
 roaming SU here (WUID), or a unit of another system, uses call control; a call between two own
 units keeps the local availability check and grant path unchanged. Hosts never send unit-to-unit
 grants, grant requests, or answer requests or responses naming a roaming or foreign unit to the
-network, and a network grant or answer block naming one is not aired.
+network, and a network grant or answer block naming one is not aired. No trunking block of a call
+set up by call control goes to the network either, even where both units have addresses here (a
+roamer of this system called at a site of its home system): a request between the two units of
+such a call is answered by the call (granted on its voice channel once it is established,
+acknowledged again when it repeats this host's own setup, otherwise denied `DENY_SVC_IN_USE`) and
+never starts a local availability check.
 
 Calling serving (a Unit-to-Unit Voice Service Request with a roaming or foreign party):
 

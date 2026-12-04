@@ -3654,7 +3654,7 @@ bool ControlSignaling::writeRF_TSDU_SNDCP_Grant(uint32_t srcId, bool skip, uint3
 
 /* Helper to write a unit to unit answer request packet. */
 
-void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions)
+void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions, bool noNetwork)
 {
     const uint32_t srcId = caller.address;
     const uint32_t dstId = called.address;
@@ -3667,7 +3667,7 @@ void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const Un
 
     VERBOSE_LOG_TSBK(iosp->toString(), srcId, dstId);
     if (isPlainUnitPair(caller, called)) {
-        writeRF_TSDU_SBF_Imm(iosp.get(), false);
+        writeRF_TSDU_SBF_Imm(iosp.get(), noNetwork);
         return;
     }
 

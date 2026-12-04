@@ -75,7 +75,8 @@ namespace p25
      *  processAvailabilityRequest() and on the host main loop for a request from the network;
      *  resetU2UAvailabilityTransactions() runs wherever Control::reset() runs (the main loop or
      *  the modem thread). handleSetup() and busyOutsideCall() read them under the mutex, which does not guard them.
-     *  None of these methods takes the mutex, so their air and network writes and grants run without it.
+     *  None of these methods holds the mutex while it writes, so their air and network writes and grants run
+     *  without it; processAvailabilityRequest() first takes and releases it to find a call held for the pair.
      * @ingroup host_p25
      */
     class HOST_SW_API UnitCallControl {
@@ -167,8 +168,10 @@ namespace p25
 
         /**
          * @brief Processes a unit-to-unit voice service request from RF between two own units named by their
-         *  addresses: continues an active unit-to-unit call, or starts the availability transaction and either airs
-         *  the answer request or requests the grant at once.
+         *  addresses: a request between the parties of a call set up by unit call control (a roamer of this system
+         *  and one of its units) is that call's and stays off the network; otherwise it continues an active
+         *  unit-to-unit call, or starts the availability transaction and either airs the answer request or requests
+         *  the grant at once.
          * @param caller Requesting unit (its address is the RF source).
          * @param called Target unit.
          * @param serviceOptions Service options of the request (emergency $80, protected $40, priority $07).
@@ -330,6 +333,16 @@ namespace p25
          * @returns bool True if roaming and unit call control are active on the master link; otherwise, false.
          */
         bool negotiated() const;
+        /**
+         * @brief Answers a unit-to-unit request between the parties of a call already held, in either direction: a
+         *  request during an established call reuses its voice channel with the requesting unit talking, a repeat of
+         *  this host's own setup is acknowledged again, and any other request is denied as in use. Nothing it airs
+         *  goes to the network.
+         * @param caller Requesting unit (its address is the RF source).
+         * @param called Target unit.
+         * @returns bool True if a call between the units is held and the request was answered; otherwise, false.
+         */
+        bool processHeldRequest(const UnitParty& caller, const UnitParty& called);
         /**
          * @brief Allocates a nonzero segment or call ID.
          * @returns uint32_t Identifier.
