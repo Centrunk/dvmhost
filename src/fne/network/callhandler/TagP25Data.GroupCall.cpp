@@ -328,21 +328,3 @@ void TagP25Data::writeRoamingGroupVoice(const uint8_t* buffer, uint32_t len, uin
         break;
     }
 }
-
-/* Tells a host that its talker may not transmit (or must stop) on a group. */
-
-void TrafficNetwork::RoamingGroupCallAdapter::groupFloorDenied(uint32_t peerId, const SGID& sgid, const SUID& talker, uint8_t reason)
-{
-    if (m_network->m_tagP25 != nullptr) {
-        m_network->m_tagP25->writeGroupFloorDenied(peerId, sgid, talker, reason);
-    }
-}
-
-/* Tells a host that the grant request of its talker on a group was granted. */
-
-void TrafficNetwork::RoamingGroupCallAdapter::groupFloorGranted(uint32_t peerId, const SGID& sgid, const SUID& talker, uint8_t serviceOptions)
-{
-    if (m_network->m_tagP25 != nullptr) {
-        m_network->m_tagP25->writeGroupFloorGranted(peerId, sgid, talker, serviceOptions);
-    }
-}

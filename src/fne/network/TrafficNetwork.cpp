@@ -2506,6 +2506,24 @@ bool TrafficNetwork::RoamingHostAdapter::isHomeUnitInhibited(uint32_t unitId)
     return !rid.radioDefault() && !rid.radioEnabled();
 }
 
+/* Tells a host that its talker may not transmit (or must stop) on a group. */
+
+void TrafficNetwork::RoamingGroupCallAdapter::groupFloorDenied(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t reason)
+{
+    if (m_network->m_tagP25 != nullptr) {
+        m_network->m_tagP25->writeGroupFloorDenied(peerId, sgid, talker, reason);
+    }
+}
+
+/* Tells a host that the grant request of its talker on a group was granted. */
+
+void TrafficNetwork::RoamingGroupCallAdapter::groupFloorGranted(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions)
+{
+    if (m_network->m_tagP25 != nullptr) {
+        m_network->m_tagP25->writeGroupFloorGranted(peerId, sgid, talker, serviceOptions);
+    }
+}
+
 /* Gets the local talkgroup a unit at a host is affiliated to. */
 
 uint32_t TrafficNetwork::RoamingSuppDataAdapter::localGroupAffiliation(uint32_t peerId, const roaming::SUID& suid, bool own)
