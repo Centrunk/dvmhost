@@ -522,11 +522,17 @@ namespace p25
              */
             void writeRF_TSDU_U_Reg_Rsp(uint32_t srcId, uint32_t sysId);
             /**
-             * @brief Helper to write a unit registration response packet.
-             *  Classifies the request as foreign WACN, Home SU, or roaming SU (TIA-102.AABD-B 6.2, 6.4.1.1).
+             * @brief Helper to write an extended format unit registration denial (REG_DENY, no WUID assigned) to an
+             *  SU of another WACN (TIA-102.AABC-D 6.2.21.2).
              * @param suid SUID (WACN ID, System ID, Unit ID) from the unit registration request.
              */
-            void writeRF_TSDU_U_Reg_Rsp(const lookups::P25WuidLookup::SUID& suid);
+            void writeRF_TSDU_U_Reg_Rsp_Foreign_WACN(const lookups::P25WuidLookup::SUID& suid);
+            /**
+             * @brief Helper to write a unit registration refusal (REG_REFUSED) to a home SU whose Unit ID lies inside
+             *  the roaming WUID pool, where it would collide with roaming WUIDs.
+             * @param unitId SUID Unit ID from the unit registration request.
+             */
+            void writeRF_TSDU_U_Reg_Rsp_Pool_Conflict(uint32_t unitId);
             /**
              * @brief Writes an abbreviated U_REG_RSP for a roaming SU (TIA-102.AABC-D 6.2.21.1).
              * @param suid Roaming SUID.
@@ -587,15 +593,6 @@ namespace p25
              * @param srcId Source Radio ID.
              */
             void denialInhibit(uint32_t srcId);
-
-            /**
-             * @brief Tests whether both units are own units named by their addresses, whose signaling crosses the
-             *  network unchanged.
-             * @param first One unit.
-             * @param second The other unit.
-             * @returns bool True if neither unit is a roaming SU or a foreign SU; otherwise, false.
-             */
-            static bool isPlainUnitPair(const UnitParty& first, const UnitParty& second);
 
             /**
              * @brief Produces the ordered key for retained transaction MFID state.

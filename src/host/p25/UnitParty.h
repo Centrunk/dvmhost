@@ -32,6 +32,22 @@ namespace p25
         bool wuid = false;                      //!< Flag indicating the address is the WUID of a roaming SU registered here.
         bool foreign = false;                   //!< Flag indicating the SU's home system is not this system, so the network names it by its home identity.
         network::roaming::SUID suid;            //!< Home identity of the SU; this system and the Unit ID for an own unit.
+
+        /**
+         * @brief Tests whether the SU is an own unit named by its own Unit ID: neither a roaming SU registered here
+         *  nor a unit of another system. Only such a unit is listed in this site's RID ACL and named on the network
+         *  by its address.
+         * @returns bool True if the party is an own unit named by its address; otherwise, false.
+         */
+        bool isPlain() const { return !foreign && !wuid; }
+        /**
+         * @brief Tests whether both parties of a unit-addressed service are own units named by their addresses, which
+         *  keep the unit-to-unit path that existed before roaming.
+         * @param first First party.
+         * @param second Second party.
+         * @returns bool True if both parties are own units named by their addresses; otherwise, false.
+         */
+        static bool isPlainPair(const UnitParty& first, const UnitParty& second) { return first.isPlain() && second.isPlain(); }
     };
 
     // ---------------------------------------------------------------------------

@@ -57,14 +57,15 @@ namespace p25
      *  service profile check of a group voice request, the announcement group of such a group, and the announcement
      *  of a roaming SU's affiliation by its SUID. Every answer on air is written by ControlSignaling.
      *
-     *  Threading: processAffiliation(), processForeignAffiliation(), checkService() and
+     *  Threading: processAffiliation(), processForeignAffiliation(), checkService(), processVoiceRequest() and
      *  expectedAnnouncementGroup() run on the modem RF frame thread (ControlSignaling::process() and the group
      *  affiliation response it writes). processOutcome() and processLost() run on the host main loop as the
      *  RoamingGroupClient outcome and lost callbacks (from the client's message handling in the network clock and
      *  from its clocking, after the client's mutex is released). announceAffiliation() and announcementGroup() run
-     *  on the RF frame thread and, through processOutcome(), on the host main loop. The class has no mutex and no
-     *  state of its own beyond its owner; the affiliation table, the WUID table and the roaming clients it uses keep
-     *  their own protection, and it takes no lock across any call out.
+     *  on the RF frame thread and, through processOutcome(), on the host main loop, as do responseAnnouncementGroup()
+     *  and awaitsGroupHome(), which ControlSignaling asks while writing a group affiliation response on either
+     *  thread. The class has no mutex and no state of its own beyond its owner; the affiliation table, the WUID table
+     *  and the roaming clients it uses keep their own protection, and it takes no lock across any call out.
      * @ingroup host_p25
      */
     class HOST_SW_API RoamingGroupControl {
@@ -82,9 +83,8 @@ namespace p25
          *  talkgroup. Without allowRoaming the request is left as it is.
          * @param tsbk Inbound IOSP_GRP_AFF or extended format group affiliation request.
          * @param srcId Source Radio ID.
-         * @param extended Flag indicating the request is in the extended format.
-         * @param reqNetId Home WACN ID named by the request.
-         * @param reqSysId Home System ID named by the request.
+         * @param extended Flag indicating the request is in the extended format, which names the group by its home WACN
+         *  ID, System ID and Group ID; the abbreviated format names a group of this site's WACN by its home System ID.
          * @param groupId Group ID named by the request.
          * @param[in,out] dstId Working talkgroup at this site; set to the mapped talkgroup when the group is mapped.
          * @param[out] grpNetId Home WACN ID of a group homed in another system (left unchanged otherwise).
@@ -92,8 +92,8 @@ namespace p25
          * @returns bool True if the request may continue to the group affiliation response; false if it was denied
          *  here (an extended format REFUSED was written).
          */
-        bool processAffiliation(lc::TSBK* tsbk, uint32_t srcId, bool extended, uint32_t reqNetId, uint32_t reqSysId,
-            uint32_t groupId, uint32_t& dstId, uint32_t& grpNetId, uint32_t& grpSysId);
+        bool processAffiliation(lc::TSBK* tsbk, uint32_t srcId, bool extended, uint32_t groupId, uint32_t& dstId,
+            uint32_t& grpNetId, uint32_t& grpSysId);
         /**
          * @brief Reports an affiliation to a group homed in another system that passed this site's checks, and answers it
          *  at once when the group is already registered, refused, or cannot be reported.
@@ -144,6 +144,16 @@ namespace p25
          */
         bool checkService(uint32_t srcId, uint32_t dstId, bool emergency, bool encrypted);
         /**
+         * @brief Hands a group voice request on a talkgroup that serves an accepted group homed in another system to
+         *  group call control, which grants it only when the FNE grants the group the floor, never locally.
+         * @param srcId Source Radio ID.
+         * @param dstId Working talkgroup named by the request.
+         * @param serviceOptions Service options of the request (emergency $80, protected $40, priority $07).
+         * @returns bool True if the request was handed to group call control; false if the requester's affiliation
+         *  is not to an accepted group homed elsewhere, and the request is processed as a group of this system.
+         */
+        bool processVoiceRequest(uint32_t srcId, uint32_t dstId, uint8_t serviceOptions);
+        /**
          * @brief Finds the announcement group a unit's group affiliation query response must name. A unit accepted on a
          *  registered group homed elsewhere was given that group's announcement group; while the group is not
          *  registered its profile is unknown and the announcement group is not compared.
@@ -162,6 +172,29 @@ namespace p25
          *  group homed elsewhere.
          */
         uint32_t announcementGroup(const network::roaming::GroupServiceProfile& profile, uint32_t groupWgid) const;
+        /**
+         * @brief Finds the announcement group an extended format group affiliation response names: an accepted group
+         *  homed elsewhere belongs to the announcement group its home names (announcementGroup()), not to this site's.
+         * @param groupProfile Group service profile from the group home, or nullptr while it is not known.
+         * @param response Response code of the affiliation response.
+         * @param groupWgid Working talkgroup of the group.
+         * @param siteAnncId This site's announcement group.
+         * @returns uint32_t Announcement group the response names.
+         */
+        uint32_t responseAnnouncementGroup(const network::roaming::GroupServiceProfile* groupProfile, uint8_t response,
+            uint32_t groupWgid, uint32_t siteAnncId) const;
+        /**
+         * @brief Tests whether an affiliation that passed this site's checks names a group homed in another system
+         *  whose answer waits for the FNE's registration with the group home (processForeignAffiliation()), rather
+         *  than being answered at once.
+         * @param grpNetId Home WACN ID of the group, or 0 for a group of this system.
+         * @param grpSysId Home System ID of the group, or 0 for a group of this system.
+         * @param groupProfile Group service profile from the group home when the FNE's answer is already known, or
+         *  nullptr.
+         * @returns bool True if the group is homed in another system and its profile is not yet known; otherwise,
+         *  false.
+         */
+        static bool awaitsGroupHome(uint32_t grpNetId, uint32_t grpSysId, const network::roaming::GroupServiceProfile* groupProfile);
 
     private:
         /** @brief Owning P25 control instance. */

@@ -11,6 +11,7 @@
 #include "common/p25/P25Defines.h"
 #include "common/Log.h"
 #include "p25/RoamingGroupControl.h"
+#include "p25/GroupCallControl.h"
 #include "p25/packet/ControlSignaling.h"
 #include "p25/lookups/P25AffiliationLookup.h"
 #include "p25/Control.h"
@@ -34,10 +35,17 @@ RoamingGroupControl::RoamingGroupControl(Control* p25) :
 
 /* Maps the group named by a group affiliation request to its working talkgroup here. */
 
-bool RoamingGroupControl::processAffiliation(lc::TSBK* tsbk, uint32_t srcId, bool extended, uint32_t reqNetId, uint32_t reqSysId,
-    uint32_t groupId, uint32_t& dstId, uint32_t& grpNetId, uint32_t& grpSysId)
+bool RoamingGroupControl::processAffiliation(lc::TSBK* tsbk, uint32_t srcId, bool extended, uint32_t groupId, uint32_t& dstId,
+    uint32_t& grpNetId, uint32_t& grpSysId)
 {
     assert(tsbk != nullptr);
+
+    // an extended request names the group by its home WACN ID, System ID and Group ID; the abbreviated request
+    // names a group of this site's WACN by its home System ID (TIA-102.AABC-D 6.1.9.1), so a registered
+    // roamer's abbreviated request carrying another System ID names a group homed in another system of this
+    // WACN.
+    const uint32_t reqNetId = extended ? tsbk->getNetId() : m_p25->m_siteData.netId();
+    const uint32_t reqSysId = tsbk->getSysId();
 
     // A group homed in another system is served on the local talkgroup the operator mapped it to. Without allowRoaming
     // the request is handled as it always was, on the same-numbered local talkgroup.
@@ -195,6 +203,36 @@ void RoamingGroupControl::processLost(uint32_t wuid, uint32_t wgid, const networ
         sgid.netId, sgid.sysId, sgid.groupId, (uint32_t)status, wuid, wgid);
     release(wuid);
     m_p25->m_control->writeRF_TSDU_Grp_Aff_Q(wuid, true);
+}
+
+/* Hands a group voice request on an accepted group homed in another system to group call control. */
+
+bool RoamingGroupControl::processVoiceRequest(uint32_t srcId, uint32_t dstId, uint8_t serviceOptions)
+{
+    network::roaming::SGID groupSgid;
+    uint8_t groupStatus = network::roaming::RoamGroupStatus::REGISTERING;
+    network::roaming::GroupServiceProfile groupProfile;
+    if (m_p25->m_roamingGroupClient->acceptedGroup(srcId, dstId, groupSgid, groupStatus, groupProfile)) {
+        m_p25->m_groupCall->processRequest(srcId, dstId, groupSgid, serviceOptions);
+        return true;
+    }
+
+    return false;
+}
+
+/* Finds the announcement group an extended format group affiliation response names. */
+
+uint32_t RoamingGroupControl::responseAnnouncementGroup(const network::roaming::GroupServiceProfile* groupProfile, uint8_t response,
+    uint32_t groupWgid, uint32_t siteAnncId) const
+{
+    return (groupProfile != nullptr && response == ResponseCode::ACCEPT) ? announcementGroup(*groupProfile, groupWgid) : siteAnncId;
+}
+
+/* Tests whether an affiliation names a group homed in another system whose answer waits for the FNE. */
+
+bool RoamingGroupControl::awaitsGroupHome(uint32_t grpNetId, uint32_t grpSysId, const network::roaming::GroupServiceProfile* groupProfile)
+{
+    return (grpNetId != 0U || grpSysId != 0U) && groupProfile == nullptr;
 }
 
 /* Checks a group voice request against a group homed in another system. */
