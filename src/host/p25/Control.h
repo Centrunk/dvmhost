@@ -887,6 +887,16 @@ namespace p25
          */
         bool isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, bool srcSuid, uint32_t netId, uint32_t sysId) const;
         /**
+         * @brief Gets the control byte of a P25 network frame to act on: as received when the master this host is
+         *  logged in to answered P25 roaming capable, otherwise with the home identity flags (NET_CTRL_SRC_SUID and
+         *  NET_CTRL_DST_SUID) cleared, so the frame is judged as an older host judges it (the RID and TGID access
+         *  checks run and the header WACN ID and System ID are not read as a home system). Every host read of those
+         *  flags goes through this.
+         * @param controlByte Control byte as received (message header byte 14).
+         * @returns uint8_t Control byte to act on.
+         */
+        uint8_t networkControlByte(uint8_t controlByte) const;
+        /**
          * @brief Finds the local talkgroup a group homed in another system, named by its home identity on the network,
          *  is served on at this site: the talkgroup of the voice channel permit naming the group, the talkgroup on which
          *  units here hold the group, or on a host without control (which learns no registration) the

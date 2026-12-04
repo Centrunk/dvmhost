@@ -904,6 +904,16 @@ denial reason (1 busy, 2 protection, 3 not allowed, 4 no segment, 5 preempted; 0
 denial). Older hosts never read byte 13; it stays reserved on every other frame, including a denial on a
 group of the FNE's own system.
 
+Both flags are reserved and must be zero unless P25 roaming capability was established: the FNE's
+RPTC ACK carried the P25 roaming capability bit (the host need not have offered roaming itself). A host
+logged in to a master that did not answer capable (an older FNE), or not logged in, ignores both flags:
+it judges the frame as an older host does, running the RID and talkgroup access checks and reading the
+header WACN ID and System ID as this site's. A frame still in flight when the link drops or the host
+logs in again is judged the same way. An FNE drops a flagged frame unless P25 roaming is enabled and the
+named party is accepted from the sending peer (a site that negotiated P25 roaming, a voice channel it
+announced, or an FNE link to another system); the drop warning is logged once per peer per minute with
+the count of warnings suppressed since.
+
 **Home identity in `GRANT_REQ` and `GRANT_REL`.** Bytes 4-6 and 7-8 carry a WACN ID and System ID;
 zero means the receiver's own system, which is what a request for an own unit carries. Byte 19 holds
 the slot, the unit-to-unit flag (`0x80`) and two party flags:
@@ -917,8 +927,11 @@ Without a party flag, non-zero bytes 4-8 name the source's home system: a host s
 roamer's group voice request on a talkgroup of this system, with the roamer's home Unit ID in bytes
 11-13. A host asks for a group homed in another system with `0x40` (and `0x20` for an own unit) and the
 group's home in bytes 4-8 (see `docs/P25 Roaming Registration.md`).
-An FNE drops a request whose party flags appear without bytes 4-8, whose `0x20` appears alone, that
-names another system for a non-P25 mode, or that names another system on a link without P25 roaming.
+Bytes 4-8 and both party flags are reserved and must be zero unless P25 roaming was negotiated on the
+link. An FNE drops a request whose party flags appear without bytes 4-8, whose `0x20` appears alone, that
+names another system for a non-P25 mode, or that names another system when P25 roaming is not enabled
+or not negotiated on the link; the warnings for the party flag and link cases are logged once per peer
+per minute with the count of warnings suppressed since.
 A unit-to-unit request naming another system is not granted; such calls use unit call control. Bytes
 4-8 naming the FNE's own system are treated as zero. A `GRANT_REQ` of 22 or 23 bytes (without bytes
 4-8 in full) is processed as an own-system request, as before roaming; one of 24 bytes with an
@@ -1431,8 +1444,8 @@ The Control Byte at offset 14 is a bitmask defined by `enum CONTROL_BYTE` in `Ba
 | `0x20` | `NET_CTRL_SWITCH_OVER` | Call source RID switch over — the originating radio ID changed mid-call |
 | `0x10` | `NET_CTRL_ISP` | Inbound direction — the P25 block is an inbound service packet |
 | `0x08` | `NET_CTRL_GRANT_ENCRYPT` | Encrypted grant — the associated channel grant is for an encrypted call |
-| `0x04` | `NET_CTRL_SRC_SUID` | P25 source named by its home identity — header System ID, WACN ID and source are the source unit's home system and home Unit ID (see P25 Roaming Sub-Functions) |
-| `0x02` | `NET_CTRL_DST_SUID` | P25 destination named by its home identity — header System ID, WACN ID and destination are the home system and home Unit ID or Group ID of a unit or group of another system |
+| `0x04` | `NET_CTRL_SRC_SUID` | P25 source named by its home identity — header System ID, WACN ID and source are the source unit's home system and home Unit ID (see P25 Roaming Sub-Functions). Reserved, must be zero unless the master answered P25 roaming capable |
+| `0x02` | `NET_CTRL_DST_SUID` | P25 destination named by its home identity — header System ID, WACN ID and destination are the home system and home Unit ID or Group ID of a unit or group of another system. Reserved, must be zero unless the master answered P25 roaming capable |
 | `0x01` | `NET_CTRL_U2U` | Unit-to-unit — this is a unit-to-unit (private) call, not a group call |
 
 **P25 Message Header Structure (24 bytes):**
@@ -3584,8 +3597,10 @@ processed as an own-system request. For a P25 group grant made for a roaming
 source, `GRANT_REL` carries the source's home Unit ID at offset 11 and its home
 WACN ID and System ID in bytes 4-6 and 7-8, laid out as in `GRANT_REQ` (no party
 flags); zero there means the receiver's own system, and older receivers ignore
-those bytes. An FNE drops a release naming another system when it is unit-to-unit
-or arrives on a link without P25 roaming.
+those bytes. These bytes and party flags are reserved and must be zero unless P25
+roaming was negotiated on the link. An FNE drops a release naming another system
+when it is unit-to-unit or arrives on a link without P25 roaming, logging the
+warning once per peer per minute with the count suppressed since.
 
 #### In-call control
 

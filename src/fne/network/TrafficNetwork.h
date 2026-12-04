@@ -673,6 +673,13 @@ namespace network
         mutable std::unordered_map<uint32_t, uint64_t> m_roamingDropWarnTime;
         /** @brief Lock for m_roamingDropWarnTime (writePeerQueue() runs on several threads). */
         mutable std::mutex m_roamingDropWarnMutex;
+        /**
+         * @brief Time (ms since the epoch) of the last warning and the count of warnings suppressed since, per peer, for
+         *  P25 traffic from it dropped because it names a party by home identity that this FNE does not accept from it.
+         */
+        mutable std::unordered_map<uint32_t, std::pair<uint64_t, uint32_t>> m_roamingIngressWarn;
+        /** @brief Lock for m_roamingIngressWarn (peer traffic is processed on several threads). */
+        mutable std::mutex m_roamingIngressWarnMutex;
         SubscriberOperationStore m_subscriberOperations;
         std::unordered_map<uint32_t, SubscriberOperationProxyPending> m_subscriberOperationProxyPending;
         std::mutex m_subscriberOperationProxyMutex;
@@ -1179,6 +1186,17 @@ namespace network
          */
         bool peerAcceptsP25Roaming(const PeerConnectionPtr& connection, FrameQueue::OpcodePair opcode, const uint8_t* data,
             uint32_t length) const;
+        /**
+         * @brief Helper to rate-limit the warning for P25 traffic from a peer that is dropped because it names a party by
+         *  its home identity (NET_CTRL_SRC_SUID / NET_CTRL_DST_SUID, or the home system or party flags of a grant
+         *  request or release) where this FNE does not accept it from that peer, as when P25 roaming is not enabled or
+         *  not negotiated. Only the warning is limited; the caller drops the traffic either way. The first such warning
+         *  per peer in each warning interval is logged and the rest are counted.
+         * @param peerId Peer ID.
+         * @param[out] suppressed Number of such warnings for the peer suppressed since the last one logged.
+         * @returns bool True, if the warning should be logged now; otherwise, false.
+         */
+        bool roamingIngressDropWarn(uint32_t peerId, uint32_t& suppressed) const;
         /**
          * @brief Helper to determine if the peer is local to this master.
          * @param peerId Peer ID.

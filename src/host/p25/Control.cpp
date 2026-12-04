@@ -252,16 +252,18 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
                 return network::Network::RX_PACKET_PREPROCESS_RESULT::DROP;
             }
 
-            // a unit destination may be named by its home identity rather than by an address of this system
-            const bool dstSuid = (data[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID;
-            const bool hdrSrcSuid = (data[14U] & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID;
+            // a unit destination may be named by its home identity rather than by an address of this system; the flags
+            //  count only when the master answered P25 roaming capable
+            const uint8_t controlByte = networkControlByte(data[14U]);
+            const bool dstSuid = (controlByte & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID;
+            const bool hdrSrcSuid = (controlByte & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID;
             const uint32_t hdrNetId = GET_UINT24(data, 16U);
             const uint32_t hdrSysId = GET_UINT16(data, 11U);
 
             // a group homed in another system is named by its Group ID with its home system; it is admitted as the
             //  talkgroup this site serves it on, and dropped when this site does not serve it
             uint32_t tgId = dstId;
-            const bool dstGroup = dstSuid && data[4U] == LCO::GROUP && (data[14U] & network::NET_CTRL_U2U) == 0U;
+            const bool dstGroup = dstSuid && data[4U] == LCO::GROUP && (controlByte & network::NET_CTRL_U2U) == 0U;
             if (dstGroup) {
                 network::roaming::SGID sgid;
                 sgid.netId = hdrNetId;
@@ -284,7 +286,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
             }
 
             // a roaming source is authorized by its home system, not by this site's RID ACL
-            const bool srcSuid = (data[14U] & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID;
+            const bool srcSuid = (controlByte & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID;
 
             // enforce source ID access control
             if (!srcSuid && !acl::AccessControl::validateSrcId(srcId)) {
@@ -1951,8 +1953,9 @@ void Control::processNetwork()
 
     // a grant denial for a group homed in another system may name this host's RF talker, whose transmission it stops
     const uint8_t denialFlags = network::NET_CTRL_GRANT_DEMAND | network::NET_CTRL_GRANT_DENIAL | network::NET_CTRL_DST_SUID;
+    const uint8_t controlByte = networkControlByte(buffer[14U]);
     const bool groupDenial = length > 22U && buffer[22U] == DUID::TDU && buffer[4U] == LCO::GROUP &&
-        (buffer[14U] & (denialFlags | network::NET_CTRL_U2U)) == denialFlags;
+        (controlByte & (denialFlags | network::NET_CTRL_U2U)) == denialFlags;
 
     if (m_netState != RS_NET_DATA) {
         // don't process network frames if the RF modem isn't in a listening state
@@ -2041,7 +2044,7 @@ void Control::processNetwork()
 
     // a roaming source is named by its home identity; show the address this site uses for it on air
     m_netSourceRoaming = false;
-    if ((buffer[14U] & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID) {
+    if ((controlByte & network::NET_CTRL_SRC_SUID) == network::NET_CTRL_SRC_SUID) {
         network::roaming::SUID suid;
         suid.netId = netId;
         suid.sysId = sysId;
@@ -2062,7 +2065,7 @@ void Control::processNetwork()
     m_netDstGroup = false;
     m_netDstGroupSgid = network::roaming::SGID();
     const bool groupLco = lco == LCO::GROUP || (duid == DUID::TSDU && inbound && lco == TSBKO::ISP_EMERG_ALRM_REQ);
-    const bool dstSuidGroup = (buffer[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID && !unitToUnit &&
+    const bool dstSuidGroup = (controlByte & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID && !unitToUnit &&
         groupLco && (duid != DUID::TSDU || MFId == MFG_STANDARD);
     if (dstSuidGroup) {
         network::roaming::SGID sgid;
@@ -2092,7 +2095,7 @@ void Control::processNetwork()
 
     // a unit destination named by its home identity is shown by the address it has here; 0 when it has none
     m_netDstRoaming = false;
-    if (!dstSuidGroup && (buffer[14U] & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID) {
+    if (!dstSuidGroup && (controlByte & network::NET_CTRL_DST_SUID) == network::NET_CTRL_DST_SUID) {
         network::roaming::SUID suid;
         suid.netId = netId;
         suid.sysId = sysId;
@@ -3948,6 +3951,21 @@ bool Control::isPermittedNetworkTarget(uint32_t dstId, bool dstSuid, bool srcSui
     }
 
     return false;
+}
+
+/* Gets the control byte of a P25 network frame to act on. */
+
+uint8_t Control::networkControlByte(uint8_t controlByte) const
+{
+    // An older or non-roaming FNE never sets these flags, so a set flag from it is not trusted to bypass the access
+    //  checks. The capability is read once per call and each caller reads the byte once per frame, so one frame is
+    //  judged on one value; the capability clears when the link drops and on a new login, and a frame already in
+    //  flight then gets the conservative older-host treatment.
+    if (m_network == nullptr || !m_network->isMasterP25Capable()) {
+        return (uint8_t)(controlByte & ~(network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
+    }
+
+    return controlByte;
 }
 
 /* Finds the local talkgroup a group homed in another system is served on at this site. */

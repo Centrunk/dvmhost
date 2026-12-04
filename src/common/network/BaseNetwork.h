@@ -164,8 +164,14 @@ namespace network
         NET_CTRL_SWITCH_OVER = 0x20U,               //!< Call Source RID Switch Over
         NET_CTRL_ISP = 0x10U,                       //!< P25 inbound service packet direction
         NET_CTRL_GRANT_ENCRYPT = 0x08U,             //!< Grant Encrypt
-        NET_CTRL_SRC_SUID = 0x04U,                  //!< P25 source is a roaming SU named by its home WACN ID, System ID and Unit ID
-        NET_CTRL_DST_SUID = 0x02U,                  //!< P25 unit destination is named by its home WACN ID, System ID and Unit ID
+        NET_CTRL_SRC_SUID = 0x04U,                  //!< P25 source is a roaming SU named by its home WACN ID, System ID and Unit ID.
+                                                    //!<  Reserved, must be zero unless the link understands home identities
+                                                    //!<  (master answered P25 roaming capable); a host ignores it otherwise and
+                                                    //!<  an FNE drops the frame unless P25 roaming is enabled and accepted from
+                                                    //!<  the sending peer
+        NET_CTRL_DST_SUID = 0x02U,                  //!< P25 unit destination (or group homed elsewhere) is named by its home WACN ID,
+                                                    //!<  System ID and Unit ID or Group ID. Reserved as NET_CTRL_SRC_SUID is, with
+                                                    //!<  the same host and FNE handling
         NET_CTRL_U2U = 0x01U,                       //!< Unit-to-Unit
     };
 

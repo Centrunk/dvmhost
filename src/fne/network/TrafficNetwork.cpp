@@ -47,7 +47,7 @@ const uint32_t ROAMING_CLOCK_INTERVAL_MS = 100U;
 
 const uint32_t FIXED_HA_UPDATE_INTERVAL = 30U; // 30s
 
-const uint64_t ROAMING_DROP_WARN_TIME = 60000U; // 60s between warnings per peer for P25 roaming traffic not sent
+const uint64_t ROAMING_DROP_WARN_TIME = 60000U; // 60s between warnings per peer for P25 roaming traffic not sent or not accepted
 
 // ---------------------------------------------------------------------------
 //  Static Class Members
@@ -3950,6 +3950,30 @@ bool TrafficNetwork::peerAcceptsP25Roaming(const PeerConnectionPtr& connection, 
             peerId, connection->identWithQualifier().c_str(), opcode.first, opcode.second);
     }
 
+    return false;
+}
+
+/* Helper to rate-limit the warning for P25 traffic from a peer dropped for a party named by its home identity. */
+
+bool TrafficNetwork::roamingIngressDropWarn(uint32_t peerId, uint32_t& suppressed) const
+{
+    const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    suppressed = 0U;
+
+    std::lock_guard<std::mutex> lock(m_roamingIngressWarnMutex);
+    auto it = m_roamingIngressWarn.find(peerId);
+    if (it == m_roamingIngressWarn.end()) {
+        m_roamingIngressWarn[peerId] = std::make_pair(now, 0U);
+        return true;
+    }
+
+    if (now - it->second.first >= ROAMING_DROP_WARN_TIME) {
+        suppressed = it->second.second;
+        it->second = std::make_pair(now, 0U);
+        return true;
+    }
+
+    it->second.second++;
     return false;
 }
 

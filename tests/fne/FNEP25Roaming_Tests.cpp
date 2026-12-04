@@ -682,6 +682,97 @@ TEST_CASE("FNE releases the group grant of a roaming source named by its home id
     CHECK(run(true, release(UNIT_ID, 0xDEE00U, 0x911U, true)));
 }
 
+TEST_CASE("FNE drops every repeat of traffic naming a home identity from a link without P25 roaming while the warning is rate-limited",
+    "[p25][fne][roaming][compat][traffic][grant]")
+{
+    constexpr uint32_t SITE_PEER = 1001U;
+    constexpr uint32_t LISTENER = 1002U;
+    constexpr uint32_t TALKGROUP = 500U;
+    constexpr uint32_t HOME_UNIT = 2001U;
+    constexpr uint32_t FOREIGN_UNIT = 0x00235BU;
+    // more repeats than the one warning logged per peer in each warning interval
+    constexpr uint32_t REPEATS = 5U;
+
+    // P25 network LDU1 message: 24-octet header, frame type in octet 180
+    auto ldu1 = [&](uint8_t lco, uint32_t srcId, uint32_t dstId, uint32_t netId, uint32_t sysId, uint8_t controlByte) {
+        std::vector<uint8_t> message(204U, 0x00U);
+        ::memcpy(message.data(), "P25D", 4U);
+        message[4U] = lco;
+        SET_UINT24(srcId, message.data(), 5U);
+        SET_UINT24(dstId, message.data(), 8U);
+        SET_UINT16(sysId, message.data(), 11U);
+        message[14U] = controlByte;
+        SET_UINT24(netId, message.data(), 16U);
+        message[22U] = 0x05U;                                                       // DUID, LDU1
+        message[23U] = 0xB4U;
+        return message;
+    };
+
+    auto release = [&](uint32_t srcId, uint32_t netId, uint32_t sysId) {
+        std::vector<uint8_t> packet(ROAM_GRANT_REQ_LEN, 0x00U);
+        SET_UINT24(netId, packet.data(), 4U);
+        SET_UINT16(sysId, packet.data(), 7U);
+        SET_UINT24(srcId, packet.data(), 11U);
+        SET_UINT24(TALKGROUP, packet.data(), 15U);
+        packet[20U] = 2U;                                                           // DVM_STATE::STATE_P25
+        return packet;
+    };
+
+    auto voiceTo = [](const std::vector<FNETestHooks::PeerWrite>& writes, uint32_t peerId) {
+        return std::any_of(writes.begin(), writes.end(), [&](const FNETestHooks::PeerWrite& write) {
+            return write.peerId == peerId && write.data.size() >= 24U && write.data[22U] == 0x05U;
+        });
+    };
+
+    // roaming disabled on the FNE, and roaming enabled but not negotiated by the site
+    for (bool roamingEnabled : { false, true }) {
+        INFO("roamingEnabled = " << roamingEnabled);
+        RoamingFNEHarness harness;
+        if (roamingEnabled) {
+            harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+        }
+        FNETestHooks::addPeer(harness.traffic, SITE_PEER, network::NET_STAT_RUNNING, true);
+        FNETestHooks::addPeer(harness.traffic, LISTENER, network::NET_STAT_RUNNING, true).p25HomeIdentity(true);
+        harness.talkgroups.addEntry(TALKGROUP, 0U, true);
+        harness.radios.addEntry(HOME_UNIT, true, "home unit");
+        harness.radios.addEntry(FOREIGN_UNIT, true, "foreign unit id");
+
+        std::vector<FNETestHooks::PeerWrite> writes;
+        FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+        for (uint32_t i = 0U; i < REPEATS; i++) {
+            const uint32_t streamId = 0x5100U + (i * 4U);
+
+            // a flagged source, a group destination flag and a flagged unit destination
+            FNETestHooks::processP25Frame(harness.traffic, ldu1(0x00U, FOREIGN_UNIT, TALKGROUP, 0xDEE00U, 0x911U,
+                network::NET_CTRL_SRC_SUID), SITE_PEER, streamId);
+            FNETestHooks::processP25Frame(harness.traffic, ldu1(0x00U, HOME_UNIT, TALKGROUP, 0xDEE00U, 0x911U,
+                network::NET_CTRL_DST_SUID), SITE_PEER, streamId + 1U);
+            FNETestHooks::processP25Frame(harness.traffic, ldu1(0x03U, HOME_UNIT, FOREIGN_UNIT, 0xDEE00U, 0x911U,
+                network::NET_CTRL_DST_SUID | network::NET_CTRL_U2U), SITE_PEER, streamId + 2U);
+
+            // a group grant request and release naming another system, and party flags without a home system
+            std::vector<uint8_t> request = grantRequest(FOREIGN_UNIT, TALKGROUP, 0xDEE00U, 0x911U);
+            request[19U] = 0x00U;                                                   // group
+            FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REQ, network::NET_SUBFUNC::NOP, SITE_PEER, request);
+
+            std::vector<uint8_t> flags = grantRequest(HOME_UNIT, TALKGROUP, 0U, 0U);
+            flags[19U] = ROAM_GRANT_REQ_DST;                                        // group, destination flag
+            FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REQ, network::NET_SUBFUNC::NOP, SITE_PEER, flags);
+
+            FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::GRANT_REL, network::NET_SUBFUNC::NOP, SITE_PEER,
+                release(FOREIGN_UNIT, 0xDEE00U, 0x911U));
+        }
+
+        CHECK(writes.empty());
+        CHECK_FALSE(FNETestHooks::isGranted(harness.traffic, TALKGROUP));
+
+        // the same link's own-system voice is still repeated
+        FNETestHooks::processP25Frame(harness.traffic, ldu1(0x00U, HOME_UNIT, TALKGROUP, 0U, 0U, 0x00U), SITE_PEER, 0x5200U);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+        CHECK(voiceTo(writes, LISTENER));
+    }
+}
+
 TEST_CASE("FNE grants a roaming source only while its home accepted the registration through this FNE from the requesting link", "[p25][fne][roaming][grant][admission]")
 {
     constexpr uint32_t SITE_A = 1001U;

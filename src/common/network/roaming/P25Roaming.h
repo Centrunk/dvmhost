@@ -101,7 +101,10 @@ namespace network
         const uint32_t MSG_ANNC_GRP_AFFIL_SUID_LEN = 11U;
         /** @brief Length of the entry count that starts a bulk SUID announcement in bytes. */
         const uint32_t MSG_ANNC_SUID_BULK_HDR_LEN = 4U;
-        /** @brief Length of a NET_FUNC::GRANT_REQ message in bytes (equals MSG_HDR_SIZE). */
+        /** @brief Length of a NET_FUNC::GRANT_REQ message in bytes (equals MSG_HDR_SIZE). Bytes 4-8 (home WACN ID and
+         *  System ID) and the byte 19 party flags of a GRANT_REQ, and bytes 4-8 of a GRANT_REL, are reserved and must be
+         *  zero unless the master answered P25 roaming capable; an FNE drops a request or release naming another system
+         *  unless P25 roaming is enabled and negotiated on the link, and drops party flags without bytes 4-8. */
         const uint32_t ROAM_GRANT_REQ_LEN = 24U;
         /** @brief GRANT_REQ byte 19 flag: the destination is a party of the system in bytes 4-8: with the unit-to-unit flag
          *  a unit named by its home Unit ID, without it (P25 only) a group named by its Group ID (bytes 15-17 hold the

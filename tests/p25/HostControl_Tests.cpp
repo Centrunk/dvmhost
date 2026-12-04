@@ -766,20 +766,29 @@ public:
      * @param seq The sequence number.
      * @param srcId The source ID.
      * @param dstId The destination ID.
+     * @param controlByte Message header control byte.
+     * @param lco Link control opcode (group voice unless given).
+     * @param netId Home WACN ID put in the header of a frame flagged NET_CTRL_SRC_SUID or NET_CTRL_DST_SUID (0 = this site's).
+     * @param sysId Home System ID put in the header of a frame flagged NET_CTRL_SRC_SUID or NET_CTRL_DST_SUID (0 = this site's).
      * @returns bool True if the frame was successfully sent, false otherwise.
      */
-    bool sendP25LDU1Frame(uint32_t targetPeerId, uint32_t streamId, uint16_t seq, uint32_t srcId, uint32_t dstId)
+    bool sendP25LDU1Frame(uint32_t targetPeerId, uint32_t streamId, uint16_t seq, uint32_t srcId, uint32_t dstId,
+        uint8_t controlByte = 0x00U, uint8_t lco = p25::defines::LCO::GROUP, uint32_t netId = 0U, uint32_t sysId = 0U)
     {
         p25::lc::LC control;
-        control.setLCO(p25::defines::LCO::GROUP);
+        control.setLCO(lco);
         control.setMFId(p25::defines::MFG_STANDARD);
         control.setSrcId(srcId);
         control.setDstId(dstId);
+        if (netId != 0U) {
+            control.setNetId(netId);
+            control.setSysId(sysId);
+        }
 
         p25::data::LowSpeedData lsd;
 
         uint32_t messageLength = 0U;
-        UInt8Array message = createP25_LDU1Message(messageLength, control, lsd, CAL_P25_LDU1_1K, p25::defines::FrameType::DATA_UNIT, 0x00U);
+        UInt8Array message = createP25_LDU1Message(messageLength, control, lsd, CAL_P25_LDU1_1K, p25::defines::FrameType::DATA_UNIT, controlByte);
         if (message == nullptr || messageLength == 0U) {
             return false;
         }
@@ -795,20 +804,29 @@ public:
      * @param seq The sequence number.
      * @param srcId The source ID.
      * @param dstId The destination ID.
+     * @param controlByte Message header control byte.
+     * @param lco Link control opcode (group voice unless given).
+     * @param netId Home WACN ID put in the header of a frame flagged NET_CTRL_SRC_SUID or NET_CTRL_DST_SUID (0 = this site's).
+     * @param sysId Home System ID put in the header of a frame flagged NET_CTRL_SRC_SUID or NET_CTRL_DST_SUID (0 = this site's).
      * @returns bool True if the frame was successfully sent, false otherwise.
      */
-    bool sendP25LDU2Frame(uint32_t targetPeerId, uint32_t streamId, uint16_t seq, uint32_t srcId, uint32_t dstId)
+    bool sendP25LDU2Frame(uint32_t targetPeerId, uint32_t streamId, uint16_t seq, uint32_t srcId, uint32_t dstId,
+        uint8_t controlByte = 0x00U, uint8_t lco = p25::defines::LCO::GROUP, uint32_t netId = 0U, uint32_t sysId = 0U)
     {
         p25::lc::LC control;
-        control.setLCO(p25::defines::LCO::GROUP);
+        control.setLCO(lco);
         control.setMFId(p25::defines::MFG_STANDARD);
         control.setSrcId(srcId);
         control.setDstId(dstId);
+        if (netId != 0U) {
+            control.setNetId(netId);
+            control.setSysId(sysId);
+        }
 
         p25::data::LowSpeedData lsd;
 
         uint32_t messageLength = 0U;
-        UInt8Array message = createP25_LDU2Message(messageLength, control, lsd, CAL_P25_LDU2_1K, 0x00U);
+        UInt8Array message = createP25_LDU2Message(messageLength, control, lsd, CAL_P25_LDU2_1K, controlByte);
         if (message == nullptr || messageLength == 0U) {
             return false;
         }
@@ -7984,6 +8002,127 @@ TEST_CASE("P25 host behind an older FNE sends own-system voice in the base layou
     CHECK(harness.network()->masterAcceptsP25Message(flagged));
 
     p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 host behind a master that did not answer P25 roaming capable ignores the home identity flags and runs its access checks",
+    "[p25][host][roaming][compat][acl]")
+{
+    using namespace p25::defines;
+
+    const uint16_t hostPort = reserveLoopbackPort();
+    const uint16_t senderPort = reserveLoopbackPort();
+    REQUIRE(hostPort != 0U);
+    REQUIRE(senderPort != 0U);
+    REQUIRE(hostPort != senderPort);
+
+    const uint32_t hostPeerId = 6041U;
+    const uint32_t talkgroup = 212U;
+    const uint32_t permittedSrc = 1001U;
+    const uint32_t deniedSrc = 1002U;
+    const uint32_t permittedDst = 1003U;
+    const uint32_t deniedDst = 1004U;
+    const uint8_t srcFlag = network::NET_CTRL_SRC_SUID;
+    const uint8_t u2uDstFlag = network::NET_CTRL_DST_SUID | network::NET_CTRL_U2U;
+    // home system named in the header of every flagged frame: another system, so a honoured flag would rename the party
+    const uint32_t homeNetId = 0xBB800U;
+    const uint32_t homeSysId = 0x911U;
+
+    // an authoritative host with the RID and talkgroup ACLs enabled and no roaming configuration, as a voice
+    //  channel, conventional or DVRS host has
+    P25HostHarness harness(true, true, hostPort, hostPeerId, false, true, false, true);
+    P25TestNetwork sender(senderPort, 6042U);
+    harness.m_tidLookup.addEntry(admissionRule(talkgroup, {}));
+    harness.m_ridLookup.addEntry(permittedSrc, true, "permitted source");
+    harness.m_ridLookup.addEntry(permittedDst, true, "permitted destination");
+
+    REQUIRE(harness.network() != nullptr);
+    REQUIRE(harness.network()->activateLoopback("127.0.0.1", senderPort));
+    REQUIRE(sender.activateLoopback("127.0.0.1", hostPort));
+
+    // true when the packet admission accepts the first LDU1 of the stream (the host locks on to it)
+    auto admitted = [&](uint32_t streamId, uint16_t seq, uint32_t srcId, uint32_t dstId, uint8_t controlByte, uint8_t lco) {
+        REQUIRE(sender.sendP25LDU1Frame(hostPeerId, streamId, seq, srcId, dstId, controlByte, lco, homeNetId, homeSysId));
+        for (uint32_t i = 0U; i < 10U; i++) {
+            sender.clock(1U);
+            harness.network()->clock(1U);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return harness.network()->rxP25StreamId() == streamId;
+    };
+
+    // plays the stream's LDU2 and runs the host until the call is shown as network audio
+    auto airs = [&](uint32_t streamId, uint16_t seq, uint32_t srcId, uint32_t dstId, uint8_t controlByte, uint8_t lco) {
+        REQUIRE(sender.sendP25LDU2Frame(hostPeerId, streamId, seq, srcId, dstId, controlByte, lco, homeNetId, homeSysId));
+        for (uint32_t i = 0U; i < 50U; i++) {
+            sender.clock(1U);
+            harness.network()->clock(1U);
+            harness.m_control->clock();
+            if (HostTestHooks::p25NetState(*harness.m_control) == RS_NET_AUDIO)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return HostTestHooks::p25NetState(*harness.m_control) == RS_NET_AUDIO;
+    };
+
+    SECTION("Source_Flag_Runs_The_RID_Check") {
+        CHECK_FALSE(admitted(0x500501U, 1000U, deniedSrc, talkgroup, srcFlag, LCO::GROUP));
+        REQUIRE(harness.network()->rxP25StreamId() == 0U);
+
+        // a permitted source is an ordinary unit of this system: its Unit ID is shown as sent
+        REQUIRE(admitted(0x500502U, 1001U, permittedSrc, talkgroup, srcFlag, LCO::GROUP));
+        REQUIRE(airs(0x500502U, 1002U, permittedSrc, talkgroup, srcFlag, LCO::GROUP));
+        CHECK(HostTestHooks::p25NetLastSrcId(*harness.m_control) == permittedSrc);
+        CHECK(HostTestHooks::p25NetLastDstId(*harness.m_control) == talkgroup);
+    }
+
+    SECTION("Destination_Flag_Runs_The_Destination_RID_Check") {
+        CHECK_FALSE(admitted(0x500511U, 1010U, permittedSrc, deniedDst, u2uDstFlag, LCO::PRIVATE));
+        REQUIRE(harness.network()->rxP25StreamId() == 0U);
+
+        // a permitted destination is an ordinary unit of this system: its Unit ID is shown as sent
+        REQUIRE(admitted(0x500512U, 1011U, permittedSrc, permittedDst, u2uDstFlag, LCO::PRIVATE));
+        REQUIRE(airs(0x500512U, 1012U, permittedSrc, permittedDst, u2uDstFlag, LCO::PRIVATE));
+        CHECK(HostTestHooks::p25NetLastSrcId(*harness.m_control) == permittedSrc);
+        CHECK(HostTestHooks::p25NetLastDstId(*harness.m_control) == permittedDst);
+    }
+
+    SECTION("Group_Destination_Flag_Is_An_Ordinary_Talkgroup") {
+        // a group named by its home identity would be dropped as not served here; unflagged it is this talkgroup
+        REQUIRE(admitted(0x500521U, 1020U, permittedSrc, talkgroup, network::NET_CTRL_DST_SUID, LCO::GROUP));
+        REQUIRE(airs(0x500521U, 1021U, permittedSrc, talkgroup, network::NET_CTRL_DST_SUID, LCO::GROUP));
+        CHECK(HostTestHooks::p25NetLastSrcId(*harness.m_control) == permittedSrc);
+        CHECK(HostTestHooks::p25NetLastDstId(*harness.m_control) == talkgroup);
+    }
+
+    SECTION("Source_Flag_Runs_The_RID_Check_Past_Packet_Admission") {
+        // frames that bypass the packet admission (a dedicated control channel, a locked stream) are checked again
+        //  when the call starts; queued straight to the receive buffer they skip the admission here
+        p25::lc::LC lc;
+        lc.setLCO(LCO::GROUP);
+        lc.setMFId(MFG_STANDARD);
+        lc.setGroup(true);
+        lc.setSrcId(deniedSrc);
+        lc.setDstId(talkgroup);
+        lc.setNetId(homeNetId);
+        lc.setSysId(homeSysId);
+        harness.network()->queueVoice(lc, DUID::LDU1, srcFlag);
+        harness.network()->queueVoice(lc, DUID::LDU2, srcFlag);
+        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+        CHECK(HostTestHooks::p25NetState(*harness.m_control) != RS_NET_AUDIO);
+    }
+
+    SECTION("Source_Flag_Is_Honoured_When_Capable") {
+        // a roaming source is authorized by its home system, not by this site's RID ACL
+        harness.network()->setMasterP25CapableForTest(true);
+        CHECK(admitted(0x500531U, 1030U, deniedSrc, talkgroup, srcFlag, LCO::GROUP));
+    }
+
+    SECTION("Destination_Flag_Is_Honoured_When_Capable") {
+        // a unit destination named by its home identity is not a RID of this site's ACL
+        harness.network()->setMasterP25CapableForTest(true);
+        CHECK(admitted(0x500541U, 1040U, permittedSrc, deniedDst, u2uDstFlag, LCO::PRIVATE));
+    }
 }
 
 /**

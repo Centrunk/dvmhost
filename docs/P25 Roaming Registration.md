@@ -348,7 +348,10 @@ control byte carries `NET_CTRL_SRC_SUID` (`0x04`); when it is set the header Sys
 11 - 12) and WACN ID (octets 16 - 18) are those of the source's home system and the source
 (octets 5 - 7) is its home Unit ID. A grant request names the source the same way, and so does
 the grant release for a group grant the network made for it. Without the flag the header is
-unchanged.
+unchanged. The flags and the grant octets are reserved, zero unless the FNE answered P25 roaming
+capable: a host whose master did not answer capable ignores the flags and applies its RID and
+talkgroup access checks as before roaming, and an FNE drops flagged traffic and grant requests it does
+not accept from the peer, with a rate-limited warning.
 
 - The control channel passes the WUID mapping of the call's source to the voice channel with the
   permit, along with the pool range; a voice channel refuses any other pool WUID.
