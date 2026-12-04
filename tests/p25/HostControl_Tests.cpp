@@ -4585,6 +4585,7 @@ struct ExtGroupAffRsp {
     uint32_t dstId = 0U;                        //!< Group address assigned at this site (0 when not accepted).
     uint32_t anncId = 0U;                       //!< Announcement Group Address.
     uint8_t response = 0xFFU;                   //!< Affiliation response (ResponseCode).
+    uint8_t mfId = 0xFFU;                       //!< Manufacturer ID of the PDU header.
 };
 
 /**
@@ -4649,6 +4650,7 @@ static void drainFrames(p25::Control& control, std::vector<std::vector<uint8_t>>
         rsp.anncId = GET_UINT16(block, 4U);
         rsp.dstId = GET_UINT16(block, 6U);
         rsp.response = block[8U] & 0x03U;
+        rsp.mfId = header.getMFId();
         rsps.push_back(rsp);
     }
 
@@ -7670,6 +7672,88 @@ TEST_CASE("P25 group voice on a group homed elsewhere follows its registration a
         CHECK(getUint24(query->data(), 4U) == 1001U);
         CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_UNAFFIL).sgid == GROUP_HOMED_ELSEWHERE);
     }
+
+    p25::lc::TSBK::setSiteData(previous);
+}
+
+TEST_CASE("P25 answers to a group homed elsewhere sent off the RF thread do not use the last RF MFID", "[p25][host][roaming][group][hostgroup][mfid]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const p25::SiteData previous = p25::lc::TSBK::getSiteData();
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    std::vector<std::vector<uint8_t>> tsbks;
+    std::vector<ExtGroupAffRsp> rsps;
+    uint8_t lastMFId = MFG_HARRIS;
+
+    // the group home's answer is delivered on the main loop; the last RF MFID then belongs to whichever unit
+    //  transmitted last, here another manufacturer's unit, never to the unit whose request is answered
+    SECTION("pending affiliation answered") {
+        REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(1001U, 0xBB800U, 0x002U, 0x01F4U)));
+        drainTSBKs(*harness.m_control);
+
+        SECTION("accepted") {
+            HostTestHooks::p25SetLastMFId(*harness.m_control, MFG_HARRIS);
+            answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REGISTERED);
+            drainFrames(*harness.m_control, tsbks, rsps);
+            REQUIRE(rsps.size() == 1U);
+            CHECK(rsps[0U].response == ResponseCode::ACCEPT);
+            CHECK(rsps[0U].mfId == MFG_STANDARD);
+            CHECK(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
+        }
+
+        SECTION("registration ended, last RF MFID $90") {
+            // the MFID $90 (DVRS) registration belongs to the unit's own request; another unit's MFID $90 does not
+            //  register a unit whose registration ended while the group home was asked
+            HostTestHooks::p25UnitDereg(*harness.m_control, 1001U, false);
+            drainTSBKs(*harness.m_control);
+            const size_t regsBefore = harness.network()->unitRegProtocols().size();
+            lastMFId = MFG_MOT;
+            HostTestHooks::p25SetLastMFId(*harness.m_control, lastMFId);
+            answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REGISTERED);
+            drainFrames(*harness.m_control, tsbks, rsps);
+            CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, 1001U));
+            CHECK(harness.network()->unitRegProtocols().size() == regsBefore);
+        }
+
+        SECTION("registration ended, registration verified") {
+            HostTestHooks::p25SetVerifyReg(*harness.m_control, true);
+            HostTestHooks::p25SetDemandUnitRegForRefusedAff(*harness.m_control, true);
+            HostTestHooks::p25UnitDereg(*harness.m_control, 1001U, false);
+            drainTSBKs(*harness.m_control);
+            HostTestHooks::p25SetLastMFId(*harness.m_control, MFG_HARRIS);
+            answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP, RoamGroupStatus::REGISTERED);
+            drainFrames(*harness.m_control, tsbks, rsps);
+            CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
+
+            const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+            REQUIRE(deny != nullptr);
+            CHECK((*deny)[1U] == MFG_STANDARD);
+            CHECK((*deny)[3U] == ReasonCode::DENY_REQ_UNIT_NOT_VALID);
+            const std::vector<uint8_t>* cmd = findTSBK(tsbks, TSBKO::OSP_U_REG_CMD);
+            REQUIRE(cmd != nullptr);
+            CHECK((*cmd)[1U] == MFG_STANDARD);
+            CHECK(getUint24(cmd->data(), 4U) == 1001U);
+        }
+    }
+
+    SECTION("registration of an accepted group lost") {
+        acceptHomedElsewhere(harness, GroupServiceProfile());
+        HostTestHooks::p25SetLastMFId(*harness.m_control, MFG_HARRIS);
+        answerGroup(harness, network::NET_SUBFUNC::ROAM_HOST_GRP_STATUS, RoamGroupStatus::HOME_DEREGISTERED);
+        CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, 1001U, 600U));
+        drainFrames(*harness.m_control, tsbks, rsps);
+        const std::vector<uint8_t>* query = findTSBK(tsbks, TSBKO::OSP_GRP_AFF_Q);
+        REQUIRE(query != nullptr);
+        CHECK((*query)[1U] == MFG_STANDARD);
+        CHECK(getUint24(query->data(), 4U) == 1001U);
+    }
+
+    // the last RF MFID is neither read nor reset by the answer
+    CHECK(HostTestHooks::p25LastMFId(*harness.m_control) == lastMFId);
 
     p25::lc::TSBK::setSiteData(previous);
 }

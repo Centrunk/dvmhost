@@ -545,6 +545,16 @@ void RoamingClient::completeOutcome(const SUID& suid, uint32_t txnId, Outcome ou
         m_roamers.erase(key);
     }
 
+    // the roamer is held before the outcome callback admits it, not after: a deregistration on the RF thread while
+    //  the callback runs then finds the roamer, removes it and tells the home, and nothing re-inserts it afterwards
+    if (outcome == Outcome::SUCCESS) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        Roamer& roamer = m_roamers[key];
+        roamer.suid = suid;
+        roamer.profile = profile;
+        roamer.refreshMs = refreshPeriodMs(profile.expires);
+    }
+
     bool admitted = false;
     if (m_outcome != nullptr) {
         admitted = m_outcome(suid, outcome, profile, onAir);
@@ -552,11 +562,6 @@ void RoamingClient::completeOutcome(const SUID& suid, uint32_t txnId, Outcome ou
 
     if (outcome == Outcome::SUCCESS) {
         if (admitted) {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            Roamer& roamer = m_roamers[key];
-            roamer.suid = suid;
-            roamer.profile = profile;
-            roamer.refreshMs = refreshPeriodMs(profile.expires);
             return;
         }
 

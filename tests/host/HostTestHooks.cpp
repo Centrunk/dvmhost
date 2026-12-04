@@ -1166,6 +1166,20 @@ void HostTestHooks::p25SetLastMFId(p25::Control& control, uint8_t mfId)
     control.m_control->setLastMFId(mfId);
 }
 
+/* Sets whether a group affiliation requires the unit to be registered. */
+
+void HostTestHooks::p25SetVerifyReg(p25::Control& control, bool verifyReg)
+{
+    control.m_control->m_verifyReg = verifyReg;
+}
+
+/* Sets whether a refused group affiliation is followed by a unit registration command. */
+
+void HostTestHooks::p25SetDemandUnitRegForRefusedAff(p25::Control& control, bool demand)
+{
+    control.m_demandUnitRegForRefusedAff = demand;
+}
+
 /* Releases a P25 grant for a steering-policy test. */
 
 bool HostTestHooks::p25ReleaseGrant(p25::Control& control, uint32_t dstId)

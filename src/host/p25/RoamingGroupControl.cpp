@@ -152,10 +152,13 @@ bool RoamingGroupControl::processOutcome(uint32_t wuid, uint32_t wgid, const net
     using namespace network::roaming;
 
     if (status == RoamGroupStatus::REGISTERED) {
-        // the unit's own checks run again: its registration may have ended while the group home was asked
-        const uint8_t response = m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp(wuid, wgid, sgid.netId, sgid.sysId, sgid.groupId, &profile);
+        // the unit's own checks run again: its registration may have ended while the group home was asked; this runs
+        //  off the RF thread, where the last RF MFID belongs to whichever unit transmitted last, so the answer and
+        //  anything it draws carry the standard MFID
+        const uint8_t response = m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp(wuid, wgid, sgid.netId, sgid.sysId, sgid.groupId, &profile,
+            true);
         if (response == ResponseCode::REFUSED && m_p25->m_demandUnitRegForRefusedAff) {
-            m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(wuid);
+            m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(wuid, true);
         }
         return response == ResponseCode::ACCEPT;
     }
@@ -183,11 +186,12 @@ void RoamingGroupControl::processLost(uint32_t wuid, uint32_t wgid, const networ
     }
 
     // local policy, not a standard procedure: drop the affiliation and query the unit, whose answer for a group no
-    //  longer affiliated here leads it to register and affiliate again
+    //  longer affiliated here leads it to register and affiliate again; the query runs off the RF thread and carries
+    //  the standard MFID
     LogWarning(LOG_RF, P25_TSDU_STR ", group $%05X.$%03X.$%04X registration ended, status %u, releasing affiliation, srcId = %u, dstId = %u",
         sgid.netId, sgid.sysId, sgid.groupId, (uint32_t)status, wuid, wgid);
     release(wuid);
-    m_p25->m_control->writeRF_TSDU_Grp_Aff_Q(wuid);
+    m_p25->m_control->writeRF_TSDU_Grp_Aff_Q(wuid, true);
 }
 
 /* Checks a group voice request against a group homed in another system. */

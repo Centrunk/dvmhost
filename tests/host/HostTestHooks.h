@@ -890,6 +890,18 @@ public:
      */
     static void p25SetLastMFId(p25::Control& control, uint8_t mfId);
     /**
+     * @brief Sets whether a group affiliation requires the unit to be registered.
+     * @param control P25 control instance.
+     * @param verifyReg Flag indicating a group affiliation from an unregistered unit is denied.
+     */
+    static void p25SetVerifyReg(p25::Control& control, bool verifyReg);
+    /**
+     * @brief Sets whether a refused group affiliation is followed by a unit registration command.
+     * @param control P25 control instance.
+     * @param demand Flag indicating a refused group affiliation demands unit registration.
+     */
+    static void p25SetDemandUnitRegForRefusedAff(p25::Control& control, bool demand);
+    /**
      * @brief Releases a P25 grant for a steering-policy test.
      * @param control P25 control instance.
      * @param dstId Destination ID to release.

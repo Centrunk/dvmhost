@@ -1710,7 +1710,7 @@ void ControlSignaling::writeRF_TSDU_Ext_Func(uint32_t func, uint32_t arg, uint32
 
 /* Helper to write a group affiliation query packet. */
 
-void ControlSignaling::writeRF_TSDU_Grp_Aff_Q(uint32_t dstId)
+void ControlSignaling::writeRF_TSDU_Grp_Aff_Q(uint32_t dstId, bool standardMFId)
 {
     if (dstId == 0U) {
         return;
@@ -1718,11 +1718,19 @@ void ControlSignaling::writeRF_TSDU_Grp_Aff_Q(uint32_t dstId)
 
     m_groupAffQueryTransactions.erase(dstId);
     clearMFId(WUID_FNE, dstId, TSBKO::OSP_GRP_AFF_Q);
-    const uint8_t transactionMFId = m_lastMFID;
+    const uint8_t transactionMFId = standardMFId ? MFG_STANDARD : m_lastMFID;
     m_groupAffQueryTransactions.emplace(dstId, GroupAffQueryTransaction(GROUP_AFF_QUERY_TIMER_TIMEOUT));
+
+    // a standard MFID query is stored before it is sent, so the first query neither reads nor resets m_lastMFID
+    if (standardMFId) {
+        storeMFId(WUID_FNE, dstId, TSBKO::OSP_GRP_AFF_Q, transactionMFId, GROUP_AFF_QUERY_TIMER_TIMEOUT * (GROUP_AFF_QUERY_MAX_RETRIES + 1U));
+    }
+
     writeRF_TSDU_Grp_Aff_Q_Once(dstId);
 
-    storeMFId(WUID_FNE, dstId, TSBKO::OSP_GRP_AFF_Q, transactionMFId, GROUP_AFF_QUERY_TIMER_TIMEOUT * (GROUP_AFF_QUERY_MAX_RETRIES + 1U));
+    if (!standardMFId) {
+        storeMFId(WUID_FNE, dstId, TSBKO::OSP_GRP_AFF_Q, transactionMFId, GROUP_AFF_QUERY_TIMER_TIMEOUT * (GROUP_AFF_QUERY_MAX_RETRIES + 1U));
+    }
 }
 
 /* Emits a group affiliation query without changing transaction state. */
@@ -3725,12 +3733,16 @@ void ControlSignaling::writeRF_TSDU_ACK_FNE(uint32_t dstId, uint32_t service, bo
 
 /* Helper to write a deny packet. */
 
-void ControlSignaling::writeRF_TSDU_Deny(uint32_t srcId, uint32_t dstId, uint8_t reason, uint8_t service, bool grp, bool aiv, bool noNet)
+void ControlSignaling::writeRF_TSDU_Deny(uint32_t srcId, uint32_t dstId, uint8_t reason, uint8_t service, bool grp, bool aiv, bool noNet,
+    bool standardMFId)
 {
     std::unique_ptr<OSP_DENY_RSP> osp = std::make_unique<OSP_DENY_RSP>();
-    uint8_t mfId = transactionMFId(srcId, dstId, service, m_lastMFID);
-    if (!hasMFIdTransaction(srcId, dstId, service))
-        mfId = transactionMFId(dstId, srcId, service, mfId);
+    uint8_t mfId = MFG_STANDARD;
+    if (!standardMFId) {
+        mfId = transactionMFId(srcId, dstId, service, m_lastMFID);
+        if (!hasMFIdTransaction(srcId, dstId, service))
+            mfId = transactionMFId(dstId, srcId, service, mfId);
+    }
     osp->setMFId(mfId);
     osp->setAIV(aiv);
     osp->setSrcId(srcId);
@@ -3758,10 +3770,10 @@ void ControlSignaling::writeRF_TSDU_Deny(uint32_t srcId, uint32_t dstId, uint8_t
 /* Helper to write a group affiliation response packet. */
 
 uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstId, uint32_t grpNetId, uint32_t grpSysId,
-    uint32_t groupId, const network::roaming::GroupServiceProfile* groupProfile)
+    uint32_t groupId, const network::roaming::GroupServiceProfile* groupProfile, bool standardMFId)
 {
     std::unique_ptr<IOSP_GRP_AFF> iosp = std::make_unique<IOSP_GRP_AFF>();
-    iosp->setMFId(transactionMFId(srcId, dstId, TSBKO::IOSP_GRP_AFF, m_lastMFID));
+    iosp->setMFId(standardMFId ? MFG_STANDARD : transactionMFId(srcId, dstId, TSBKO::IOSP_GRP_AFF, m_lastMFID));
     iosp->setAnnounceGroup(m_announcementGroup);
     iosp->setSrcId(srcId);
     iosp->setDstId(dstId);
@@ -3783,13 +3795,14 @@ uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstI
         if (m_p25->m_affiliations->groupUnaff(srcId) && m_p25->m_network != nullptr)
             m_p25->m_network->announceGroupAffiliationRemoval(srcId);
 
-        writeRF_TSDU_Deny(srcId, WUID_FNE, ReasonCode::DENY_REQ_UNIT_NOT_VALID, TSBKO::IOSP_GRP_AFF);
+        writeRF_TSDU_Deny(srcId, WUID_FNE, ReasonCode::DENY_REQ_UNIT_NOT_VALID, TSBKO::IOSP_GRP_AFF, false, false, false, standardMFId);
 
         return ResponseCode::REFUSED;
     }
 
-    // register the RID if the MFID is $90 (this is typically DVRS, and DVRS won't unit register so we'll do it for them)
-    if (!roaming && !m_p25->m_affiliations->isUnitReg(srcId) && m_lastMFID == MFG_MOT) {
+    // register the RID if the MFID is $90 (this is typically DVRS, and DVRS won't unit register so we'll do it for them);
+    //  an answer sent off the RF thread does not know the MFID of the unit's request
+    if (!roaming && !m_p25->m_affiliations->isUnitReg(srcId) && !standardMFId && m_lastMFID == MFG_MOT) {
         // validate the source RID
         if (!acl::AccessControl::validateSrcId(srcId)) {
             LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, RID rejection, srcId = %u", iosp->toString().c_str(), srcId);
@@ -3816,7 +3829,7 @@ uint8_t ControlSignaling::writeRF_TSDU_Grp_Aff_Rsp(uint32_t srcId, uint32_t dstI
         if (m_p25->m_affiliations->groupUnaff(srcId) && !roaming && m_p25->m_network != nullptr)
             m_p25->m_network->announceGroupAffiliationRemoval(srcId);
 
-        writeRF_TSDU_Deny(srcId, WUID_FNE, ReasonCode::DENY_REQ_UNIT_NOT_VALID, TSBKO::IOSP_GRP_AFF, false, false, roaming);
+        writeRF_TSDU_Deny(srcId, WUID_FNE, ReasonCode::DENY_REQ_UNIT_NOT_VALID, TSBKO::IOSP_GRP_AFF, false, false, roaming, standardMFId);
 
         return ResponseCode::REFUSED;
     }
