@@ -176,11 +176,15 @@ route is answered `MME_SU_UNKNOWN`. After FAILED the site does not ask the home 
 When an FNE link is lost, the host completes its pending Serving Registrations as FAILED and keeps
 its registered roamers until their WUIDs expire. On the first clock pass that sees the link capable
 again, after any observed link loss, the host resynchronizes every roamer it holds with the home
-(presence Not Confirmed).
+(presence Not Confirmed). A roamer whose registration failed less than RetryTime (10 seconds) before
+is resynchronized when that hold-off lapses, not earlier (BACA-B-2 5.5 general requirement 11).
 
 A roamer leaving (U_DE_REG_REQ, WUID expiry, or no answer to a Forced query) is reported to the home
 (`ROAM_SERVING_DEREG`). A Home Deregistration releases the WUID: Roamed does so silently and
 Non-Roamed (the home removed the SU from its RID ACL, checked every 5 seconds) also sends U_REG_CMD.
+A Home Deregistration is answered success whether or not the serving side still holds the SU or group
+(BACA 5.5.5); a Home Query for an SU or group it does not hold is still answered `MME_SU_UNKNOWN` or
+`MME_SG_UNKNOWN`.
 When a roamer moves between two serving RFSSs, the home sends the Roamed Home Deregistration to the
 previous one; when both sit behind the same link, the FNE that relays the new registration (the
 serving FNE, not the home) sends it instead, so the two messages cannot cross on one link. A home
@@ -219,6 +223,79 @@ response, as for every FNE REST endpoint. A roamer is identified on the network 
 registration and group affiliations are announced with the SUID announcement messages. An
 affiliation announced by another host takes the roamer over from the host it was registered behind:
 that registration and its route end until the new host announces the registration.
+
+## Delivery: retransmission and resynchronization
+
+ROAMING messages travel over the FNE network without delivery acknowledgement, so a mobility request or
+its answer can be lost. The mobility requests follow the request retransmission and timer rules of
+TIA-102.BACA-B-2 5.5 (general requirements 1 and 11, Table 58 defaults).
+
+| Timer | Value | Use |
+| --- | --- | --- |
+| T1 | 500 ms | First retransmission of an unanswered request |
+| T2 | 4 s | Longest interval between retransmissions; the interval doubles from T1 up to T2 |
+| Host transaction | 5 s (`roamingHomeTimeout`) | Host gives up; retransmissions at 0.5, 1.5 and 3.5 s |
+| FNE transaction | 10 s | FNE gives up; retransmissions at 0.5, 1.5, 3.5 and 7.5 s |
+| Answer hold | 32 s | A receiver answers a retransmission from its kept answer for this long |
+| RetryTime | 10 s | No new attempt after a timeout for this long |
+| Home Deregistration attempts | 3 | Each a full transaction; the next starts RetryTime after a timeout |
+| Resynchronization pace | 8 per 100 ms | Registrations sent again per FNE clock after a link comes up |
+
+**Retransmission.** These requests are retransmitted by the host or FNE that originated them until an
+answer arrives or the transaction times out: unit Serving Registration and refresh, Serving
+Deregistration, Home Deregistration (Roamed and Non-Roamed), Home Query (Forced and Normal), group
+Serving Registration, group Serving Deregistration, group Home Deregistration and Group SD interest
+registration and deregistration. A retransmission repeats the request byte for byte, transaction ID
+and hop count included. The schedule runs on the existing host and FNE clocks; no thread or
+configuration key is added. A Serving Deregistration that goes unanswered until the host timeout is
+treated as answered (BACA 5.5.4(4)); a new registration of the same SU stops its retransmissions.
+
+**Receivers.** A receiver keeps each answer it gives, per link and transaction, for 32 seconds. A
+retransmission (the same bytes from the same link) is answered with the same bytes and changes
+nothing: no second record change, Home Deregistration of a previous serving RFSS, relay, release on
+air or U_REG_CMD. A transit FNE sends a retransmission of a request it still has open on along the
+same route, unchanged, and answers one arriving after it relayed the answer from its kept answer. The
+same transaction ID arriving from another link is still dropped. A link going down or coming up
+again discards the answers kept for it.
+
+**Home Deregistration.** A home or serving FNE that sends a Home Deregistration retransmits it as
+above; one that times out is attempted again after RetryTime, at most three attempts in all, and is
+not attempted again once the SU or group registers again behind the same link. The last timeout logs
+a warning naming the link and the SUID or SGID. The previous serving RFSS then keeps its record until
+its own refresh is refused, until it registers again after its link to the home comes up (below), or
+until the registration expires.
+
+**Resynchronization.** When a roaming-capable FNE link toward another system comes up (a downstream
+FNE logging in, or an upstream connection negotiating roaming), the FNE registers again, toward that
+link, every registration it holds whose home is reached over it: each served roamer (a unit Serving
+Registration in the serving RFSS's name, presence Not Confirmed, so nothing is sent on air), each of
+its own registered groups, and each group Serving Registration it relayed for a serving RFSS behind
+another link. A transit FNE whose link toward a home returns therefore restores what lies behind it.
+A Group SD interest registration is sent again once its group's registration has been accepted again,
+so the group home never refuses it for want of the group registration. Sends are paced at eight per
+100 ms clock, and each registration is sent again at most once per RetryTime however often the link
+flaps; a link that comes up again replaces the queue left for it. Nothing is written to disk: a
+restarted home relearns its tables from the serving side. A home that records the SU at another
+serving RFSS, or on one of its own sites, answers a Not Confirmed registration
+`MME_MUST_CONFIRM_SU_PRESENCE` and keeps its record (BACA 5.5.1(2)); the FNE that sent it again then
+releases the roamer behind it with a Roamed Home Deregistration, as a host does whose own refresh
+draws that answer. The home side sends nothing on link up.
+
+**Not retransmitted.** Unit call setup and release, group call setup and supplementary data requests
+are not retransmitted by this mechanism: their own timers answer a lost message (call setup 32 s and
+group call setup 5 s deny the call, the call idle timer of 40 s clears a call whose release was lost,
+and the supplementary data end-to-end timers answer the caller). A PTT request already repeats every
+500 ms (Trequest) until answered or 1 s passes. Host group affiliation reports repeat every 60 s.
+
+**Older peers.** Nothing changes on the wire, so a peer without this change interoperates. Toward
+it: a home answers a retransmitted Serving Registration the same as before (it already did), and
+answers a retransmitted deregistration that arrives after the first was processed as not registered,
+which the sender ignores; a transit FNE without this change drops a retransmission while the first
+copy is open, so retransmission through it does not help but does no harm; a host without this
+change processes a retransmitted Forced Query again (a second U_REG_CMD) and a retransmitted Home
+Deregistration again (a roamer that re-registered in the meantime would be released; the serving FNE
+stops retransmitting as soon as it relays a new registration of that SU). An older FNE does not
+resynchronize when a link comes up.
 
 ## Admission order
 

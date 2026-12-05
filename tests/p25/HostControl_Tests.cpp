@@ -5643,17 +5643,18 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         REQUIRE(rsp != nullptr);
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
 
-        // inside RetryTime the FAILED policy answers at once with no new upstream request
+        // inside RetryTime the FAILED policy answers at once with no new upstream request; the two writes are the
+        //  request and the one retransmission the single 4999 ms clock step allows
         REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
         tsbks = drainTSBKs(*harness.m_control);
         rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
         REQUIRE(rsp != nullptr);
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
-        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
+        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
 
         HostTestHooks::p25ClockU2U(*harness.m_control, 10000U);
         REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
+        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_REG) == 3U);
     }
 
     SECTION("Timeout_With_RoamingAllowUnverified_Answers_REG_FAIL") {

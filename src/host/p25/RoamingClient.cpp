@@ -16,6 +16,8 @@ using namespace p25;
 using namespace network;
 using namespace network::roaming;
 
+#include <algorithm>
+
 // ---------------------------------------------------------------------------
 //  Public Class Members
 // ---------------------------------------------------------------------------
@@ -29,6 +31,9 @@ RoamingClient::RoamingClient(uint32_t homeTimeoutMs) :
     m_pending(),
     m_roamers(),
     m_holdOff(),
+    m_deregs(),
+    m_nowMs(0U),
+    m_answers(ROAM_HOST_ANSWER_CACHE_MAX),
     m_random(),
     m_provider(nullptr),
     m_sender(nullptr),
@@ -159,11 +164,15 @@ RoamingClient::RequestResult RoamingClient::requestRegistration(const SUID& suid
             return RequestResult::NOT_CAPABLE;
         }
 
+        // a Serving Deregistration of the SU still retransmitting must not reach the home after this registration
+        for (auto dereg = m_deregs.begin(); dereg != m_deregs.end();) {
+            dereg = (dereg->second.suid == suid) ? m_deregs.erase(dereg) : std::next(dereg);
+        }
+
         Pending entry;
         entry.suid = suid;
         entry.txnId = nextTxnId();
         entry.onAir = confirmed;
-        m_pending[key] = entry;
 
         RoamingMessage msg;
         msg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG;
@@ -173,7 +182,8 @@ RoamingClient::RequestResult RoamingClient::requestRegistration(const SUID& suid
         msg.presence = confirmed ? RoamPresence::CONFIRMED : RoamPresence::NOT_CONFIRMED;
         LogInfoEx(LOG_P25, "P25 ROAMING, Serving Registration to home, suid = $%05X.$%03X.$%06X, txnId = %08X, presence = %u",
             suid.netId, suid.sysId, suid.unitId, entry.txnId, msg.presence);
-        queueSend(actions, msg);
+        queueRequest(actions, msg, entry);
+        m_pending[key] = entry;
     }
 
     runActions(actions);
@@ -349,15 +359,41 @@ void RoamingClient::processMessage(uint8_t subFunc, const uint8_t* data, uint32_
         }
         break;
     case NET_SUBFUNC::ROAM_SERVING_DEREG_RSP:
-        // any response completes a Serving Deregistration
+        // any response completes a Serving Deregistration (BACA 5.5.4(3))
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_deregs.erase(msg.txnId);
+        }
         LogInfoEx(LOG_P25, "P25 ROAMING, Serving Deregistration complete, suid = $%05X.$%03X.$%06X, txnId = %08X, result = $%02X",
             msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId, msg.result);
         break;
     case NET_SUBFUNC::ROAM_HOME_DEREG:
-        handleHomeDereg(msg);
-        break;
     case NET_SUBFUNC::ROAM_QUERY:
-        handleQuery(msg);
+        {
+            // a retransmission of a request already answered gets the same answer and changes nothing: no second
+            //  release, and no second U_REG_CMD for a Forced query
+            const std::vector<uint8_t> request(data, data + length);
+            uint8_t rspSubFunc = 0U;
+            std::vector<uint8_t> rsp;
+            bool answered = false;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                answered = m_answers.find(0U, msg.subFunc, data, length, m_nowMs, rspSubFunc, rsp);
+            }
+
+            if (answered) {
+                LogInfoEx(LOG_P25, "P25 ROAMING, retransmitted request subFunc = $%02X, txnId = %08X, answered again", msg.subFunc, msg.txnId);
+                ActionList actions;
+                queueBytes(actions, rspSubFunc, rsp);
+                runActions(actions);
+            }
+            else if (msg.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG) {
+                handleHomeDereg(msg, request);
+            }
+            else {
+                handleQuery(msg, request);
+            }
+        }
         break;
     default:
         LogWarning(LOG_P25, "P25 ROAMING, unexpected subFunc = $%02X at a serving host, dropped", msg.subFunc);
@@ -377,6 +413,9 @@ void RoamingClient::clock(uint32_t ms)
     ActionList actions;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_nowMs += ms;
+        m_answers.expire(m_nowMs);
+
         // resynchronise only after the link was seen down; a link never seen down needs no resync
         const bool linkRestored = m_linkDown && capable;
         m_linkDown = !capable;
@@ -390,8 +429,30 @@ void RoamingClient::clock(uint32_t ms)
                 it = m_pending.erase(it);
             }
             else {
+                // retransmitted unchanged until answered or timed out (BACA-B-2 5.5 Gen Req 1, Table 58 T1 and T2)
+                if (!it->second.bytes.empty() && it->second.resend.due(m_nowMs)) {
+                    queueBytes(actions, NET_SUBFUNC::ROAM_SERVING_REG, it->second.bytes);
+                }
                 ++it;
             }
+        }
+
+        // A Serving Deregistration is retransmitted until answered; one that times out or loses the link is treated as
+        //  answered, the timeout policy BACA 5.5.4(4) allows, and the home's record lapses at expires at the latest.
+        for (auto it = m_deregs.begin(); it != m_deregs.end();) {
+            it->second.elapsedMs += ms;
+            if (!capable || it->second.elapsedMs >= m_homeTimeoutMs) {
+                LogWarning(LOG_P25, "P25 ROAMING, Serving Deregistration %s, suid = $%05X.$%03X.$%06X, txnId = %08X, treated as complete",
+                    capable ? "timed out" : "lost with the FNE link", it->second.suid.netId, it->second.suid.sysId, it->second.suid.unitId,
+                    it->first);
+                it = m_deregs.erase(it);
+                continue;
+            }
+
+            if (it->second.resend.due(m_nowMs)) {
+                queueBytes(actions, NET_SUBFUNC::ROAM_SERVING_DEREG, it->second.bytes);
+            }
+            ++it;
         }
 
         for (auto it = m_holdOff.begin(); it != m_holdOff.end();) {
@@ -419,9 +480,16 @@ void RoamingClient::clock(uint32_t ms)
             }
 
             const bool pending = m_pending.find(it->first) != m_pending.end();
-            if (linkRestored && !pending) {
+            auto hold = m_holdOff.find(it->first);
+            const bool heldOff = (hold != m_holdOff.end() && !hold->second.deregistered);
+            if (linkRestored && !pending && !heldOff) {
                 // on reconnect the host re-registers every roamer it holds
                 startRefresh(actions, roamer, serving);
+            }
+            else if (linkRestored && !pending) {
+                // a roamer whose registration failed within RetryTime is re-registered once the hold-off lapses, not
+                //  before (BACA-B-2 5.5 Gen Req 11)
+                roamer.refreshMs = std::min(roamer.refreshMs, hold->second.remainingMs);
             }
             else {
                 roamer.refreshMs = (roamer.refreshMs > ms) ? (roamer.refreshMs - ms) : 0U;
@@ -494,7 +562,16 @@ uint32_t RoamingClient::refreshPeriodMs(uint32_t expires)
 
 void RoamingClient::queueSend(ActionList& actions, const RoamingMessage& msg) const
 {
-    // encoded in the version negotiated on the link
+    std::vector<uint8_t> bytes;
+    if (encode(msg, bytes)) {
+        queueBytes(actions, msg.subFunc, bytes);
+    }
+}
+
+/* Encodes a message in the version negotiated on the link. */
+
+bool RoamingClient::encode(const RoamingMessage& msg, std::vector<uint8_t>& bytes) const
+{
     RoamingMessage out = msg;
     const uint8_t version = (m_versionProvider != nullptr) ? m_versionProvider() : ROAM_VERSION;
     out.version = P25Roaming::knownVersion(version) ? version : ROAM_VERSION;
@@ -503,17 +580,53 @@ void RoamingClient::queueSend(ActionList& actions, const RoamingMessage& msg) co
     const uint32_t length = P25Roaming::encode(out, buffer, sizeof(buffer));
     if (length == 0U) {
         LogError(LOG_P25, "P25 ROAMING, failed to encode subFunc = $%02X, txnId = %08X", msg.subFunc, msg.txnId);
-        return;
+        bytes.clear();
+        return false;
     }
 
+    bytes.assign(buffer, buffer + length);
+    return true;
+}
+
+/* Queues the send of an encoded message. */
+
+void RoamingClient::queueBytes(ActionList& actions, uint8_t subFunc, const std::vector<uint8_t>& bytes) const
+{
     const std::function<bool(uint8_t, const uint8_t*, uint32_t)> sender = m_sender;
-    const uint8_t subFunc = msg.subFunc;
-    const std::vector<uint8_t> bytes(buffer, buffer + length);
     actions.push_back([sender, subFunc, bytes]() {
         if (sender != nullptr) {
             sender(subFunc, bytes.data(), (uint32_t)bytes.size());
         }
     });
+}
+
+/* Encodes a Serving Registration into its transaction and queues its send. */
+
+void RoamingClient::queueRequest(ActionList& actions, const RoamingMessage& msg, Pending& entry)
+{
+    if (!encode(msg, entry.bytes)) {
+        return;
+    }
+
+    entry.resend.start(m_nowMs);
+    queueBytes(actions, msg.subFunc, entry.bytes);
+}
+
+/* Encodes the answer to a request from the home, keeps it and queues its send. */
+
+void RoamingClient::queueAnswer(ActionList& actions, const std::vector<uint8_t>& request, uint8_t requestSubFunc, const RoamingMessage& rsp)
+{
+    std::vector<uint8_t> bytes;
+    if (!encode(rsp, bytes)) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_answers.store(0U, requestSubFunc, request, rsp.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs);
+    }
+
+    queueBytes(actions, rsp.subFunc, bytes);
 }
 
 /* Starts a Not Confirmed refresh for a roamer. */
@@ -524,7 +637,6 @@ void RoamingClient::startRefresh(ActionList& actions, Roamer& roamer, const Rfss
     entry.suid = roamer.suid;
     entry.txnId = nextTxnId();
     entry.onAir = false;
-    m_pending[roamer.suid.pack()] = entry;
     roamer.refreshMs = refreshPeriodMs(roamer.profile.expires);
 
     RoamingMessage msg;
@@ -535,7 +647,8 @@ void RoamingClient::startRefresh(ActionList& actions, Roamer& roamer, const Rfss
     msg.presence = RoamPresence::NOT_CONFIRMED;
     LogInfoEx(LOG_P25, "P25 ROAMING, Serving Registration refresh, suid = $%05X.$%03X.$%06X, txnId = %08X", roamer.suid.netId,
         roamer.suid.sysId, roamer.suid.unitId, entry.txnId);
-    queueSend(actions, msg);
+    queueRequest(actions, msg, entry);
+    m_pending[roamer.suid.pack()] = entry;
 }
 
 /* Sends ROAM_SERVING_DEREG without changing roamer state. */
@@ -559,7 +672,15 @@ bool RoamingClient::sendServingDereg(const SUID& suid)
         msg.serving = serving;
         LogInfoEx(LOG_P25, "P25 ROAMING, Serving Deregistration to home, suid = $%05X.$%03X.$%06X, txnId = %08X", suid.netId, suid.sysId,
             suid.unitId, msg.txnId);
-        queueSend(actions, msg);
+
+        // retransmitted unchanged until answered (see clock())
+        DeregPending dereg;
+        dereg.suid = suid;
+        if (encode(msg, dereg.bytes)) {
+            dereg.resend.start(m_nowMs);
+            queueBytes(actions, msg.subFunc, dereg.bytes);
+            m_deregs[msg.txnId] = dereg;
+        }
     }
 
     runActions(actions);
@@ -707,7 +828,7 @@ void RoamingClient::handleRegResponse(const RoamingMessage& msg, bool general)
 
 /* Handles ROAM_HOME_DEREG. */
 
-void RoamingClient::handleHomeDereg(const RoamingMessage& msg)
+void RoamingClient::handleHomeDereg(const RoamingMessage& msg, const std::vector<uint8_t>& request)
 {
     // forget first so the release sends no Serving Deregistration
     bool found = false;
@@ -726,20 +847,22 @@ void RoamingClient::handleHomeDereg(const RoamingMessage& msg)
         (msg.qualifier == RoamQualifier::NON_ROAMED) ? "Non-Roamed" : "Roamed", msg.suid.netId, msg.suid.sysId, msg.suid.unitId,
         msg.txnId, found ? "released" : "not found");
 
+    // answered success whether or not the SU was present (BACA 5.5.5(2b), (3)), so a retransmission that arrives
+    //  after the release gets the answer the first copy got
     RoamingMessage rsp;
     rsp.subFunc = NET_SUBFUNC::ROAM_HOME_DEREG_RSP;
     rsp.txnId = msg.txnId;
     rsp.suid = msg.suid;
-    rsp.result = found ? RoamResult::SUCCESS : RoamResult::MME_SU_UNKNOWN;
+    rsp.result = RoamResult::SUCCESS;
 
     ActionList actions;
-    queueSend(actions, rsp);
+    queueAnswer(actions, request, msg.subFunc, rsp);
     runActions(actions);
 }
 
 /* Handles ROAM_QUERY. */
 
-void RoamingClient::handleQuery(const RoamingMessage& msg)
+void RoamingClient::handleQuery(const RoamingMessage& msg, const std::vector<uint8_t>& request)
 {
     const uint64_t key = msg.suid.pack();
     bool held = false;
@@ -784,6 +907,6 @@ void RoamingClient::handleQuery(const RoamingMessage& msg)
     }
 
     ActionList actions;
-    queueSend(actions, rsp);
+    queueAnswer(actions, request, msg.subFunc, rsp);
     runActions(actions);
 }

@@ -19,6 +19,7 @@
 #include "fne/Defines.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingSuppData.h"
+#include "common/network/roaming/P25RoamingTransaction.h"
 #include "fne/network/P25RoamingConfig.h"
 #include "fne/network/P25RoamingService.h"
 
@@ -293,6 +294,10 @@ namespace network
             uint64_t refreshAtMs = 0U;                  //!< Time of the next refresh in milliseconds (REGISTERED).
             uint64_t expiresAtMs = 0U;                  //!< Expiry of the registration in milliseconds (REGISTERED).
             uint64_t retryAtMs = 0U;                    //!< Earliest retry in milliseconds (UNREACHABLE).
+            std::vector<uint8_t> bytes;                 //!< Open registration as sent, retransmitted unchanged.
+            roaming::RetransmitTimer resend;            //!< Retransmission schedule of the open registration.
+            uint32_t resyncsSeen = 0U;                  //!< Count of the group's Serving Registration sent again after a
+                                                        //!<  link came up (P25RoamingService::groupResyncs) last acted on.
         };
 
         /**
@@ -305,6 +310,8 @@ namespace network
             roaming::RfssIdentity serving;              //!< Registered serving RFSS.
             P25RoamingLink link;                        //!< Link toward the serving RFSS.
             uint64_t expiresAtMs = 0U;                  //!< Expiry in milliseconds.
+            uint32_t resyncsSeen = 0U;                  //!< Transit only: count of the relayed group Serving Registration
+                                                        //!<  sent again after a link came up last acted on.
         };
 
         /**
@@ -318,6 +325,23 @@ namespace network
             roaming::SGID sgid;                         //!< Group.
             roaming::RfssIdentity serving;              //!< Serving RFSS.
             uint64_t sentMs = 0U;                       //!< Time relayed in milliseconds.
+            std::vector<uint8_t> received;              //!< Request as received; a copy that matches it from the same link
+                                                        //!<  is a retransmission, sent on again with the bytes below.
+            P25RoamingLink egress;                      //!< Link it was relayed on toward the group home.
+            std::vector<uint8_t> bytes;                 //!< Request as relayed (renumbered) toward the group home.
+            roaming::RetransmitTimer resend;            //!< Retransmission schedule of a registration this FNE sent again on
+                                                        //!<  behalf of the serving RFSS (invalid ingress) after a link came up.
+        };
+
+        /**
+         * @brief Group SD interest deregistration this FNE sent, waiting for its answer.
+         * @ingroup fne_network
+         */
+        struct InterestDereg {
+            P25RoamingLink link;                        //!< Link it was sent on.
+            std::vector<uint8_t> bytes;                 //!< Request as sent, retransmitted unchanged.
+            roaming::RetransmitTimer resend;            //!< Retransmission schedule.
+            uint64_t sentMs = 0U;                       //!< Time sent in milliseconds.
         };
 
         /**
@@ -355,6 +379,8 @@ namespace network
         std::map<std::pair<uint64_t, uint64_t>, InterestRecord> m_interestHome;
         std::map<std::pair<uint64_t, uint64_t>, InterestRecord> m_interestTransit;
         std::map<HopKey, InterestRelay> m_interestRelay;
+        std::map<uint32_t, InterestDereg> m_interestDeregs;     //!< Open interest deregistrations, by transaction ID.
+        mutable roaming::P25RoamingAnswerCache m_interestAnswers;   //!< Answers kept for retransmitted interest requests.
 
         std::set<uint32_t> m_inhibitSystems;            //!< Systems (SUID::systemKey) whose r-inh and r-uinh are accepted.
 
@@ -433,10 +459,39 @@ namespace network
          * @param ingressFne Flag indicating the arrival link is an FNE link.
          * @param msg Message.
          * @param groupHomed Flag indicating the group is an active group of this system (host-side lookup).
+         * @param request Message as received.
          * @param nowMs Current time in milliseconds.
          */
         void handleInterest(ActionList& actions, const P25RoamingLink& ingress, bool ingressFne, const roaming::SuppDataInterestMessage& msg,
-            bool groupHomed, uint64_t nowMs);
+            bool groupHomed, const std::vector<uint8_t>& request, uint64_t nowMs);
+        /**
+         * @brief Encodes a Group SD interest registration message in the version negotiated on a link.
+         * @param link Destination link.
+         * @param msg Message.
+         * @param[out] bytes Encoded message.
+         * @returns bool True if encoded; otherwise, false.
+         */
+        bool encodeInterest(const P25RoamingLink& link, const roaming::SuppDataInterestMessage& msg, std::vector<uint8_t>& bytes) const;
+        /**
+         * @brief Sends a Group SD interest answer, keeping it for a retransmission of the request.
+         * @param actions Deferred sends.
+         * @param ingress Link the request arrived on.
+         * @param request Request as received.
+         * @param requestSubFunc Request sub-function.
+         * @param rsp Answer.
+         * @param nowMs Current time in milliseconds.
+         */
+        void answerInterest(ActionList& actions, const P25RoamingLink& ingress, const std::vector<uint8_t>& request, uint8_t requestSubFunc,
+            const roaming::SuppDataInterestMessage& rsp, uint64_t nowMs);
+        /**
+         * @brief Sends again the Group SD interest registrations whose group Serving Registration was sent again after a
+         *  link came up and accepted, up to ROAM_RESYNC_PER_TICK per call: this FNE's own, and those it relayed for a
+         *  serving RFSS behind another link (sent on its behalf).
+         * @param actions Deferred sends.
+         * @param serving This FNE's serving RFSS identity.
+         * @param nowMs Current time in milliseconds.
+         */
+        void interestResync(ActionList& actions, const roaming::RfssIdentity& serving, uint64_t nowMs);
         /**
          * @brief Allocates a transaction ID not in use as a leg on a link.
          * @param link Link.
