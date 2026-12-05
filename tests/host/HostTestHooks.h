@@ -352,6 +352,17 @@ public:
      */
     static bool p25SeedU2UGrant(p25::Control& control, uint32_t srcId, uint32_t dstId);
     /**
+     * @brief Airs a P25 unit-to-unit voice channel grant between two parties, as unit call control does on an
+     *  authoritative control channel.
+     * @param control P25 control instance.
+     * @param src Source party (address and home identity).
+     * @param dst Destination party (address and home identity).
+     * @param serviceOptions Service options of the grant.
+     * @returns bool True if the grant was aired; otherwise, false.
+     */
+    static bool p25WriteUnitGrant(p25::Control& control, const p25::UnitParty& src, const p25::UnitParty& dst,
+        uint8_t serviceOptions);
+    /**
      * @brief Configures P25 unit-to-unit call-procedure policy for a test.
      * @param control P25 control instance.
      * @param availabilityCheck Flag indicating whether the availability check is enabled.

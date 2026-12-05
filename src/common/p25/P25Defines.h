@@ -266,6 +266,12 @@ namespace p25
         /** @brief All-call Talkgroup ID */
         const uint32_t  TGID_ALL = 0xFFFFU;
 
+        /** @brief Channel Identifier half (b15-b12) of the Channel (R) value $FFFF, which tells the SU to ignore
+         *  Channel (R) and derive the receive frequency by implicit channel signaling (TIA-102.AABC-E 2.3.9). */
+        const uint8_t   CH_ID_IMPLICIT_RX = 0x0FU;
+        /** @brief Channel Number half (b11-b0) of the Channel (R) value $FFFF (TIA-102.AABC-E 2.3.9). */
+        const uint32_t  CH_NO_IMPLICIT_RX = 0xFFFU;
+
         /** @brief ARP Hardware Type */
         const uint16_t  P25_PDU_ARP_CAI_TYPE = 0x21U;
 

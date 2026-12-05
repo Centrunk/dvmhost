@@ -126,9 +126,14 @@ bool RoamingUnitControl::processUnit(lc::TSBK* tsbk, uint32_t srcId, uint32_t ds
         m_p25->m_affiliations->touchUnitRegTimer(srcId);
         return true;
 
+    case TSBKO::ISP_GRP_AFF_Q_RSP:
+        // the answer to a group affiliation query is compared with the affiliation this site holds for the WUID
+        //  (TIA-102.AABD-B 6.7.3.2); the Group Address it carries is the working group this site assigned, so it
+        //  is checked as a home unit's answer is, without the RID ACL
+        return true;
+
     case TSBKO::IOSP_ACK_RSP:
     case TSBKO::ISP_STS_Q_RSP:
-    case TSBKO::ISP_GRP_AFF_Q_RSP:
     case TSBKO::ISP_AUTH_RESP:
         if (m_p25->m_control->m_verbose) {
             LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, roaming unit response ignored, srcId = %u", tsbk->toString(true).c_str(), srcId);

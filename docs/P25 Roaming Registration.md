@@ -280,8 +280,15 @@ behaviour](#known-limitations-and-unverified-behaviour). At the site:
   channel sends them to the FNE as `ROAM_SD_REQ` when roaming is negotiated, and denies them with
   `DENY_SYS_UNSUPPORTED_SVC` otherwise. They are never forwarded as a trunking block (see
   "Supplementary data host behavior").
-- Acknowledgement, status query, group affiliation query, authentication, and radio monitor
-  responses from a roaming SU are ignored (logged only in verbose mode).
+- Acknowledgement, status query, authentication, and radio monitor responses from a roaming SU
+  are ignored (logged only in verbose mode).
+- A roaming SU's answer to a Group Affiliation Query is handled as a Home SU's answer
+  (TIA-102.AABD-B 6.7.3.2), without the RID ACL: its Group Address is the working talkgroup this
+  site assigned, compared with the affiliation held for the WUID, and its announcement group is
+  compared with the one the SU was given (for a group homed elsewhere, the group's own while the
+  group is registered). A match is acknowledged with `ACK_RSP_FNE` naming the SU by its home
+  identity (AIV=1, EX=1) and refreshes its registration; a mismatch draws `DENY_RSP` and a Unit
+  Registration Command.
 - A request from an unassigned pool WUID (including the responses above) is answered with a
   Unit Registration Command.
 - Unit-addressed requests from Home SUs to a pool WUID (call alert, status and message updates,
@@ -373,8 +380,9 @@ nothing about the call but its talkgroup and source. The remaining attributes ar
 
 When the group home deregisters this system, or the group becomes unknown, disallowed or
 unsupported, the site removes each accepted unit's affiliation and sends a Group Affiliation Query;
-the unit's answer for a group no longer affiliated draws a deny and a registration command, after
-which it registers and affiliates again. This is a local choice, not a procedure the standards
+the unit's answer (a Home SU's and a roaming SU's alike) for a group no longer affiliated draws a
+deny and a registration command (TIA-102.AABD-B 6.7.3.2), after which it registers and affiliates
+again. Removing the affiliation and querying is a local choice, not a procedure the standards
 define. An unreachable group home keeps the affiliations and only refuses voice until the group is
 registered again.
 
@@ -412,8 +420,17 @@ not accept from the peer, with a rate-limited warning.
   The source never becomes a bare Unit ID route.
 - A site shows a flagged network source on air as that SU's WUID when it is registered there,
   and otherwise as source address 0: a foreign Unit ID is never placed in an on-air address field.
-  When `allowExplicitSourceId` is enabled the Explicit Source ID link control carries the source's
-  full home identity (WACN ID, System ID and Unit ID) in the voice stream.
+  When the source's home WACN ID or System ID differs from the site's, every LDU1 voice-user link
+  control of the call is flagged S and followed in the next LDU1 by the Source ID Extension (LCO 9)
+  carrying the source's full home identity (WACN ID, System ID and home Unit ID), at least once in
+  every three link controls (TIA-102.AABD-B 7.1.5, TIA-102.AABF-D 7.3.1 and 7.3.32). In a
+  unit-to-unit call this holds when either party is of another Home system, and the voice-user link
+  control takes the extended form (LCO 10) whose Source ID is the talker's home Unit ID (AABD-B
+  7.3.7, AABF-D 7.3.29). This does not depend on `allowExplicitSourceId`, which only adds the
+  extension for other network voice whose System ID differs from the site's. A third-system talker
+  the FNE sends as 0 on a group homed elsewhere has no known identity and is aired with S clear.
+  RF voice of a roaming SU here is repeated with its own dual link control word: no signaling link
+  control displaces the voice-user link control flagged S or the extension that follows it.
 - The FNE sends a flagged header only to peers that understand the flag: roaming sites, hosts that
   sent `p25HomeIdentity`, negotiated FNE links, and SysView and console peers (SysView shows the
   party by its full identity; a console built without home identity support shows the home Unit ID
@@ -734,9 +751,11 @@ On the voice channel the permit names both parties. RF voice is written with the
 Unit ID, flagged `NET_CTRL_SRC_SUID` with its home system when it is a unit of another system, and
 the listener's home Unit ID, flagged `NET_CTRL_DST_SUID` only when it is a unit of another system
 and the talker is not of a different one (the header carries one system). Network voice to a
-roaming SU here is accepted by its home Unit ID and aired to its WUID; a source of another system
-with no address here is aired as source address 0 (its identity goes in the explicit source
-field). A host marks network voice as a unit-to-unit call from the header's `NET_CTRL_U2U` flag on
+roaming SU here is accepted by its home Unit ID and aired to its WUID. While either party is of
+another Home system the call's voice-user link control is the extended form (LCO 10: the target's
+address here, or 0, and the talker's home Unit ID as Source ID) followed by the Source ID
+Extension with the talker's full identity, so a source of another system with no address here is
+named by its identity alone. A host marks network voice as a unit-to-unit call from the header's `NET_CTRL_U2U` flag on
 every frame, so a voice channel permitted for the call airs it, late entry included.
 
 On the FNE, call-controlled unit-to-unit voice is written toward a site host or a downstream FNE only
@@ -943,8 +962,9 @@ Network voice and grants naming such a group (`NET_CTRL_DST_SUID`, group LCO):
   voice channel on the first LDU1, as for network traffic, and remembers the grant for the group.
 - What is aired: a roaming SU registered here by its WUID, an own unit by its Unit ID, and any
   other talker (a roaming SU of the group's system not registered here, or a third-system talker
-  the FNE sends as 0) as source 0. With `allowExplicitSourceId` a flagged talker's home identity is
-  carried in the Explicit Source ID link control.
+  the FNE sends as 0) as source 0. A flagged talker of a Home system other than the site's is named
+  S with its home identity in the Source ID Extension, whatever `allowExplicitSourceId` says; a
+  talker the FNE sends as 0 has no identity to carry.
 
 Voice from RF on such a talkgroup is sent with `NET_CTRL_DST_SUID`, talkgroup the Group ID and the
 group's home system in the header. The talker is flagged `NET_CTRL_SRC_SUID` with its home Unit ID
