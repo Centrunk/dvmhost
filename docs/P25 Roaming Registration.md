@@ -54,7 +54,7 @@ lies inside the pool is refused.
 | `p25RoamingPeerSystems` | absent | FNE links pinned to the one other system each may claim: a list of `peerId` (decimal) with `netId` and `sysId` (hexadecimal), an optional `upstream` (`true` when `peerId` is this FNE's own peer ID on an upstream connection in `peers`, default `false`, a downstream peer) and an optional `behind` list of `netId` and `sysId` naming the other systems reachable through that link (see [FNE system identity](#fne-system-identity-system)). A pinned peer claiming another system, or an unpinned peer claiming a pinned system, logs in without roaming (1 byte RPTC ACK) and one warning names the peer and the system it claimed (for a pinned peer also the system it is pinned to); an upstream master is held to its entry the same way. Absent pins nothing and lists nothing behind any link. Read only while roaming is available; a malformed entry, a WACN ID in BEE00 - BEEFF (pinned or behind), this system's own identity (pinned or behind), a peer ID listed twice in one direction or a system listed twice behind one link stops the FNE from starting. |
 | `p25RoamingUnitCall` | `0` | Unit-to-unit permission (u-ucall) stated for this system's roaming SUs: `0` none, `1` receive, `2` initiate, `3` both. Another value stops the FNE from starting. |
 | `p25RoamingUnitSecure` | `false` | This system's roaming SUs can take protected unit-to-unit calls (u-sec). |
-| `p25RoamingInhibitSystems` | absent | Other systems allowed to inhibit and uninhibit this system's SUs: a list of `netId` and `sysId` (hexadecimal) (see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). Absent refuses every other system. An entry naming this system is accepted and has no effect. Read only while roaming is available; a malformed entry, a WACN ID or System ID of 0 or out of range, a WACN ID in BEE00 - BEEFF or a system listed twice stops the FNE from starting. |
+| `p25RoamingInhibitSystems` | absent | Other systems allowed to inhibit, uninhibit, detach, regroup individually (and cancel) and monitor this system's SUs (not radio check): a list of `netId` and `sysId` (hexadecimal) (see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). Absent refuses every other system for those functions. An entry naming this system is accepted and has no effect. Read only while roaming is available; a malformed entry, a WACN ID or System ID of 0 or out of range, a WACN ID in BEE00 - BEEFF or a system listed twice stops the FNE from starting. |
 | `p25RoamingOperatorPeers` | absent | Peer IDs (decimal) of this system's site hosts allowed to send an operator's radio inhibit or uninhibit of a roaming SU to the SU's home (see [Operator inhibit and uninhibit of a roamer](#operator-inhibit-and-uninhibit-of-a-roamer)). Absent or empty refuses every such request. Read only while roaming is available; an entry that is not a peer ID of 1 - 999999999 or a peer listed twice stops the FNE from starting. |
 
 The three keys give three modes:
@@ -468,8 +468,16 @@ behaviour](#known-limitations-and-unverified-behaviour). At the site:
   as described under "Groups homed in other systems". With the site's System ID it is a group of this
   system.
 - PDU-borne SNDCP control data (for example context activation) and conventional data
-  registration from a pool WUID are logged as denied. No local SNDCP state is created, nothing is
-  forwarded, and no response is sent (both responses are FNE-owned).
+  registration from a pool WUID are logged as denied. No local SNDCP state is created and nothing
+  is forwarded. The host answers the two requests that expect a response, as the FNE does for an
+  own unit, addressed to the roamer's WUID as a confirmed data packet of one block: an SN-Context
+  Activation Request gets its own acknowledgement and then an SN-Context Activation Reject
+  (TIA-102.BAEB-C 5.2.5.3, 6.3.3) with reject code 1, SU Not Provisioned for PDS (Table 27), the
+  code the FNE gives an own unit it does not provision; codes 5 and 6 say the site or system
+  offers no packet data, which is not so for its own units. A Packet Data Registration Request -
+  Connect gets a Registration Response - Denied (TIA-102.BAEJ-A 3.1.2, 4.2.3). A registration
+  disconnect and an SN-Context Deactivation Request have no response (BAEJ-A 4.2.4, BAEB-C
+  5.2.6.2) and are dropped. Nothing of these exchanges goes to the network.
 - Emergency alarms (and their cancellation), call alerts, short messages, status updates and
   radio monitor requests from a roaming SU are supplementary data between systems. A control
   channel sends them to the FNE as `ROAM_SD_REQ` when roaming is negotiated, and denies them with
@@ -795,7 +803,13 @@ not accept from the peer, with a rate-limited warning.
   extension for other network voice whose System ID differs from the site's. A third-system talker
   the FNE sends as 0 on a group homed elsewhere has no known identity and is aired with S clear.
   RF voice of a roaming SU here is repeated with its own dual link control word: no signaling link
-  control displaces the voice-user link control flagged S or the extension that follows it.
+  control displaces the voice-user link control flagged S or the extension that follows it. The
+  extension a roaming SU sends inbound (AABD-B 7.1.5, 7.3.7) names its home identity, never the
+  call's source address: the host keeps the WUID as the source address of the call, airs the
+  extension with the identity it holds for that WUID, and names the talker to the network by that
+  identity, flagged, in every LDU1 of the call, including the one that carries the extension. An
+  extension that names another identity than the one held for the WUID (the standard says
+  nothing about this case) is logged and not believed: the held identity is aired and sent.
 - The FNE sends a flagged header only to peers that understand the flag: roaming sites, hosts that
   sent `p25HomeIdentity`, negotiated FNE links, and SysView and console peers (SysView shows the
   party by its full identity; a console built without home identity support shows the home Unit ID
@@ -1554,15 +1568,20 @@ until answered (see Delivery: retransmission and resynchronization); nothing els
 
 ### Radio inhibit and uninhibit between systems
 
-Radio inhibit (r-inh) and radio uninhibit (r-uinh) of this system's SUs are accepted from another
-system only when this system's configuration allows it. This is local policy: TIA-102.BACD-B
-leaves the destination home's check of the requester to the home, the trunking procedures
-recommend inhibiting only provisioned units, and an error from the called home is permitted.
+Radio inhibit (r-inh), radio uninhibit (r-uinh), radio detach (r-det), individual regroup (i-rgrp),
+individual regroup cancel (i-rcan) and radio unit monitor (r-um) of this system's SUs are accepted from
+another system only when this system's configuration allows it: the system must be listed in
+`p25RoamingInhibitSystems`, which covers exactly these six functions. Radio check (r-chk) and the
+other unit functions are not covered. This is local policy: TIA-102.BACD-B leaves the destination
+home's check of the requester to the home, the trunking procedures recommend inhibiting only
+provisioned units, and an error from the called home is permitted. The same refusal cause and link
+checks apply to all six functions, as the rows below state; the inhibit and uninhibit trunking block
+row is the only one that is limited to r-inh and r-uinh.
 
 | Where | Accepted | Refused |
 | --- | --- | --- |
-| Destination home of an own SU (`ROAM_SD_REQ`) | Requester is an own SU that passed the calling home checks at this FNE; or requester's home (its SUID WACN ID and System ID) is listed in `p25RoamingInhibitSystems` and the request arrived on the link toward that system. | `SDE_CALLED_NOT_AUTH` (`0x17`) back toward the requester. Nothing is sent toward the SU's serving system or aired, and the SU's inhibit state is not changed. |
-| Destination serving of a roamer (`ROAM_SD_REQ`) | The request arrived on the link the roamer's Serving Registration went out on (toward its home). | `SDE_SU_NR_AT_SERVING` (`0x23`), as for an SU not registered through that link. Nothing is aired. |
+| Destination home of an own SU (`ROAM_SD_REQ`, a function of the six) | Requester is an own SU that passed the calling home checks at this FNE; or requester's home (its SUID WACN ID and System ID) is listed in `p25RoamingInhibitSystems` and the request arrived on the link toward that system. | `SDE_CALLED_NOT_AUTH` (`0x17`) back toward the requester. Nothing is sent toward the SU's serving system or aired, and the SU's inhibit state is not changed. |
+| Destination serving of a roamer (`ROAM_SD_REQ`, a function of the six) | The request arrived on the link the roamer's Serving Registration went out on (toward its home). | `SDE_SU_NR_AT_SERVING` (`0x23`), as for an SU not registered through that link. Nothing is aired. |
 | Inhibit or uninhibit trunking block (`IOSP_EXT_FNCT`) from an FNE link to another system that negotiated roaming | Naming an own SU: the requesting system (the source's home, or the link's system for a source that is a system address) is listed and the block arrived on the link toward it. Naming a roamer: the block arrived on the link toward the roamer's home. | Dropped; not repeated anywhere. |
 
 Each refusal logs one warning naming the link, the requester's system and SU, the target SU and the

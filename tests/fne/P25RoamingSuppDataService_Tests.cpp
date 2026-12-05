@@ -613,6 +613,13 @@ TEST_CASE("Roaming supplementary data carries every unit service over two homes 
     Chain chain;
     chain.registerRoamers();
 
+    // individual regroup from another system is one of the functions p25RoamingInhibitSystems gates: X's home is listed
+    //  at Y's home so the request is delivered (tests/fne/P25RoamingInhibit_Tests.cpp holds the refusals)
+    P25RoamingInhibitSystem xSystem;
+    xSystem.netId = X.netId;
+    xSystem.sysId = X.sysId;
+    chain.h2.sd.setInhibitSystems({ xSystem });
+
     // the relay is function-agnostic, so one function per parameter shape: none, request parameters only, response
     //  parameters only, and both (BACD Table 9 / B-2); per-function parameter lengths are the codec's
     //  (tests/network/P25RoamingSuppData_Tests.cpp)
