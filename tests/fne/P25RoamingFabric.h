@@ -423,6 +423,7 @@ namespace roamfabric
             profiles(),
             homeDeregs(),
             regCmds(0U),
+            presenceChecks(0U),
             deliver(nullptr)
         {
             client.setContextProvider([this](network::roaming::RfssIdentity& out) {
@@ -454,6 +455,10 @@ namespace roamfabric
                 regCmds++;
                 return registered.count(suid.pack()) > 0U;
             });
+            client.setPresenceCheckCallback([this](const network::roaming::SUID& suid) {
+                presenceChecks++;
+                return registered.count(suid.pack()) > 0U;
+            });
         }
         FabricHost(const FabricHost&) = delete;
         FabricHost& operator=(const FabricHost&) = delete;
@@ -466,6 +471,7 @@ namespace roamfabric
         std::vector<p25::RoamingClient::Profile> profiles;  //!< Profiles given with the registration outcomes.
         std::vector<uint8_t> homeDeregs;                //!< Home Deregistration qualifiers received.
         uint32_t regCmds;                               //!< U_REG_CMD sends.
+        uint32_t presenceChecks;                        //!< Radio Checks aired for Confirmed query presence checks.
         Delivery deliver;                               //!< Delivery toward the FNE.
     };
 

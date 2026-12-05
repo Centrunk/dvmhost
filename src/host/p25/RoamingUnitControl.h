@@ -334,6 +334,14 @@ namespace p25
          * @param reason Reason logged.
          */
         void refuseLocation(uint32_t wuid, const char* reason);
+        /**
+         * @brief Matches a Radio Check acknowledgement (abbreviated or extended EXT_FNCT_RSP) from a roamer to the
+         *  presence check of a Confirmed query running for it, which it ends with the SU present.
+         * @param tsbk Inbound response TSBK.
+         * @param wuid Responding unit's WUID.
+         * @returns bool True if the acknowledgement answered a presence check; otherwise, false.
+         */
+        bool processPresenceAck(lc::TSBK* tsbk, uint32_t wuid);
     };
 } // namespace p25
 

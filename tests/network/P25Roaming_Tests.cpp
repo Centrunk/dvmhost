@@ -162,6 +162,13 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
         msg.interested = 1U;
         CHECK(encodeMessage(msg) == bytes({ HDR, SUID_BYTES, { 0x00U, 0x01U } }));
 
+        msg.result = RoamResult::MME_PROCESSING_HOME_QUERY;
+        CHECK(encodeMessage(msg) == bytes({ HDR, SUID_BYTES, { 0x55U, 0x01U } }));
+
+        msg = baseMessage(NET_SUBFUNC::ROAM_QUERY);
+        msg.queryType = RoamQueryType::CONFIRMED;
+        CHECK(encodeMessage(msg) == bytes({ HDR, SUID_BYTES, { 0x02U } }));
+
         msg = baseMessage(NET_SUBFUNC::ROAM_GEN_RSP);
         msg.rejectedSubFunc = 0x10U;
         msg.result = RoamResult::GEN_PROC_UNSUPPORTED;
@@ -191,6 +198,12 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
         REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_QUERY_RSP, qrsp.data(), (uint32_t)qrsp.size(), msg) == RoamDecode::OK);
         CHECK(msg.result == RoamResult::MME_SU_UNKNOWN);
         CHECK(msg.interested == 0U);
+
+        // the provisional answer to a Confirmed query takes the same layout: result $55, interested 1
+        const std::vector<uint8_t> qprov = bytes({ HDR, SUID_BYTES, { 0x55U, 0x01U } });
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_QUERY_RSP, qprov.data(), (uint32_t)qprov.size(), msg) == RoamDecode::OK);
+        CHECK(msg.result == RoamResult::MME_PROCESSING_HOME_QUERY);
+        CHECK(msg.interested == 1U);
 
         const std::vector<uint8_t> gen = { 0x01U, 0x08U, 0x12U, 0x34U, 0x56U, 0x78U, 0x10U, 0x1CU };
         REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_GEN_RSP, gen.data(), (uint32_t)gen.size(), msg) == RoamDecode::OK);

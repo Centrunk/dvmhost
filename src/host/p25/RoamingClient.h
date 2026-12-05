@@ -41,6 +41,15 @@ namespace p25
 
     /** @brief Most answers to Home Deregistration and Query requests a serving host keeps for retransmissions of them. */
     const uint32_t ROAM_HOST_ANSWER_CACHE_MAX = 1024U;
+    /** @brief Radio Check transmissions of the presence check a Confirmed query starts: the first and Nretry repeats,
+     *  Nretry being Nmax - 1 with Nmax at its default of 5 (TIA-102.AABD-B 13.2.1, Table 17-1). */
+    const uint32_t ROAM_PRESENCE_CHECK_SENDS = 5U;
+    /** @brief Time a serving host waits for an SU to answer the presence check of a Confirmed query, in milliseconds:
+     *  the default host transaction time, whatever roamingHomeTimeout is, so the final answer reaches the home inside
+     *  the FNE transaction time (network::roaming::ROAM_FNE_PENDING_TIMEOUT_MS). */
+    const uint32_t ROAM_PRESENCE_CHECK_MS = network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS;
+    /** @brief Interval between the Radio Check transmissions of a presence check, in milliseconds. */
+    const uint32_t ROAM_PRESENCE_CHECK_INTERVAL_MS = ROAM_PRESENCE_CHECK_MS / ROAM_PRESENCE_CHECK_SENDS;
 
     /** @} */
 
@@ -51,7 +60,7 @@ namespace p25
     /**
      * @brief Implements the serving-side P25 roaming state of a dvmhost site: Serving Registration
      *  transactions toward the home system, the RetryTime hold-off, refresh at 80 % of expires, Forced-query
-     *  timers, link resynchronisation, and the WUID binding queries a site whose FNE assigns its roaming WUIDs
+     *  timers, Confirmed-query presence checks, link resynchronisation, and the WUID binding queries a site whose FNE assigns its roaming WUIDs
      *  sends for a location registration from a WUID it does not hold. It owns no sockets; Control supplies the
      *  callbacks.
      * @ingroup host_p25
@@ -160,10 +169,17 @@ namespace p25
          */
         void setRegCmdCallback(std::function<bool(const network::roaming::SUID&)>&& callback);
         /**
-         * @brief Sets the callback that releases an SU that did not answer a Forced query.
+         * @brief Sets the callback that releases an SU that did not answer a Forced query or the presence check of a
+         *  Confirmed query.
          * @param callback Receives the SUID.
          */
         void setForcedExpiryCallback(std::function<void(const network::roaming::SUID&)>&& callback);
+        /**
+         * @brief Sets the callback that airs one Radio Check to a roamer's WUID for the presence check of a Confirmed
+         *  query (TIA-102.AABD-B 13.2.1).
+         * @param callback Receives the SUID; returns true if the Radio Check was aired.
+         */
+        void setPresenceCheckCallback(std::function<bool(const network::roaming::SUID&)>&& callback);
         /**
          * @brief Sets the callback that receives the answer to a WUID binding query.
          * @param callback Receives the WUID, whether the FNE binds it to an SU, the SU it names and the group homed in
@@ -234,6 +250,20 @@ namespace p25
          *  carry roaming or the WUID is out of range (nothing was sent and no answer follows).
          */
         bool queryWuid(uint32_t wuid);
+        /**
+         * @brief Ends the presence check of a Confirmed query because the SU answered on air: its Radio Check
+         *  acknowledgement, or any other request from it, which an SU sends in place of the acknowledgement when it
+         *  has a service to request (TIA-102.AABD-B 13.2.2). Every query waiting on the check is answered success.
+         * @param suid Roaming SUID.
+         * @returns bool True if a presence check of the SU was running; otherwise, false.
+         */
+        bool presenceConfirmed(const network::roaming::SUID& suid);
+        /**
+         * @brief Gets whether the presence check of a Confirmed query is running for an SU.
+         * @param suid Roaming SUID.
+         * @returns bool True if a presence check is running; otherwise, false.
+         */
+        bool isPresenceCheck(const network::roaming::SUID& suid) const;
 
         /**
          * @brief Processes a ROAMING message from the FNE.
@@ -308,6 +338,26 @@ namespace p25
             network::roaming::RetransmitTimer resend;   //!< Retransmission schedule.
         };
 
+        /**
+         * @brief Confirmed query waiting for the presence check of its SU.
+         * @ingroup host_p25
+         */
+        struct PresenceWaiter {
+            uint32_t txnId = 0U;                    //!< Transaction ID of the query.
+            std::vector<uint8_t> request;           //!< Query as received, the key of its kept answer.
+        };
+
+        /**
+         * @brief Presence check a Confirmed query started for a roamer (TIA-102.BACA-B 5.5.3(2)(b)(ii)).
+         * @ingroup host_p25
+         */
+        struct PresenceCheck {
+            network::roaming::SUID suid;            //!< Roaming SUID.
+            uint32_t elapsedMs = 0U;                //!< Time since the first Radio Check.
+            uint32_t sends = 0U;                    //!< Radio Check transmissions so far.
+            std::vector<PresenceWaiter> waiters;    //!< Queries answered when the check ends.
+        };
+
         mutable std::mutex m_mutex;
         uint32_t m_homeTimeoutMs;
         bool m_linkDown;                            //!< The link was seen not roaming capable; resync when it returns.
@@ -316,6 +366,7 @@ namespace p25
         std::map<uint64_t, HoldOff> m_holdOff;
         std::map<uint32_t, DeregPending> m_deregs;  //!< Serving Deregistrations waiting for an answer, by transaction ID.
         std::map<uint32_t, WuidQuery> m_wuidQueries;    //!< WUID binding queries waiting for an answer, by WUID.
+        std::map<uint64_t, PresenceCheck> m_presence;   //!< Presence checks of Confirmed queries, by packed SUID.
         uint64_t m_nowMs;                           //!< Time accumulated by clock() in milliseconds.
         network::roaming::P25RoamingAnswerCache m_answers;  //!< Answers kept for retransmitted Home Deregistrations and Queries.
         std::mt19937 m_random;
@@ -327,6 +378,7 @@ namespace p25
         std::function<bool(const network::roaming::SUID&, uint8_t)> m_homeDereg;
         std::function<bool(const network::roaming::SUID&)> m_regCmd;
         std::function<void(const network::roaming::SUID&)> m_forcedExpiry;
+        std::function<bool(const network::roaming::SUID&)> m_presenceCheck;
         std::function<void(uint32_t, bool, const network::roaming::SUID&, const network::roaming::SGID&)> m_wuidBinding;
 
         /**
@@ -424,6 +476,13 @@ namespace p25
          * @param request Request as received.
          */
         void handleQuery(const network::roaming::RoamingMessage& msg, const std::vector<uint8_t>& request);
+        /**
+         * @brief Answers every Confirmed query waiting on a presence check (no lock held).
+         * @param suid Roaming SUID.
+         * @param waiters Queries waiting on the check.
+         * @param present Flag indicating the SU answered on air (success); otherwise MME_SU_UNKNOWN.
+         */
+        void answerPresence(const network::roaming::SUID& suid, const std::vector<PresenceWaiter>& waiters, bool present);
         /**
          * @brief Handles ROAM_HOST_WUID_QUERY_RSP or a ROAM_GEN_RSP rejecting ROAM_HOST_WUID_QUERY.
          * @param msg Decoded response.

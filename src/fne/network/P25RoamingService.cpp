@@ -2431,6 +2431,30 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
         return;
     }
 
+    // The provisional answer to a Home Query (BACA 5.5.3(2)(b)(ii)) says the serving side is still checking: the
+    //  transaction stays open for the final answer within its existing time, and a relaying FNE sends the provisional
+    //  answer on toward the home without keeping it as the answer to a retransmission (a retransmission is sent on to
+    //  the serving side, which answers it again).
+    if (msg.subFunc == NET_SUBFUNC::ROAM_QUERY_RSP && msg.result == RoamResult::MME_PROCESSING_HOME_QUERY) {
+        if (!pending.ingress.valid()) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u Home Query in progress at the serving side, suid = $%05X.$%03X.$%06X, txnId = %08X, waiting",
+                linkName(from), from.peerId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
+            return;
+        }
+
+        if (msg.hopCount <= 1U) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u hop count exhausted relaying txnId = %08X, dropped", linkName(from), from.peerId, msg.txnId);
+            return;
+        }
+
+        RoamingMessage fwd = msg;
+        fwd.hopCount = (uint8_t)(msg.hopCount - 1U);
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, relay provisional response subFunc = $%02X from %s %u to %s %u, txnId = %08X, result = $%02X", msg.subFunc,
+            linkName(from), from.peerId, linkName(pending.ingress), pending.ingress.peerId, msg.txnId, msg.result);
+        queueSend(actions, pending.ingress, fwd);
+        return;
+    }
+
     m_pending.erase(it);
 
     // A response to a request originated here completes the transaction. Only the answer to a unit Serving Registration
@@ -2513,6 +2537,16 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
 
         // the serving host released the roamer the home deregistered, so its system WUID is free
         wuidReleaseLocked(pending.suid, from, "home deregistration");
+    }
+    else if (msg.subFunc == NET_SUBFUNC::ROAM_QUERY_RSP && msg.result == RoamResult::MME_SU_UNKNOWN) {
+        // The serving side that answers a Home Query MME_SU_UNKNOWN behaves as if the SU were deregistered (BACA
+        //  5.5.3(2)(b)(iv)(1)): only the record the query was forwarded on is released, and its system WUID is free.
+        auto served = m_serving.find(pending.suid);
+        if (served != m_serving.end() && served->second.link == from) {
+            m_serving.erase(served);
+        }
+
+        wuidReleaseLocked(pending.suid, from, "home query answered unknown");
     }
     else if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP) {
         // the group home's answer decides whether its requests for this serving RFSS route back over the relay link

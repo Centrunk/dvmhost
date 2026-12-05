@@ -68,6 +68,8 @@ namespace {
             homeDeregs(),
             regCmds(),
             forcedExpired(),
+            presenceAired(true),
+            presenceChecks(),
             inOutcome(nullptr)
         {
             client.setContextProvider([this](RfssIdentity& serving) {
@@ -106,6 +108,10 @@ namespace {
                 return regCmdFound;
             });
             client.setForcedExpiryCallback([this](const SUID& suid) { forcedExpired.push_back(suid); });
+            client.setPresenceCheckCallback([this](const SUID& suid) {
+                presenceChecks.push_back(suid);
+                return presenceAired;
+            });
         }
         ClientRig(const ClientRig&) = delete;
         ClientRig& operator=(const ClientRig&) = delete;
@@ -216,6 +222,8 @@ namespace {
         std::vector<std::pair<SUID, uint8_t>> homeDeregs;
         std::vector<SUID> regCmds;
         std::vector<SUID> forcedExpired;
+        bool presenceAired;                     //!< Flag indicating the presence check callback airs a Radio Check.
+        std::vector<SUID> presenceChecks;       //!< Radio Checks the presence check callback was asked to air.
         /** @brief Runs inside the outcome callback, while the client's mutex is released (nullptr = nothing). */
         std::function<void(const SUID&)> inOutcome;
     };
@@ -803,11 +811,130 @@ TEST_CASE("P25 roaming client Home Deregistration, Query and Serving Deregistrat
         CHECK(rig.client.isRoamer(ROAMER));
     }
 
-    SECTION("Confirmed_And_Serving_Queries_Are_Unsupported") {
-        rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7DU, RoamQueryType::CONFIRMED);
-        CHECK(rig.last(NET_SUBFUNC::ROAM_QUERY_RSP).result == RoamResult::GEN_PROC_UNSUPPORTED);
+    SECTION("Serving_Query_Is_Unsupported") {
         rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7EU, RoamQueryType::SERVING);
         CHECK(rig.last(NET_SUBFUNC::ROAM_QUERY_RSP).result == RoamResult::GEN_PROC_UNSUPPORTED);
+        CHECK(rig.presenceChecks.empty());
+    }
+
+    SECTION("Confirmed_Query_Of_A_Present_SU_Is_Processing_Then_Success") {
+        rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7DU, RoamQueryType::CONFIRMED);
+        REQUIRE(rig.presenceChecks.size() == 1U);
+        CHECK(rig.presenceChecks[0U] == ROAMER);
+        CHECK(rig.client.isPresenceCheck(ROAMER));
+
+        // the provisional answer, by hand from the ROAM_QUERY_RSP layout: version 1, hop count 8, the query's
+        //  transaction ID, SUID $BB800.$002.$0003E9, result $55 MME_PROCESSING_HOME_QUERY, interested 1
+        REQUIRE(rig.sends.back().subFunc == NET_SUBFUNC::ROAM_QUERY_RSP);
+        CHECK(rig.sends.back().data == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x7DU, 0x0BU, 0xB8U, 0x00U, 0x00U,
+            0x02U, 0x00U, 0x03U, 0xE9U, 0x55U, 0x01U }));
+
+        // the Radio Check is repeated once a second while the SU is silent
+        rig.client.clock(999U);
+        CHECK(rig.presenceChecks.size() == 1U);
+        rig.client.clock(1U);
+        CHECK(rig.presenceChecks.size() == 2U);
+
+        REQUIRE(rig.client.presenceConfirmed(ROAMER));
+        CHECK_FALSE(rig.client.isPresenceCheck(ROAMER));
+        REQUIRE(rig.sends.back().subFunc == NET_SUBFUNC::ROAM_QUERY_RSP);
+        CHECK(rig.sends.back().data == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x7DU, 0x0BU, 0xB8U, 0x00U, 0x00U,
+            0x02U, 0x00U, 0x03U, 0xE9U, 0x00U, 0x01U }));
+        CHECK_FALSE(rig.client.presenceConfirmed(ROAMER));
+
+        // nothing more is aired, the SU stays and a retransmitted query gets the final answer again
+        rig.client.clock(10000U);
+        CHECK(rig.presenceChecks.size() == 2U);
+        CHECK(rig.forcedExpired.empty());
+        CHECK(rig.client.isRoamer(ROAMER));
+        rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7DU, RoamQueryType::CONFIRMED);
+        CHECK(rig.last(NET_SUBFUNC::ROAM_QUERY_RSP).result == RoamResult::SUCCESS);
+        CHECK(rig.presenceChecks.size() == 2U);
+        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_DEREG) == 0U);
+    }
+
+    SECTION("Confirmed_Query_Of_A_Silent_SU_Is_Processing_Then_Unknown_And_Releases_It") {
+        rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7DU, RoamQueryType::CONFIRMED);
+        CHECK(rig.last(NET_SUBFUNC::ROAM_QUERY_RSP).result == RoamResult::MME_PROCESSING_HOME_QUERY);
+
+        // five transmissions, Nmax, one a second; the SU is not present when the last went unanswered
+        for (uint32_t i = 0U; i < 4999U; i += 1U) {
+            rig.client.clock(1U);
+        }
+        CHECK(rig.presenceChecks.size() == ROAM_PRESENCE_CHECK_SENDS);
+        CHECK(rig.last(NET_SUBFUNC::ROAM_QUERY_RSP).result == RoamResult::MME_PROCESSING_HOME_QUERY);
+        CHECK(rig.client.isRoamer(ROAMER));
+
+        rig.client.clock(1U);
+        const RoamingMessage rsp = rig.last(NET_SUBFUNC::ROAM_QUERY_RSP);
+        CHECK(rsp.txnId == 0x7DU);
+        CHECK(rsp.result == RoamResult::MME_SU_UNKNOWN);
+        CHECK(rsp.interested == 0U);
+        CHECK_FALSE(rig.client.isRoamer(ROAMER));
+        REQUIRE(rig.forcedExpired.size() == 1U);
+        CHECK(rig.forcedExpired[0U] == ROAMER);
+
+        // the answer itself tells the home: no Serving Deregistration (BACA 5.5.3(2)(b)(iv)(1))
+        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_DEREG) == 0U);
+        rig.client.clock(10000U);
+        CHECK(rig.presenceChecks.size() == ROAM_PRESENCE_CHECK_SENDS);
+    }
+
+    SECTION("Repeated_Confirmed_Query_Starts_One_Check") {
+        rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7DU, RoamQueryType::CONFIRMED);
+        rig.client.clock(500U);
+
+        // a retransmission is answered provisional again; a new transaction for the SU waits on the same check
+        rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7DU, RoamQueryType::CONFIRMED);
+        CHECK(rig.last(NET_SUBFUNC::ROAM_QUERY_RSP).result == RoamResult::MME_PROCESSING_HOME_QUERY);
+        rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7EU, RoamQueryType::CONFIRMED);
+        CHECK(rig.last(NET_SUBFUNC::ROAM_QUERY_RSP).result == RoamResult::MME_PROCESSING_HOME_QUERY);
+        CHECK(rig.presenceChecks.size() == 1U);
+        CHECK(rig.count(NET_SUBFUNC::ROAM_QUERY_RSP) == 3U);
+
+        REQUIRE(rig.client.presenceConfirmed(ROAMER));
+        REQUIRE(rig.count(NET_SUBFUNC::ROAM_QUERY_RSP) == 5U);
+        RoamingMessage first;
+        RoamingMessage second;
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_QUERY_RSP, rig.sends[rig.sends.size() - 2U].data.data(),
+            (uint32_t)rig.sends[rig.sends.size() - 2U].data.size(), first) == RoamDecode::OK);
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_QUERY_RSP, rig.sends.back().data.data(), (uint32_t)rig.sends.back().data.size(),
+            second) == RoamDecode::OK);
+        CHECK(first.txnId == 0x7DU);
+        CHECK(second.txnId == 0x7EU);
+        CHECK(first.result == RoamResult::SUCCESS);
+        CHECK(second.result == RoamResult::SUCCESS);
+    }
+
+    SECTION("Confirmed_Query_For_An_SU_Not_Held_Is_Unknown_At_Once") {
+        rig.request(NET_SUBFUNC::ROAM_QUERY, SUID{ 0xBB800U, 0x002U, 99U }, 0x7DU, RoamQueryType::CONFIRMED);
+        const RoamingMessage rsp = rig.last(NET_SUBFUNC::ROAM_QUERY_RSP);
+        CHECK(rsp.result == RoamResult::MME_SU_UNKNOWN);
+        CHECK(rsp.interested == 0U);
+        CHECK(rig.presenceChecks.empty());
+        CHECK(rig.count(NET_SUBFUNC::ROAM_QUERY_RSP) == 1U);
+    }
+
+    SECTION("Confirmed_Query_That_Cannot_Be_Aired_Is_Answered_From_The_Registration") {
+        rig.presenceAired = false;
+        rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7DU, RoamQueryType::CONFIRMED);
+        const RoamingMessage rsp = rig.last(NET_SUBFUNC::ROAM_QUERY_RSP);
+        CHECK(rsp.result == RoamResult::SUCCESS);
+        CHECK(rsp.interested == 1U);
+        CHECK_FALSE(rig.client.isPresenceCheck(ROAMER));
+        CHECK(rig.count(NET_SUBFUNC::ROAM_QUERY_RSP) == 1U);
+    }
+
+    SECTION("Confirmed_Query_Of_An_SU_Released_During_The_Check_Is_Unknown") {
+        rig.request(NET_SUBFUNC::ROAM_QUERY, ROAMER, 0x7DU, RoamQueryType::CONFIRMED);
+        rig.request(NET_SUBFUNC::ROAM_HOME_DEREG, ROAMER, 0x90U, RoamQualifier::ROAMED);
+        CHECK_FALSE(rig.client.presenceConfirmed(ROAMER));
+        rig.client.clock(1U);
+        CHECK(rig.last(NET_SUBFUNC::ROAM_QUERY_RSP).result == RoamResult::MME_SU_UNKNOWN);
+        CHECK_FALSE(rig.client.isPresenceCheck(ROAMER));
+
+        // the home released it, so this site does not release it again
+        CHECK(rig.forcedExpired.empty());
     }
 
     SECTION("Serving_Deregistration_And_Forget") {

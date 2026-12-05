@@ -205,6 +205,34 @@ Non-Roamed (the home removed the SU from its RID ACL, checked every 5 seconds) a
 A Home Deregistration is answered success whether or not the serving side still holds the SU or group
 (BACA 5.5.5); a Home Query for an SU or group it does not hold is still answered `MME_SU_UNKNOWN` or
 `MME_SG_UNKNOWN`.
+
+**Confirmed Home Query.** A DVM home never sends a Confirmed query; it sends only the Forced query
+above. A serving site answers a Confirmed query it receives from another home (BACA 5.5.3(2)(b)(ii)):
+
+- A unit the site does not hold is answered `MME_SU_UNKNOWN` at once.
+- For a roamer it holds, the site airs a Radio Check to the roamer's WUID (extended `EXT_FNCT_CMD` from
+  the FNE address of this system, TIA-102.AABD-B 13.2) and answers the query at once with the
+  provisional `MME_PROCESSING_HOME_QUERY` (`$55`). The Radio Check is repeated once a second, five
+  transmissions in all (Nmax, AABD Table 17-1), and the check ends 5 seconds after it started. A
+  radio-inhibited roamer is checked the same way, since it still acknowledges a Radio Check (AABD
+  13.3.2).
+- The roamer's acknowledgement (abbreviated or extended `EXT_FNCT_RSP`), or any other request from it
+  during the check, a registration included (AABD 13.2.2), answers the query `SUCCESS`, interested.
+- With no response the site answers `MME_SU_UNKNOWN` and releases the roamer as if it were
+  deregistered: its registration and WUID end and no Serving Deregistration is sent, because the answer
+  itself tells the home (BACA 5.5.3(2)(b)(iv)(1)). The serving FNE and every transit FNE drop their
+  record of the roamer when they relay that answer, and the serving FNE frees its system WUID.
+- A site that cannot air the check (no WUID for the unit, or not a control channel) answers from the
+  registration it holds (`SUCCESS`).
+
+The check lasts the host transaction time (5 s), whatever `roamingHomeTimeout` is, so the final answer
+reaches the home within the FNE transaction time (10 s); no timer changes. A second query for the same
+roamer while its check runs waits on that check. A retransmission is answered from the kept answer
+(the provisional one until the check ends, then the final one), so no copy starts a second Radio Check.
+Every FNE on the path relays the provisional answer toward the home and keeps the transaction open for
+the final answer; a home that receives a provisional answer to a query it sent keeps waiting within
+its transaction time. The provisional answer is not kept for retransmissions at an FNE: a copy that
+arrives while the transaction is open is sent on toward the site, which answers it again.
 When a roamer moves between two serving RFSSs, the home sends the Roamed Home Deregistration to the
 previous one; when both sit behind the same link, the FNE that relays the new registration (the
 serving FNE, not the home) sends it instead, so the two messages cannot cross on one link. A home
@@ -361,6 +389,13 @@ call setup again and answers or ignores a repeated supplementary data request. I
 answers after a call or transaction ends, so a copy that reaches it later is taken as a new request,
 and it does not repeat its own releases. Hosts and FNEs that exchange call control should therefore
 run the same revision.
+
+**Confirmed query answers.** The provisional answer to a Confirmed query is the existing 16-byte
+`ROAM_QUERY_RSP` with result `$55`, which every roaming decoder accepts. A serving or transit FNE built
+before this change takes it as the final answer: it ends the transaction, relays the provisional answer
+and drops the final one, so the home only times out. Only a Confirmed query draws a provisional
+answer, and no DVM home sends one, so nothing changes between DVM systems. A host built before this
+change answers a Confirmed query `GEN_PROC_UNSUPPORTED`, as before.
 
 ## Admission order
 
@@ -733,7 +768,9 @@ record per registered serving RFSS, refreshed by each registration and dropped a
 `p25RoamingExpires`, on a Serving Deregistration from the link it was learned on (otherwise
 `MME_OBJ_NOT_REG_AT_SERV`), or by a Non-Roamed Home Deregistration sent when the rule turns
 inactive or the system is no longer allowed (checked every 5 seconds). The group home never sends a
-Home Query; a serving or transit FNE still answers or relays one it receives. The group service profile carries only the rule's strapping as `g-sec` (strapped:
+Home Query; a serving or transit FNE still answers or relays one it receives (a Confirmed query too:
+BACA 5.5.3(2)(b)(ii)(2) leaves the active check of a group optional, so it is answered from the
+affiliations held, with no provisional answer). The group service profile carries only the rule's strapping as `g-sec` (strapped:
 secure only; clear: clear only); every other attribute is absent and reads as its BACA default.
 
 ```yaml
@@ -1848,6 +1885,9 @@ With `allowRoaming` enabled:
   unverified local admission) instead of REG_ACCEPT.
 - A roaming SU that passes the local checks always receives ACK_RSP_FNE, even with `ackRequests: false`,
   because its answer waits for the home system.
+- A Confirmed Home Query from another system's home airs up to five Radio Checks (extended
+  `EXT_FNCT_CMD`) to the roamer's WUID, and a roamer that answers none is released without a message
+  on air.
 
 ## Subscriber programming
 

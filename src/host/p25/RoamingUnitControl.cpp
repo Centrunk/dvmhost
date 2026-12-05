@@ -9,6 +9,7 @@
  */
 #include "Defines.h"
 #include "common/p25/P25Defines.h"
+#include "common/p25/lc/tsbk/TSBKFactory.h"
 #include "common/Log.h"
 #include "p25/RoamingUnitControl.h"
 #include "p25/RoamingGroupClient.h"
@@ -82,6 +83,11 @@ bool RoamingUnitControl::processUnit(lc::TSBK* tsbk, uint32_t srcId, uint32_t ds
         m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(srcId);
         return false;
     }
+
+    // any request from the SU shows it present: an SU with a service to request sends it in place of the Radio Check
+    //  acknowledgement (TIA-102.AABD-B 13.2.2)
+    const network::roaming::SUID present = { suid.netId, suid.sysId, suid.unitId };
+    m_p25->m_roamingClient->presenceConfirmed(present);
 
     switch (lco) {
     case TSBKO::IOSP_GRP_AFF:
@@ -166,6 +172,12 @@ bool RoamingUnitControl::processTarget(lc::TSBK* tsbk, uint32_t srcId, uint32_t 
     assert(tsbk != nullptr);
 
     const uint8_t lco = tsbk->getLCO();
+
+    // a roamer's Radio Check acknowledgement answers the presence check of a Confirmed query (TIA-102.AABD-B 13.2.1)
+    if (lco == TSBKO::IOSP_EXT_FNCT && processPresenceAck(tsbk, dstId)) {
+        return false;
+    }
+
     switch (lco) {
     // unit-addressed requests other than unit-to-unit voice that supplementary data control did not take (it sends
     //  those it serves to the FNE first); unit-to-unit voice names its units in its own cases
@@ -198,6 +210,10 @@ void RoamingUnitControl::processRegistration(const lookups::P25WuidLookup::SUID&
     packet::ControlSignaling* control = m_p25->m_control;
     const uint32_t unitId = suid.unitId;
     const char* reason = nullptr;
+
+    // a registration request from the SU shows it present (TIA-102.AABD-B 13.2.2)
+    const network::roaming::SUID present = { suid.netId, suid.sysId, suid.unitId };
+    m_p25->m_roamingClient->presenceConfirmed(present);
 
     // a full registration supersedes a location registration of the same SU still waiting here; its outcome is then
     //  answered as the registration's
@@ -925,4 +941,43 @@ void RoamingUnitControl::refuseLocation(uint32_t wuid, const char* reason)
 
     LogWarning(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), %s, commanding registration, srcId = %u", reason, wuid);
     m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(wuid, true);
+}
+
+/* Matches a Radio Check acknowledgement from a roamer to the presence check of a Confirmed query. */
+
+bool RoamingUnitControl::processPresenceAck(lc::TSBK* tsbk, uint32_t wuid)
+{
+    // EXT_FNCT_RSP: the responding unit is in the target address field as decoded (TIA-102.AABC-E 6.1.7)
+    uint32_t function = 0U;
+    if (lc::tsbk::IOSP_EXT_FNCT* rsp = dynamic_cast<lc::tsbk::IOSP_EXT_FNCT*>(tsbk)) {
+        function = rsp->getExtendedFunction();
+    }
+    else if (lc::tsbk::MBT_IOSP_EXT_FNCT* ext = dynamic_cast<lc::tsbk::MBT_IOSP_EXT_FNCT*>(tsbk)) {
+        // the extended response names the system of the unit that sent the command: the FNE of this system
+        if (ext->getNetId() != m_p25->m_siteData.netId() || ext->getSysId() != m_p25->m_siteData.sysId()) {
+            return false;
+        }
+
+        function = ext->getExtendedFunction();
+    }
+    else {
+        return false;
+    }
+
+    lookups::P25WuidLookup::SUID suid;
+    if (function != ExtendedFunctions::CHECK_ACK || !m_p25->m_wuidLookup->findByWuid(wuid, suid)) {
+        return false;
+    }
+
+    const network::roaming::SUID roamer = { suid.netId, suid.sysId, suid.unitId };
+    if (!m_p25->m_roamingClient->presenceConfirmed(roamer)) {
+        return false;
+    }
+
+    if (m_p25->m_control->m_verbose) {
+        LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, roaming SU answered the presence check, suid = $%05X.$%03X.$%06X, wuid = %u",
+            tsbk->toString(true).c_str(), suid.netId, suid.sysId, suid.unitId, wuid);
+    }
+
+    return true;
 }
