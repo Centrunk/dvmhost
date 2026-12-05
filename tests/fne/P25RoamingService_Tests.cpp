@@ -500,14 +500,10 @@ TEST_CASE("P25RoamingService routes Serving Registration toward the home system"
     }
 
     SECTION("Never_Forwarded_Out_The_Ingress_Link") {
-        // an FNE link relays registrations of other serving systems only
+        // an FNE link relays registrations of other serving systems only; with no other route the home cannot be
+        //  reached, which is not answered (never as an unknown SU), so the originator times out
         deliver(service, UPSTREAM, servingReg(other, SERVING_222, 0x1003U), 0U);
-        REQUIRE(host.sent.size() == 1U);
-        CHECK(host.sent[0U].link == UPSTREAM);
-        const RoamingMessage rsp = decodeSent(host.sent[0U]);
-        CHECK(rsp.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP);
-        CHECK(rsp.result == RoamResult::MME_SU_UNKNOWN);
-        CHECK(rsp.txnId == 0x1003U);
+        CHECK(host.sent.empty());
         CHECK(service.pendingCount() == 0U);
     }
 
@@ -841,10 +837,10 @@ TEST_CASE("P25RoamingService home procedures", "[p25][fne][roaming][service][hom
         CHECK(home.homeRecords().empty());
     }
 
-    SECTION("Non_Home_System_Without_A_Route_Is_MME_SU_UNKNOWN") {
+    SECTION("Non_Home_System_Without_A_Route_Is_Not_Answered") {
         const SUID other = { 0xDEE00U, 0x777U, 5U };
         deliver(home, FNE_A, servingReg(other, SERVING_13B, 0x2011U), 0U);
-        CHECK(lastSent(host, FNE_A, NET_SUBFUNC::ROAM_SERVING_REG_RSP).result == RoamResult::MME_SU_UNKNOWN);
+        CHECK(countSent(host, FNE_A, NET_SUBFUNC::ROAM_SERVING_REG_RSP) == 0U);
     }
 }
 
@@ -1496,13 +1492,10 @@ TEST_CASE("P25RoamingService caps what one link can make it hold", "[p25][fne][r
         REQUIRE(host.sent.size() == 2U);
         host.sent.clear();
 
-        // cap + 1 is refused as one without a route would be
+        // cap + 1 is treated as one without a route would be: not answered, so the originator times out
         deliver(service, FNE_B, servingReg(roamer(3U), SERVING_222, 0x1503U), 0U);
         CHECK(service.pendingCount() == 2U);
-        REQUIRE(host.sent.size() == 1U);
-        CHECK(host.sent[0U].link == FNE_B);
-        CHECK(decodeSent(host.sent[0U]).result == RoamResult::MME_SU_UNKNOWN);
-        host.sent.clear();
+        CHECK(host.sent.empty());
 
         // another link is not affected, and an answer frees room
         deliver(service, HOST_LINK, servingReg(roamer(4U), SERVING_13B, 0x1504U), 0U);
@@ -1525,12 +1518,9 @@ TEST_CASE("P25RoamingService caps what one link can make it hold", "[p25][fne][r
         CHECK(service.pendingCount() == 0U);
         host.sent.clear();
 
-        // a new roamer past the cap is refused; a refresh of one already held is forwarded
+        // a new roamer past the cap is not forwarded nor answered; a refresh of one already held is forwarded
         deliver(service, FNE_B, servingReg(roamer(3U), SERVING_222, 0x1521U), 0U);
-        REQUIRE(host.sent.size() == 1U);
-        CHECK(host.sent[0U].link == FNE_B);
-        CHECK(decodeSent(host.sent[0U]).result == RoamResult::MME_SU_UNKNOWN);
-        host.sent.clear();
+        CHECK(host.sent.empty());
         deliver(service, FNE_B, servingReg(roamer(1U), SERVING_222, 0x1522U), 0U);
         REQUIRE(host.sent.size() == 1U);
         CHECK(host.sent[0U].link == FNE_A);

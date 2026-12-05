@@ -146,6 +146,55 @@ TEST_CASE("P25 roaming supplementary data codec known-answer bytes", "[p25][netw
         CHECK(msg.params[1U] == 0x81U);
     }
 
+    SECTION("group emergency cancel request carries no parameters") {
+        // hand-assembled: e-gcan from $DEE00.$911.$0F4240 to group $DEE00.$222.$1234, role calling serving
+        const std::vector<uint8_t> gcan = {
+            0x01U, 0x08U, 0x00U, 0x00U, 0x01U, 0x02U,                               // version, hop, transaction ID
+            0x00U, 0x00U, 0x00U, 0x09U,                                             // tag sequence
+            0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U,                               // tag RFSS $DEE00.$13B RFSS 1
+            0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0x42U, 0x40U,                 // source $DEE00.$911.$0F4240
+            0x80U,                                                                  // destination flags: group
+            0x0DU, 0xEEU, 0x00U, 0x02U, 0x22U, 0x00U, 0x12U, 0x34U,                 // destination group $DEE00.$222.$1234
+            0x0DU, 0xEEU, 0x00U, 0x02U, 0x22U, 0x12U, 0x34U,                        // affiliated group $DEE00.$222.$1234
+            0x03U, 0x00U,                                                           // e-gcan, role CALLING_SERVING
+            0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,                               // no destination serving RFSS
+            0x00U                                                                   // no parameter octets
+        };
+
+        SuppDataMessage in;
+        in.subFunc = NET_SUBFUNC::ROAM_SD_REQ;
+        in.txnId = 0x00000102U;
+        in.tagSeq = 9U;
+        in.tagRfss = RfssIdentity{ 0xDEE00U, 0x13BU, 0x01U };
+        in.source = SUID{ 0xDEE00U, 0x911U, 0x0F4240U };
+        in.groupDest = true;
+        in.destGroup = SGID{ 0xDEE00U, 0x222U, 0x1234U };
+        in.affGroup = SGID{ 0xDEE00U, 0x222U, 0x1234U };
+        in.function = SuppDataFunction::GROUP_EMERG_CANCEL;
+        in.targetRole = SuppDataRole::CALLING_SERVING;
+
+        uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
+        const uint32_t len = P25RoamingSuppData::encode(in, buffer, MSG_ROAM_SD_MAX_LEN);
+        REQUIRE(len == gcan.size());
+        CHECK(std::vector<uint8_t>(buffer, buffer + len) == gcan);
+
+        SuppDataMessage msg;
+        REQUIRE(decodeBytes(NET_SUBFUNC::ROAM_SD_REQ, gcan, msg) == RoamDecode::OK);
+        CHECK(msg.function == SuppDataFunction::GROUP_EMERG_CANCEL);
+        CHECK(msg.groupDest);
+        CHECK(msg.destGroup == SGID{ 0xDEE00U, 0x222U, 0x1234U });
+        CHECK(msg.paramLen == 0U);
+
+        // e-gcan takes no parameter octets and is never addressed to a unit
+        std::vector<uint8_t> withParam = gcan;
+        withParam.back() = 0x01U;
+        withParam.push_back(0x00U);
+        CHECK(decodeBytes(NET_SUBFUNC::ROAM_SD_REQ, withParam, msg) != RoamDecode::OK);
+        std::vector<uint8_t> toUnit = gcan;
+        toUnit[24U] = 0x00U;
+        CHECK(decodeBytes(NET_SUBFUNC::ROAM_SD_REQ, toUnit, msg) != RoamDecode::OK);
+    }
+
     SECTION("successful status query answer") {
         SuppDataMessage msg;
         REQUIRE(decodeBytes(NET_SUBFUNC::ROAM_SD_RSP, QUERY_RSP, msg) == RoamDecode::OK);

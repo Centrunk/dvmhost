@@ -241,8 +241,10 @@ namespace network
             /**
              * @brief Helper to show an emergency alarm or its cancellation from another system to this FNE's own peers as
              *  the inbound emergency alarm trunking block of a local alarm: to the host peers holding the group and to
-             *  every console and SysView peer, once each. The parties are named as group voice names them toward a site.
-             * @param msg Group-addressed EMERG_ALARM or EMERG_ALARM_CANCEL request.
+             *  every console and SysView peer, once each. A group emergency cancellation is shown to the console and
+             *  SysView peers only, as a cancel service request for group voice with the emergency bit set (TIA-102.AABD-B
+             *  11.3.4.1); a site does not act on it. The parties are named as group voice names them toward a site.
+             * @param msg Group-addressed EMERG_ALARM, EMERG_ALARM_CANCEL or GROUP_EMERG_CANCEL request.
              * @param hostPeers Host peers holding the group here.
              */
             void writeGroupEmergency(const network::roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers);

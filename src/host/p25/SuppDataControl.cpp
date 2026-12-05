@@ -143,14 +143,22 @@ bool SuppDataControl::processRF(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId)
 
     case TSBKO::ISP_CAN_SRV_REQ:
     {
-        // only a well formed emergency alarm cancellation names its group (as the local path checks it)
+        // only a well formed emergency alarm cancellation (as the local path checks it) or group emergency cancellation
+        //  (TIA-102.AABD-B 11.3.4.1: service type group voice, emergency bit set) names its group
         const uint32_t additionalInfo = tsbk->getDstId();
-        if (tsbk->getService() != TSBKO::ISP_EMERG_ALRM_REQ || !tsbk->getAIV() || tsbk->getResponse() != 0U ||
-            (additionalInfo & 0x800000U) == 0U) {
+        if (!tsbk->getAIV() || tsbk->getResponse() != 0U || (additionalInfo & 0x800000U) == 0U) {
             return false;
         }
 
-        return processGroupRequest(tsbk, srcId, additionalInfo & 0xFFFFU, SuppDataFunction::EMERG_ALARM_CANCEL);
+        if (tsbk->getService() == TSBKO::ISP_EMERG_ALRM_REQ) {
+            return processGroupRequest(tsbk, srcId, additionalInfo & 0xFFFFU, SuppDataFunction::EMERG_ALARM_CANCEL);
+        }
+
+        if (tsbk->getService() == TSBKO::IOSP_GRP_VCH) {
+            return processGroupRequest(tsbk, srcId, additionalInfo & 0xFFFFU, SuppDataFunction::GROUP_EMERG_CANCEL);
+        }
+
+        return false;
     }
 
     default:
@@ -518,12 +526,28 @@ bool SuppDataControl::processGroupRequest(lc::TSBK* tsbk, uint32_t srcId, uint32
         dest.groupId = groupId;
     }
 
-    // an own unit's alarm on an own talkgroup keeps the local path
+    // the service type acknowledged or denied on air: the alarm, or the group voice service whose emergency is cancelled
+    const bool groupCancel = function == SuppDataFunction::GROUP_EMERG_CANCEL;
+    const uint8_t lco = groupCancel ? (uint8_t)TSBKO::IOSP_GRP_VCH : (uint8_t)TSBKO::ISP_EMERG_ALRM_REQ;
+
+    // An own unit's alarm on an own talkgroup keeps the local path. So does its group emergency cancellation, which the
+    //  local path acknowledges; the group home also tells the serving systems of the group (BACA-B-1 6.6.8.2), so the
+    //  cancellation is sent on to this system's FNE, which is that home, without anything more being aired.
     if (!source.wuid && !source.foreign && !foreignGroup) {
+        if (groupCancel && negotiated() && acl::AccessControl::validateTGId(groupId)) {
+            SuppDataMessage msg;
+            msg.function = function;
+            msg.groupDest = true;
+            msg.source = source.suid;
+            msg.destGroup = dest;
+            ::ActivityLogEx(LOG_P25, true, "group emergency cancellation from %u ($%05X.$%03X) for group $%05X.$%03X.%u",
+                source.suid.unitId, source.suid.netId, source.suid.sysId, dest.netId, dest.sysId, dest.groupId);
+            sendRequest(msg, lco, source, UnitParty(), groupId, false);
+        }
+
         return false;
     }
 
-    const uint8_t lco = TSBKO::ISP_EMERG_ALRM_REQ;
     if (!foreignGroup && !acl::AccessControl::validateTGId(groupId)) {
         LogWarning(LOG_RF, "P25 ROAMING SD, %s denied, talkgroup not valid, srcId = %u, dstId = %u", P25RoamingSuppData::functionName(function),
             srcId, groupId);
@@ -558,6 +582,10 @@ bool SuppDataControl::processGroupRequest(lc::TSBK* tsbk, uint32_t srcId, uint32
         ::ActivityLogEx(LOG_P25, true, "emergency alarm request from %u ($%05X.$%03X) for group $%05X.$%03X.%u, site $%02X",
             source.suid.unitId, source.suid.netId, source.suid.sysId, dest.netId, dest.sysId, dest.groupId, m_p25->m_siteData.siteId());
     }
+    else if (groupCancel) {
+        ::ActivityLogEx(LOG_P25, true, "group emergency cancellation from %u ($%05X.$%03X) for group $%05X.$%03X.%u",
+            source.suid.unitId, source.suid.netId, source.suid.sysId, dest.netId, dest.sysId, dest.groupId);
+    }
     else {
         ::ActivityLogEx(LOG_P25, true, "emergency alarm cancellation from %u ($%05X.$%03X) for group $%05X.$%03X.%u",
             source.suid.unitId, source.suid.netId, source.suid.sysId, dest.netId, dest.sysId, dest.groupId);
@@ -566,7 +594,10 @@ bool SuppDataControl::processGroupRequest(lc::TSBK* tsbk, uint32_t srcId, uint32
     msg.groupDest = true;
     msg.source = source.suid;
     msg.destGroup = dest;
-    if (sendRequest(msg, lco, source, UnitParty(), groupId) && m_p25->m_network != nullptr) {
+
+    // a group emergency cancellation reaches the consoles of each system it passes as roaming supplementary data only;
+    //  no trunking block is sent for it, as a local one sends none either
+    if (sendRequest(msg, lco, source, UnitParty(), groupId) && !groupCancel && m_p25->m_network != nullptr) {
         // this system's own peers (consoles, other sites) see the alarm as a local one, by the trunking block naming a
         //  roamer by its home identity; the FNE keeps that block off other systems' links
         uint8_t buffer[P25_TSDU_FRAME_LENGTH_BYTES];
@@ -653,7 +684,8 @@ SGID SuppDataControl::affiliatedGroup(uint32_t address) const
 
 /* Builds, sends and records an SD_REQ with role calling serving. */
 
-bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitParty& source, const UnitParty& dest, uint32_t groupId)
+bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitParty& source, const UnitParty& dest, uint32_t groupId,
+    bool air)
 {
     RfssIdentity serving;
     m_p25->roamingContext(serving);
@@ -719,7 +751,9 @@ bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitP
         }
 
         LogWarning(LOG_RF, "P25 ROAMING SD, %s not sent, no FNE link, srcId = %u", P25RoamingSuppData::functionName(msg.function), source.address);
-        deny(source.address, groupId, ReasonCode::DENY_NO_NET_RSRC_AVAIL, lco);
+        if (air) {
+            deny(source.address, groupId, ReasonCode::DENY_NO_NET_RSRC_AVAIL, lco);
+        }
         return false;
     }
 
@@ -730,7 +764,9 @@ bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitP
 
     // the FNE is working on the request (TIA-102.AABD-B 10.x RFSS response, ACK_RSP_FNE sourced by the FNE); the
     //  emergency functions are acknowledged here as on a local alarm
-    m_p25->m_control->writeRF_TSDU_ACK_FNE(source.address, lco, false, true);
+    if (air) {
+        m_p25->m_control->writeRF_TSDU_ACK_FNE(source.address, lco, false, true);
+    }
     return true;
 }
 

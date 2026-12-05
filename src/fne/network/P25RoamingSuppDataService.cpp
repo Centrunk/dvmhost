@@ -24,7 +24,7 @@ using namespace network::roaming;
 //  Constants
 // ---------------------------------------------------------------------------
 
-/** @brief Unit IDs at and above this value name General FNE addresses (BACD 3.9.1), which are not served here. */
+/** @brief Unit IDs at and above this value name General FNE addresses (BACD 2.1.1 item 3), which are not served here. */
 const uint32_t SD_FIRST_FNE_UNIT_ID = p25::defines::WUID_FNE;
 
 // ---------------------------------------------------------------------------
@@ -425,6 +425,7 @@ P25RoamingSuppDataService::View P25RoamingSuppDataService::viewRequest(const Sup
     view.srcOwn = msg.source.netId == netId && msg.source.sysId == sysId;
     if (view.srcOwn) {
         view.srcAuthorized = m_host->isHomeUnitAuthorized(msg.source.unitId);
+        view.srcInhibited = m_host->isHomeUnitInhibited(msg.source.unitId);
         view.srcPeer = m_host->findLocalUnitPeer(msg.source.unitId);
     }
 
@@ -442,6 +443,7 @@ P25RoamingSuppDataService::View P25RoamingSuppDataService::viewRequest(const Sup
         view.dstOwn = msg.destUnit.netId == netId && msg.destUnit.sysId == sysId;
         if (view.dstOwn && msg.destUnit.unitId < SD_FIRST_FNE_UNIT_ID) {
             view.dstAuthorized = m_host->isHomeUnitAuthorized(msg.destUnit.unitId);
+            view.dstInhibited = m_host->isHomeUnitInhibited(msg.destUnit.unitId);
             view.dstPeer = m_host->findLocalUnitPeer(msg.destUnit.unitId);
         }
     }
@@ -598,8 +600,9 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
         switch (role) {
         case SuppDataRole::CALLING_SERVING:
         {
-            // the calling serving RFSS must hold the source's registration (BACD 5.4.1(2)); a roamer admitted without a
-            //  home registration has no served-roamer record and so no supplementary data service
+            // the calling serving RFSS must hold the source's registration, which the calling home would otherwise refuse
+            //  (BACD 5.4.2(2)(b)); a roamer admitted without a home registration has no served-roamer record and so no
+            //  supplementary data service
             bool registered = false;
             if (view.srcOwn) {
                 P25RoamingService::HomeRecord home;
@@ -647,9 +650,9 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 break;
             }
 
-            // calling home checks, in BACD 5.4.2(2) order; the inhibit and authorization checks have no source at the
-            //  FNE and never fail
-            if (!view.srcAuthorized) {
+            // calling home checks, in BACD 5.4.2(2) order; a unit the RID ACL does not list is unknown, one it disables
+            //  is radio inhibited, and the authorization check has no source at the FNE and never fails
+            if (!view.srcAuthorized && !view.srcInhibited) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_UNKNOWN);
                 return;
             }
@@ -659,6 +662,11 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 (m_roaming->homeRecord(src, home) && home.link == ingress && home.serving == msg.tagRfss);
             if (!registered) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_NR);
+                return;
+            }
+
+            if (view.srcInhibited) {
+                queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_INHIBITED);
                 return;
             }
 
@@ -734,8 +742,9 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 break;
             }
 
-            // called home checks, in BACD 5.4.3(2) order; General FNE addresses are not served (BACD 3.9.1)
-            if (msg.destUnit.unitId >= SD_FIRST_FNE_UNIT_ID || !view.dstAuthorized) {
+            // called home checks, in BACD 5.4.3(2) order; General FNE addresses are not served (BACD 2.1.1 item 3), a unit
+            //  the RID ACL does not list is unknown and one it disables is radio inhibited
+            if (msg.destUnit.unitId >= SD_FIRST_FNE_UNIT_ID || (!view.dstAuthorized && !view.dstInhibited)) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLED_UNKNOWN);
                 return;
             }
@@ -777,6 +786,13 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
             }
             else {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLED_NR);
+                return;
+            }
+
+            // a radio inhibited unit is refused everything except what is meant to reach an inhibited radio: uninhibit,
+            //  radio check and radio detach (BACD 5.4.3(2)(e))
+            if (view.dstInhibited && !reachesInhibited(msg.function)) {
+                queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLED_INHIBITED);
                 return;
             }
 
@@ -1552,14 +1568,17 @@ void P25RoamingSuppDataService::answerInterest(ActionList& actions, const P25Roa
 
 void P25RoamingSuppDataService::queueEmergency(ActionList& actions, const SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) const
 {
-    if (msg.function != SuppDataFunction::EMERG_ALARM && msg.function != SuppDataFunction::EMERG_ALARM_CANCEL) {
+    if (msg.function != SuppDataFunction::EMERG_ALARM && msg.function != SuppDataFunction::EMERG_ALARM_CANCEL &&
+        msg.function != SuppDataFunction::GROUP_EMERG_CANCEL) {
         return;
     }
 
-    // an alarm raised at one of this system's sites reached this FNE's peers as a trunking block when it was raised
+    // An alarm raised at one of this system's sites reached this FNE's peers as a trunking block when it was raised. A
+    //  group emergency cancellation is never sent as a trunking block, so it is shown wherever it is delivered
+    //  (BACA-B-1 6.6.8; TIA-102.AABD-B 11.3.4.1 lets the FNE tell its consoles).
     uint32_t netId = 0U, sysId = 0U;
     m_roaming->identity(netId, sysId);
-    if (msg.tagRfss.netId == netId && msg.tagRfss.sysId == sysId) {
+    if (msg.function != SuppDataFunction::GROUP_EMERG_CANCEL && msg.tagRfss.netId == netId && msg.tagRfss.sysId == sysId) {
         return;
     }
 
@@ -1567,6 +1586,14 @@ void P25RoamingSuppDataService::queueEmergency(ActionList& actions, const SuppDa
     actions.push_back([sdHost, msg, hostPeers]() {
         sdHost->groupEmergency(msg, hostPeers);
     });
+}
+
+/* Checks whether a function is still delivered to a radio inhibited unit. */
+
+bool P25RoamingSuppDataService::reachesInhibited(uint8_t function)
+{
+    return function == SuppDataFunction::RADIO_UNINHIBIT || function == SuppDataFunction::RADIO_CHECK ||
+        function == SuppDataFunction::RADIO_DETACH;
 }
 
 /* Checks whether a function is radio inhibit or radio uninhibit. */

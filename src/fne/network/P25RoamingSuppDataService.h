@@ -95,8 +95,9 @@ namespace network
         virtual std::vector<uint32_t> localGroupPeers(uint32_t groupId) = 0;
         /**
          * @brief Shows an emergency alarm or its cancellation from another system to this FNE's own peers as the
-         *  emergency alarm trunking block of a local alarm.
-         * @param msg Group-addressed EMERG_ALARM or EMERG_ALARM_CANCEL request.
+         *  emergency alarm trunking block of a local alarm, and a group emergency cancellation to this FNE's consoles
+         *  as the group voice cancel service trunking block.
+         * @param msg Group-addressed EMERG_ALARM, EMERG_ALARM_CANCEL or GROUP_EMERG_CANCEL request.
          * @param hostPeers Host peers holding the group here.
          */
         virtual void groupEmergency(const roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) = 0;
@@ -351,9 +352,11 @@ namespace network
         struct View {
             bool srcOwn = false;                        //!< Flag indicating the source is homed in this system.
             bool srcAuthorized = false;                 //!< Flag indicating the source is in the RID ACL (own source).
+            bool srcInhibited = false;                  //!< Flag indicating the RID ACL disables the source (own source).
             uint32_t srcPeer = 0U;                      //!< Host peer holding the source's home registration, or 0.
             bool dstOwn = false;                        //!< Flag indicating the destination is homed in this system.
             bool dstAuthorized = false;                 //!< Flag indicating the destination unit is in the RID ACL.
+            bool dstInhibited = false;                  //!< Flag indicating the RID ACL disables the destination unit.
             uint32_t dstPeer = 0U;                      //!< Host peer holding the destination unit's home registration, or 0.
             bool groupHomed = false;                    //!< Flag indicating the destination group is an active group here.
             std::vector<uint32_t> groupPeers;           //!< Host peers affiliated to the destination group (own group).
@@ -572,12 +575,19 @@ namespace network
         void queueInterest(ActionList& actions, const P25RoamingLink& link, const roaming::SuppDataInterestMessage& msg) const;
         /**
          * @brief Queues showing an emergency alarm or its cancellation that another system raised to this FNE's own peers
-         *  (an alarm raised at one of this system's sites already reached them as a trunking block).
+         *  (an alarm raised at one of this system's sites already reached them as a trunking block), and a group
+         *  emergency cancellation wherever it was raised (it has no trunking block between a site and its FNE).
          * @param actions Deferred sends.
          * @param msg Group-addressed request.
          * @param hostPeers Host peers holding the group here.
          */
         void queueEmergency(ActionList& actions, const roaming::SuppDataMessage& msg, const std::vector<uint32_t>& hostPeers) const;
+        /**
+         * @brief Checks whether a function is still delivered to a radio inhibited unit (BACD 5.4.3(2)(e)).
+         * @param function Function (SuppDataFunction::E).
+         * @returns bool True for RADIO_UNINHIBIT, RADIO_CHECK and RADIO_DETACH; otherwise, false.
+         */
+        static bool reachesInhibited(uint8_t function);
         /**
          * @brief Checks whether a function is radio inhibit or radio uninhibit.
          * @param function Function (SuppDataFunction::E).

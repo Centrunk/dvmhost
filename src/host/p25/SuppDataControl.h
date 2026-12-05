@@ -51,7 +51,7 @@ namespace p25
      *  is sent to the site's FNE as SD_REQ; the FNE's single SD_RSP is aired to the requesting SU. An SD_REQ the
      *  FNE delivers for a unit registered here is aired to that unit, and its acknowledgement is answered as
      *  SD_RSP; a group delivery is answered without airing anything. Supplementary data between own units keeps the
-     *  existing path.
+     *  existing path (an own unit's group emergency cancellation is in addition sent to the FNE, the group home).
      *
      *  Threading: processRF() runs on the modem RF frame thread; processNetwork(), clock() and reset() run on the
      *  host main loop (the network callback and clocking). One mutex guards the request, delivery and own tag
@@ -218,8 +218,9 @@ namespace p25
          */
         bool processUnitRequest(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId);
         /**
-         * @brief Handles a group-addressed supplementary data request from RF (emergency alarm and its
-         *  cancellation; calling serving).
+         * @brief Handles a group-addressed supplementary data request from RF (emergency alarm, its cancellation and
+         *  group emergency cancellation; calling serving). An own unit's group emergency cancellation on an own
+         *  talkgroup is also sent to the FNE, with the local path still answering the SU.
          * @param tsbk Decoded inbound TSBK.
          * @param srcId Source address.
          * @param groupId Local talkgroup the request names.
@@ -259,10 +260,12 @@ namespace p25
          * @param source Requesting SU.
          * @param dest Destination SU (unit requests).
          * @param groupId Talkgroup of a group request (0 for a unit request).
-         * @returns bool True if the request was sent or is already pending; otherwise, false (denied on air).
+         * @param air Flag indicating the request is acknowledged, or its send failure denied, on air; false when the
+         *  local path has answered the SU itself.
+         * @returns bool True if the request was sent or is already pending; otherwise, false (denied on air with air).
          */
         bool sendRequest(network::roaming::SuppDataMessage& msg, uint8_t lco, const UnitParty& source, const UnitParty& dest,
-            uint32_t groupId);
+            uint32_t groupId, bool air = true);
         /**
          * @brief Airs the outcome of a request to the requesting SU (caller holds no mutex).
          * @param req Request record.
