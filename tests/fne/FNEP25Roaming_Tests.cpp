@@ -196,6 +196,44 @@ namespace {
         REQUIRE(traffic.roaming()->servingRecord(suid, record));
         REQUIRE(record.link == site);
     }
+
+    /**
+     * @brief Registers a unit of this system as served at another system over an FNE link, as that system's Serving
+     *  Registration arrives at this FNE as the unit's home and is accepted.
+     * @param traffic FNE traffic network (roaming identity already set).
+     * @param linkPeerId Downstream FNE link toward the serving system (linked up unless already up).
+     * @param linkNetId WACN ID of the serving system.
+     * @param linkSysId System ID of the serving system.
+     * @param unitId Unit ID of the home unit.
+     * @param txnId Transaction ID the serving system uses.
+     */
+    void serveHomeUnit(network::TrafficNetwork& traffic, uint32_t linkPeerId, uint32_t linkNetId, uint32_t linkSysId, uint32_t unitId,
+        uint32_t txnId)
+    {
+        uint32_t netId = 0U, sysId = 0U;
+        REQUIRE(traffic.roaming()->identity(netId, sysId));
+
+        const P25RoamingLink link = { linkPeerId, false };
+        if (!traffic.roaming()->isLinkCapable(link)) {
+            traffic.roaming()->linkUp(link, true, true, linkNetId, linkSysId);
+        }
+
+        RoamingMessage reg;
+        reg.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG;
+        reg.txnId = txnId;
+        reg.suid = SUID{ netId, sysId, unitId };
+        reg.serving = RfssIdentity{ linkNetId, linkSysId, 0x01U };
+        reg.presence = RoamPresence::CONFIRMED;
+
+        uint8_t buffer[MSG_ROAM_MAX_LEN];
+        const uint32_t length = P25Roaming::encode(reg, buffer, sizeof(buffer));
+        REQUIRE(length > 0U);
+        traffic.roaming()->process(link, reg.subFunc, buffer, length, 0U);
+
+        P25RoamingService::HomeRecord record;
+        REQUIRE(traffic.roaming()->homeRecord(reg.suid, record));
+        REQUIRE(record.link == link);
+    }
 } // namespace
 
 TEST_CASE("FNE P25 roaming configuration loads and validates the system identity", "[p25][fne][roaming][config]")
@@ -1050,11 +1088,87 @@ TEST_CASE("FNE names traffic sources by home identity across a link to another s
     }
 
     SECTION("Own_Unit_Roaming_In_The_Other_System_Arrives_As_A_Home_Unit") {
+        // the other system's FNE says it serves the unit, and this home accepted its registration through that link
+        serveHomeUnit(harness.traffic, NEIGHBOR_PEER, 0xDEE00U, 0x911U, HOME_UNIT, 0x7101U);
         const std::vector<FNETestHooks::PeerWrite> writes = run(ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID),
             NEIGHBOR_PEER, 0x1003U);
         const FNETestHooks::PeerWrite* site = find(writes, SITE_PEER);
         REQUIRE(site != nullptr);
         CHECK((site->data[14U] & network::NET_CTRL_SRC_SUID) == 0x00U);
+    }
+
+    SECTION("Own_Unit_Not_Registered_Through_The_Link_Is_Refused_Before_Anything_Is_Touched") {
+        // the far end claims one of our units that this home does not record as served through it: nothing is repeated,
+        //  whatever the frame (voice, header or terminator), and no talk spurt state is left behind
+        CHECK(run(ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID), NEIGHBOR_PEER, 0x1013U).empty());
+        std::vector<uint8_t> ldu2 = ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID);
+        ldu2[22U] = 0x0AU;
+        CHECK(run(ldu2, NEIGHBOR_PEER, 0x1013U).empty());
+        std::vector<uint8_t> tdu = ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID);
+        tdu[22U] = 0x03U;
+        CHECK(run(tdu, NEIGHBOR_PEER, 0x1013U).empty());
+
+        // the same unit served at the other system afterward is heard on its next talk spurt
+        serveHomeUnit(harness.traffic, NEIGHBOR_PEER, 0xDEE00U, 0x911U, HOME_UNIT, 0x7102U);
+        CHECK(find(run(ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID), NEIGHBOR_PEER, 0x1014U), SITE_PEER) != nullptr);
+    }
+
+    SECTION("Own_Unit_Served_Through_Another_Link_Is_Refused") {
+        // the unit is served through a different system's link: this link's claim of it is forged or stale
+        constexpr uint32_t OTHER_NEIGHBOR = 3002U;
+        FNETestHooks::addPeer(harness.traffic, OTHER_NEIGHBOR, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+        serveHomeUnit(harness.traffic, OTHER_NEIGHBOR, 0xDEE00U, 0x912U, HOME_UNIT, 0x7103U);
+
+        CHECK(run(ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID), NEIGHBOR_PEER, 0x1015U).empty());
+        CHECK(find(run(ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID), OTHER_NEIGHBOR, 0x1016U), SITE_PEER) != nullptr);
+    }
+
+    SECTION("Unit_Of_The_Link_System_And_Of_A_Third_System_Need_No_Home_Record") {
+        // an unflagged talker is a unit of the link's own system, whatever the home holds
+        CHECK(find(run(ldu1(FOREIGN_UNIT, 0U, 0U, 0x00U), NEIGHBOR_PEER, 0x1017U), SITE_PEER) != nullptr);
+
+        // a talker flagged with the link system's own identity is the same unit named in full
+        CHECK(find(run(ldu1(FOREIGN_UNIT, 0xDEE00U, 0x911U, network::NET_CTRL_SRC_SUID), NEIGHBOR_PEER, 0x1018U), SITE_PEER) != nullptr);
+    }
+
+    SECTION("Unit_Moving_Between_Serving_Systems_Is_Heard_From_The_Old_One_Until_It_Releases_The_Unit") {
+        constexpr uint32_t SECOND_NEIGHBOR = 3002U;
+        FNETestHooks::addPeer(harness.traffic, SECOND_NEIGHBOR, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
+        serveHomeUnit(harness.traffic, NEIGHBOR_PEER, 0xDEE00U, 0x911U, HOME_UNIT, 0x7104U);
+
+        // the unit registers at the second system: the home deregisters the first and waits for its answer
+        std::vector<FNETestHooks::PeerWrite> sent;
+        FNETestHooks::capturePeerWriteData(harness.traffic, sent);
+        serveHomeUnit(harness.traffic, SECOND_NEIGHBOR, 0xDEE00U, 0x912U, HOME_UNIT, 0x7105U);
+        FNETestHooks::clearPeerWriteCapture(harness.traffic);
+
+        uint32_t deregTxn = 0U;
+        for (const FNETestHooks::PeerWrite& write : sent) {
+            RoamingMessage msg;
+            if (write.peerId == NEIGHBOR_PEER && write.subFunction == network::NET_SUBFUNC::ROAM_HOME_DEREG &&
+                P25Roaming::decode(write.subFunction, write.data.data(), (uint32_t)write.data.size(), msg) == RoamDecode::OK) {
+                deregTxn = msg.txnId;
+            }
+        }
+        REQUIRE(deregTxn != 0U);
+
+        // the tail of the call still arrives from the first system, and the second system's talker is heard as well
+        CHECK(find(run(ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID), NEIGHBOR_PEER, 0x1019U), SITE_PEER) != nullptr);
+        CHECK(find(run(ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID), SECOND_NEIGHBOR, 0x101AU), SITE_PEER) != nullptr);
+
+        // once the first system has released the unit, its claim is refused
+        RoamingMessage released;
+        released.subFunc = network::NET_SUBFUNC::ROAM_HOME_DEREG_RSP;
+        released.txnId = deregTxn;
+        released.suid = SUID{ 0xDEE00U, 0x13BU, HOME_UNIT };
+        released.result = RoamResult::SUCCESS;
+        uint8_t buffer[MSG_ROAM_MAX_LEN];
+        const uint32_t length = P25Roaming::encode(released, buffer, sizeof(buffer));
+        REQUIRE(length > 0U);
+        harness.traffic.roaming()->process(P25RoamingLink{ NEIGHBOR_PEER, false }, released.subFunc, buffer, length, 0U);
+
+        CHECK(run(ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID), NEIGHBOR_PEER, 0x101BU).empty());
+        CHECK(find(run(ldu1(HOME_UNIT, 0xDEE00U, 0x13BU, network::NET_CTRL_SRC_SUID), SECOND_NEIGHBOR, 0x101CU), SITE_PEER) != nullptr);
     }
 
     SECTION("Roaming_Source_From_A_Site_Reaches_Other_Sites_And_The_Other_System_Unchanged") {

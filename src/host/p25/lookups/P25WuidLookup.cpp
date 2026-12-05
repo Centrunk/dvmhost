@@ -25,6 +25,8 @@ P25WuidLookup::P25WuidLookup() :
     m_mutex(),
     m_start(0U),
     m_end(0U),
+    m_knownStart(0U),
+    m_knownEnd(0U),
     m_bySuid(),
     m_byWuid()
 {
@@ -225,6 +227,31 @@ bool P25WuidLookup::isPoolWuid(uint32_t wuid) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return (m_start != 0U) && (wuid >= m_start) && (wuid <= m_end);
+}
+
+/* Records the roaming WUID range this site is configured with, whether or not roaming is in effect. */
+
+bool P25WuidLookup::setKnownRange(uint32_t start, uint32_t end)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!validRange(start, end)) {
+        m_knownStart = 0U;
+        m_knownEnd = 0U;
+        return false;
+    }
+
+    m_knownStart = start;
+    m_knownEnd = end;
+    return true;
+}
+
+/* Determines whether a WUID lies within the roaming WUID range this site is configured with. */
+
+bool P25WuidLookup::isKnownRangeWuid(uint32_t wuid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return (m_knownStart != 0U) && (wuid >= m_knownStart) && (wuid <= m_knownEnd);
 }
 
 /* Gets the number of assigned WUIDs. */

@@ -734,6 +734,9 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                     break;
                 case ExtendedFunctions::UNINHIBIT_ACK:
                     ::ActivityLogEx(LOG_P25, true, "radio uninhibit response from %u to %u", srcId, dstId);
+
+                    // the unit is a normal unit again; nothing stays pending for it (TIA-102.AABD-B 13.4.1)
+                    m_p25->m_suppData->ownUninhibitAcknowledged(dstId);
                     break;
                 // Dynamic Regroup
                 case ExtendedFunctions::DYN_REGRP_REQ_ACK:
@@ -815,10 +818,15 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                     break;
                 }
 
-                if (writeRF_TSDU_Grp_Aff_Rsp(srcId, dstId, grpNetId, grpSysId, groupId) == ResponseCode::REFUSED) {
+                const uint8_t affResponse = writeRF_TSDU_Grp_Aff_Rsp(srcId, dstId, grpNetId, grpSysId, groupId);
+                if (affResponse == ResponseCode::REFUSED) {
                     if (m_p25->m_demandUnitRegForRefusedAff) {
                         writeRF_TSDU_U_Reg_Cmd(srcId);
                     }
+                }
+                else if (affResponse == ResponseCode::ACCEPT) {
+                    // the unit makes its presence known: an uninhibit pending for it is aired again (TIA-102.AABD-B 13.4.1)
+                    m_p25->m_suppData->restartOwnUninhibit(srcId);
                 }
             }
             break;
@@ -961,7 +969,10 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 IS_SUPPORT_CONTROL_CHECK(tsbk->toString(true), TSBKO::ISP_LOC_REG_REQ, srcId);
 
                 VERBOSE_LOG_TSBK(tsbk->toString(true), srcId, dstId);
-                writeRF_TSDU_Loc_Reg_Rsp(srcId, dstId, tsbk->getGroup());
+                if (writeRF_TSDU_Loc_Reg_Rsp(srcId, dstId, tsbk->getGroup())) {
+                    // the unit makes its presence known: an uninhibit pending for it is aired again (TIA-102.AABD-B 13.4.1)
+                    m_p25->m_suppData->restartOwnUninhibit(srcId);
+                }
             }
             break;
             case TSBKO::ISP_AUTH_RESP:
@@ -1399,6 +1410,17 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                         // generate activity log entry
                         switch (iosp->getExtendedFunction()) {
                         // Standard
+                        case ExtendedFunctions::INHIBIT:
+                            // an inhibit replaces an uninhibit pending here for the unit (TIA-102.AABD-B 13.3.1)
+                            m_p25->m_suppData->ownInhibitAired(false, dstId);
+                            break;
+                        case ExtendedFunctions::UNINHIBIT:
+                            // an uninhibit aired for a unit registered here is held until the unit acknowledges it, as one
+                            //  the FNE relays to every site is held only by the site the unit is at (TIA-102.AABD-B 13.4.1)
+                            if (m_p25->m_affiliations->isUnitReg(dstId)) {
+                                m_p25->m_suppData->ownInhibitAired(true, dstId);
+                            }
+                            break;
                         case ExtendedFunctions::CHECK_ACK:
                             ::ActivityLogEx(LOG_P25, false, "radio check response from %u to %u", srcId, dstId);
                             break;
@@ -1407,6 +1429,9 @@ bool ControlSignaling::processNetwork(uint8_t* data, uint32_t len, lc::LC& contr
                             break;
                         case ExtendedFunctions::UNINHIBIT_ACK:
                             ::ActivityLogEx(LOG_P25, false, "radio uninhibit response from %u to %u", srcId, dstId);
+
+                            // the unit acknowledged at another site; nothing stays pending for it here
+                            m_p25->m_suppData->ownUninhibitAcknowledged(dstId);
                             break;
                         // Dynamic Regroup
                         case ExtendedFunctions::DYN_REGRP_REQ_ACK:
@@ -3983,6 +4008,11 @@ void ControlSignaling::writeRF_TSDU_U_Reg_Rsp(uint32_t srcId, uint32_t sysId)
 
     writeRF_TSDU_SBF_Imm(iosp.get(), true);
 
+    // the unit makes its presence known: an uninhibit pending for it is aired again (TIA-102.AABD-B 13.4.1)
+    if (iosp->getResponse() == ResponseCode::ACCEPT) {
+        m_p25->m_suppData->restartOwnUninhibit(srcId);
+    }
+
     // validate the source RID
     if (!acl::AccessControl::validateSrcId(srcId)) {
         denialInhibit(srcId); // inhibit source radio automatically
@@ -4312,9 +4342,10 @@ void ControlSignaling::denialInhibit(uint32_t srcId)
 
     // a roaming SU is never inhibited automatically: a radio inhibit is sent only when directed (TIA-102.AABD-B 13.3)
     //  and a roaming SU is authorized by its home system, not by this site's RID ACL; a pool address names a roaming
-    //  SU even once its WUID has lapsed
+    //  SU even once its WUID has lapsed, and so does an address in the roaming range this site is configured with
+    //  whether or not roaming is in effect here, as the site cannot tell such a unit from a visitor
     network::roaming::SUID suid;
-    if (m_p25->isRoamingWuid(srcId) || m_p25->roamingSource(srcId, suid)) {
+    if (m_p25->isRoamingWuid(srcId) || m_p25->m_wuidLookup->isKnownRangeWuid(srcId) || m_p25->roamingSource(srcId, suid)) {
         LogWarning(LOG_P25, P25_TSDU_STR ", denial, roaming unit not auto-inhibited, srcId = %u", srcId);
         return;
     }
@@ -4323,6 +4354,7 @@ void ControlSignaling::denialInhibit(uint32_t srcId)
     if (!acl::AccessControl::validateSrcId(srcId)) {
         LogWarning(LOG_P25, P25_TSDU_STR ", denial, system auto-inhibit RID, srcId = %u", srcId);
         writeRF_TSDU_Ext_Func(ExtendedFunctions::INHIBIT, WUID_FNE, srcId);
+        m_p25->m_suppData->ownInhibitAired(false, srcId);
     }
 }
 

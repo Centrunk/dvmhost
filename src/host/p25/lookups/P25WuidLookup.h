@@ -150,6 +150,22 @@ namespace p25
              */
             bool isPoolWuid(uint32_t wuid) const;
             /**
+             * @brief Records the roaming WUID range this site is configured with, whether or not roaming is in effect, so
+             *  that an address in it is still known to be a roaming unit's. The pool, assignments and this range are
+             *  independent: clear() and setPool() leave the range as it is.
+             * @param start First WUID of the range (inclusive).
+             * @param end Last WUID of the range (inclusive).
+             * @returns bool True if the range was recorded; false if it is invalid (no range is kept).
+             */
+            bool setKnownRange(uint32_t start, uint32_t end);
+            /**
+             * @brief Determines whether a WUID lies within the roaming WUID range this site is configured with, whether or
+             *  not roaming is in effect (setKnownRange()).
+             * @param wuid WUID to test.
+             * @returns bool True if a range is recorded and the WUID lies within it; otherwise, false.
+             */
+            bool isKnownRangeWuid(uint32_t wuid) const;
+            /**
              * @brief Gets the number of assigned WUIDs.
              * @returns uint32_t Number of assigned WUIDs.
              */
@@ -159,6 +175,8 @@ namespace p25
             mutable std::mutex m_mutex;
             uint32_t m_start;
             uint32_t m_end;
+            uint32_t m_knownStart;
+            uint32_t m_knownEnd;
             std::map<uint64_t, uint32_t> m_bySuid;
             std::map<uint32_t, SUID> m_byWuid;
 

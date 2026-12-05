@@ -519,6 +519,16 @@ namespace network
          */
         bool homeRecord(const roaming::SUID& suid, HomeRecord& record) const;
         /**
+         * @brief Determines whether this FNE, as home, records a home SU as served through a link. A unit that moved to
+         *  another serving RFSS stays served through its previous link for as long as the Home Deregistration toward it is
+         *  unanswered, since the previous serving RFSS has not released the unit before then and its tail of the call
+         *  still arrives on that link.
+         * @param suid Home SUID.
+         * @param link Link to test.
+         * @returns bool True if the home record, or an unanswered Home Deregistration of the unit, names the link; otherwise, false.
+         */
+        bool homeUnitServedVia(const roaming::SUID& suid, const P25RoamingLink& link) const;
+        /**
          * @brief Gets the served-roamer record of a roamer registered behind this FNE.
          * @param suid Roaming SUID.
          * @param[out] record Record; written only on success.

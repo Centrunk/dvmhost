@@ -120,6 +120,30 @@ namespace p25
          */
         void restartUninhibit(const network::roaming::SUID& suid);
         /**
+         * @brief Records that this host aired a Radio Inhibit or Radio Uninhibit to one of its own units (an operator's
+         *  command from REST, an FNE command aired from the network, or an automatic inhibit): a Radio Uninhibit stays
+         *  pending until the unit acknowledges it, so that it is aired again when the unit next makes its presence
+         *  known (TIA-102.AABD-B 13.4.1), and a Radio Inhibit ends a pending uninhibit of the unit. Only a control
+         *  channel host records, as only it sees its units register and affiliate.
+         * @param uninhibit Flag indicating a Radio Uninhibit; otherwise, a Radio Inhibit.
+         * @param address Unit ID of the own unit (its address on air).
+         */
+        void ownInhibitAired(bool uninhibit, uint32_t address);
+        /**
+         * @brief Ends the pending Radio Uninhibit of an own unit because the unit acknowledged it, here or at another
+         *  site of this system (TIA-102.AABD-B 13.4.1).
+         * @param address Unit ID of the own unit.
+         */
+        void ownUninhibitAcknowledged(uint32_t address);
+        /**
+         * @brief Airs a pending Radio Uninhibit of an own unit again when the unit makes its presence known by a unit
+         *  registration, a group affiliation or a location registration the site has just accepted (TIA-102.AABD-B
+         *  13.4.1). The uninhibit stays pending until the unit acknowledges it; nothing is aired when none is pending
+         *  or the unit is not registered here.
+         * @param address Unit ID of the own unit.
+         */
+        void restartOwnUninhibit(uint32_t address);
+        /**
          * @brief Sends an operator's Radio Inhibit or Radio Uninhibit of a roamer registered here to the FNE as SD_REQ
          *  with role calling serving, the source this system's General FNE address (an administrator, BACD 2.1.1.11,
          *  2.1.1.12), so that it reaches the roamer's home (BACD 5.4.1 - 5.4.3). The request is retransmitted until
@@ -217,6 +241,10 @@ namespace p25
         /** @brief Radio Uninhibit deliveries a roamer still registered here did not acknowledge, one per roamer, kept to
          *  air again at its next affiliation or location registration here (TIA-102.AABD-B 13.4.1). */
         std::vector<Delivery> m_pendingUninhibits;
+        /** @brief Unit IDs of own units whose Radio Uninhibit this host aired without an acknowledgement, kept to air it
+         *  again at the unit's next unit registration, group affiliation or location registration (TIA-102.AABD-B
+         *  13.4.1); it is aired once for each, and kept until the unit acknowledges it or a Radio Inhibit replaces it. */
+        std::vector<uint32_t> m_pendingOwnUninhibits;
         /** @brief Group request tag sequences this host sent, kept to recognize its own requests coming back. */
         std::vector<OwnTag> m_ownTags;
         /** @brief Last transaction ID allocated. */
@@ -363,11 +391,16 @@ namespace p25
          */
         bool processAcknowledgement(ActionList& actions, lc::TSBK* tsbk);
         /**
-         * @brief Ends the pending Radio Uninhibit of a roamer, after its acknowledgement or a new Radio Inhibit (caller
-         *  holds m_mutex).
-         * @param suid Home identity of the roamer.
+         * @brief Ends the pending Radio Uninhibit of a roamer, or of an own unit named by this system's identity, after
+         *  its acknowledgement or a new Radio Inhibit (caller holds m_mutex).
+         * @param suid Home identity of the unit.
          */
         void endPendingUninhibit(const network::roaming::SUID& suid);
+        /**
+         * @brief Holds the Radio Uninhibit of an own unit pending (caller holds m_mutex).
+         * @param address Unit ID of the own unit.
+         */
+        void holdOwnUninhibit(uint32_t address);
         /**
          * @brief Handles an SD_RSP for a request this host sent.
          * @param msg Decoded SD_RSP.
