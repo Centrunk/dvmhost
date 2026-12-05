@@ -12,6 +12,7 @@
 #include "common/network/roaming/P25Roaming.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 using namespace roamloop;
 using namespace network::roaming;
@@ -21,7 +22,8 @@ namespace {
     //  Constants
     // ---------------------------------------------------------------------------
 
-    const uint32_t WACN = 0xDEE00U;                                                 // both systems share one WACN
+    const uint32_t WACN = 0xDEE00U;                                                 // system A's WACN (and B's unless given)
+    const uint32_t WACN_X = 0xA4321U;                                               // system B's WACN in a world of two WACNs
     const uint32_t SYS_A = 0x13BU;                                                  // serving system of the roamer
     const uint32_t SYS_B = 0x911U;                                                  // home system of the roamer
 
@@ -65,25 +67,27 @@ namespace {
      *  System ID, 2-4 Source ID, 10-12 Source Address, 13-16 target WACN ID and System ID, 17-19 Target ID.
      * @param air_ Aired frame.
      * @param targetAddress Expected Target Address.
-     * @param srcSysId Expected source System ID (WACN ID is WACN).
+     * @param srcSysId Expected source System ID.
      * @param srcUnitId Expected Source ID.
      * @param srcAddress Expected Source Address (0 for "No unit").
-     * @param dstSysId Expected target System ID (WACN ID is WACN).
+     * @param dstSysId Expected target System ID.
      * @param dstUnitId Expected Target ID.
+     * @param srcNetId Expected source WACN ID.
+     * @param dstNetId Expected target WACN ID.
      */
     void checkExtendedOSP(const AirFrame& air_, uint32_t targetAddress, uint32_t srcSysId, uint32_t srcUnitId, uint32_t srcAddress,
-        uint32_t dstSysId, uint32_t dstUnitId)
+        uint32_t dstSysId, uint32_t dstUnitId, uint32_t srcNetId = WACN, uint32_t dstNetId = WACN)
     {
         const std::vector<uint8_t>& d = air_.pduData;
         REQUIRE(d.size() >= 20U);
         CHECK(air_.pduHeader.getOutbound());
         CHECK(air_.pduHeader.getBlocksToFollow() == 2U);
         CHECK(air_.pduHeader.getLLId() == targetAddress);
-        CHECK(((uint32_t)air_.pduHeader.getAMBTField8() << 12 | (uint32_t)air_.pduHeader.getAMBTField9() << 4 | (d[0U] >> 4)) == WACN);
+        CHECK(((uint32_t)air_.pduHeader.getAMBTField8() << 12 | (uint32_t)air_.pduHeader.getAMBTField9() << 4 | (d[0U] >> 4)) == srcNetId);
         CHECK((((uint32_t)(d[0U] & 0x0FU) << 8) | d[1U]) == srcSysId);
         CHECK(get24(d, 2U) == srcUnitId);
         CHECK(get24(d, 10U) == srcAddress);
-        CHECK((get24(d, 13U) >> 4) == WACN);
+        CHECK((get24(d, 13U) >> 4) == dstNetId);
         CHECK((get24(d, 14U) & 0xFFFU) == dstSysId);
         CHECK(get24(d, 17U) == dstUnitId);
     }
@@ -333,20 +337,22 @@ namespace {
     // ---------------------------------------------------------------------------
 
     /**
-     * @brief Two P25 systems on one WACN, each with its own real FNE and a real control channel host, the home
-     *  system's FNE linked upstream to the serving system's FNE as a neighbour, the way a deployment joins them.
+     * @brief Two P25 systems, on one WACN or on two, each with its own real FNE and a real control channel host, the
+     *  home system's FNE linked upstream to the serving system's FNE as a neighbour, the way a deployment joins them.
      */
     class TwoSystems {
     public:
         /**
          * @brief Initializes a new instance of the TwoSystems class and logs every endpoint in.
          * @param login Flag indicating every endpoint logs in during construction.
+         * @param netIdB WACN ID of system B (system A's WACN unless the world spans two WACNs).
          */
-        explicit TwoSystems(bool login = true) :
+        explicit TwoSystems(bool login = true, uint32_t netIdB = WACN) :
+            netB(netIdB),
             fneA("FNE-A", FNE_A_ID, FNE_A_PORT, WACN, SYS_A),
-            fneB("FNE-B", FNE_B_ID, FNE_B_PORT, WACN, SYS_B),
+            fneB("FNE-B", FNE_B_ID, FNE_B_PORT, netIdB, SYS_B),
             hostA1("HOST-A1", HOST_A1_ID, HOST_A1_PORT, FNE_A_PORT, p25::SiteData(WACN, SYS_A, 1U, 1U, 1U, 1U, 1U, 0x00U, 0)),
-            hostB1("HOST-B1", HOST_B1_ID, HOST_B1_PORT, FNE_B_PORT, p25::SiteData(WACN, SYS_B, 1U, 1U, 1U, 1U, 1U, 0x00U, 0)),
+            hostB1("HOST-B1", HOST_B1_ID, HOST_B1_PORT, FNE_B_PORT, p25::SiteData(netIdB, SYS_B, 1U, 1U, 1U, 1U, 1U, 0x00U, 0)),
             linkB(new LoopbackPeerNetwork(FNE_A_PORT, LINK_B_ID)),
             fabric()
         {
@@ -355,11 +361,11 @@ namespace {
 
             // FNE B's upstream link to FNE A offers system B's identity with unit call control and names FNE B as its
             //  master, as HostFNE::createPeerNetworks() sets it up
-            linkB->setMetadata("FNE-B", 0U, 0U, 0.0F, 0.0F, 0U, 0U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN, SYS_B, 1U, 1U);
+            linkB->setMetadata("FNE-B", 0U, 0U, 0.0F, 0.0F, 0U, 0U, 0U, 0.0F, 0.0F, 0, "", 1U, netB, SYS_B, 1U, 1U);
             linkB->setLookups(&fneB.radios, &fneB.talkgroups);
             linkB->setPeerLookups(&fneB.peers);
             linkB->setMasterPeerId(FNE_B_ID);
-            linkB->setP25RoamingIdentity(WACN, SYS_B, 0U);
+            linkB->setP25RoamingIdentity(netB, SYS_B, 0U);
             linkB->setP25RoamingUnitCall(true);
             fneB.upstream.push_back(linkB);
             FNETestHooks::attachUpstreamPeer(fneB.traffic, LINK_B_ID, linkB);
@@ -371,7 +377,7 @@ namespace {
             fabric.addLink(linkB, LINK_B_PORT);
 
             hostA1.network->setMetadata("HOST-A1", 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN, SYS_A, 1U, 1U);
-            hostB1.network->setMetadata("HOST-B1", 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN, SYS_B, 1U, 1U);
+            hostB1.network->setMetadata("HOST-B1", 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U, netB, SYS_B, 1U, 1U);
             hostA1.configureRoamingControl();
             hostB1.configureRoamingControl();
 
@@ -386,7 +392,9 @@ namespace {
             REQUIRE(fneB.loadRoamingConfig("p25RoamingGroupSystems:\n  - netId: \"DEE00\"\n    sysId: \"13B\"\n"
                 "    talkgroups:\n      - 4001\n"));
             yaml::Node map;
-            REQUIRE(yaml::Parse(map, std::string("roamingGroupMap:\n  - DEE00.911.0FA1=600\n")));
+            char mapText[64];
+            ::snprintf(mapText, sizeof(mapText), "roamingGroupMap:\n  - %05X.911.0FA1=600\n", netB);
+            REQUIRE(yaml::Parse(map, std::string(mapText)));
             REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*hostA1.control, map["roamingGroupMap"], true));
 
             if (login) {
@@ -413,10 +421,31 @@ namespace {
         uint32_t registerRoamerAtA()
         {
             uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
-            unitRegRequest(WACN, SYS_B, ROAMER, raw);
+            unitRegRequest(netB, SYS_B, ROAMER, raw);
             REQUIRE(hostA1.rf(raw));
             REQUIRE(fabric.pump());
             hostA1.drainAir();
+
+            // an SU of another WACN is answered in the extended format (TIA-102.AABC-E 6.2.21.2): header octets 8 - 9
+            //  its WACN ID b19 - b4, data octets 0 - 1 its WACN ID b3 - b0 and System ID, 2 - 4 its Unit ID, octet 5 the
+            //  RV, header Source Address its WUID
+            if (netB != WACN) {
+                CHECK(hostA1.aired(p25::defines::TSBKO::IOSP_U_REG).empty());
+                const std::vector<AirFrame> ext = hostA1.airedAMBT(p25::defines::TSBKO::IOSP_U_REG);
+                if (ext.empty() || ext.back().pduData.size() < 6U ||
+                    (ext.back().pduData[5U] & 0x03U) != p25::defines::ResponseCode::ACCEPT) {
+                    return 0U;
+                }
+
+                const AirFrame& air_ = ext.back();
+                CHECK(air_.pduHeader.getBlocksToFollow() == 1U);
+                CHECK((((uint32_t)air_.pduHeader.getAMBTField8() << 12) | ((uint32_t)air_.pduHeader.getAMBTField9() << 4) |
+                    (air_.pduData[0U] >> 4)) == netB);
+                CHECK((((uint32_t)(air_.pduData[0U] & 0x0FU) << 8) | air_.pduData[1U]) == SYS_B);
+                CHECK(get24(air_.pduData, 2U) == ROAMER);
+                return air_.pduHeader.getLLId();
+            }
+
             const std::vector<std::vector<uint8_t>> rsp = hostA1.aired(p25::defines::TSBKO::IOSP_U_REG);
             if (rsp.empty() || ((rsp.back()[2U] >> 4) & 0x03U) != p25::defines::ResponseCode::ACCEPT) {
                 return 0U;
@@ -435,7 +464,7 @@ namespace {
         bool registerOwnUnit(LoopbackHost& host, uint32_t sysId, uint32_t unitId)
         {
             uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
-            unitRegRequest(WACN, sysId, unitId, raw);
+            unitRegRequest((&host == &hostB1) ? netB : WACN, sysId, unitId, raw);
             REQUIRE(host.rf(raw));
             REQUIRE(fabric.pump());
             host.drainAir();
@@ -491,6 +520,7 @@ namespace {
             return blocks;
         }
 
+        uint32_t netB;                              //!< WACN ID of system B.
         LoopbackFNE fneA;                           //!< System A's FNE (serving system of the roamer).
         LoopbackFNE fneB;                           //!< System B's FNE (home system of the roamer).
         LoopbackHost hostA1;                        //!< System A control channel host.
@@ -502,7 +532,8 @@ namespace {
 
 TEST_CASE("P25 roaming loopback: real hosts and FNEs log in and negotiate roaming", "[p25][roaming][roamloop][login]")
 {
-    TwoSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TwoSystems world(true, netB);
 
     CHECK(world.hostA1.network->getStatus() == network::NET_STAT_RUNNING);
     CHECK(world.hostB1.network->getStatus() == network::NET_STAT_RUNNING);
@@ -514,13 +545,14 @@ TEST_CASE("P25 roaming loopback: real hosts and FNEs log in and negotiate roamin
     CHECK(world.hostA1.network->getMasterP25SysId() == SYS_A);
     CHECK(world.hostA1.network->isMasterP25UnitCall());
     CHECK(world.hostB1.network->isP25RoamingActive());
+    CHECK(world.hostB1.network->getMasterP25NetId() == netB);
     CHECK(world.hostB1.network->getMasterP25SysId() == SYS_B);
 
     // FNE B's upstream link negotiated roaming with FNE A, and each FNE's roaming service holds the other system's link
     CHECK(world.linkB->isP25RoamingActive());
     CHECK(world.linkB->getMasterP25SysId() == SYS_A);
     network::P25RoamingLink toB;
-    REQUIRE(world.fneA.traffic.roaming()->systemLink(WACN, SYS_B, toB));
+    REQUIRE(world.fneA.traffic.roaming()->systemLink(netB, SYS_B, toB));
     CHECK(toB.peerId == LINK_B_ID);
     CHECK_FALSE(toB.upstream);
     network::P25RoamingLink toA;
@@ -535,8 +567,9 @@ TEST_CASE("P25 roaming loopback: real hosts and FNEs log in and negotiate roamin
 
 TEST_CASE("P25 roaming loopback: a roamer registers at a serving site through its home and deregisters", "[p25][roaming][roamloop][registration]")
 {
-    TwoSystems world;
-    const SUID roamer = { WACN, SYS_B, ROAMER };
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TwoSystems world(true, netB);
+    const SUID roamer = { netB, SYS_B, ROAMER };
 
     const uint32_t wuid = world.registerRoamerAtA();
     CHECK(wuid == WUID_START);
@@ -555,7 +588,7 @@ TEST_CASE("P25 roaming loopback: a roamer registers at a serving site through it
     // the roamer deregisters at A (U_DE_REG_REQ carries the SUID, TIA-102.AABC-D 6.1.17): both records are cleared
     world.hostA1.clearAir();
     uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
-    unitDeregRequest(WACN, SYS_B, ROAMER, raw);
+    unitDeregRequest(netB, SYS_B, ROAMER, raw);
     REQUIRE(world.hostA1.rf(raw));
     REQUIRE(world.fabric.pump());
     world.hostA1.drainAir();
@@ -568,7 +601,8 @@ TEST_CASE("P25 roaming loopback: a roamer calls a unit of its home system across
 {
     using namespace p25::defines;
 
-    TwoSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TwoSystems world(true, netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.registerHomeUnitAtB(HOME_UNIT_B));
@@ -578,7 +612,7 @@ TEST_CASE("P25 roaming loopback: a roamer calls a unit of its home system across
     // the roamer asks for a call to the home unit by its full identity (it has no address at the serving site)
     world.hostA1.select();
     REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control,
-        extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, WACN, SYS_B, HOME_UNIT_B)));
+        extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, netB, SYS_B, HOME_UNIT_B)));
     REQUIRE(world.fabric.pump());
     world.hostA1.drainAir();
     world.hostB1.drainAir();
@@ -609,9 +643,9 @@ TEST_CASE("P25 roaming loopback: a roamer calls a unit of its home system across
     const std::vector<AirFrame> gA = world.hostA1.airedAMBT(TSBKO::IOSP_UU_VCH);
     REQUIRE(gA.size() == 1U);
     CHECK(gA[0U].pduHeader.getLLId() == wuid);
-    CHECK(gA[0U].pduData[0U] == 0xDEU);                                            // source WACN ID $DEE00
-    CHECK(gA[0U].pduData[1U] == 0xE0U);
-    CHECK(gA[0U].pduData[2U] == 0x09U);                                            // source System ID $911
+    CHECK(gA[0U].pduData[0U] == ((netB >> 12) & 0xFFU));                                // source WACN ID
+    CHECK(gA[0U].pduData[1U] == ((netB >> 4) & 0xFFU));
+    CHECK(gA[0U].pduData[2U] == (uint8_t)(((netB & 0x0FU) << 4) | ((SYS_B >> 8) & 0x0FU)));    // source System ID $911
     CHECK(gA[0U].pduData[3U] == 0x11U);
     CHECK(get24(gA[0U].pduData, 4U) == ROAMER);
     CHECK(HostTestHooks::p25IsU2UGranted(*world.hostA1.control, wuid, 0U));
@@ -657,7 +691,8 @@ TEST_CASE("P25 roaming loopback: a unit of one system calls a unit of the other 
 {
     using namespace p25::defines;
 
-    TwoSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TwoSystems world(true, netB);
     REQUIRE(world.registerOwnUnit(world.hostA1, SYS_A, OWN_A));
     REQUIRE(world.registerHomeUnitAtB(HOME_UNIT_B));
     world.hostA1.clearAir();
@@ -677,9 +712,9 @@ TEST_CASE("P25 roaming loopback: a unit of one system calls a unit of the other 
     const std::vector<AirFrame> ansReq = world.hostA1.airedAMBT(TSBKO::IOSP_UU_ANS);
     REQUIRE(ansReq.size() == 1U);
     CHECK(ansReq[0U].pduHeader.getLLId() == OWN_A);
-    CHECK(ansReq[0U].pduData[1U] == 0xDEU);                                        // calling WACN ID $DEE00
-    CHECK(ansReq[0U].pduData[2U] == 0xE0U);
-    CHECK(ansReq[0U].pduData[3U] == 0x09U);                                        // calling System ID $911
+    CHECK(ansReq[0U].pduData[1U] == ((netB >> 12) & 0xFFU));                            // calling WACN ID
+    CHECK(ansReq[0U].pduData[2U] == ((netB >> 4) & 0xFFU));
+    CHECK(ansReq[0U].pduData[3U] == (uint8_t)(((netB & 0x0FU) << 4) | ((SYS_B >> 8) & 0x0FU)));    // calling System ID $911
     CHECK(ansReq[0U].pduData[4U] == 0x11U);
     CHECK(get24(ansReq[0U].pduData, 5U) == HOME_UNIT_B);
 
@@ -700,9 +735,9 @@ TEST_CASE("P25 roaming loopback: a unit of one system calls a unit of the other 
     const std::vector<AirFrame> gA = world.hostA1.airedAMBT(TSBKO::IOSP_UU_VCH);
     REQUIRE(gA.size() == 1U);
     CHECK(gA[0U].pduHeader.getLLId() == 0U);
-    CHECK(gA[0U].pduData[0U] == 0xDEU);                                            // source WACN ID $DEE00
-    CHECK(gA[0U].pduData[1U] == 0xE0U);
-    CHECK(gA[0U].pduData[2U] == 0x09U);                                            // source System ID $911
+    CHECK(gA[0U].pduData[0U] == ((netB >> 12) & 0xFFU));                                // source WACN ID
+    CHECK(gA[0U].pduData[1U] == ((netB >> 4) & 0xFFU));
+    CHECK(gA[0U].pduData[2U] == (uint8_t)(((netB & 0x0FU) << 4) | ((SYS_B >> 8) & 0x0FU)));    // source System ID $911
     CHECK(gA[0U].pduData[3U] == 0x11U);
     CHECK(get24(gA[0U].pduData, 4U) == HOME_UNIT_B);
     CHECK(get24(gA[0U].pduData, 7U) == OWN_A);
@@ -731,7 +766,8 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
 {
     using namespace p25::defines;
 
-    TwoSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TwoSystems world(true, netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.registerHomeUnitAtB(HOME_UNIT_B));
@@ -744,7 +780,7 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         // the roamer alerts the home unit by its full identity: pending at A, aired at B with the roamer named by its
         //  own address in system B
         world.hostA1.select();
-        REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control, extendedCallAlert(wuid, WACN, SYS_B, HOME_UNIT_B)));
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control, extendedCallAlert(wuid, netB, SYS_B, HOME_UNIT_B)));
         REQUIRE(world.fabric.pump());
         world.hostA1.drainAir();
         world.hostB1.drainAir();
@@ -753,7 +789,7 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         // the pending acknowledgement names the roamer alone, by its home WACN ID, System ID and Target ID (AIV 1, EX 1)
         CHECK((ack.back()[2U] & 0xC0U) == 0xC0U);
         const uint32_t system = (get24(ack.back(), 3U) << 8) | ack.back()[6U];
-        CHECK((system >> 12) == WACN);
+        CHECK((system >> 12) == netB);
         CHECK((system & 0xFFFU) == SYS_B);
         CHECK(get24(ack.back(), 7U) == ROAMER);
 
@@ -772,7 +808,7 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         CHECK(world.hostA1.aired(TSBKO::IOSP_ACK_RSP).empty());
         const std::vector<AirFrame> extAck = world.hostA1.airedAMBT(TSBKO::IOSP_ACK_RSP);
         REQUIRE_FALSE(extAck.empty());
-        checkExtendedOSP(extAck.back(), wuid, SYS_B, HOME_UNIT_B, 0U, SYS_B, ROAMER);
+        checkExtendedOSP(extAck.back(), wuid, SYS_B, HOME_UNIT_B, 0U, SYS_B, ROAMER, netB, netB);
         CHECK((extAck.back().pduData[9U] & 0x3FU) == TSBKO::IOSP_CALL_ALRT);
         CHECK(world.hostA1.aired(TSBKO::OSP_DENY_RSP).empty());
     }
@@ -787,7 +823,7 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         CHECK(world.hostA1.aired(TSBKO::IOSP_MSG_UPDT).empty());
         const std::vector<AirFrame> msg = world.hostA1.airedAMBT(TSBKO::IOSP_MSG_UPDT);
         REQUIRE_FALSE(msg.empty());
-        checkExtendedOSP(msg.back(), wuid, SYS_A, OWN_A, OWN_A, SYS_B, ROAMER);
+        checkExtendedOSP(msg.back(), wuid, SYS_A, OWN_A, OWN_A, SYS_B, ROAMER, WACN, netB);
         CHECK(msg.back().pduData[5U] == 0x12U);                                    // message
         CHECK(msg.back().pduData[6U] == 0x34U);
 
@@ -799,7 +835,7 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         CHECK(world.hostA1.aired(TSBKO::IOSP_ACK_RSP).empty());
         const std::vector<AirFrame> ack = world.hostA1.airedAMBT(TSBKO::IOSP_ACK_RSP);
         REQUIRE_FALSE(ack.empty());
-        checkExtendedOSP(ack.back(), OWN_A, SYS_B, ROAMER, wuid, SYS_A, OWN_A);
+        checkExtendedOSP(ack.back(), OWN_A, SYS_B, ROAMER, wuid, SYS_A, OWN_A, netB, WACN);
         CHECK((ack.back().pduData[9U] & 0x3FU) == TSBKO::IOSP_MSG_UPDT);
     }
 
@@ -812,7 +848,7 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         CHECK(world.hostA1.aired(TSBKO::IOSP_STS_UPDT).empty());
         const std::vector<AirFrame> sts = world.hostA1.airedAMBT(TSBKO::IOSP_STS_UPDT);
         REQUIRE_FALSE(sts.empty());
-        checkExtendedOSP(sts.back(), OWN_A, SYS_B, ROAMER, wuid, SYS_A, OWN_A);
+        checkExtendedOSP(sts.back(), OWN_A, SYS_B, ROAMER, wuid, SYS_A, OWN_A, netB, WACN);
         CHECK(sts.back().pduData[5U] == 0xA5U);                                    // user status
         CHECK(sts.back().pduData[6U] == 0x5AU);                                    // unit status
 
@@ -824,13 +860,13 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         CHECK(world.hostA1.aired(TSBKO::IOSP_ACK_RSP).empty());
         const std::vector<AirFrame> ack = world.hostA1.airedAMBT(TSBKO::IOSP_ACK_RSP);
         REQUIRE_FALSE(ack.empty());
-        checkExtendedOSP(ack.back(), wuid, SYS_A, OWN_A, OWN_A, SYS_B, ROAMER);
+        checkExtendedOSP(ack.back(), wuid, SYS_A, OWN_A, OWN_A, SYS_B, ROAMER, WACN, netB);
         CHECK((ack.back().pduData[9U] & 0x3FU) == TSBKO::IOSP_STS_UPDT);
     }
 
     SECTION("Unacknowledged_Delivery_Times_Out_As_A_Deny") {
         world.hostA1.select();
-        REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control, extendedCallAlert(wuid, WACN, SYS_B, HOME_UNIT_B)));
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control, extendedCallAlert(wuid, netB, SYS_B, HOME_UNIT_B)));
         REQUIRE(world.fabric.pump());
         world.hostA1.clearAir();
 
@@ -857,13 +893,14 @@ TEST_CASE("P25 roaming loopback: a roamer joins and talks on a group of its home
 {
     using namespace p25::defines;
 
-    TwoSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TwoSystems world(true, netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     world.hostA1.clearAir();
 
     world.hostA1.select();
-    REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control, extendedGroupAff(wuid, WACN, SYS_B, GROUP_B)));
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control, extendedGroupAff(wuid, netB, SYS_B, GROUP_B)));
     REQUIRE(world.fabric.pump());
     world.hostA1.drainAir();
 
@@ -872,9 +909,9 @@ TEST_CASE("P25 roaming loopback: a roamer joins and talks on a group of its home
     const std::vector<AirFrame> rsp = world.hostA1.airedAMBT(TSBKO::IOSP_GRP_AFF);
     REQUIRE(rsp.size() == 1U);
     CHECK(rsp[0U].pduHeader.getLLId() == wuid);
-    CHECK(rsp[0U].pduHeader.getAMBTField8() == 0xDEU);                             // group WACN ID $DEE00
-    CHECK(rsp[0U].pduHeader.getAMBTField9() == 0xE0U);
-    CHECK(rsp[0U].pduData[0U] == 0x09U);                                           // group System ID $911
+    CHECK(rsp[0U].pduHeader.getAMBTField8() == ((netB >> 12) & 0xFFU));                 // group WACN ID
+    CHECK(rsp[0U].pduHeader.getAMBTField9() == ((netB >> 4) & 0xFFU));
+    CHECK(rsp[0U].pduData[0U] == (uint8_t)(((netB & 0x0FU) << 4) | ((SYS_B >> 8) & 0x0FU)));   // group System ID $911
     CHECK(rsp[0U].pduData[1U] == 0x11U);
     CHECK(((uint32_t)rsp[0U].pduData[2U] << 8 | rsp[0U].pduData[3U]) == GROUP_B);
     CHECK(((uint32_t)rsp[0U].pduData[6U] << 8 | rsp[0U].pduData[7U]) == WGID_A);
@@ -882,8 +919,8 @@ TEST_CASE("P25 roaming loopback: a roamer joins and talks on a group of its home
     CHECK(HostTestHooks::p25IsGroupAff(*world.hostA1.control, wuid, WGID_A));
     world.hostA1.clearAir();
 
-    const network::roaming::SGID sgid = { WACN, SYS_B, GROUP_B };
-    const network::roaming::SUID roamer = { WACN, SYS_B, ROAMER };
+    const network::roaming::SGID sgid = { netB, SYS_B, GROUP_B };
+    const network::roaming::SUID roamer = { netB, SYS_B, ROAMER };
 
     SECTION("Talk_Spurt_Granted_By_The_Group_Home") {
         // GRP_V_REQ on the mapped talkgroup goes to the group home through both FNEs and comes back as a grant
@@ -1426,7 +1463,8 @@ TEST_CASE("P25 roaming loopback: an operator's inhibit and uninhibit of a roamer
 {
     using namespace p25::defines;
 
-    TwoSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TwoSystems world(true, netB);
     const std::string groupSystems = "p25RoamingGroupSystems:\n  - netId: \"DEE00\"\n    sysId: \"13B\"\n    talkgroups:\n      - 4001\n";
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid != 0U);
@@ -1519,5 +1557,70 @@ TEST_CASE("P25 roaming loopback: an operator's inhibit and uninhibit of a roamer
         CHECK(world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT).empty());
         CHECK(world.hostA1.aired(TSBKO::IOSP_EXT_FNCT).empty());
         CHECK_FALSE(world.fneB.traffic.roaming()->isHomeUnitInhibited(ROAMER));
+    }
+}
+
+TEST_CASE("P25 roaming loopback: a roamer of an unknown system of another WACN or of a WACN in BEE00 - BEEFF is refused",
+    "[p25][roaming][roamloop][registration][wacn]")
+{
+    using namespace p25::defines;
+
+    // system B lies in another WACN; both FNEs reach each other
+    TwoSystems world(true, WACN_X);
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+
+    // the WACN ID and System ID an extended U_REG_RSP names (TIA-102.AABC-E 6.2.21.2)
+    auto named = [](const AirFrame& air_) -> std::pair<uint32_t, uint32_t> {
+        const uint32_t netId = ((uint32_t)air_.pduHeader.getAMBTField8() << 12) | ((uint32_t)air_.pduHeader.getAMBTField9() << 4) |
+            (air_.pduData[0U] >> 4);
+        return std::make_pair(netId, ((uint32_t)(air_.pduData[0U] & 0x0FU) << 8) | air_.pduData[1U]);
+    };
+
+    SECTION("Unknown_System_Of_Another_WACN_Times_Out_As_Unreachable") {
+        // no FNE reaches system $54321.$911: the serving FNE has no route and the site host answers once its home timer
+        //  expires, as it does for an unknown system of its own WACN
+        const SUID unknown = { 0x54321U, SYS_B, ROAMER };
+        unitRegRequest(unknown.netId, unknown.sysId, unknown.unitId, raw);
+        REQUIRE(world.hostA1.rf(raw));
+        REQUIRE(world.fabric.pump());
+        world.hostA1.drainAir();
+        CHECK(world.hostA1.airedAMBT(TSBKO::IOSP_U_REG).empty());
+        REQUIRE(world.fabric.advance(network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS + 1000U));
+        world.hostA1.drainAir();
+
+        const std::vector<AirFrame> rsp = world.hostA1.airedAMBT(TSBKO::IOSP_U_REG);
+        REQUIRE(rsp.size() == 1U);
+        REQUIRE(rsp[0U].pduData.size() >= 6U);
+        CHECK(rsp[0U].pduHeader.getLLId() == 0U);
+        CHECK(named(rsp[0U]) == std::make_pair(0x54321U, SYS_B));
+        CHECK(get24(rsp[0U].pduData, 2U) == ROAMER);
+        CHECK((rsp[0U].pduData[5U] & 0x03U) == ResponseCode::DENY);
+        network::P25RoamingService::ServingRecord serving;
+        CHECK_FALSE(world.fneA.traffic.roaming()->servingRecord(unknown, serving));
+        CHECK(world.hostA1.aired(TSBKO::IOSP_U_REG).empty());
+    }
+
+    for (uint32_t netId : { 0xBEE00U, 0xBEE42U, 0xBEEFFU }) {
+        DYNAMIC_SECTION("Protected_WACN_Refused_At_Once_" << std::hex << netId) {
+            // a unit presenting a home WACN in the protected range is denied on air at once and nothing leaves the site
+            const SUID unit = { netId, SYS_B, ROAMER };
+            world.hostA1.clearAir();
+            unitRegRequest(netId, SYS_B, ROAMER, raw);
+            REQUIRE(world.hostA1.rf(raw));
+            REQUIRE(world.fabric.pump());
+            world.hostA1.drainAir();
+
+            const std::vector<AirFrame> rsp = world.hostA1.airedAMBT(TSBKO::IOSP_U_REG);
+            REQUIRE(rsp.size() == 1U);
+            REQUIRE(rsp[0U].pduData.size() >= 6U);
+            CHECK(rsp[0U].pduHeader.getLLId() == 0U);
+            CHECK(named(rsp[0U]) == std::make_pair(netId, SYS_B));
+            CHECK((rsp[0U].pduData[5U] & 0x03U) == ResponseCode::DENY);
+            CHECK(world.fneA.traffic.roaming()->pendingCount() == 0U);
+            network::P25RoamingService::ServingRecord serving;
+            CHECK_FALSE(world.fneA.traffic.roaming()->servingRecord(unit, serving));
+            network::P25RoamingService::HomeRecord home;
+            CHECK_FALSE(world.fneB.traffic.roaming()->homeRecord(unit, home));
+        }
     }
 }

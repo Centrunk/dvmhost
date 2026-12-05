@@ -752,23 +752,47 @@ namespace p25
         /**
          * @brief Configures roaming unit registration and the roaming WUID pool.
          *  Any validation error is logged and leaves roaming disabled; there is no permissive fallback.
-         * @param allow Flag indicating whether SUs homed to other System IDs in this WACN may register.
-         * @param sysIds Home System IDs permitted to roam here; empty permits any System ID in this WACN.
+         * @param allow Flag indicating whether SUs homed to other systems (of this or another WACN) may register.
+         * @param sysIds Home systems permitted to roam here, as roamingSystemEntry() values; empty permits any other
+         *  system. An entry in the WACN range BEE00 - BEEFF, or naming this site's system, is a validation error.
          * @param wuidStart First WUID of the roaming pool (inclusive).
          * @param wuidEnd Last WUID of the roaming pool (inclusive).
          * @returns bool True if the configuration was applied (including disabling roaming); false on validation error.
          */
         bool configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, uint32_t wuidStart, uint32_t wuidEnd);
         /**
-         * @brief Parses the roaming home System ID list (roamingSysIds).
-         *  An absent key, an empty value, or `[]` is an empty list. Any other scalar, or any entry that is not
-         *  a clean hexadecimal value of at most $FFF, is rejected rather than read as an empty (permit any
-         *  System ID) list.
+         * @brief Parses the roaming home system list (roamingSysIds).
+         *  An absent key, an empty value, or `[]` is an empty list. Each entry is a System ID (hexadecimal, at
+         *  most $FFF) naming a system of this site's WACN, or `WACN.SYSID` (hexadecimal, WACN ID 1 - $FFFFF)
+         *  naming a system of that WACN. Any other scalar, or any malformed entry, is rejected rather than read as
+         *  an empty (permit any system) list.
          * @param node roamingSysIds configuration node.
-         * @param[out] sysIds Parsed System IDs; empty when the key is absent.
-         * @returns bool True if the key is absent or a list of valid System IDs; otherwise, false.
+         * @param[out] sysIds Parsed entries as roamingSystemEntry() values; empty when the key is absent.
+         * @returns bool True if the key is absent or a list of well formed entries; otherwise, false.
          */
         static bool parseRoamingSysIds(yaml::Node& node, std::vector<uint32_t>& sysIds);
+        /**
+         * @brief Builds a roamingSysIds entry: the WACN ID in bits 31 - 12 and the System ID in bits 11 - 0.
+         * @param netId WACN ID, or 0 for this site's WACN.
+         * @param sysId System ID.
+         * @returns uint32_t roamingSysIds entry.
+         */
+        static uint32_t roamingSystemEntry(uint32_t netId, uint32_t sysId);
+        /**
+         * @brief Checks whether a roamingSysIds entry names a system.
+         * @param entry roamingSysIds entry (roamingSystemEntry()).
+         * @param netId WACN ID of the system.
+         * @param sysId System ID of the system.
+         * @returns bool True if the entry names the system; otherwise, false.
+         */
+        bool roamingSystemEntryMatches(uint32_t entry, uint32_t netId, uint32_t sysId) const;
+        /**
+         * @brief Checks whether roamingSysIds permits an SU of a home system to register here.
+         * @param netId WACN ID of the home system.
+         * @param sysId System ID of the home system.
+         * @returns bool True if the list is empty or names the system; otherwise, false.
+         */
+        bool isRoamingHomePermitted(uint32_t netId, uint32_t sysId) const;
         /**
          * @brief Parses the map of groups homed in other systems to local talkgroups (roamingGroupMap).
          *  Each entry is `WACN.SYSID.GROUPID=TGID`: the group's home WACN ID, System ID and Group ID in

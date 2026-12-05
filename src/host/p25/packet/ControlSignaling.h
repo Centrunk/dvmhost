@@ -546,19 +546,14 @@ namespace p25
              */
             void writeRF_TSDU_U_Reg_Rsp(uint32_t srcId, uint32_t sysId);
             /**
-             * @brief Helper to write an extended format unit registration denial (REG_DENY, no WUID assigned) to an
-             *  SU of another WACN (TIA-102.AABC-D 6.2.21.2).
-             * @param suid SUID (WACN ID, System ID, Unit ID) from the unit registration request.
-             */
-            void writeRF_TSDU_U_Reg_Rsp_Foreign_WACN(const lookups::P25WuidLookup::SUID& suid);
-            /**
              * @brief Helper to write a unit registration refusal (REG_REFUSED) to a home SU whose Unit ID lies inside
              *  the roaming WUID pool, where it would collide with roaming WUIDs.
              * @param unitId SUID Unit ID from the unit registration request.
              */
             void writeRF_TSDU_U_Reg_Rsp_Pool_Conflict(uint32_t unitId);
             /**
-             * @brief Writes an abbreviated U_REG_RSP for a roaming SU (TIA-102.AABC-D 6.2.21.1).
+             * @brief Writes the U_REG_RSP for a roaming SU: the abbreviated format when the SU's WACN ID is this site's
+             *  (TIA-102.AABC-E 6.2.21.1), otherwise the extended format naming the SU's WACN ID (6.2.21.2).
              * @param suid Roaming SUID.
              * @param response Response code (ResponseCode::ACCEPT, FAIL or DENY).
              * @param wuid Source Address: the assigned WUID, or 0 ("No one") when none.

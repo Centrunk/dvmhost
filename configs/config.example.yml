@@ -338,15 +338,17 @@ protocols:
         wuidValidity: 0
         # Flag indicating the host requires LLA verification before allowing unit registration.
         requireLLAForReg: false
-        # Flag indicating whether SUs homed to other systems within this WACN may register here.
+        # Flag indicating whether SUs homed to other systems, in this WACN or another, may register here.
         #   Roaming SUs are assigned a WUID from the pool below. They are not LLA-authenticated,
-        #   even when requireLLAForReg is enabled; admission relies on WACN and roamingSysIds.
+        #   even when requireLLAForReg is enabled; admission relies on their home system and roamingSysIds.
+        #   An SU whose home WACN ID lies in BEE00 - BEEFF is always denied.
         #   The FNE this host logs in to must have systemIdentityEnforcement enabled and a p25SysId set
         #   (see fne-config.example.yml); otherwise every roamer registration fails.
         allowRoaming: false
-        # Home System IDs permitted to roam here (list of hex strings, e.g. "2A5"; $000 and this site's
-        #   System ID are invalid). Empty ([]) permits any System ID in this WACN. Only used when
-        #   allowRoaming is enabled; an invalid list disables roaming.
+        # Home systems permitted to roam here (list of hex strings: "SYSID" for a system of this WACN, e.g. "2A5",
+        #   or "WACN.SYSID" for a system of any WACN, e.g. "BB801.2A5"; System ID $000, this site's own system and
+        #   a WACN ID in BEE00 - BEEFF are invalid). Empty ([]) permits any other system of any WACN except
+        #   BEE00 - BEEFF. Only used when allowRoaming is enabled; an invalid list disables roaming.
         roamingSysIds: []
         # First WUID of the inclusive pool assigned to roaming SUs (decimal, 1 - 16777211). Must not
         #   overlap any home unit ID; requires roamingWuidEnd. Roaming is disabled while the pool is invalid.
@@ -364,7 +366,7 @@ protocols:
         roamingAllowUnverified: false
         # Groups homed in other systems that are served on a local talkgroup (list of WACN.SYSID.GROUPID=TGID
         #   entries, e.g. "BB801.2A5.01F4=500": the group's home WACN ID, System ID and Group ID in hex, and the
-        #   local talkgroup in decimal, 1 - 65534). Used only with allowRoaming. Applies to extended group
+        #   local talkgroup in decimal, 1 - 65534; a WACN ID in BEE00 - BEEFF is invalid). Used only with allowRoaming. Applies to extended group
         #   affiliation requests and to abbreviated requests from roaming SUs naming another System ID. On a host
         #   without a control channel (conventional or DVRS), a mapped talkgroup is sent to the network as its
         #   group and the host holds every mapped group at the FNE without an affiliated unit. An invalid list is

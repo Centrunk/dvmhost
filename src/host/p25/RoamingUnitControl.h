@@ -39,9 +39,9 @@ namespace p25
 
     /**
      * @brief Implements roaming SU control at a control channel host: the classification of an inbound source as a
-     *  roaming SU (an SU homed to another system of this WACN, served under a pool WUID), the service policy
-     *  applied to a roaming SU and to services addressed to one, the classification of a unit registration by its
-     *  SUID (another WACN, roaming SU, Home SU inside the roaming pool) with the local admission checks and Serving
+     *  roaming SU (an SU homed to another system, of this or another WACN, served under a pool WUID), the service
+     *  policy applied to a roaming SU and to services addressed to one, the classification of a unit registration by
+     *  its SUID (roaming SU, Home SU inside the roaming pool) with the local admission checks and Serving
      *  Registration dispatch of a roaming SU's registration, the admission outcome policy (accept, hold,
      *  unverified, deny), the release of its WUID and registration, and the refusal of packet data to a roaming SU.
      *  Every answer on air is written by ControlSignaling.
@@ -109,7 +109,7 @@ namespace p25
          */
         bool processTarget(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId);
         /**
-         * @brief Processes a unit registration request from a roaming SU (same WACN, another home System ID):
+         * @brief Processes a unit registration request from a roaming SU (another home WACN ID or System ID):
          *  applies the local admission checks, answering a local denial at once, then requests a Serving
          *  Registration from the home and applies the FAILED policy at once when the client sends nothing.
          * @param suid Roaming SUID from the unit registration request.
@@ -128,9 +128,9 @@ namespace p25
         bool processRegistrationRequest(uint32_t netId, uint32_t sysId, uint32_t unitId);
         /**
          * @brief Classifies a unit registration request by its SUID (TIA-102.AABD-B 6.2, 6.4.1.1) and answers every
-         *  request that is not a plain Home SU registration: an SU of another WACN is denied in the extended format,
-         *  a roaming SU (same WACN, another home System ID) is processed by processRegistration(), and a Home SU
-         *  whose Unit ID lies inside the roaming WUID pool is refused.
+         *  request that is not a plain Home SU registration: a roaming SU (another home WACN ID or System ID; an SU
+         *  of another WACN is always answered in the extended format) is processed by processRegistration(), and a
+         *  Home SU whose Unit ID lies inside the roaming WUID pool is refused.
          * @param netId WACN ID of the requesting SUID.
          * @param sysId System ID of the requesting SUID.
          * @param unitId Unit ID of the requesting SUID.
@@ -250,12 +250,23 @@ namespace p25
             network::roaming::SGID sgid;            //!< Group homed in another system the SU is affiliated to (Group ID
                                                     //!<  0 for none).
             LocationStage stage = LocationStage::BINDING;   //!< Step waited for.
+            bool inhibit = false;                   //!< Flag indicating the home reports the SU radio inhibited; the
+                                                    //!<  command follows the answer to the request.
         };
         /** @brief Guards m_locations. */
         std::mutex m_mutex;
         /** @brief Location registrations waiting for the FNE, by WUID. */
         std::map<uint32_t, LocationRegistration> m_locations;
 
+        /**
+         * @brief Applies the local admission checks of a roaming SU's home system: a WACN ID in BEE00 - BEEFF is always
+         *  refused, an invalid WACN ID or System ID is refused, and a non-empty roamingSysIds must name the system. A
+         *  home of another WACN is checked exactly as a home of another system of this WACN.
+         * @param netId Home WACN ID.
+         * @param sysId Home System ID.
+         * @returns const char* Reason for the denial, or nullptr when the home passes.
+         */
+        const char* homeDenial(uint32_t netId, uint32_t sysId) const;
         /**
          * @brief Accepts a roaming SU the home authorized: answers REG_ACCEPT, runs the radio inhibit procedure when
          *  the profile is inhibited, and announces the SUID (TIA-102.AABD-B 13.3).
@@ -287,8 +298,24 @@ namespace p25
          * @param suid Roaming SUID.
          * @param wuid WUID the SU was admitted under.
          * @param profile Service profile from the home.
+         * @param inhibitNow Flag indicating an inhibited profile's command is aired here; a location registration
+         *  airs it after its answer instead (TIA-102.AABD-B 6.5.1.2).
          */
-        void announceAdmission(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid, const RoamingClient::Profile& profile);
+        void announceAdmission(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid, const RoamingClient::Profile& profile,
+            bool inhibitNow = true);
+        /**
+         * @brief Airs the radio inhibit of a roamer its home reports inhibited, in the extended format from the FNE
+         *  reserved source address of this system (TIA-102.AABD-B 13.3, TIA-102.AABC-E 6.2.6).
+         * @param suid Roaming SUID.
+         * @param wuid WUID the SU holds here.
+         */
+        void airInhibit(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid);
+        /**
+         * @brief Airs the radio inhibit a location registration deferred, once its answer or Unit Registration Command
+         *  is on air and while the unit is still registered here.
+         * @param loc Location registration that ended.
+         */
+        void endLocationInhibit(const LocationRegistration& loc);
         /**
          * @brief Denies a roaming SU after a FAILED Serving Registration: optionally releases what this site holds for it
          *  and, when the FNE assigns this site's roaming WUIDs, makes sure the FNE is told the site no longer registers
@@ -322,7 +349,8 @@ namespace p25
             bool granted, bool& admitted);
         /**
          * @brief Answers a location registration whose unit is admitted here with its group held (LOC_REG_RSP, standard
-         *  MFID) and announces the affiliation by the unit's SUID.
+         *  MFID, whose acceptance announces the affiliation by the unit's SUID), then airs a radio inhibit the home
+         *  reported.
          * @param loc Location registration.
          * @returns bool True if the response accepted the location registration; otherwise, false.
          */

@@ -1,7 +1,7 @@
 # P25 Roaming Registration
 
 This note describes how `dvmhost` registers P25 subscriber units (SUs) homed to another
-System ID within the same WACN, and how linked DVM FNEs authorize, track and deregister those
+system, in the site's WACN or in another WACN, and how linked DVM FNEs authorize, track and deregister those
 SUs between their home and serving systems (TIA-102.BACA-B Home and Serving RFSS roles carried
 over DVM FNE messages).
 
@@ -12,23 +12,31 @@ registers with its Home System identity (TIA-102.AABD-B 6.4.1). The registering 
 a locally significant Working Unit ID (WUID):
 
 - A Home SU (same WACN ID and System ID as the site) uses its Unit ID as its WUID.
-- A roaming SU (same WACN ID, different System ID) receives a WUID from the configured
+- A roaming SU (a different WACN ID, System ID, or both) receives a WUID from the configured
   roaming pool (TIA-102.AABD-B 6.2). When the FNE has a system WUID pool (see "System WUIDs"
   below) the FNE chooses that WUID for every site of the system; otherwise each site chooses
   from its own pool.
-- An SU from a different WACN is denied with the extended-format Unit Registration Response
-  (TIA-102.AABC-D 6.2.21.2).
+- An SU of another WACN is served exactly like a roaming SU of the site's WACN. Only the forms that
+  name the SU's or group's WACN change: the Unit Registration Response to an SU whose WACN ID differs
+  from the site's is always the extended format (TIA-102.AABC-E 6.2.21.2), which carries its WACN ID
+  and System ID; the abbreviated format (6.2.21.1) is used only when the WACN IDs match. The other
+  responses already choose their form by home system (6.2.1, 6.2.6, 6.2.8, 6.2.22) and need no change.
+- An SU, group or system whose WACN ID lies in BEE00 - BEEFF is never admitted, served, routed or
+  listed, whatever the configuration (see the WACN restrictions in `AGENTS.md`): the host denies the
+  registration (REG_DENY, extended format) and refuses the group affiliation (REFUSED) at once, and the
+  FNE answers such a Serving Registration `MME_SU_REG_DISALLOWED` (`MME_SG_REG_DISALLOWED` for a group),
+  drops any other request naming it and never routes toward it.
 
 ## Configuration (`protocols.p25`)
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `allowRoaming` | `false` | Allow SUs homed to other System IDs in this WACN to register. |
-| `roamingSysIds` | `[]` | Home System IDs (hex strings) permitted to roam here; empty permits any System ID in this WACN. |
+| `allowRoaming` | `false` | Allow SUs homed to other systems, in this WACN or another, to register. |
+| `roamingSysIds` | `[]` | Home systems permitted to roam here: hex strings `SYSID` (a system of this WACN) or `WACN.SYSID` (a system of any WACN); empty permits any other system of any WACN except BEE00 - BEEFF. |
 | `roamingWuidStart` | `0` | First WUID of the roaming pool (decimal, inclusive). |
 | `roamingWuidEnd` | `0` | Last WUID of the roaming pool (decimal, inclusive). |
 | `roamingAllowUnverified` | `false` | When the home system cannot be reached (timeout, no route, an FNE link without P25 roaming, a lost FNE link, or no network), admit the SU with REG_FAIL and a local WUID instead of REG_DENY. The FNE holds no registration for such an SU, so it grants it no channel and carries none of its voice (see "Group voice"). |
-| `roamingGroupMap` | `[]` | Groups homed in other systems that are served on a local talkgroup: a list of `WACN.SYSID.GROUPID=TGID` entries (group home WACN ID, System ID and Group ID in hexadecimal; local talkgroup in decimal, 1 - 65534). An invalid list is ignored whole. Used only with `allowRoaming`. |
+| `roamingGroupMap` | `[]` | Groups homed in other systems that are served on a local talkgroup: a list of `WACN.SYSID.GROUPID=TGID` entries (group home WACN ID, System ID and Group ID in hexadecimal; local talkgroup in decimal, 1 - 65534; a WACN ID in BEE00 - BEEFF is invalid). An invalid list is ignored whole. Used only with `allowRoaming`. |
 | `roamingStrictGroups` | `false` | Refuse an extended Group Affiliation Request for a group that is neither homed in this system nor in `roamingGroupMap`. When `false` such a request affiliates the same-numbered local talkgroup. Used only with `allowRoaming`. |
 | `roamingHomeTimeout` | `5000` | Milliseconds to wait for the home system's Serving Registration response (an engineering choice; the standards define no SU wait time). `0` is replaced by the default with a warning. |
 
@@ -36,8 +44,10 @@ The pool must satisfy `0 < roamingWuidStart <= roamingWuidEnd` and lie below the
 special WUIDs. `roamingSysIds` must be a YAML list; an absent key, an empty value, or `[]` means an empty
 list (a single scalar such as `roamingSysIds: 2A5` is rejected rather than read as "any System
 ID", and the error is logged only when `allowRoaming` is enabled), and every entry must be a clean hexadecimal
-12-bit value (an optional `0x` prefix is accepted; signs, whitespace, and trailing characters
-are not) other than `$000` and the site System ID.
+12-bit System ID (an optional `0x` prefix is accepted; signs, whitespace, and trailing characters
+are not), optionally preceded by a 1 - 5 digit hexadecimal WACN ID and a dot (`BB801.2A5`). A System ID of
+`$000`, the site's own system (a bare System ID equal to the site's, or the site's WACN ID and System ID),
+and a WACN ID of `0` or in BEE00 - BEEFF are invalid. A bare System ID names a system of the site's WACN.
 Any error is logged and roaming stays disabled. A warning is logged if RID ACL entries fall
 inside the pool; pool WUIDs must never be assigned to home radios, and a home SU whose Unit ID
 lies inside the pool is refused.
@@ -442,8 +452,9 @@ With `allowRoaming` enabled, a unit registration request is admitted in this ord
 2. Home SU: existing behavior (RID ACL, `requireLLAForReg`, automatic inhibit). A home Unit ID
    inside the roaming pool is answered with REG_REFUSED.
 3. Roaming SU:
+   - Home WACN ID in BEE00 - BEEFF: REG_DENY, whatever the configuration.
    - System ID `$000`: REG_DENY.
-   - System ID not in a non-empty `roamingSysIds`: REG_DENY.
+   - Home system (WACN ID and System ID) not in a non-empty `roamingSysIds`: REG_DENY.
    - Pool exhausted: REG_DENY.
    - Otherwise the home system authorizes the SU (see Home authorization below) and the outcome
      is REG_ACCEPT with the SU's Home System ID, Unit ID, and assigned WUID, REG_DENY, or REG_FAIL.
@@ -646,19 +657,30 @@ the WUID:
    WUID assigned to no unit, `MME_SU_UNKNOWN`, and changes nothing. With the unit it names the group
    homed in another system the unit is affiliated to at the site serving it, from that site's group
    report. The query is retransmitted unchanged until answered or `roamingHomeTimeout` passes;
-2. applies the unit registration's local checks to the unit named (this WACN, another System ID,
-   `roamingSysIds`, the WUID a pool WUID not held here by another unit) and, for a group homed elsewhere,
+2. applies the unit registration's local checks to the unit named (another system of any WACN, never
+   BEE00 - BEEFF, `roamingSysIds`, the WUID a pool WUID not held here by another unit) and, for a group homed elsewhere,
    requires this site to serve it on the radio's WGID (`roamingGroupMap`, or the same number without
-   `roamingStrictGroups`);
+   `roamingStrictGroups`). When the FNE names no such group but the radio's WGID is a talkgroup
+   `roamingGroupMap` assigns to a group homed elsewhere (the report of the site the unit left is
+   missing), the unit's group cannot be known and the radio is commanded to register, rather than held
+   on the talkgroup as a group of this system;
 3. sends the unit's Serving Registration with presence confirmed, as for a full registration: the
    serving RFSS changes, so the home is told (TIA-102.BACA-B 2.1.3.1). The success moves the FNE's
    serving record and the WUID to this site, and the site the unit left is sent a Home Deregistration
    (Roamed) and lets the unit go;
-4. on a success that grants access and returns the same WUID, admits the unit under it, runs the
-   inhibit procedure when the profile says so, and announces the unit by SUID. A group homed elsewhere is
-   reported to the FNE and waited for, as for an affiliation; then the site answers `LOC_REG_RSP`
-   `ACCEPT` echoing the group (standard MFID), which records the affiliation the unit keeps, and
-   announces it by SUID. The site's talkgroup rules still apply to the group.
+4. on a success that grants access and returns the same WUID, admits the unit under it and announces
+   the unit by SUID. A group homed elsewhere is reported to the FNE and waited for, as for an
+   affiliation; then the site answers `LOC_REG_RSP` `ACCEPT` echoing the group (standard MFID), which
+   records the affiliation the unit keeps, and announces it by SUID. The site's talkgroup rules still
+   apply to the group. When the profile says the radio is inhibited, the inhibit procedure runs after
+   that answer (or after the Unit Registration Command that ends the request): an acknowledged radio
+   waits for `LOC_REG_RSP` and an inhibit is not one of the answers to its request (TIA-102.AABD-B
+   6.5.1.2, 6.5.1.3), while the site denies the roamer's services from the home's answer on.
+
+The site the unit left removes its report of the unit's group homed elsewhere from the FNE as it lets the
+unit go (with any other end of a roamer's registration there), instead of at its next reconciliation. A
+location registration at a site that already holds the unit announces the affiliation it records by
+SUID as well, talkgroup 0 when it names no group.
 
 Anything else answers the radio Unit Registration Command (standard MFID), as before, and the radio
 registers in full: a WUID the FNE binds to no unit, a refusal, an FNE built before the query (it answers
@@ -2317,8 +2339,9 @@ before, including for an SU that presents another WACN ID or System ID.
 
 With `allowRoaming` enabled:
 
-- An SU from a different WACN, which was previously accepted when its System ID matched the site,
-  is denied with the extended-format response.
+- An SU of another WACN, which was previously accepted as a home SU when its System ID matched the site,
+  is a roaming SU like one of another system of this WACN, answered in the extended format; one whose
+  WACN ID lies in BEE00 - BEEFF is always denied.
 - A REG_DENY to an SU of another System ID carries the SU's own System ID and Source Address
   `$000000` (previously the site System ID and the Unit ID). The site's RID ACL and automatic
   inhibit are not applied to it.

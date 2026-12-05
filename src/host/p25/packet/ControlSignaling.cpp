@@ -4019,27 +4019,6 @@ void ControlSignaling::writeRF_TSDU_U_Reg_Rsp(uint32_t srcId, uint32_t sysId)
     }
 }
 
-/* Helper to write an extended format unit registration denial to an SU of another WACN. */
-
-void ControlSignaling::writeRF_TSDU_U_Reg_Rsp_Foreign_WACN(const lookups::P25WuidLookup::SUID& suid)
-{
-    const uint32_t unitId = suid.unitId;
-
-    std::unique_ptr<MBT_OSP_U_REG_RSP> osp = std::make_unique<MBT_OSP_U_REG_RSP>();
-    osp->setMFId(transactionMFId(unitId, unitId, TSBKO::IOSP_U_REG, m_lastMFID));
-    osp->setSUIDNetId(suid.netId);
-    osp->setSUIDSysId(suid.sysId);
-    osp->setDstId(unitId);
-    osp->setSrcId(0U);                                                              // "No one" (TIA-102.BAAC-C), no WUID assigned
-    osp->setResponse(ResponseCode::DENY);
-
-    LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, WACN rejection, netId = $%05X, sysId = $%03X, unitId = %u",
-        osp->toString().c_str(), suid.netId, suid.sysId, unitId);
-    ::ActivityLogEx(LOG_P25, true, "unit registration request from %u ($%05X.$%03X) denied, foreign WACN", unitId, suid.netId, suid.sysId);
-
-    writeRF_TSDU_AMBT(osp.get(), true);
-}
-
 /* Helper to write a unit registration refusal to a home SU whose Unit ID lies inside the roaming WUID pool. */
 
 void ControlSignaling::writeRF_TSDU_U_Reg_Rsp_Pool_Conflict(uint32_t unitId)
@@ -4055,32 +4034,53 @@ void ControlSignaling::writeRF_TSDU_U_Reg_Rsp_Pool_Conflict(uint32_t unitId)
     writeRF_TSDU_SBF_Imm(iosp.get(), true);
 }
 
-/* Writes an abbreviated U_REG_RSP for a roaming SU. */
+/* Writes the U_REG_RSP for a roaming SU. */
 
 void ControlSignaling::writeRF_TSDU_U_Reg_Rsp_Roaming(const lookups::P25WuidLookup::SUID& suid, uint8_t response, uint32_t wuid, const char* reason,
     uint8_t mfId)
 {
-    std::unique_ptr<IOSP_U_REG> iosp = std::make_unique<IOSP_U_REG>();
-    iosp->setMFId(mfId);
-    iosp->setResponse(response);
-    iosp->setSUIDSysId(suid.sysId);
-    iosp->setDstId(suid.unitId);                                                    // Source ID (SUID Unit ID)
-    iosp->setSrcId(wuid);                                                           // Source Address (WUID, or "No one")
+    // the abbreviated format names the SU's home by its System ID alone, valid only when the SU's WACN ID is this
+    //  site's; an SU of another WACN is answered in the extended format, which carries its WACN ID (TIA-102.AABC-E
+    //  6.2.21)
+    std::unique_ptr<IOSP_U_REG> iosp;
+    std::unique_ptr<MBT_OSP_U_REG_RSP> osp;
+    lc::TSBK* rsp = nullptr;
+    if (suid.netId == m_p25->m_siteData.netId()) {
+        iosp = std::make_unique<IOSP_U_REG>();
+        iosp->setSUIDSysId(suid.sysId);
+        rsp = iosp.get();
+    }
+    else {
+        osp = std::make_unique<MBT_OSP_U_REG_RSP>();
+        osp->setSUIDNetId(suid.netId);
+        osp->setSUIDSysId(suid.sysId);
+        rsp = osp.get();
+    }
+
+    rsp->setMFId(mfId);
+    rsp->setResponse(response);
+    rsp->setDstId(suid.unitId);                                                     // Source ID (SUID Unit ID)
+    rsp->setSrcId(wuid);                                                            // Source Address (WUID, or "No one")
 
     const char* why = (reason != nullptr) ? reason : "home system";
     if (response == ResponseCode::DENY) {
         LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, %s, netId = $%05X, sysId = $%03X, unitId = %u",
-            iosp->toString().c_str(), why, suid.netId, suid.sysId, suid.unitId);
+            rsp->toString().c_str(), why, suid.netId, suid.sysId, suid.unitId);
         ::ActivityLogEx(LOG_P25, true, "unit registration request from %u ($%05X.$%03X) denied, %s", suid.unitId, suid.netId, suid.sysId, why);
     }
     else {
         if (m_verbose) {
             LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, roaming, netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u, response = %u",
-                iosp->toString().c_str(), suid.netId, suid.sysId, suid.unitId, wuid, response);
+                rsp->toString().c_str(), suid.netId, suid.sysId, suid.unitId, wuid, response);
         }
 
         ::ActivityLogEx(LOG_P25, true, "unit registration request from %u ($%05X.$%03X), roaming, %s, wuid = %u", suid.unitId,
             suid.netId, suid.sysId, (response == ResponseCode::FAIL) ? "unverified" : "home accepted", wuid);
+    }
+
+    if (osp != nullptr) {
+        writeRF_TSDU_AMBT(osp.get(), true);
+        return;
     }
 
     writeRF_TSDU_SBF_Imm(iosp.get(), true);
@@ -4234,6 +4234,12 @@ bool ControlSignaling::writeRF_TSDU_Loc_Reg_Rsp(uint32_t srcId, uint32_t dstId, 
     }
 
     writeRF_TSDU_SBF_Imm(osp.get(), noNet);
+
+    // a roamer's affiliation is announced by SUID after the answer, also when the site already holds the unit
+    if (roaming && ret) {
+        m_p25->m_roamingGroup->announceAffiliation(srcId, dstId);
+    }
+
     return ret;
 }
 

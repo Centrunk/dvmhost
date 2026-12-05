@@ -1570,3 +1570,89 @@ TEST_CASE("P25RoamingService caps what one link can make it hold", "[p25][fne][r
         CHECK(report(3U, 0x1536U) != RoamGroupStatus::REJECTED);
     }
 }
+
+TEST_CASE("P25RoamingService serves systems of another WACN and refuses every WACN in BEE00 - BEEFF", "[p25][fne][roaming][service][wacn]")
+{
+    FakeRoamingHost host;
+    P25RoamingService service(&host);
+    service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+    service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
+    // FNE_A presents a system of another WACN; the upstream default would take any system it does not know
+    service.linkUp(FNE_A, true, true, 0x12345U, 0x911U);
+    service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x500U);
+    host.authorized.insert(0x000100U);
+
+    const SUID crossRoamer = { 0x12345U, 0x911U, 0x0F4240U };
+    const RfssIdentity crossServing = { 0x12345U, 0x911U, 0x00U };
+
+    SECTION("Another_WACN_Is_Routed_Like_Another_System") {
+        P25RoamingLink link;
+        REQUIRE(service.systemLink(0x12345U, 0x911U, link));
+        CHECK(link == FNE_A);
+        // the same System ID in this WACN is another system, reached by the upstream default
+        REQUIRE(service.systemLink(0xDEE00U, 0x911U, link));
+        CHECK(link == UPSTREAM);
+
+        deliver(service, HOST_LINK, servingReg(crossRoamer, SERVING_13B, 0x2001U), 0U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].link == FNE_A);
+        CHECK(decodeSent(host.sent[0U]).suid == crossRoamer);
+        CHECK(service.pendingCount() == 1U);
+    }
+
+    SECTION("A_Serving_System_Of_Another_WACN_Registers_A_Unit_Of_This_System") {
+        const SUID own = { 0xDEE00U, 0x13BU, 0x000100U };
+        deliver(service, FNE_A, servingReg(own, crossServing, 0x2002U), 0U);
+        const RoamingMessage rsp = lastSent(host, FNE_A, NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+        CHECK(rsp.result == RoamResult::SUCCESS);
+        P25RoamingService::HomeRecord record;
+        REQUIRE(service.homeRecord(own, record));
+        CHECK(record.serving == crossServing);
+    }
+
+    for (uint32_t netId : { 0xBEE00U, 0xBEE5AU, 0xBEEFFU }) {
+        DYNAMIC_SECTION("Protected_WACN_Refused_" << std::hex << netId) {
+            P25RoamingLink link;
+            CHECK_FALSE(service.systemLink(netId, 0x911U, link));
+            CHECK_FALSE(service.systemLink(netId, 0x13BU, link));
+
+            // a unit of the range: refused as disallowed, never relayed toward the upstream default
+            const SUID unit = { netId, 0x911U, 0x0F4240U };
+            deliver(service, HOST_LINK, servingReg(unit, SERVING_13B, 0x2010U), 0U);
+            REQUIRE(host.sent.size() == 1U);
+            CHECK(host.sent[0U].link == HOST_LINK);
+            CHECK(decodeSent(host.sent[0U]).result == RoamResult::MME_SU_REG_DISALLOWED);
+            CHECK(service.pendingCount() == 0U);
+            P25RoamingService::ServingRecord serving;
+            CHECK_FALSE(service.servingRecord(unit, serving));
+            host.sent.clear();
+
+            // a serving RFSS of the range registering a unit of this system: refused, no home record
+            const SUID own = { 0xDEE00U, 0x13BU, 0x000100U };
+            deliver(service, FNE_A, servingReg(own, RfssIdentity{ netId, 0x911U, 0x00U }, 0x2011U), 0U);
+            CHECK(lastSent(host, FNE_A, NET_SUBFUNC::ROAM_SERVING_REG_RSP).result == RoamResult::MME_SU_REG_DISALLOWED);
+            P25RoamingService::HomeRecord record;
+            CHECK_FALSE(service.homeRecord(own, record));
+            host.sent.clear();
+
+            // a group of the range: refused as disallowed, never relayed
+            RoamingMessage group;
+            group.subFunc = NET_SUBFUNC::ROAM_GRP_SERVING_REG;
+            group.txnId = 0x2012U;
+            group.sgid = SGID{ netId, 0x911U, 0x0FA1U };
+            group.serving = crossServing;
+            deliver(service, FNE_A, group, 0U);
+            REQUIRE(host.sent.size() == 1U);
+            CHECK(host.sent[0U].link == FNE_A);
+            CHECK(decodeSent(host.sent[0U]).result == RoamResult::MME_SG_REG_DISALLOWED);
+            host.sent.clear();
+
+            // deregistration and home requests of the range are dropped
+            deliver(service, HOST_LINK, servingDereg(unit, SERVING_13B, 0x2013U), 0U);
+            deliver(service, FNE_A, simple(NET_SUBFUNC::ROAM_HOME_DEREG, unit, 0x2014U, RoamQualifier::ROAMED), 0U);
+            deliver(service, FNE_A, simple(NET_SUBFUNC::ROAM_QUERY, unit, 0x2015U, RoamQueryType::NORMAL_HOME), 0U);
+            CHECK(host.sent.empty());
+            CHECK(service.pendingCount() == 0U);
+        }
+    }
+}
