@@ -458,6 +458,7 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
 
     // home authorization and group directory lookups take their own locks, so they run before the service lock
     bool authorized = false;
+    bool inhibited = false;
     uint32_t localPeer = 0U;
     bool watchingLocalReg = false;
     uint64_t localRegSerial = 0U;
@@ -481,6 +482,7 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
 
         if (own) {
             authorized = m_host->isHomeUnitAuthorized(msg.suid.unitId);
+            inhibited = m_host->isHomeUnitInhibited(msg.suid.unitId);
             localPeer = m_host->findLocalUnitPeer(msg.suid.unitId);
             unitProfile = m_host->homeUnitProfile(msg.suid.unitId);
         }
@@ -560,7 +562,7 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
                 m_rx.bytes.assign(data, data + length);
                 m_rx.nowMs = nowMs;
 
-                handleRequest(actions, ingress, msg, nowMs, authorized, localPeer, groupHomed, groupProfile, unitProfile);
+                handleRequest(actions, ingress, msg, nowMs, authorized, inhibited, localPeer, groupHomed, groupProfile, unitProfile);
 
                 m_rx.active = false;
                 m_rx.bytes.clear();
@@ -683,16 +685,24 @@ void P25RoamingService::clock(uint64_t nowMs)
     runActions(actions);
 }
 
-/* Sends Non-Roamed Home Deregistration for home records whose unit is no longer authorized, and for group home records
-   whose group left the group directory or whose serving system is no longer allowed. */
+/* Sends Non-Roamed Home Deregistration for home records whose unit the RID ACL no longer lists or whose radio inhibited
+   state changed, and for group home records whose group left the group directory or whose serving system is no longer
+   allowed. */
 
 void P25RoamingService::revalidateHomeRecords(uint64_t nowMs)
 {
     // RID ACL and talkgroup lookups take their own locks, so they are evaluated outside the service lock
-    std::vector<uint64_t> revoked;
+    // A unit the RID ACL no longer lists is removed. A unit whose inhibited state changed is removed as well, so that
+    //  the serving RFSS commands it to register again and the answer carries the new state (BACA 5.5.5(3), local
+    //  policy); one whose state is unchanged stays.
+    std::vector<std::pair<uint64_t, Revocation>> revoked;
     for (const HomeRecord& rec : homeRecords()) {
-        if (!m_host->isHomeUnitAuthorized(rec.suid.unitId)) {
-            revoked.push_back(rec.suid.pack());
+        const bool inhibited = m_host->isHomeUnitInhibited(rec.suid.unitId);
+        if (!m_host->isHomeUnitAuthorized(rec.suid.unitId) && !inhibited) {
+            revoked.push_back(std::make_pair(rec.suid.pack(), Revocation::NOT_LISTED));
+        }
+        else if (inhibited != rec.inhibited) {
+            revoked.push_back(std::make_pair(rec.suid.pack(), inhibited ? Revocation::INHIBITED : Revocation::UNINHIBITED));
         }
     }
 
@@ -731,15 +741,23 @@ void P25RoamingService::revalidateHomeRecords(uint64_t nowMs)
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        for (uint64_t key : revoked) {
-            auto it = m_home.find(key);
+        for (const std::pair<uint64_t, Revocation>& revoke : revoked) {
+            auto it = m_home.find(revoke.first);
             if (it == m_home.end()) {
+                continue;
+            }
+
+            // a registration accepted since the lookup already carries the new state
+            if ((revoke.second == Revocation::INHIBITED && it->second.inhibited) ||
+                (revoke.second == Revocation::UNINHIBITED && !it->second.inhibited)) {
                 continue;
             }
 
             const HomeRecord rec = it->second;
             m_home.erase(it);
-            LogWarning(LOG_MASTER, "P25 ROAMING, home unit no longer authorized, Non-Roamed Home Deregistration, suid = $%05X.$%03X.$%06X",
+            LogWarning(LOG_MASTER, "P25 ROAMING, home unit %s, Non-Roamed Home Deregistration, suid = $%05X.$%03X.$%06X",
+                (revoke.second == Revocation::NOT_LISTED) ? "no longer authorized" :
+                (revoke.second == Revocation::INHIBITED) ? "radio inhibited" : "no longer radio inhibited",
                 rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
             sendHomeDereg(actions, rec.link, rec.suid, RoamQualifier::NON_ROAMED, nowMs);
             m_host->eraseUnitRoute(rec.suid, rec.link);
@@ -1526,7 +1544,8 @@ void P25RoamingService::queueReply(ActionList& actions, const P25RoamingLink& li
 
 /* Builds the home's success response to a Serving Registration. */
 
-RoamingMessage P25RoamingService::successResponse(const RoamingMessage& request, const P25RoamingLink& ingress, const UnitProfile& profile) const
+RoamingMessage P25RoamingService::successResponse(const RoamingMessage& request, const P25RoamingLink& ingress, const UnitProfile& profile,
+    bool inhibited) const
 {
     RoamingMessage rsp;
     rsp.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
@@ -1535,7 +1554,7 @@ RoamingMessage P25RoamingService::successResponse(const RoamingMessage& request,
     rsp.result = RoamResult::SUCCESS;
     rsp.expires = m_expires;
     rsp.access = RoamAccess::FULL;
-    rsp.flags = 0x00U;
+    rsp.flags = inhibited ? ROAM_FLAG_RADIO_INHIBITED : 0x00U;
 
     // a peer that did not negotiate unit call control decodes only the 21-byte form; its roamer then has no profile,
     //  which the serving side reads as BACA's absent values (no unit-to-unit permission)
@@ -1547,7 +1566,7 @@ RoamingMessage P25RoamingService::successResponse(const RoamingMessage& request,
 /* Dispatches a decoded request. */
 
 void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
-    bool authorized, uint32_t localPeer, bool groupHomed, const GroupServiceProfile& groupProfile, const UnitProfile& unitProfile)
+    bool authorized, bool inhibited, uint32_t localPeer, bool groupHomed, const GroupServiceProfile& groupProfile, const UnitProfile& unitProfile)
 {
     // a group request from another FNE naming this system as its serving RFSS is a loop or a forgery
     if ((msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG || msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) &&
@@ -1592,7 +1611,7 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
     switch (msg.subFunc) {
     case NET_SUBFUNC::ROAM_SERVING_REG:
         if (isOwnSystem(msg.suid.netId, msg.suid.sysId)) {
-            handleHomeServingReg(actions, ingress, msg, nowMs, authorized, localPeer, unitProfile);
+            handleHomeServingReg(actions, ingress, msg, nowMs, authorized, inhibited, localPeer, unitProfile);
         }
         else {
             forwardTowardHome(actions, ingress, msg, nowMs);
@@ -1684,7 +1703,7 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
 /* Home handling of a Serving Registration. */
 
 void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
-    bool authorized, uint32_t localPeer, const UnitProfile& profile)
+    bool authorized, bool inhibited, uint32_t localPeer, const UnitProfile& profile)
 {
     const uint64_t key = msg.suid.pack();
     auto existing = m_home.find(key);
@@ -1693,12 +1712,15 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
     if (existing != m_home.end() && existing->second.lastTxnId == msg.txnId && existing->second.link == ingress) {
         LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u duplicate Serving Registration, suid = $%05X.$%03X.$%06X, txnId = %08X, answered SUCCESS",
             linkName(ingress), ingress.peerId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
-        queueSend(actions, ingress, successResponse(msg, ingress, profile));
+        queueSend(actions, ingress, successResponse(msg, ingress, profile, inhibited));
         return;
     }
 
-    if (!authorized) {
-        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u Serving Registration denied, home unit not in the RID ACL or disabled, suid = $%05X.$%03X.$%06X, txnId = %08X",
+    // A unit the RID ACL disables is radio inhibited, not unknown: an inhibited SU keeps registering (TIA-102.AABD-B
+    //  13.3.1) and is accepted with its profile saying so (BACA-B-2 3.8.2.15), as its calls and supplementary data are
+    //  refused as inhibited; only a unit the RID ACL does not list is not a unit of this home (BACA-B-2 5.5 GR 3).
+    if (!authorized && !inhibited) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u Serving Registration denied, home unit not in the RID ACL, suid = $%05X.$%03X.$%06X, txnId = %08X",
             linkName(ingress), ingress.peerId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
         queueReply(actions, ingress, msg, RoamResult::MME_SU_UNKNOWN);
         return;
@@ -1739,11 +1761,13 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
     rec.expiresAtMs = nowMs + ((uint64_t)m_expires * 1000U);
     rec.lastTxnId = msg.txnId;
     rec.profile = profile;
+    rec.inhibited = inhibited;
     m_home[key] = rec;
 
-    LogInfoEx(LOG_MASTER, "P25 ROAMING, Serving Registration accepted, suid = $%05X.$%03X.$%06X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X, expires = %us",
-        msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.txnId, m_expires);
-    queueSend(actions, ingress, successResponse(msg, ingress, profile));
+    LogInfoEx(LOG_MASTER, "P25 ROAMING, Serving Registration accepted, suid = $%05X.$%03X.$%06X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X, expires = %us%s",
+        msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.txnId, m_expires,
+        inhibited ? ", radio inhibited" : "");
+    queueSend(actions, ingress, successResponse(msg, ingress, profile, inhibited));
 
     // the SU is served behind the link again: a Home Deregistration still trying toward it must not release it there
     cancelHomeDereg(msg.suid, ingress);
@@ -1811,22 +1835,18 @@ void P25RoamingService::forwardTowardHome(ActionList& actions, const P25RoamingL
         egress = m_upstreamDefault;
     }
 
-    if ((!egress.valid() || egress == ingress) && group) {
-        // group requests arrive only on FNE links
-        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X, no route toward the group home system, sgid = $%05X.$%03X.$%04X, txnId = %08X, answered MME_SG_UNKNOWN",
-            linkName(ingress), ingress.peerId, msg.subFunc, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.txnId);
-        queueReply(actions, ingress, msg, RoamResult::MME_SG_UNKNOWN);
-        return;
-    }
-
+    // A home this FNE cannot reach is not answered at all. The unknown answers say that the answering home is not the
+    //  object's home (BACA-B-2 5.5 GR 3), which makes the serving side give the object up; an unreachable home is shown
+    //  only by the request timing out (BACA-B-2 5.5.1(4)), after which the serving side keeps what it holds and retries
+    //  later. The standard has no answer code for it, so the originator's own timeout gives FAILED (a unit) or
+    //  UNREACHABLE (a group), wherever the break in the chain is.
     if (!egress.valid() || egress == ingress) {
-        if (linkIsFne(ingress)) {
-            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X, no route toward the home system, suid = $%05X.$%03X.$%06X, txnId = %08X, answered MME_SU_UNKNOWN",
-                linkName(ingress), ingress.peerId, msg.subFunc, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
-            queueReply(actions, ingress, msg, RoamResult::MME_SU_UNKNOWN);
+        if (group) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X, no route toward the group home system, sgid = $%05X.$%03X.$%04X, txnId = %08X, not answered so it times out at the originator",
+                linkName(ingress), ingress.peerId, msg.subFunc, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.txnId);
         }
         else {
-            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X, no route toward the home system, suid = $%05X.$%03X.$%06X, txnId = %08X, completes as FAILED at the host",
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X, no route toward the home system, suid = $%05X.$%03X.$%06X, txnId = %08X, not answered so it times out at the originator",
                 linkName(ingress), ingress.peerId, msg.subFunc, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
         }
         return;
@@ -1893,15 +1913,10 @@ void P25RoamingService::forward(ActionList& actions, const P25RoamingLink& ingre
         return;
     }
 
-    // a link past its caps is refused as if there were no route: an FNE gets the failure, a host times out as FAILED
+    // a link past its caps is treated as if there were no route: the request is not answered and times out at the
+    //  originator as FAILED or UNREACHABLE, never as an unknown object
     if (!linkHasRoom(ingress, msg)) {
         queueCapWarning(actions, ingress, msg.subFunc, msg.txnId);
-        if (P25Roaming::isGroup(msg.subFunc)) {
-            queueReply(actions, ingress, msg, RoamResult::MME_SG_UNKNOWN);
-        }
-        else if (linkIsFne(ingress)) {
-            queueReply(actions, ingress, msg, RoamResult::MME_SU_UNKNOWN);
-        }
         return;
     }
 

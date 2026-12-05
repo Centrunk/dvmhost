@@ -955,7 +955,7 @@ TEST_CASE("Roaming emergency alarm from another system is shown once to the own 
     CHECK(chain.s1.shown.empty());
     CHECK(chain.h1.shown.empty());
 
-    SECTION("an emergency alarm cancel is shown the same way; a group emergency cancel has no trunking block") {
+    SECTION("an emergency alarm cancel and a group emergency cancel are shown the same way") {
         chain.h2.shown.clear();
         chain.s2.shown.clear();
         chain.hostS1.send(chain.hostS1.groupRequest(SuppDataFunction::EMERG_ALARM_CANCEL, X, G));
@@ -966,8 +966,18 @@ TEST_CASE("Roaming emergency alarm from another system is shown once to the own 
         chain.h2.shown.clear();
         chain.s2.shown.clear();
         chain.hostS1.send(chain.hostS1.groupRequest(SuppDataFunction::GROUP_EMERG_CANCEL, X, G));
-        CHECK(chain.h2.shown.empty());
-        CHECK(chain.s2.shown.empty());
+        REQUIRE(chain.h2.shown.size() == 1U);
+        CHECK(chain.h2.shown[0U].first.function == SuppDataFunction::GROUP_EMERG_CANCEL);
+        CHECK(chain.h2.shown[0U].first.source == X);
+        CHECK(chain.h2.shown[0U].first.destGroup == G);
+        REQUIRE(chain.s2.shown.size() == 1U);
+        CHECK(chain.s2.shown[0U].first.function == SuppDataFunction::GROUP_EMERG_CANCEL);
+
+        // it has no trunking block, so the originating serving system shows it too when the group home sends it back
+        //  for the interest it registered; the transit home of the source shows nothing
+        REQUIRE(chain.s1.shown.size() == 1U);
+        CHECK(chain.s1.shown[0U].first.function == SuppDataFunction::GROUP_EMERG_CANCEL);
+        CHECK(chain.h1.shown.empty());
     }
 
     SECTION("a group home with no site holding the group still shows it to its consoles") {

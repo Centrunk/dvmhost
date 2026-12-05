@@ -171,9 +171,14 @@ the roaming log.
 An unreachable home produces no message on the wire: FAILED has no encoding. A host whose own FNE link
 did not negotiate roaming, or has no network, completes as FAILED immediately. Otherwise, when the
 FNE has no route toward the home (or the home never answers), the FNE sends nothing to a host and the
-host's `roamingHomeTimeout` produces FAILED; a request relayed from a downstream FNE with no onward
-route is answered `MME_SU_UNKNOWN`. After FAILED the site does not ask the home again for that SU for
-10 seconds (RetryTime); an SU retry inside that window gets the FAILED policy at once.
+host's `roamingHomeTimeout` produces FAILED. A request relayed from another FNE that this FNE cannot send
+on (no route toward the home, the only route is back over the arriving link, or the arriving link is past
+its cap) is not answered either, unit or group: the unknown answers would tell the serving side that the
+object has no home there and make it give the object up, while BACA-B-2 5.5.1(4) shows an unreachable
+home only by a timeout, after which the serving side keeps what it holds and may retry. So a break
+anywhere in a chain of FNEs gives FAILED for a unit (a held roamer is kept) and UNREACHABLE for a group,
+the same as a break on the serving FNE's own link. After FAILED the site does not ask the home again for
+that SU for 10 seconds (RetryTime); an SU retry inside that window gets the FAILED policy at once.
 
 When an FNE link is lost, the host completes its pending Serving Registrations as FAILED and keeps
 its registered roamers until their WUIDs expire. On the first clock pass that sees the link capable
@@ -734,8 +739,16 @@ u-ucall; the called home checks registration, radio inhibit, u-ucall and the RID
 SU and decides direct call, duplex and protection. Failures return to the calling host as the
 matching `VCE_*` code.
 
-A home reads a unit whose RID ACL entry is present but disabled as radio inhibited
-(`VCE_CALLING_SU_INHIBITED`, `VCE_CALLED_SU_INHIBITED`); a missing entry stays an unknown unit. That
+A home reads a unit whose RID ACL entry is present but disabled as radio inhibited, the same way for
+registration, unit calls and supplementary data; a missing entry stays an unknown unit. The Serving
+Registration of an inhibited unit is accepted with the radio inhibit flag set in its answer (u-radinhib,
+BACA-B-2 3.8.2.15), since an inhibited SU goes on registering (TIA-102.AABD-B 13.3.1) and must stay
+reachable by an uninhibit; the serving site accepts it and inhibits it on air. Its calls are refused
+`VCE_CALLING_SU_INHIBITED` / `VCE_CALLED_SU_INHIBITED`, and its supplementary data
+`SDE_CALLING_INHIBITED` / `SDE_CALLED_INHIBITED` except radio uninhibit, radio check and radio detach,
+which still reach it. When an entry is disabled or enabled again for a unit the home has registered
+elsewhere, the next RID ACL check sends a Non-Roamed Home Deregistration (local policy, BACA 5.5.5(3));
+the serving site commands the SU to register again and the new answer carries the new state. That
 entry is the only per-unit state the FNE keeps for this: the inhibit and uninhibit commands it sends
 are tracked only as short-lived operations. A home that finds its party inhibited while the setup
 waits for its answer cancels the setup and fails it with the inhibited code; once the call has been
@@ -838,7 +851,10 @@ Called serving (`ROAM_CALL_SETUP` with role called serving):
 2. Without the direct flag the host sends an answer request (extended, naming the caller by SUID,
    when the caller has no address here). Proceed continues; deny answers
    `VCE_CALLED_SU_REFUSE_CALL`; wait sends `ROAM_CALL_PROGRESS` ringing; no answer in 15 s answers
-   `VCE_CALLED_SU_BUSY`. A direct call skips the check.
+   `VCE_CALLED_SU_BUSY`. A Cancel Service Request from the called SU before the setup is answered
+   (while it is alerted, or while the host waits for RF) answers `VCE_CALLED_SU_REFUSE_CALL` (BACA
+   6.5.2.4(7)(b)), not a release, so the calling SU is told target refused (`$2F`). A direct call
+   skips the check.
 3. Success is answered only with a voice channel reserved, with RF available and the first talker.
    With no channel free the host sends progress (RF temporarily unavailable) once and waits up to
    10 s, then answers `VCE_NO_RF`.
@@ -1232,8 +1248,8 @@ these messages and of the interest messages, with the function, role and result 
 | Role | Checks (failure code) |
 | --- | --- |
 | Calling serving | Holds the source's registration: an own unit registered at the sending host, or a roamer whose served-roamer record names the sending host and its RFSS (`SDE_CALLING_NR`). Fills the affiliated group. |
-| Calling home | Source in the RID ACL (`SDE_CALLING_UNKNOWN`); registered over the arriving link from the tagged RFSS (`SDE_CALLING_NR`); destination home reachable (`SDE_HOME_RFSS_UNKNOWN`). |
-| Destination home (unit) | Unit in the RID ACL and not a General FNE address (`SDE_CALLED_UNKNOWN`); registered (`SDE_CALLED_NR`). |
+| Calling home | Source in the RID ACL (`SDE_CALLING_UNKNOWN`); registered over the arriving link from the tagged RFSS (`SDE_CALLING_NR`); RID ACL entry not disabled (`SDE_CALLING_INHIBITED`); destination home reachable (`SDE_HOME_RFSS_UNKNOWN`). |
+| Destination home (unit) | Unit in the RID ACL and not a General FNE address (`SDE_CALLED_UNKNOWN`); registered (`SDE_CALLED_NR`); RID ACL entry not disabled, except for radio uninhibit, radio check and radio detach (`SDE_CALLED_INHIBITED`). |
 | Destination home (group) | Group active here (`SDE_GROUP_UNKNOWN`); at least one interested serving or own site holding the group (`SDE_NULL_TARGET`). |
 | Destination serving (unit) | Holds the unit's registration (`SDE_SU_NR_AT_SERVING`). |
 | Destination serving (group) | Holds a registered Group SD interest for the group (`SDE_GROUP_UNKNOWN`). |
@@ -1249,9 +1265,9 @@ its source therefore arrives from another FNE only asking for the calling home r
 system serving the unit. Responses and secondary responses are matched to the link of the leg or
 hop they answer and are not checked again.
 
-Radio inhibit state (`SDE_*_INHIBITED`) and `SDE_CALLING_NOT_AUTH` have no source at the FNE and
-are never raised; `SDE_CALLED_NOT_AUTH` is raised only by the link rule above and the radio inhibit
-policy below. The destination home returns the first success and sends a secondary response
+Radio inhibit (`SDE_*_INHIBITED`) is a RID ACL entry that is present but disabled, as for registration
+and unit calls. `SDE_CALLING_NOT_AUTH` has no source at the FNE and is never raised;
+`SDE_CALLED_NOT_AUTH` is raised only by the link rule above and the radio inhibit policy below. The destination home returns the first success and sends a secondary response
 to every other serving still waiting; when every serving answered unsuccessfully it returns the
 last unsuccessful response, and when none answered at all (every one refused or its link failed)
 `SDE_TRANSPORT_FAILURE` (some refused) or `SDE_DOWNSTREAM_TIMEOUT` (all failed).
@@ -1306,7 +1322,8 @@ The group home sends group SD to every serving RFSS that holds a Group SD intere
 (BACA mobility object class 4), which is separate from the group voice registration (BACA 2.1.4.1:
 the Group mobility object does not apply to SD). An FNE registers interest in a group homed in
 another system while its group Serving Registration for that group is registered and has members
-(its sites are then Tracking RFSSs, BACA-B-1 1.4), names the same serving RFSS identity, refreshes
+(local policy; DVM keeps no group emergency state and is a Non-Tracking RFSS, BACA-B-1 1.4, so this
+interest is how its consoles see group supplementary data), names the same serving RFSS identity, refreshes
 at 80% of the returned lifetime, retries 10 s after an unanswered request (5 s), stops on
 `MME_OBJECT_UNKNOWN`, `MME_OBJECT_REG_DISALLOWED` or `GEN_PROC_UNSUPPORTED` until the trigger
 returns, and deregisters when the trigger ends. The group home accepts it only for a group active
@@ -1346,7 +1363,11 @@ local alarm has always produced. Supplementary data only carries it between syst
     unit. A source of a third system has Unit ID 0 in the header, because the header holds only
     one system.
   - The special information octets are carried into the block.
-  - The group emergency cancel (`e-gcan`) has no trunking block and is not shown.
+  - A group emergency cancel (`e-gcan`) is shown to the console and SysView peers only, as
+    `ISP_CAN_SRV_REQ` with service type group voice, the emergency bit and the group (the form of
+    TIA-102.AABD-B 11.3.4.1). The sites keep no group emergency state and are not sent it. It has no
+    trunking block between a site and its FNE, so it is shown also when its tag names an RFSS of this
+    system.
   - An alarm whose tag names an RFSS of this system is not shown again. Its site's block already
     reached these peers.
   - The block is written even when no host holds the group, so consoles see it. Consoles see it
@@ -1390,6 +1411,16 @@ below.
 - The emergency functions are acknowledged on air by the host as today; the result only reports
   delivery. The host also sends the emergency alarm trunking block (see "Emergency alarm
   visibility" above).
+- A group emergency cancellation (`CAN_SRV_REQ` with service type group voice and the emergency bit,
+  TIA-102.AABD-B 11.3.4.1) is sent as `e-gcan` toward the group home (BACA-B-1 6.6.8.1) and
+  acknowledged on air for the group voice service; no trunking block is sent for it. DVM keeps no group
+  emergency state (a Non-Tracking RFSS, which may count every SU as sufficiently privileged), so the
+  host sends it for any SU and changes nothing on air. An own unit's cancellation on an own talkgroup
+  keeps the local acknowledgement and is also sent to the FNE, the group home, which sends it on to the
+  serving systems with a Group SD interest registration (BACA-B-1 6.6.8.2) and shows it to its
+  consoles; every serving FNE that receives it shows it to its own consoles. A delivered `e-gcan` is
+  answered at a site without airing anything. A host without negotiated roaming handles the
+  cancellation as before.
 - A host that does not send `ROAM_SD_REQ` (built before the host side, or a host that is not a
   control channel) may still send supplementary data as a trunking block. Some blocks are delivered
   to this FNE's own sites only and never repeated to another system's link:
@@ -1519,7 +1550,7 @@ Host limitations:
 | `SDE_REQUEST_UNKNOWN` | 5.3.4 | An unmatched response is dropped and logged. |
 | SD_CalledHome_Timeout start | 5.4.3(3b iii) | Started when the request is forwarded (there is no 200 OK). |
 | Inhibit and authorization checks | 5.4.2, 5.4.3 | Not performed (no data source at the FNE), except the radio inhibit and uninhibit policy (`SDE_CALLED_NOT_AUTH`, see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). |
-| General FNE destinations | 3.9.1 | Refused with `SDE_CALLED_UNKNOWN`. |
+| General FNE destinations | 2.1.1 item 3 | Refused with `SDE_CALLED_UNKNOWN`. |
 | Group short message and status update | Table 1 | Accepted on the group path like the emergency functions. |
 | Group SD interest Query, Home Deregistration | BACA 5.5 | Not used. |
 
@@ -1558,8 +1589,7 @@ The sections above describe each limitation in context. In summary:
   needs `allowRoaming` with a valid WUID pool to hold its mapped groups, although it assigns no WUID.
 - In-call roaming to a site that already serves the other party takes a second voice channel.
 - A roaming SU's emergency alarm is not aired at a conventional or DVRS site (the roamer has no
-  address there); consoles and SysView still receive it. The group emergency cancel (`e-gcan`) is not
-  shown anywhere.
+  address there); consoles and SysView still receive it.
 - Hosts do not encode the extended (SUID) forms of call alert, message, status, radio unit monitor or
   `ACK_RSP_FNE`, and several supplementary data services are not sent from RF or not delivered (see
   "Supplementary data host behavior").

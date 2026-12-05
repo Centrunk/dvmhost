@@ -1719,17 +1719,22 @@ void TagP25Data::writeGroupEmergency(const roaming::SuppDataMessage& msg, const 
         tsbk = std::move(isp);
     }
     else {
+        // the service whose emergency is cancelled: the alarm, or group voice for a group emergency cancellation
         std::unique_ptr<lc::tsbk::ISP_CAN_SRV_REQ> isp = std::make_unique<lc::tsbk::ISP_CAN_SRV_REQ>();
         isp->setAIV(true);
-        isp->setService(TSBKO::ISP_EMERG_ALRM_REQ);
+        isp->setService((msg.function == roaming::SuppDataFunction::GROUP_EMERG_CANCEL) ? TSBKO::IOSP_GRP_VCH : TSBKO::ISP_EMERG_ALRM_REQ);
         isp->setResponse(0U);
         isp->setDstId(0x800000U | msg.destGroup.groupId);
         tsbk = std::move(isp);
     }
     tsbk->setSrcId(srcId);
 
-    // the host peers holding the group, then every console and SysView peer, each once
-    std::vector<uint32_t> peers = hostPeers;
+    // the host peers holding the group, then every console and SysView peer, each once; a site has nothing to do with
+    //  a group emergency cancellation (it keeps no group emergency state), so only the consoles and SysView see it
+    std::vector<uint32_t> peers;
+    if (msg.function != roaming::SuppDataFunction::GROUP_EMERG_CANCEL) {
+        peers = hostPeers;
+    }
     for (const auto& peer : m_network->peersSnapshot()) {
         if (peer.second != nullptr && (peer.second->peerClass() == PEER_CONN_CLASS_CONSOLE ||
             peer.second->peerClass() == PEER_CONN_CLASS_SYSVIEW) && std::find(peers.begin(), peers.end(), peer.first) == peers.end()) {

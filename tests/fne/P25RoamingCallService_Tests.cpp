@@ -735,6 +735,15 @@ TEST_CASE("Roaming call control delivers each home check failure to the calling 
         chain.h2.inhibited.insert(Y.unitId);
         CHECK(attempt(X, Y, 0x6AU) == CallResult::VCE_CALLED_SU_INHIBITED);
     }
+
+    SECTION("Called_SU_Disabled_Before_It_Registers_Is_Inhibited") {
+        // its registration is accepted radio inhibited, as mobility and supplementary data answer it, so a call to it
+        //  is refused as inhibited and not as unregistered
+        chain.h2.authorized.erase(Y.unitId);
+        chain.h2.inhibited.insert(Y.unitId);
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        CHECK(attempt(X, Y, 0x6BU) == CallResult::VCE_CALLED_SU_INHIBITED);
+    }
 }
 
 TEST_CASE("Roaming homes act on a party found radio inhibited during a call", "[p25][fne][roaming][call][harness]")

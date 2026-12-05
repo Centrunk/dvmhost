@@ -367,8 +367,19 @@ bool UnitCallControl::processCancel(uint32_t srcId)
         }
 
         LogInfoEx(LOG_RF, "P25 ROAMING CALL, cancelled by unit %u, callId = %08X", srcId, it->callId);
-        const bool setup = it->role == CallRole::CALLING_SERVING && it->state != State::CONNECTED;
-        sendRelease(actions, *it, setup ? CallReleaseReason::CANCEL : CallReleaseReason::NORMAL);
+
+        // A called serving record that has not answered its setup yet (the called unit alerted or waiting for a
+        //  channel) answers it refused: the called SU refused the call (BACA 6.5.2.4(7)(b)), which the calling side
+        //  airs as a target unit refusal. Once answered, or for the calling side, the call is released.
+        const bool unanswered = it->role == CallRole::CALLED_SERVING && (it->state == State::AWAIT_ANSWER || it->state == State::WAIT_RF);
+        if (unanswered) {
+            sendResult(actions, *it, CallResult::VCE_CALLED_SU_REFUSE_CALL);
+        }
+        else {
+            const bool setup = it->role == CallRole::CALLING_SERVING && it->state != State::CONNECTED;
+            sendRelease(actions, *it, setup ? CallReleaseReason::CANCEL : CallReleaseReason::NORMAL);
+        }
+
         erase(actions, it);
     }
 

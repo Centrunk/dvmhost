@@ -547,6 +547,21 @@ void buildEmergencyAlarmCancel(uint32_t srcId, uint16_t dstId, uint8_t* raw)
     edac::CRC::addCCITT162(raw, p25::defines::P25_TSBK_LENGTH_BYTES);
 }
 
+/** Builds an independently encoded group emergency cancellation ISP TSBK (TIA-102.AABD-B 11.3.4.1: CAN_SRV_REQ, AIV
+    set, service type group voice %000000, reason $00, additional information with the emergency bit and the group). */
+void buildGroupEmergencyCancel(uint32_t srcId, uint16_t dstId, uint8_t* raw)
+{
+    ::memset(raw, 0x00U, p25::defines::P25_TSBK_LENGTH_BYTES);
+    raw[0U] = 0x80U | 0x23U;                                                        // last block, CAN_SRV_REQ
+    raw[1U] = p25::defines::MFG_STANDARD;
+    raw[2U] = 0x80U | 0x00U;                                                        // AIV, service type group voice
+    raw[3U] = 0x00U;                                                                // reason code
+    raw[4U] = 0x80U;                                                                // emergency bit
+    SET_UINT16(dstId, raw, 5U);                                                     // group address
+    SET_UINT24(srcId, raw, 7U);                                                     // source address
+    edac::CRC::addCCITT162(raw, p25::defines::P25_TSBK_LENGTH_BYTES);
+}
+
 /** Builds an independently encoded UU ANS request OSP TSBK. */
 void buildUUAnswerRequest(uint32_t callerId, uint32_t calledId, uint8_t* raw)
 {
@@ -6810,6 +6825,17 @@ TEST_CASE("P25 control channel host runs the called serving end of unit call con
         CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
     }
 
+    SECTION("Cancel_While_Ringing_Answers_Refused") {
+        // the called unit refuses by cancelling while alerted: the setup is answered refused, never released normally
+        setupWithCheck();
+        answer(ResponseCode::ANS_WAIT);
+        p25::UnitCallControl* unitCall = HostTestHooks::p25UnitCall(*harness.m_control);
+        REQUIRE(unitCall->processCancel(1001U));
+        CHECK(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::VCE_CALLED_SU_REFUSE_CALL);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
     SECTION("Wait_Rings_Then_Proceed") {
         setupWithCheck();
         answer(ResponseCode::ANS_WAIT);
@@ -10039,6 +10065,42 @@ TEST_CASE("P25 emergency alarm from a roamer on a group homed elsewhere is sent 
         CHECK(harness.network()->tsduWrites().back().controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_ISP));
         CHECK(harness.network()->tsduWrites().back().blockSrcId == 2001U);
     }
+
+    SECTION("Group_Emergency_Cancellation_Sent_Without_A_Trunking_Block") {
+        const uint32_t tsduAtCancel = harness.network()->tsduWriteCount();
+        buildGroupEmergencyCancel(9000000U, 600U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        const SuppDataMessage cancel = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+        CHECK(cancel.function == SuppDataFunction::GROUP_EMERG_CANCEL);
+        CHECK(cancel.targetRole == SuppDataRole::CALLING_SERVING);
+        CHECK(cancel.source == SUID{ 0xBB800U, 0x002U, 2001U });
+        CHECK(cancel.destGroup == GROUP_HOMED_ELSEWHERE);
+        CHECK(cancel.paramLen == 0U);
+
+        // acknowledged for the group voice service (TIA-102.AABD-B 11.3.4.1(b)); no block reaches the network
+        const std::vector<std::vector<uint8_t>> acks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* gack = findTSBK(acks, TSBKO::IOSP_ACK_RSP);
+        REQUIRE(gack != nullptr);
+        CHECK(((*gack)[2U] & 0x3FU) == TSBKO::IOSP_GRP_VCH);
+        CHECK(getUint24(gack->data(), 7U) == 9000000U);
+        CHECK(harness.network()->tsduWriteCount() == tsduAtCancel);
+
+        // the result only reports delivery
+        answerSd(harness, cancel, SuppDataResult::SDE_NULL_TARGET);
+        CHECK(drainTSBKs(*harness.m_control).empty());
+    }
+
+    SECTION("Group_Emergency_Cancellation_Delivered_At_Another_Site_Airs_Nothing") {
+        SuppDataMessage other = req;
+        other.function = SuppDataFunction::GROUP_EMERG_CANCEL;
+        other.paramLen = 0U;
+        other.txnId = 0x0000BEF1U;
+        other.tagRfss = { 0xBB800U, 0x001U, 2U };
+        other.targetRole = SuppDataRole::CALLED_SERVING;
+        injectSd(harness, other);
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+        CHECK(drainTSBKs(*harness.m_control).empty());
+    }
 }
 
 TEST_CASE("P25 emergency alarm from an own unit on an own talkgroup keeps the local path", "[p25][host][roaming][sd][emergency]")
@@ -10062,6 +10124,77 @@ TEST_CASE("P25 emergency alarm from an own unit on an own talkgroup keeps the lo
     CHECK(harness.network()->lastTSDUControlByte() == network::NET_CTRL_ISP);
     CHECK(harness.network()->tsduWrites().back().srcId == 1001U);
     CHECK(harness.network()->tsduWrites().back().dstId == 2001U);
+    CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
+}
+
+TEST_CASE("P25 group emergency cancellation from an own unit on an own talkgroup is acknowledged locally and told to the group home",
+    "[p25][host][roaming][sd][emergency]")
+{
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    buildGroupAffRequest(1001U, 0x001U, 2001U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    drainTSBKs(*harness.m_control);
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
+    buildGroupEmergencyCancel(1001U, 2001U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+
+    // the local path acknowledges it once, for the group voice service (the immediate queue airs one block twice)
+    const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+    std::vector<std::vector<uint8_t>> acks;
+    for (const std::vector<uint8_t>& tsbk : tsbks) {
+        if ((tsbk[0U] & 0x3FU) == TSBKO::IOSP_ACK_RSP)
+            acks.push_back(tsbk);
+    }
+    REQUIRE_FALSE(acks.empty());
+    CHECK((acks[0U][2U] & 0x3FU) == TSBKO::IOSP_GRP_VCH);
+    for (const std::vector<uint8_t>& ack : acks) {
+        CHECK(ack == acks[0U]);
+    }
+    CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+    // and the FNE, the group home, is told so it can tell the serving systems of the group (BACA-B-1 6.6.8.2)
+    const network::roaming::SuppDataMessage cancel = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+    CHECK(cancel.function == network::roaming::SuppDataFunction::GROUP_EMERG_CANCEL);
+    CHECK(cancel.source == network::roaming::SUID{ 0xBB800U, 0x001U, 1001U });
+    CHECK(cancel.destGroup == network::roaming::SGID{ 0xBB800U, 0x001U, 2001U });
+
+    // its answer airs nothing
+    answerSd(harness, cancel, network::roaming::SuppDataResult::SDE_NULL_TARGET);
+    CHECK(drainTSBKs(*harness.m_control).empty());
+
+    // a cancellation of a service other than group voice or the alarm is not one
+    raw[2U] = 0x80U | TSBKO::IOSP_UU_VCH;
+    edac::CRC::addCCITT162(raw, P25_TSBK_LENGTH_BYTES);
+    const size_t before = sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).size();
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).size() == before);
+}
+
+TEST_CASE("P25 group emergency cancellation without P25 roaming keeps only the local path", "[p25][host][roaming][sd][emergency]")
+{
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    harness.network()->activateForTest();
+    prepareRoaming(harness, true, {}, 9000010U, false);
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x001U, 1001U) == 1001U);
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    buildGroupAffRequest(1001U, 0x001U, 2001U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    drainTSBKs(*harness.m_control);
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
+    buildGroupEmergencyCancel(1001U, 2001U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_ACK_RSP) != nullptr);
+    CHECK(harness.network()->tsduWriteCount() == tsduBefore);
     CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
 }
 

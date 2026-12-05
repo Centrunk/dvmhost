@@ -225,6 +225,7 @@ namespace roamfabric
             mobility(this),
             sd(&mobility, this, this),
             authorized(),
+            inhibited(),
             localPeers(),
             groups(),
             links(),
@@ -277,6 +278,12 @@ namespace roamfabric
          * @returns bool True if authorized.
          */
         bool isHomeUnitAuthorized(uint32_t unitId) override { return authorized.count(unitId) > 0U; }
+        /**
+         * @brief Answers from the inhibited set (units the RID ACL lists but disables).
+         * @param unitId Unit ID.
+         * @returns bool True if radio inhibited.
+         */
+        bool isHomeUnitInhibited(uint32_t unitId) override { return inhibited.count(unitId) > 0U; }
         /**
          * @brief Answers from the home-site registration map.
          * @param unitId Unit ID.
@@ -382,6 +389,7 @@ namespace roamfabric
         network::P25RoamingService mobility;            //!< Mobility service.
         network::P25RoamingSuppDataService sd;          //!< Supplementary data service.
         std::set<uint32_t> authorized;                  //!< Home RID ACL.
+        std::set<uint32_t> inhibited;                   //!< Home RID ACL entries that are disabled (radio inhibited).
         std::unordered_map<uint32_t, uint32_t> localPeers;  //!< Home-site registrations.
         std::map<uint32_t, network::roaming::GroupServiceProfile> groups;   //!< Groups homed here.
         std::unordered_map<uint64_t, Delivery> links;   //!< Wired links by link key.
@@ -412,6 +420,7 @@ namespace roamfabric
             capable(true),
             registered(),
             outcomes(),
+            profiles(),
             homeDeregs(),
             regCmds(0U),
             deliver(nullptr)
@@ -428,9 +437,9 @@ namespace roamfabric
             });
             client.setOutcomeCallback([this](const network::roaming::SUID& suid, p25::RoamingClient::Outcome outcome,
                 const p25::RoamingClient::Profile& profile, bool onAir) {
-                (void)profile;
                 (void)onAir;
                 outcomes.push_back(outcome);
+                profiles.push_back(profile);
                 if (outcome == p25::RoamingClient::Outcome::SUCCESS) {
                     registered.insert(suid.pack());
                     return true;
@@ -454,6 +463,7 @@ namespace roamfabric
         bool capable;                                   //!< Flag indicating the FNE link is roaming capable.
         std::set<uint64_t> registered;                  //!< SUs admitted on air.
         std::vector<p25::RoamingClient::Outcome> outcomes;  //!< Registration outcomes.
+        std::vector<p25::RoamingClient::Profile> profiles;  //!< Profiles given with the registration outcomes.
         std::vector<uint8_t> homeDeregs;                //!< Home Deregistration qualifiers received.
         uint32_t regCmds;                               //!< U_REG_CMD sends.
         Delivery deliver;                               //!< Delivery toward the FNE.

@@ -3316,6 +3316,25 @@ TEST_CASE("FNE as group home shows an emergency alarm from another system to the
         CHECK(writesTo(p25, U2U_PLAIN).empty());
     }
 
+    SECTION("Group_Emergency_Cancellation_From_A_Roamer_Is_Shown_To_The_Consoles_Only") {
+        req.function = SuppDataFunction::GROUP_EMERG_CANCEL;
+        req.paramLen = 0U;
+        const std::vector<FNETestHooks::PeerWrite> p25 = p25Writes(deliver(req));
+        const std::vector<FNETestHooks::PeerWrite> to = writesTo(p25, EMERG_CONSOLE);
+        REQUIRE(to.size() == 1U);
+        std::unique_ptr<p25::lc::TSBK> tsbk = blockOf(to[0U].data);
+        REQUIRE(tsbk->getLCO() == p25::defines::TSBKO::ISP_CAN_SRV_REQ);
+        CHECK(tsbk->getService() == p25::defines::TSBKO::IOSP_GRP_VCH);
+        CHECK(tsbk->getAIV());
+        CHECK(tsbk->getResponse() == 0U);
+        CHECK(tsbk->getDstId() == (0x800000U | EMERG_GROUP));
+        CHECK(tsbk->getSrcId() == U2U_ROAMER);
+
+        // the site holding the group gets the supplementary data delivery only, no trunking block
+        CHECK(writesTo(p25, U2U_SITE_B).empty());
+        CHECK(writesTo(p25, U2U_PLAIN).empty());
+    }
+
     SECTION("Alarm_From_An_Own_Unit_Away_Reaches_Older_Hosts_As_A_Local_Alarm") {
         // an own unit away is registered here, its home, by the serving system $911; that system asks this FNE for
         //  the calling home role (an FNE link never speaks for this system as a calling home)

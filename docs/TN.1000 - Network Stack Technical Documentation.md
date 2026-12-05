@@ -1000,14 +1000,15 @@ stays strict. Group call release reasons are 0 normal, 1 hang time, 2 no respons
 Per-link caps bound what one peer can make an FNE hold: 16384 (`ROAM_MAX_LINK_RECORDS`) open forwarded
 transactions that arrived on a link, served-roamer records and group transit records behind it, and group
 affiliation reports of one host; and 2047 (`FOREIGN_MAX_SUIDS_PER_PEER`, the entries one bulk
-UNIT_REGS_SUID snapshot holds) foreign SUs announced by one peer. A request past a cap is refused as one
-without a route is (0x22 or 0x21 to an FNE, nothing to a host, group status 7 rejected to a host group
-report); a new SU past the announcement cap is dropped. The warning is rate limited per peer. A message whose length does not match its sub-function, or
+UNIT_REGS_SUID snapshot holds) foreign SUs announced by one peer. A request past a cap is treated as one
+without a route is (nothing to an FNE or a host, group status 7 rejected to a host group report); a new SU past the announcement cap is dropped. The warning is rate limited per peer. A message whose length does not match its sub-function, or
 whose WACN or System ID is out of range, is dropped, as is any ROAMING message that arrives on a link
 that did not negotiate roaming. FAILED (timeout, no route) is a local outcome and is never sent: an
 FNE with no route toward a home sends nothing to the requesting host (the host's
-`roamingHomeTimeout` then produces FAILED), but answers a request relayed by a neighboring FNE with
-0x22. Confirmed and Serving queries are answered ROAM_QUERY_RSP with 0x1C.
+`roamingHomeTimeout` then produces FAILED), and nothing to a neighboring FNE that relayed the request
+either: 0x21 and 0x22 mean that the answering system is not the home, so the originator times out instead
+(FAILED for a unit, unreachable for a group). A home answers a unit whose RID ACL entry is disabled with
+success and flags bit 7 (radio inhibited), not 0x22. Confirmed and Serving queries are answered ROAM_QUERY_RSP with 0x1C.
 
 **Octet layouts of the ROAMING messages.** The tables that follow give the octet layout of every ROAMING
 message. They are written from the codec in `src/common/network/roaming` (`P25Roaming`, `P25RoamingCall`,

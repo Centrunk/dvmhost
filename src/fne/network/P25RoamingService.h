@@ -263,6 +263,8 @@ namespace network
             uint64_t expiresAtMs = 0U;                  //!< Record expiry time in milliseconds.
             uint32_t lastTxnId = 0U;                    //!< Transaction ID of the registration that created or refreshed the record.
             roaming::UnitProfile profile;               //!< Unit service profile given with the registration.
+            bool inhibited = false;                     //!< Flag indicating the registration was answered radio inhibited
+                                                        //!<  (the RID ACL disables the unit).
         };
 
         /**
@@ -529,8 +531,9 @@ namespace network
          */
         void clock(uint64_t nowMs);
         /**
-         * @brief Sends Non-Roamed Home Deregistration for home records whose unit is no longer authorized, and for group
-         *  home records whose group left the group directory or whose serving system is no longer allowed.
+         * @brief Sends Non-Roamed Home Deregistration for home records whose unit the RID ACL no longer lists or whose
+         *  radio inhibited state (a disabled RID ACL entry) changed, and for group home records whose group left the
+         *  group directory or whose serving system is no longer allowed.
          * @param nowMs Current time in milliseconds.
          */
         void revalidateHomeRecords(uint64_t nowMs);
@@ -828,6 +831,16 @@ namespace network
         std::vector<DeregRetry> m_deregRetry;           //!< Home Deregistrations waiting for their next attempt.
 
         /**
+         * @brief Reason a home record is given up by revalidateHomeRecords().
+         * @ingroup fne_network
+         */
+        enum class Revocation : uint8_t {
+            NOT_LISTED,                                 //!< The RID ACL no longer lists the unit.
+            INHIBITED,                                  //!< The RID ACL now disables (radio inhibits) the unit.
+            UNINHIBITED                                 //!< The RID ACL no longer disables the unit.
+        };
+
+        /**
          * @brief Kind of a registration sent again after a link came up.
          * @ingroup fne_network
          */
@@ -1014,10 +1027,11 @@ namespace network
          * @param request Serving Registration.
          * @param ingress Link the response is sent on.
          * @param profile Unit service profile of the SU.
+         * @param inhibited Flag indicating the SU is radio inhibited (BACA-B-2 3.8.2.15).
          * @returns roaming::RoamingMessage Response.
          */
         roaming::RoamingMessage successResponse(const roaming::RoamingMessage& request, const P25RoamingLink& ingress,
-            const roaming::UnitProfile& profile) const;
+            const roaming::UnitProfile& profile, bool inhibited) const;
         /**
          * @brief Dispatches a decoded request (caller holds m_mutex).
          * @param actions Action list.
@@ -1025,13 +1039,14 @@ namespace network
          * @param msg Request.
          * @param nowMs Current time in milliseconds.
          * @param authorized Home RID ACL result (SERVING_REG for this system only).
+         * @param inhibited Flag indicating the RID ACL disables the unit (SERVING_REG for this system only).
          * @param localPeer Home site holding the unit (SERVING_REG for this system only).
          * @param groupHomed Group directory result (GRP_SERVING_REG for this system only).
          * @param groupProfile Group service profile of a group homed here (GRP_SERVING_REG for this system only).
          * @param unitProfile Unit service profile (SERVING_REG for this system only).
          */
         void handleRequest(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
-            bool authorized, uint32_t localPeer, bool groupHomed, const roaming::GroupServiceProfile& groupProfile,
+            bool authorized, bool inhibited, uint32_t localPeer, bool groupHomed, const roaming::GroupServiceProfile& groupProfile,
             const roaming::UnitProfile& unitProfile);
         /**
          * @brief Home handling of a Serving Registration (caller holds m_mutex). A previous serving RFSS behind a
@@ -1042,11 +1057,12 @@ namespace network
          * @param msg Request.
          * @param nowMs Current time in milliseconds.
          * @param authorized Home RID ACL result.
+         * @param inhibited Flag indicating the RID ACL disables the unit; the SU is then accepted radio inhibited.
          * @param localPeer Home site holding the unit, or 0.
          * @param profile Unit service profile of the SU.
          */
         void handleHomeServingReg(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs,
-            bool authorized, uint32_t localPeer, const roaming::UnitProfile& profile);
+            bool authorized, bool inhibited, uint32_t localPeer, const roaming::UnitProfile& profile);
         /**
          * @brief Home handling of a Serving Deregistration (caller holds m_mutex).
          * @param actions Action list.

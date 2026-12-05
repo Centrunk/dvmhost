@@ -64,6 +64,10 @@ namespace {
     const uint8_t WIRE_CALLED_NOT_AUTH = 0x17U;
     /** @brief Wire value of SDE_SU_NR_AT_SERVING (TIA-102.BACD-B Table 6). */
     const uint8_t WIRE_SU_NR_AT_SERVING = 0x23U;
+    /** @brief Wire value of SDE_CALLING_INHIBITED (TIA-102.BACD-B Table 6). */
+    const uint8_t WIRE_CALLING_INHIBITED = 0x13U;
+    /** @brief Wire value of SDE_CALLED_INHIBITED (TIA-102.BACD-B Table 6). */
+    const uint8_t WIRE_CALLED_INHIBITED = 0x1DU;
 
     // ---------------------------------------------------------------------------
     //  Structure Declaration
@@ -131,6 +135,7 @@ namespace {
             mobility(this),
             sd(&mobility, this, this),
             authorized(),
+            inhibited(),
             localPeers(),
             links(),
             warnings(0U)
@@ -164,6 +169,12 @@ namespace {
          * @returns bool True if authorized.
          */
         bool isHomeUnitAuthorized(uint32_t unitId) override { return authorized.count(unitId) > 0U; }
+        /**
+         * @brief Answers from the inhibited set (RID ACL entries that are disabled).
+         * @param unitId Unit ID.
+         * @returns bool True if radio inhibited.
+         */
+        bool isHomeUnitInhibited(uint32_t unitId) override { return inhibited.count(unitId) > 0U; }
         /**
          * @brief Answers from the home-site registration map.
          * @param unitId Unit ID.
@@ -276,6 +287,7 @@ namespace {
         P25RoamingService mobility;
         P25RoamingSuppDataService sd;
         std::set<uint32_t> authorized;
+        std::set<uint32_t> inhibited;
         std::map<uint32_t, uint32_t> localPeers;
         std::map<uint64_t, Delivery> links;
         uint32_t warnings;
@@ -1108,5 +1120,79 @@ TEST_CASE("P25 roaming inhibit: an inhibit block for a roamer is delivered only 
 
         // positive control, differing only in the arrival link: from the roamer's home ($911) it reaches site A
         CHECK(fne.run(block, TSDU_LINK_911, ++stream).count(TSDU_SITE_A) == 1U);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: a unit its home RID ACL disables is answered radio inhibited at its calling home",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    Chain chain;
+    chain.h1.authorized.erase(X.unitId);
+    chain.h1.inhibited.insert(X.unitId);
+
+    // registered, so the check order reaches the inhibited check (BACD 5.4.2(2)(d)), not the unknown one
+    chain.hostS1.send(chain.hostS1.request(SuppDataFunction::CALL_ALERT, X, Y));
+    CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_CALLING_INHIBITED);
+    CHECK(rawResult(chain.hostS1.rx) == WIRE_CALLING_INHIBITED);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+
+    // a unit the RID ACL does not list at all stays unknown
+    chain.clear();
+    chain.h1.inhibited.erase(X.unitId);
+    chain.hostS1.send(chain.hostS1.request(SuppDataFunction::CALL_ALERT, X, Y));
+    CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_CALLING_UNKNOWN);
+}
+
+TEST_CASE("P25 roaming inhibit: a unit its home RID ACL disables is answered radio inhibited at its called home and still gets uninhibit, radio check and radio detach",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    Chain chain;
+    chain.h2.authorized.erase(Y.unitId);
+    chain.h2.inhibited.insert(Y.unitId);
+    chain.h2.sd.setInhibitSystems({ inhibitSystem(WACN, 0x911U) });
+
+    SECTION("Other_Functions_Are_Refused_Inhibited") {
+        for (uint8_t function : { (uint8_t)SuppDataFunction::CALL_ALERT, (uint8_t)SuppDataFunction::STATUS_QUERY,
+                 (uint8_t)SuppDataFunction::RADIO_INHIBIT }) {
+            chain.clear();
+            chain.hostS1.send(chain.hostS1.request(function, X, Y));
+            const SuppDataMessage refused = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP);
+            CHECK(refused.function == function);
+            CHECK(refused.result == SuppDataResult::SDE_CALLED_INHIBITED);
+            CHECK(rawResult(chain.hostS1.rx) == WIRE_CALLED_INHIBITED);
+            CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+        }
+    }
+
+    SECTION("Uninhibit_Check_And_Detach_Reach_The_Unit") {
+        for (uint8_t function : { (uint8_t)SuppDataFunction::RADIO_UNINHIBIT, (uint8_t)SuppDataFunction::RADIO_CHECK,
+                 (uint8_t)SuppDataFunction::RADIO_DETACH }) {
+            chain.clear();
+            chain.hostS1.send(chain.hostS1.request(function, X, Y));
+            const SuppDataMessage delivered = chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ);
+            CHECK(delivered.function == function);
+            CHECK(delivered.destUnit == Y);
+            chain.hostS2.answer(delivered, SuppDataResult::SUCCESS);
+            CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+        }
+    }
+
+    SECTION("Not_Registered_Comes_Before_Inhibited") {
+        // Z is disabled too and registered nowhere, not even at its own home site (BACD 5.4.3(2)(c) before (e))
+        chain.h2.authorized.erase(Z.unitId);
+        chain.h2.inhibited.insert(Z.unitId);
+        chain.h2.localPeers.erase(Z.unitId);
+        chain.hostS1.send(chain.hostS1.request(SuppDataFunction::RADIO_UNINHIBIT, X, Z));
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_CALLED_NR);
+    }
+
+    SECTION("A_Disabled_Unit_Registers_And_Is_Reached") {
+        // a unit disabled before it registers is accepted radio inhibited, so an uninhibit can reach it
+        chain.h2.authorized.erase(Z.unitId);
+        chain.h2.inhibited.insert(Z.unitId);
+        REQUIRE(chain.hostS2.registerRoamer(Z));
+        chain.clear();
+        chain.hostS1.send(chain.hostS1.request(SuppDataFunction::RADIO_UNINHIBIT, X, Z));
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ).destUnit == Z);
     }
 }

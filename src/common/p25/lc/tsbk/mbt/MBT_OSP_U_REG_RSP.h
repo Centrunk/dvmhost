@@ -31,7 +31,7 @@ namespace p25
 
             /**
              * @brief Implements U REG RSP - Unit Registration Response (Extended Format, TIA-102.AABC-D 6.2.21.2).
-             *  Used when the WACN ID of the source unit does not match the WACN ID of the site.
+             *  The host picks this form over the single-block response for a unit whose home WACN differs from the site's.
              * @ingroup p25_ambt
              */
             class DVM_COMMON_API MBT_OSP_U_REG_RSP : public AMBT {
