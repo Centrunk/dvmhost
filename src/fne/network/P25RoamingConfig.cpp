@@ -31,6 +31,7 @@ P25RoamingConfig::P25RoamingConfig() :
     m_unitProfile(),
     m_peerSystems(),
     m_inhibitSystems(),
+    m_operatorPeers(),
     m_wuidStart(0U),
     m_wuidEnd(0U)
 {
@@ -39,8 +40,8 @@ P25RoamingConfig::P25RoamingConfig() :
 
 /* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId, system.p25RoamingExpires,
    system.p25RoamingUnitCall, system.p25RoamingUnitSecure, system.p25RoamingGroupSystems and
-   system.p25RoamingPeerSystems; and system.p25RoamingInhibitSystems, system.p25RoamingWuidStart and
-   system.p25RoamingWuidEnd. */
+   system.p25RoamingPeerSystems; and system.p25RoamingInhibitSystems, system.p25RoamingWuidStart,
+   system.p25RoamingWuidEnd and system.p25RoamingOperatorPeers. */
 
 RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
 {
@@ -51,6 +52,7 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
     m_groupSystems.clear();
     m_peerSystems.clear();
     m_inhibitSystems.clear();
+    m_operatorPeers.clear();
     m_wuidStart = 0U;
     m_wuidEnd = 0U;
     m_expires = systemConf["p25RoamingExpires"].as<uint32_t>(ROAM_DEFAULT_EXPIRES);
@@ -136,11 +138,18 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
         return RoamingConfigLoad::INVALID_WUID_POOL;
     }
 
+    // a malformed entry fails startup rather than silently allowing or refusing a site's operator requests
+    std::vector<uint32_t> operatorPeers;
+    if (!parseOperatorPeers(systemConf["p25RoamingOperatorPeers"], operatorPeers)) {
+        return RoamingConfigLoad::INVALID_OPERATOR_PEERS;
+    }
+
     m_wuidStart = wuidStart;
     m_wuidEnd = wuidEnd;
     m_groupSystems = groupSystems;
     m_peerSystems = peerSystems;
     m_inhibitSystems = inhibitSystems;
+    m_operatorPeers = operatorPeers;
     m_enabled = true;
     return RoamingConfigLoad::OK;
 }
@@ -157,6 +166,7 @@ bool P25RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
     m_groupSystems.clear();
     m_peerSystems.clear();
     m_inhibitSystems.clear();
+    m_operatorPeers.clear();
 
     if (!SUID::validIdentity(netId, sysId) || expires <= ROAM_MIN_EXPIRES ||
         (netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END)) {
@@ -247,6 +257,18 @@ bool P25RoamingConfig::inhibitSystemAllowed(uint32_t netId, uint32_t sysId) cons
     }
 
     return false;
+}
+
+/* Sets the host peers allowed to originate operator supplementary data directly. */
+
+bool P25RoamingConfig::setOperatorPeers(const std::vector<uint32_t>& peers)
+{
+    if (!m_enabled || !validOperatorPeers(peers)) {
+        return false;
+    }
+
+    m_operatorPeers = peers;
+    return true;
 }
 
 /* Evaluates the p25Roaming object of an RPTC configuration. */
@@ -638,6 +660,71 @@ bool P25RoamingConfig::validInhibitSystems(const std::vector<P25RoamingInhibitSy
         // a system is listed once
         for (size_t j = 0U; j < i; j++) {
             if (systems[j].netId == system.netId && systems[j].sysId == system.sysId) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+/* Parses system.p25RoamingOperatorPeers. */
+
+bool P25RoamingConfig::parseOperatorPeers(yaml::Node& node, std::vector<uint32_t>& peers)
+{
+    std::vector<uint32_t> out;
+
+    // an absent key allows no host to originate operator supplementary data
+    if (node.isNone()) {
+        peers.swap(out);
+        return true;
+    }
+
+    if (!node.isSequence()) {
+        return false;
+    }
+
+    for (size_t i = 0U; i < node.size(); i++) {
+        yaml::Node& entry = node[i];
+        if (!entry.isScalar()) {
+            return false;
+        }
+
+        // at most 9 decimal digits fit 999999999, the largest peer ID
+        const std::string text = entry.as<std::string>("");
+        if (text.empty() || text.size() > 9U) {
+            return false;
+        }
+
+        for (char c : text) {
+            if (::isdigit(static_cast<unsigned char>(c)) == 0) {
+                return false;
+            }
+        }
+
+        out.push_back((uint32_t)::strtoul(text.c_str(), nullptr, 10));
+    }
+
+    if (!validOperatorPeers(out)) {
+        return false;
+    }
+
+    peers.swap(out);
+    return true;
+}
+
+/* Validates the host peers allowed to originate operator supplementary data. */
+
+bool P25RoamingConfig::validOperatorPeers(const std::vector<uint32_t>& peers)
+{
+    for (size_t i = 0U; i < peers.size(); i++) {
+        if (peers[i] == 0U || peers[i] > 999999999U) {
+            return false;
+        }
+
+        // a peer is listed once
+        for (size_t j = 0U; j < i; j++) {
+            if (peers[j] == peers[i]) {
                 return false;
             }
         }

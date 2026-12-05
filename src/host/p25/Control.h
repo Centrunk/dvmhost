@@ -292,14 +292,17 @@ namespace p25
         /**
          * @brief Writes an extended function command from this system's FNE to a unit at this site, as an operator
          *  command. An own unit at its home takes the abbreviated format as before; a roaming SU holding a WUID here
-         *  takes the extended format for radio check, inhibit and uninhibit, and is recorded radio inhibited from an
-         *  inhibit on. A roamer's inhibit and uninhibit from this system's FNE run through supplementary data
-         *  control, which repeats them until acknowledged and holds an unacknowledged uninhibit pending at this site.
-         *  No other extended function is sent to a roaming SU.
+         *  takes the extended format for radio check. A roamer's inhibit and uninhibit are sent to the roamer's home
+         *  as supplementary data from this system's General FNE address and reach the roamer as the home's delivery
+         *  to this site; nothing is aired for them here on its own. No other extended function is sent to a roaming
+         *  SU.
          * @param func Extended Function Operation.
-         * @param arg Function Argument (the Source ID for radio check, inhibit and uninhibit).
+         * @param arg Function Argument (the Source ID for radio check, inhibit and uninhibit; a roamer's inhibit and
+         *  uninhibit always name this system's General FNE address).
          * @param dstId Address of the unit at this site: its Unit ID, or a roaming SU's WUID.
-         * @returns bool True if the command was written; false if the function is not sent to a roaming SU.
+         * @returns bool True if the command was written, or a roamer's inhibit or uninhibit was sent to its home; false
+         *  if the function is not sent to a roaming SU, or a roamer's inhibit or uninhibit could not be sent (no
+         *  roaming with the FNE, or no FNE link).
          */
         bool writeRF_OperatorExtFunc(uint32_t func, uint32_t arg, uint32_t dstId);
 

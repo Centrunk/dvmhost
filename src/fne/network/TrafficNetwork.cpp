@@ -308,6 +308,9 @@ void TrafficNetwork::setP25RoamingConfig(const P25RoamingConfig& config)
 
     // radio inhibit and uninhibit of this system's units requested from another system
     m_roamingSuppData->setInhibitSystems(config.inhibitSystems());
+
+    // this system's site hosts allowed to originate an operator's radio inhibit or uninhibit of a roaming unit
+    m_roamingSuppData->setOperatorPeers(config.operatorPeers());
 }
 
 /* Helper to set configuration options. */

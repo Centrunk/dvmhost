@@ -921,6 +921,79 @@ TEST_CASE("P25 roaming inhibit: the configuration loader validates p25RoamingInh
     }
 }
 
+TEST_CASE("P25 roaming inhibit: the configuration loader validates p25RoamingOperatorPeers", "[p25][fne][roaming][config][inhibit]")
+{
+    SECTION("Valid") {
+        P25RoamingConfig config;
+        REQUIRE(loadWith("p25RoamingOperatorPeers:\n  - 1001\n  - 999999999\n  - 1\n", config) == RoamingConfigLoad::OK);
+        CHECK(config.operatorPeers() == std::vector<uint32_t>{ 1001U, 999999999U, 1U });
+    }
+
+    SECTION("Absent") {
+        P25RoamingConfig config;
+        REQUIRE(loadWith("", config) == RoamingConfigLoad::OK);
+        CHECK(config.operatorPeers().empty());
+    }
+
+    SECTION("Out_Of_Range_Or_Malformed") {
+        // positive control for each entry below: one well formed entry loads
+        P25RoamingConfig control;
+        REQUIRE(loadWith("p25RoamingOperatorPeers:\n  - 9000100\n", control) == RoamingConfigLoad::OK);
+
+        const char* entries[] = {
+            "  - 0\n",                                                  // peer ID 0
+            "  - 1000000000\n",                                         // wider than nine digits
+            "  - -5\n",                                                 // negative
+            "  - 0x3E9\n",                                              // not decimal
+            "  - abc\n",                                                // not a number
+            "  - peerId: 1001\n"                                        // entry not a scalar
+        };
+        for (const char* entry : entries) {
+            INFO(entry);
+            P25RoamingConfig config;
+            CHECK(loadWith(std::string("p25RoamingOperatorPeers:\n") + entry, config) == RoamingConfigLoad::INVALID_OPERATOR_PEERS);
+            CHECK(config.operatorPeers().empty());
+            CHECK_FALSE(config.enabled());
+        }
+
+        P25RoamingConfig scalar;
+        CHECK(loadWith("p25RoamingOperatorPeers: 1001\n", scalar) == RoamingConfigLoad::INVALID_OPERATOR_PEERS);
+    }
+
+    SECTION("Duplicate") {
+        P25RoamingConfig config;
+        CHECK(loadWith("p25RoamingOperatorPeers:\n  - 1001\n  - 1001\n", config) == RoamingConfigLoad::INVALID_OPERATOR_PEERS);
+
+        // positive control: two different peers
+        P25RoamingConfig control;
+        CHECK(loadWith("p25RoamingOperatorPeers:\n  - 1001\n  - 1002\n", control) == RoamingConfigLoad::OK);
+    }
+
+    SECTION("Not_Read_Without_Roaming") {
+        yaml::Node root;
+        REQUIRE(yaml::Parse(root, std::string("systemIdentityEnforcement: true\np25NetId: \"DEE00\"\np25SysId: \"0\"\n"
+            "p25RoamingOperatorPeers:\n  - 0\n")));
+        P25RoamingConfig config;
+        CHECK(config.load(root) == RoamingConfigLoad::OK);
+        CHECK(config.operatorPeers().empty());
+    }
+
+    SECTION("Direct_Setter") {
+        P25RoamingConfig config;
+        CHECK_FALSE(config.setOperatorPeers({ 1001U }));                                 // roaming not enabled
+        REQUIRE(config.set(WACN, 0x222U, ROAM_DEFAULT_EXPIRES));
+        CHECK(config.setOperatorPeers({ 1001U }));
+        CHECK_FALSE(config.setOperatorPeers({ 1001U, 1001U }));
+        CHECK_FALSE(config.setOperatorPeers({ 0U }));
+        CHECK_FALSE(config.setOperatorPeers({ 1000000000U }));
+        CHECK(config.operatorPeers() == std::vector<uint32_t>{ 1001U });
+
+        // set() starts a fresh configuration
+        REQUIRE(config.set(WACN, 0x222U, ROAM_DEFAULT_EXPIRES));
+        CHECK(config.operatorPeers().empty());
+    }
+}
+
 // ---------------------------------------------------------------------------
 //  Inhibit trunking blocks across a roaming link (TagP25Data)
 // ---------------------------------------------------------------------------
@@ -1649,4 +1722,257 @@ TEST_CASE("P25 roaming inhibit: nothing is recorded pending or started again wit
     CHECK_FALSE(own.mobility.isUninhibitPending(ROAM_MAX_UNIT_ID + 1U));
     own.mobility.recordRadioUninhibitPending(ROAM_MAX_UNIT_ID);
     CHECK(own.mobility.isUninhibitPending(ROAM_MAX_UNIT_ID));
+}
+
+// ---------------------------------------------------------------------------
+//  Operator inhibit and uninhibit of a roamer from a site host
+// ---------------------------------------------------------------------------
+
+namespace {
+    /** @brief General FNE address of X's serving system $13B, the source of an operator's request at its sites. */
+    const SUID S1_FNE = { WACN, 0x13BU, p25::defines::WUID_FNE };
+    /** @brief General FNE address of X's home system $911. */
+    const SUID H1_FNE = { WACN, 0x911U, p25::defines::WUID_FNE };
+
+    /**
+     * @brief Lets site host 1001 at S1 originate an operator's request and lets X's home accept S1's system.
+     * @param chain Chain.
+     */
+    void allowOperator(Chain& chain)
+    {
+        chain.s1.sd.setOperatorPeers({ chain.hostS1.link.peerId });
+        chain.h1.sd.setInhibitSystems({ inhibitSystem(WACN, 0x13BU) });
+        chain.clear();
+    }
+
+    /**
+     * @brief Checks that an operator's request was refused at S1 with SDE_CALLING_NOT_AUTH and nothing left S1.
+     * @param chain Chain.
+     * @param function Function of the request.
+     */
+    void checkRefusedAtS1(Chain& chain, uint8_t function)
+    {
+        const SuppDataMessage refused = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(refused.function == function);
+        CHECK(refused.result == SuppDataResult::SDE_CALLING_NOT_AUTH);
+        CHECK(rawResult(chain.hostS1.rx) == WIRE_CALLING_NOT_AUTH);
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+        CHECK(FNETestHooks::sdTransactionCount(chain.s1.sd) == 0U);
+        CHECK(FNETestHooks::sdTransactionCount(chain.h1.sd) == 0U);
+        CHECK_FALSE(chain.h1.mobility.isHomeUnitInhibited(X.unitId));
+        CHECK_FALSE(chain.h1.mobility.isUninhibitPending(X.unitId));
+    }
+} // namespace
+
+TEST_CASE("P25 roaming inhibit: an operator's inhibit and uninhibit of a roamer from a listed site host go through the roamer's home",
+    "[p25][fne][roaming][sd][inhibit][operator]")
+{
+    for (uint8_t function : INHIBIT_FUNCTIONS) {
+        Chain chain;
+        allowOperator(chain);
+        if (function == SuppDataFunction::RADIO_UNINHIBIT) {
+            chain.h1.mobility.recordRadioInhibit(X.unitId);
+        }
+
+        // the operator at S1's site names S1's General FNE address as the source and X as the destination; S1 takes
+        //  the calling serving and calling home roles, X's home H1 the destination home role, and the request comes
+        //  back to X's site as its delivery
+        chain.hostS1.send(chain.hostS1.request(function, S1_FNE, X));
+        const SuppDataMessage delivered = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_REQ);
+        CHECK(delivered.function == function);
+        CHECK(delivered.targetRole == SuppDataRole::CALLED_SERVING);
+        CHECK(delivered.source == S1_FNE);
+        CHECK(delivered.destUnit == X);
+        CHECK_FALSE(delivered.groupDest);
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_RSP).empty());
+        if (function == SuppDataFunction::RADIO_INHIBIT) {
+            CHECK(chain.h1.mobility.isHomeUnitInhibited(X.unitId));
+        }
+        else {
+            CHECK_FALSE(chain.h1.mobility.isHomeUnitInhibited(X.unitId));
+            CHECK(chain.h1.mobility.isUninhibitPending(X.unitId));
+        }
+
+        // the site's acknowledgement returns to the operator's request
+        chain.hostS1.rx.clear();
+        chain.hostS1.answer(delivered, SuppDataResult::SUCCESS);
+        const SuppDataMessage answer = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(answer.result == SuppDataResult::SUCCESS);
+        CHECK(answer.function == function);
+        CHECK(answer.source == S1_FNE);
+        CHECK(chain.h1.warnings == 0U);
+        CHECK(chain.s1.warnings == 0U);
+
+        // the home's record is what X's next registration carries
+        uint8_t flags = 0xFFU;
+        REQUIRE(chain.hostS1.registerRoamer(X, nullptr, &flags));
+        CHECK(flags == ((function == SuppDataFunction::RADIO_INHIBIT) ? ROAM_FLAG_RADIO_INHIBITED : 0x00U));
+        CHECK_FALSE(chain.h1.mobility.isUninhibitPending(X.unitId));
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: an operator's retransmitted request reaches the roamer's site as copies of one delivery",
+    "[p25][fne][roaming][sd][inhibit][operator]")
+{
+    Chain chain;
+    allowOperator(chain);
+
+    // as for any request, a copy is relayed on the same hops with the same hop transaction, so the site takes it as a
+    //  retransmission of one delivery (the host side test holds the one air transaction)
+    const SuppDataMessage req = chain.hostS1.request(SuppDataFunction::RADIO_INHIBIT, S1_FNE, X);
+    chain.hostS1.send(req);
+    chain.hostS1.send(req);
+    const std::vector<std::vector<uint8_t>> copies = rawRequests(chain.hostS1);
+    REQUIRE(copies.size() == 2U);
+    CHECK(copies[1U] == copies[0U]);
+    CHECK(FNETestHooks::sdTransactionCount(chain.h1.sd) == 1U);
+
+    const SuppDataMessage delivered = chain.hostS1.received(NET_SUBFUNC::ROAM_SD_REQ)[0U];
+    chain.hostS1.rx.clear();
+    chain.hostS1.answer(delivered, SuppDataResult::SUCCESS);
+    CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+    CHECK(chain.h1.mobility.isHomeUnitInhibited(X.unitId));
+}
+
+TEST_CASE("P25 roaming inhibit: an operator's uninhibit the roamer does not acknowledge stays pending at its home and is started again",
+    "[p25][fne][roaming][sd][inhibit][operator]")
+{
+    Chain chain;
+    allowOperator(chain);
+    chain.h1.mobility.recordRadioInhibit(X.unitId);
+
+    chain.hostS1.send(chain.hostS1.request(SuppDataFunction::RADIO_UNINHIBIT, S1_FNE, X));
+    const SuppDataMessage delivered = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_REQ);
+    chain.hostS1.rx.clear();
+    chain.hostS1.answer(delivered, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+    CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+    CHECK(chain.h1.mobility.isUninhibitPending(X.unitId));
+    CHECK_FALSE(chain.h1.mobility.isHomeUnitInhibited(X.unitId));
+
+    // X's next Confirmed registration: a normal unit, and its home starts the uninhibit again from its own General FNE
+    //  address (TIA-102.AABD-B 13.4.1)
+    chain.clear();
+    uint8_t flags = 0xFFU;
+    REQUIRE(chain.hostS1.registerRoamer(X, nullptr, &flags));
+    CHECK(flags == 0x00U);
+    chain.h1.sd.clock(g_now);
+    const SuppDataMessage again = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_REQ);
+    CHECK(again.function == SuppDataFunction::RADIO_UNINHIBIT);
+    CHECK(again.source == H1_FNE);
+    CHECK(again.destUnit == X);
+    chain.hostS1.answer(again, SuppDataResult::SUCCESS);
+    CHECK_FALSE(chain.h1.mobility.isUninhibitPending(X.unitId));
+}
+
+TEST_CASE("P25 roaming inhibit: an operator's request is refused at its own FNE unless its host is listed",
+    "[p25][fne][roaming][sd][inhibit][operator]")
+{
+    for (uint8_t function : INHIBIT_FUNCTIONS) {
+        SECTION("Key_Absent_" + std::to_string(function)) {
+            Chain chain;
+            chain.h1.sd.setInhibitSystems({ inhibitSystem(WACN, 0x13BU) });
+            chain.clear();
+            chain.hostS1.send(chain.hostS1.request(function, S1_FNE, X));
+            checkRefusedAtS1(chain, function);
+            CHECK(chain.s1.warnings == 1U);
+        }
+
+        SECTION("Another_Peer_Listed_" + std::to_string(function)) {
+            Chain chain;
+            allowOperator(chain);
+            chain.s1.sd.setOperatorPeers({ 1002U });
+            chain.hostS1.send(chain.hostS1.request(function, S1_FNE, X));
+            checkRefusedAtS1(chain, function);
+
+            // positive control, differing only in the list
+            chain.clear();
+            chain.s1.sd.setOperatorPeers({ 1002U, chain.hostS1.link.peerId });
+            chain.hostS1.send(chain.hostS1.request(function, S1_FNE, X));
+            CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_REQ).function == function);
+        }
+
+        SECTION("Emptied_List_" + std::to_string(function)) {
+            Chain chain;
+            allowOperator(chain);
+            chain.s1.sd.setOperatorPeers({});
+            chain.hostS1.send(chain.hostS1.request(function, S1_FNE, X));
+            checkRefusedAtS1(chain, function);
+        }
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: an operator's request is refused at the roamer's home unless it lists the operator's system",
+    "[p25][fne][roaming][sd][inhibit][operator]")
+{
+    for (uint8_t function : INHIBIT_FUNCTIONS) {
+        Chain chain;
+        allowOperator(chain);
+        chain.h1.sd.setInhibitSystems({ inhibitSystem(WACN, 0x222U) });
+        chain.clear();
+
+        chain.hostS1.send(chain.hostS1.request(function, S1_FNE, X));
+        const SuppDataMessage refused = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(refused.result == SuppDataResult::SDE_CALLED_NOT_AUTH);
+        CHECK(rawResult(chain.hostS1.rx) == WIRE_CALLED_NOT_AUTH);
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+        CHECK_FALSE(chain.h1.mobility.isHomeUnitInhibited(X.unitId));
+        CHECK_FALSE(chain.h1.mobility.isUninhibitPending(X.unitId));
+        CHECK(chain.h1.warnings == 1U);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: the General FNE address as a source is refused for any other function, even from a listed host",
+    "[p25][fne][roaming][sd][inhibit][operator]")
+{
+    const uint8_t functions[] = { SuppDataFunction::CALL_ALERT, SuppDataFunction::RADIO_CHECK, SuppDataFunction::RADIO_DETACH,
+        SuppDataFunction::STATUS_QUERY };
+    for (uint8_t function : functions) {
+        Chain chain;
+        allowOperator(chain);
+        chain.hostS1.send(chain.hostS1.request(function, S1_FNE, X));
+        checkRefusedAtS1(chain, function);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: another system's General FNE address from a site host is not an operator",
+    "[p25][fne][roaming][sd][inhibit][operator]")
+{
+    for (uint8_t function : INHIBIT_FUNCTIONS) {
+        Chain chain;
+        allowOperator(chain);
+
+        // a host claims X's home's General FNE address: no roamer of that identity is served here, refused as before
+        chain.hostS1.send(chain.hostS1.request(function, H1_FNE, X));
+        const SuppDataMessage refused = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(refused.result == SuppDataResult::SDE_CALLING_NR);
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+        CHECK(FNETestHooks::sdTransactionCount(chain.h1.sd) == 0U);
+        CHECK_FALSE(chain.h1.mobility.isHomeUnitInhibited(X.unitId));
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: this system's General FNE address as a source is refused from any FNE link",
+    "[p25][fne][roaming][sd][inhibit][operator]")
+{
+    for (uint8_t function : INHIBIT_FUNCTIONS) {
+        Chain chain;
+        allowOperator(chain);
+
+        // another system asks S1 to be the calling home of S1's own General FNE address
+        Probe probe(chain.s1, 7010U, WACN, 0x444U);
+        probe.inject(function, SuppDataRole::CALLING_HOME, S1_FNE, X);
+        //  (the link binding refuses it first, as the tag names S1's own RFSS; the operator rule refuses it as well)
+        std::vector<SuppDataMessage> refused = decodeAll(probe.rx, NET_SUBFUNC::ROAM_SD_RSP);
+        REQUIRE(refused.size() == 1U);
+        CHECK(refused[0U].result != SuppDataResult::SUCCESS);
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+
+        // and the same from S1's link toward its master H1, even with the link's peer ID listed
+        chain.s1.sd.setOperatorPeers({ chain.hostS1.link.peerId, 5001U });
+        injectOn(chain.s1, P25RoamingLink{ 5001U, true }, 0xC01U, function, SuppDataRole::CALLING_HOME, S1_FNE, X);
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+        CHECK(FNETestHooks::sdTransactionCount(chain.h1.sd) == 0U);
+        CHECK_FALSE(chain.h1.mobility.isHomeUnitInhibited(X.unitId));
+        CHECK_FALSE(chain.h1.mobility.isUninhibitPending(X.unitId));
+    }
 }

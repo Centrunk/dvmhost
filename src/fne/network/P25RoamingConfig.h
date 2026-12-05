@@ -53,9 +53,11 @@ namespace network
                                                         //!<  startup must fail
             INVALID_INHIBIT_SYSTEMS = 8U,               //!< P25 roaming enabled with a malformed p25RoamingInhibitSystems
                                                         //!<  entry; startup must fail
-            INVALID_WUID_POOL = 9U                      //!< P25 roaming enabled with p25RoamingWuidStart and
+            INVALID_WUID_POOL = 9U,                     //!< P25 roaming enabled with p25RoamingWuidStart and
                                                         //!<  p25RoamingWuidEnd not both 0 and not a valid range; startup must
                                                         //!<  fail
+            INVALID_OPERATOR_PEERS = 10U                //!< P25 roaming enabled with a malformed p25RoamingOperatorPeers
+                                                        //!<  entry; startup must fail
         };
     }
 
@@ -162,8 +164,8 @@ namespace network
          * @brief Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId,
          *  system.p25RoamingExpires, system.p25RoamingUnitCall, system.p25RoamingUnitSecure and, while roaming is
          *  enabled, system.p25RoamingGroupSystems and system.p25RoamingPeerSystems.
-         *  While roaming is enabled it also loads system.p25RoamingInhibitSystems, system.p25RoamingWuidStart and
-         *  system.p25RoamingWuidEnd.
+         *  While roaming is enabled it also loads system.p25RoamingInhibitSystems, system.p25RoamingWuidStart,
+         *  system.p25RoamingWuidEnd and system.p25RoamingOperatorPeers.
          * @param systemConf FNE system configuration node.
          * @returns RoamingConfigLoad::E Load result; roaming is enabled only on OK with enforcement on and a
          *  non-zero System ID.
@@ -271,6 +273,20 @@ namespace network
          * @returns bool True if the system is listed and is not this system; otherwise, false.
          */
         bool inhibitSystemAllowed(uint32_t netId, uint32_t sysId) const;
+        /**
+         * @brief Gets the peer IDs of this system's site hosts allowed to originate an operator's radio inhibit or
+         *  uninhibit of a roaming unit through the unit's home (empty allows none).
+         * @returns const std::vector<uint32_t>& Allowed host peer IDs.
+         */
+        const std::vector<uint32_t>& operatorPeers() const { return m_operatorPeers; }
+        /**
+         * @brief Sets the host peers allowed to originate operator supplementary data directly (used by tests and
+         *  harnesses); applies the same validation as load().
+         * @param peers Allowed host peer IDs.
+         * @returns bool True if every entry is valid and roaming is enabled (the list is taken); otherwise, false (the
+         *  list is left unchanged).
+         */
+        bool setOperatorPeers(const std::vector<uint32_t>& peers);
 
         /**
          * @brief Gets the first WUID of the system WUID pool this FNE assigns roaming units from.
@@ -351,6 +367,7 @@ namespace network
         roaming::UnitProfile m_unitProfile;
         std::vector<P25RoamingPeerSystem> m_peerSystems;   //!< Downstream FNE peers pinned to one system each.
         std::vector<P25RoamingInhibitSystem> m_inhibitSystems; //!< Systems whose inhibit and uninhibit requests are accepted.
+        std::vector<uint32_t> m_operatorPeers;          //!< Host peers allowed to originate operator inhibit and uninhibit.
         uint32_t m_wuidStart;                           //!< First WUID of the system WUID pool (0 for none).
         uint32_t m_wuidEnd;                             //!< Last WUID of the system WUID pool (0 for none).
 
@@ -406,6 +423,21 @@ namespace network
          * @returns bool True if every entry is valid; otherwise, false.
          */
         bool validInhibitSystems(const std::vector<P25RoamingInhibitSystem>& systems) const;
+        /**
+         * @brief Parses system.p25RoamingOperatorPeers: a sequence of decimal peer IDs.
+         * @param node p25RoamingOperatorPeers node (absent or an empty sequence allows no peer).
+         * @param[out] peers Parsed peer IDs; written only on success.
+         * @returns bool True if every entry is well formed; false for an entry that is not a decimal peer ID of 1 -
+         *  999999999, or a peer ID listed twice.
+         */
+        static bool parseOperatorPeers(yaml::Node& node, std::vector<uint32_t>& peers);
+        /**
+         * @brief Validates the host peers allowed to originate operator supplementary data: each peer ID 1 - 999999999
+         *  and listed once.
+         * @param peers Allowed host peer IDs.
+         * @returns bool True if every entry is valid; otherwise, false.
+         */
+        static bool validOperatorPeers(const std::vector<uint32_t>& peers);
     };
 } // namespace network
 

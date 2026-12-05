@@ -54,7 +54,8 @@ P25RoamingSuppDataService::P25RoamingSuppDataService(P25RoamingService* roaming,
     m_interestAnswers(ROAM_FNE_ANSWER_CACHE_MAX),
     m_requestAnswers(ROAM_FNE_ANSWER_CACHE_MAX),
     m_received(),
-    m_inhibitSystems()
+    m_inhibitSystems(),
+    m_operatorPeers()
 {
     assert(roaming != nullptr);
     assert(host != nullptr);
@@ -251,6 +252,15 @@ void P25RoamingSuppDataService::setInhibitSystems(const std::vector<P25RoamingIn
     for (const P25RoamingInhibitSystem& system : systems) {
         m_inhibitSystems.insert(SUID::systemKey(system.netId, system.sysId));
     }
+}
+
+/* Sets this system's site hosts allowed to originate an operator's radio inhibit or uninhibit. */
+
+void P25RoamingSuppDataService::setOperatorPeers(const std::vector<uint32_t>& peers)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_operatorPeers.clear();
+    m_operatorPeers.insert(peers.begin(), peers.end());
 }
 
 /* Fails every request leg using a link that went down. */
@@ -644,6 +654,23 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
         switch (role) {
         case SuppDataRole::CALLING_SERVING:
         {
+            // An operator's request names this system's General FNE address as its source (an administrator, BACD
+            //  2.1.1.11, 2.1.1.12), which no site holds a registration for. Local policy: it is taken only from a listed
+            //  host of this system and only for radio inhibit and uninhibit, and is then known, registered and
+            //  authorized at this system, its calling home (BACD 5.4.2(2)); anything else with that source is refused
+            //  as an unauthorized calling party before anything is recorded or sent on.
+            if (isOperatorSource(src, netId, sysId)) {
+                if (!operatorRequestAccepted(ingress, ingressFne, msg)) {
+                    queueInhibitRefusal(actions, ingress, msg, SuppDataResult::SDE_CALLING_NOT_AUTH);
+                    queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_NOT_AUTH);
+                    return;
+                }
+
+                roles |= ROLE_CALLING_SERVING;
+                role = SuppDataRole::CALLING_HOME;
+                continue;
+            }
+
             // the calling serving RFSS must hold the source's registration, which the calling home would otherwise refuse
             //  (BACD 5.4.2(2)(b)); a roamer admitted without a home registration has no served-roamer record and so no
             //  supplementary data service
@@ -694,9 +721,19 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 break;
             }
 
+            // this system's General FNE address as the source is an operator's request, taken only through this FNE's
+            //  own calling serving role above; another system never speaks for it
+            const bool operatorSource = isOperatorSource(src, netId, sysId);
+            if (operatorSource && (roles & ROLE_CALLING_SERVING) == 0U) {
+                queueInhibitRefusal(actions, ingress, msg, SuppDataResult::SDE_CALLING_NOT_AUTH);
+                queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_NOT_AUTH);
+                return;
+            }
+
             // calling home checks, in BACD 5.4.2(2) order; a unit the RID ACL does not list is unknown, one it disables
-            //  is not authorized, and radio inhibited is a unit recorded after an inhibit command
-            if (!view.srcKnown) {
+            //  is not authorized, and radio inhibited is a unit recorded after an inhibit command; an operator's request
+            //  admitted above passes them
+            if (!operatorSource && !view.srcKnown) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_UNKNOWN);
                 return;
             }
@@ -709,12 +746,12 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 return;
             }
 
-            if (!view.srcAuthorized) {
+            if (!operatorSource && !view.srcAuthorized) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_NOT_AUTH);
                 return;
             }
 
-            if (view.srcInhibited) {
+            if (!operatorSource && view.srcInhibited) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_INHIBITED);
                 return;
             }
@@ -1801,6 +1838,25 @@ bool P25RoamingSuppDataService::inhibitRequestAccepted(const P25RoamingLink& ing
 
     P25RoamingLink toward;
     return m_roaming->systemLink(msg.source.netId, msg.source.sysId, toward) && toward == ingress;
+}
+
+/* Checks whether a request names this system's General FNE address as its source. */
+
+bool P25RoamingSuppDataService::isOperatorSource(const SUID& source, uint32_t netId, uint32_t sysId)
+{
+    return source.netId == netId && source.sysId == sysId && source.unitId == SD_FIRST_FNE_UNIT_ID;
+}
+
+/* Checks whether a request with this system's General FNE address as its source is an operator's request taken here. */
+
+bool P25RoamingSuppDataService::operatorRequestAccepted(const P25RoamingLink& ingress, bool ingressFne, const SuppDataMessage& msg) const
+{
+    // a host of this system (bound to its link), listed by peer ID, for radio inhibit or uninhibit of a unit only
+    if (ingressFne || ingress.upstream || m_operatorPeers.find(ingress.peerId) == m_operatorPeers.end()) {
+        return false;
+    }
+
+    return !msg.groupDest && isInhibitFunction(msg.function);
 }
 
 /* Queues the warning for a refused radio inhibit or uninhibit request. */

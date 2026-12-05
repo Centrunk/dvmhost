@@ -10646,7 +10646,138 @@ TEST_CASE("P25 extended status query response that answers no delivery is consum
     CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
 }
 
-TEST_CASE("P25 operator radio inhibit of a roamer from the host REST interface is recorded in its profile", "[p25][host][roaming][rest][inhibit]")
+/** @brief General FNE address of the site's system ($BB800.$001), the source of an operator's request (BACD 2.1.1). */
+static const network::roaming::SUID SD_SITE_FNE = { 0xBB800U, 0x001U, p25::defines::WUID_FNE };
+
+/**
+ * @brief Builds the delivery the FNE sends back to this host for an operator's request once the roamer's home has
+ *  accepted it: the request as the host sent it, asking for the destination serving role on a new hop.
+ * @param req Request the host sent.
+ * @param txnId Transaction ID of the FNE's hop.
+ * @returns network::roaming::SuppDataMessage Delivery.
+ */
+static network::roaming::SuppDataMessage operatorDelivery(const network::roaming::SuppDataMessage& req, uint32_t txnId)
+{
+    network::roaming::SuppDataMessage msg = req;
+    msg.txnId = txnId;
+    msg.hopCount = network::roaming::ROAM_DEFAULT_HOP_COUNT;
+    msg.affGroup = network::roaming::SGID();
+    msg.targetRole = network::roaming::SuppDataRole::CALLED_SERVING;
+    return msg;
+}
+
+TEST_CASE("P25 operator radio inhibit and uninhibit of a roamer from the host REST interface are sent to its home with nothing aired",
+    "[p25][host][roaming][rest][inhibit]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const std::pair<uint32_t, uint8_t> commands[] = {
+        { ExtendedFunctions::INHIBIT, SuppDataFunction::RADIO_INHIBIT },
+        { ExtendedFunctions::UNINHIBIT, SuppDataFunction::RADIO_UNINHIBIT }
+    };
+
+    for (const auto& command : commands) {
+        DYNAMIC_SECTION("function_" << (uint32_t)command.second) {
+            const TSBKSiteDataGuard siteDataGuard;
+            P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+            prepareSuppData(harness);
+            p25::RoamingClient* client = HostTestHooks::p25RoamingClient(*harness.m_control);
+            REQUIRE(client != nullptr);
+            p25::RoamingClient::Profile profile;
+            drainTSBKs(*harness.m_control);
+            const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
+            // the request goes to the FNE as calling serving, the operator named by this system's General FNE address
+            //  (BACD 2.1.1.11, 2.1.1.12, 2.1.1 item 3), the roamer by its home identity
+            REQUIRE(harness.m_control->writeRF_OperatorExtFunc(command.first, WUID_FNE, 9000000U));
+            const SuppDataMessage req = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+            CHECK(req.targetRole == SuppDataRole::CALLING_SERVING);
+            CHECK(req.function == command.second);
+            CHECK(req.source == SD_SITE_FNE);
+            CHECK_FALSE(req.groupDest);
+            CHECK(req.destUnit == SUID{ 0xBB800U, 0x002U, 2001U });
+            CHECK(req.tagRfss == SD_SITE);
+            CHECK(req.txnId != 0U);
+            CHECK(req.paramLen == 0U);
+            CHECK(req.affGroup == SGID());
+
+            // the source SUID as written (TN.1000 octets 16-23: WACN ID, System ID, Unit ID) and the function (octet 40)
+            const std::vector<uint8_t>& bytes = harness.network()->roamingWrites().back().data;
+            REQUIRE(bytes.size() >= 49U);
+            const std::vector<uint8_t> source(bytes.begin() + 16, bytes.begin() + 24);
+            CHECK(source == std::vector<uint8_t>{ 0x0BU, 0xB8U, 0x00U, 0x00U, 0x01U, 0xFFU, 0xFFU, 0xFCU });
+            CHECK(bytes[40U] == command.second);
+
+            // nothing is aired for the request itself, and the roamer's profile is unchanged until the home's delivery
+            std::vector<std::vector<uint8_t>> tsbks;
+            std::vector<AiredAMBT> ambts;
+            drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+            CHECK(tsbks.empty());
+            CHECK(ambts.empty());
+            REQUIRE(client->roamerProfile(SUID{ 0xBB800U, 0x002U, 2001U }, profile));
+            CHECK_FALSE(profile.inhibited);
+            CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 1U);
+
+            SECTION("Repeated_While_Waiting_Not_Sent_Again") {
+                REQUIRE(harness.m_control->writeRF_OperatorExtFunc(command.first, WUID_FNE, 9000000U));
+                CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
+                drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+                CHECK(tsbks.empty());
+                CHECK(ambts.empty());
+            }
+
+            SECTION("Retransmitted_Unchanged_Until_Answered") {
+                HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_RETRANSMIT_T1_MS);
+                std::vector<std::vector<uint8_t>> copies;
+                for (const auto& write : harness.network()->roamingWrites()) {
+                    if (write.subFunc == network::NET_SUBFUNC::ROAM_SD_REQ) {
+                        copies.push_back(write.data);
+                    }
+                }
+                REQUIRE(copies.size() == 2U);
+                CHECK(copies[1U] == copies[0U]);
+
+                // the answer ends it, logged only
+                answerSd(harness, req, SuppDataResult::SUCCESS);
+                CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
+                drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+                CHECK(tsbks.empty());
+                CHECK(ambts.empty());
+            }
+
+            SECTION("Refused_Answer_Aired_To_Nobody") {
+                // the operator's FNE or the roamer's home refused it: no DENY_RSP is aired, to the WUID or anyone
+                answerSd(harness, req, SuppDataResult::SDE_CALLING_NOT_AUTH);
+                CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
+                drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+                CHECK(tsbks.empty());
+                CHECK(ambts.empty());
+
+                answerSd(harness, req, SuppDataResult::SDE_CALLED_NOT_AUTH);
+                drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+                CHECK(tsbks.empty());
+                CHECK(ambts.empty());
+            }
+
+            SECTION("Unanswered_Times_Out_With_Nothing_Aired") {
+                for (uint32_t t = 0U; t < ROAM_SD_END2END_TIMEOUT_MS + 1500U; t += 100U) {
+                    HostTestHooks::p25ClockU2U(*harness.m_control, 100U);
+                }
+                CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
+                drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+                CHECK(tsbks.empty());
+                CHECK(ambts.empty());
+            }
+
+            // the WUID never reaches the network as a trunking block
+            CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+        }
+    }
+}
+
+TEST_CASE("P25 operator radio inhibit or uninhibit of a roamer fails with nothing aired when it cannot be sent to its home",
+    "[p25][host][roaming][rest][inhibit]")
 {
     using namespace network::roaming;
     using namespace p25::defines;
@@ -10654,45 +10785,24 @@ TEST_CASE("P25 operator radio inhibit of a roamer from the host REST interface i
     const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
-    const SUID roamer = { 0xBB800U, 0x002U, 2001U };
-    p25::RoamingClient* client = HostTestHooks::p25RoamingClient(*harness.m_control);
-    REQUIRE(client != nullptr);
+    drainTSBKs(*harness.m_control);
+
+    // roaming is no longer negotiated on the FNE link: the command fails, with no fallback to airing it here
+    harness.network()->deactivateRoamingForTest();
+    CHECK_FALSE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, 9000000U));
+    CHECK_FALSE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, 9000000U));
+    for (uint32_t i = 0U; i < 5U; i++) {
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+    }
+
+    CHECK(drainExtFunctions(*harness.m_control).empty());
+    CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
     p25::RoamingClient::Profile profile;
-    REQUIRE(client->roamerProfile(roamer, profile));
-    REQUIRE_FALSE(profile.inhibited);
-    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
-
-    SECTION("Inhibit_Recorded_From_The_Command_On") {
-        // a roamer is considered radio inhibited from the command on, acknowledged or not (TIA-102.AABD-B 13.3.1)
-        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, 9000000U));
-        std::vector<std::vector<uint8_t>> tsbks;
-        std::vector<AiredAMBT> ambts;
-        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
-        CHECK(findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT) == nullptr);
-        REQUIRE(findAMBT(ambts, TSBKO::IOSP_EXT_FNCT) != nullptr);
-        REQUIRE(client->roamerProfile(roamer, profile));
-        CHECK(profile.inhibited);
-
-        // the WUID never reaches the network
-        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
-    }
-
-    SECTION("Check_And_Uninhibit_Leave_The_Profile") {
-        // only an acknowledged uninhibit clears the condition (TIA-102.AABD-B 13.4.1)
-        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::CHECK, WUID_FNE, 9000000U));
-        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, 9000000U));
-        REQUIRE(client->roamerProfile(roamer, profile));
-        CHECK_FALSE(profile.inhibited);
-    }
-
-    SECTION("Own_Unit_Inhibit_Leaves_Roamer_Profiles") {
-        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, 1001U));
-        REQUIRE(client->roamerProfile(roamer, profile));
-        CHECK_FALSE(profile.inhibited);
-    }
+    REQUIRE(HostTestHooks::p25RoamingClient(*harness.m_control)->roamerProfile(SUID{ 0xBB800U, 0x002U, 2001U }, profile));
+    CHECK_FALSE(profile.inhibited);
 }
 
-TEST_CASE("P25 operator radio inhibit and uninhibit of a roamer from the host REST interface are repeated until acknowledged, and an unacknowledged uninhibit is held pending",
+TEST_CASE("P25 operator radio inhibit and uninhibit of a roamer are aired, repeated and recorded when its home's delivery comes back",
     "[p25][host][roaming][rest][inhibit]")
 {
     using namespace network::roaming;
@@ -10708,19 +10818,30 @@ TEST_CASE("P25 operator radio inhibit and uninhibit of a roamer from the host RE
     p25::RoamingClient::Profile profile;
     drainTSBKs(*harness.m_control);
     const uint32_t tsduBefore = harness.network()->tsduWriteCount();
-    const size_t rspBefore = sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size();
 
-    // the inhibit is recorded from the command on and repeated until the roamer acknowledges it (TIA-102.AABD-B 13.3.1)
+    // the operator's inhibit goes to the home; the home's delivery is aired in the extended format, recorded from the
+    //  command on and repeated until the roamer acknowledges it (TIA-102.AABD-B 13.3.1)
     REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, 9000000U));
-    CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::INHIBIT });
+    const SuppDataMessage inhibitReq = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+    CHECK(drainExtFunctions(*harness.m_control).empty());
+    injectSd(harness, operatorDelivery(inhibitReq, 0x31U));
+    std::vector<std::vector<uint8_t>> tsbks;
+    std::vector<AiredAMBT> ambts;
+    drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+    CHECK(findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT) == nullptr);
+    REQUIRE(findAMBT(ambts, TSBKO::IOSP_EXT_FNCT) != nullptr);
     REQUIRE(client->roamerProfile(roamer, profile));
     CHECK(profile.inhibited);
     HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
     CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::INHIBIT });
 
-    // the acknowledgement, which used to be consumed unmatched, ends it; the roamer stays inhibited
+    // the roamer's acknowledgement is matched and answered toward the home; the request's own answer airs nothing
     buildExtFunctionResponse((uint16_t)ExtendedFunctions::INHIBIT_ACK, WUID_FNE, 9000000U, raw);
     REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    const SuppDataMessage inhibitRsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+    CHECK(inhibitRsp.txnId == 0x31U);
+    CHECK(inhibitRsp.result == SuppDataResult::SUCCESS);
+    answerSd(harness, inhibitReq, SuppDataResult::SUCCESS);
     HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
     CHECK(drainExtFunctions(*harness.m_control).empty());
     REQUIRE(client->roamerProfile(roamer, profile));
@@ -10728,19 +10849,26 @@ TEST_CASE("P25 operator radio inhibit and uninhibit of a roamer from the host RE
     HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_SD_LINGER_MS);
     drainTSBKs(*harness.m_control);
 
-    // the uninhibit is aired at once and repeated on the air schedule (TIA-102.AABD-B 13.4.1)
+    // the operator's uninhibit, the same way (TIA-102.AABD-B 13.4.1)
     REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, 9000000U));
+    const SuppDataMessage uninhibitReq = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+    CHECK(uninhibitReq.function == SuppDataFunction::RADIO_UNINHIBIT);
+    CHECK(drainExtFunctions(*harness.m_control).empty());
+    const SuppDataMessage uninhibit = operatorDelivery(uninhibitReq, 0x32U);
+    injectSd(harness, uninhibit);
     CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::UNINHIBIT });
     HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
     CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::UNINHIBIT });
     REQUIRE(client->roamerProfile(roamer, profile));
     CHECK(profile.inhibited);
+    const size_t rspBefore = sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size();
 
     SECTION("Acknowledged") {
         buildExtFunctionResponse((uint16_t)ExtendedFunctions::UNINHIBIT_ACK, WUID_FNE, 9000000U, raw);
         REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
         REQUIRE(client->roamerProfile(roamer, profile));
         CHECK_FALSE(profile.inhibited);
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
 
         // nothing more is aired, and nothing is pending for the next affiliation
         HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
@@ -10753,25 +10881,23 @@ TEST_CASE("P25 operator radio inhibit and uninhibit of a roamer from the host RE
         CHECK(drainExtFunctions(*harness.m_control).empty());
     }
 
-    SECTION("Repeated_Command_While_On_Air_Not_Doubled") {
-        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, 9000000U));
+    SECTION("Retransmitted_Delivery_Is_One_Air_Transaction") {
+        // a copy of the delivery on the hop starts nothing new; the one transaction is answered once
+        injectSd(harness, uninhibit);
         CHECK(drainExtFunctions(*harness.m_control).empty());
+        buildExtFunctionResponse((uint16_t)ExtendedFunctions::UNINHIBIT_ACK, WUID_FNE, 9000000U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size() == rspBefore + 1U);
         HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
-        CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::UNINHIBIT });
-    }
-
-    SECTION("Kept_When_The_Network_Link_Is_Lost") {
-        p25::SuppDataControl* suppData = HostTestHooks::p25SuppData(*harness.m_control);
-        REQUIRE(suppData != nullptr);
-        suppData->reset();
-        HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
-        CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::UNINHIBIT });
+        CHECK(drainExtFunctions(*harness.m_control).empty());
     }
 
     SECTION("Unacknowledged") {
-        // the delivery time ends: pending, and a normal unit meanwhile (TIA-102.AABD-B 13.4, 13.4.1)
+        // the delivery time ends: answered unsuccessful toward the home, pending here, a normal unit meanwhile
+        //  (TIA-102.AABD-B 13.4, 13.4.1)
         HostTestHooks::p25ClockU2U(*harness.m_control, 2500U);
         drainTSBKs(*harness.m_control);
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
         REQUIRE(client->roamerProfile(roamer, profile));
         CHECK_FALSE(profile.inhibited);
         for (uint32_t i = 0U; i < 10U; i++) {
@@ -10785,15 +10911,6 @@ TEST_CASE("P25 operator radio inhibit and uninhibit of a roamer from the host RE
             CHECK(drainExtFunctions(*harness.m_control).empty());
             HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
             CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::UNINHIBIT });
-
-            buildExtFunctionResponse((uint16_t)ExtendedFunctions::UNINHIBIT_ACK, WUID_FNE, 9000000U, raw);
-            REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-            HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_SD_LINGER_MS);
-            drainTSBKs(*harness.m_control);
-            buildGroupAffRequest(9000000U, 0x001U, 500U, raw);
-            HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-            HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
-            CHECK(drainExtFunctions(*harness.m_control).empty());
         }
 
         SECTION("Aired_Again_At_Location_Registration") {
@@ -10802,20 +10919,11 @@ TEST_CASE("P25 operator radio inhibit and uninhibit of a roamer from the host RE
             drainTSBKs(*harness.m_control);
             HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
             CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::UNINHIBIT });
-
-            // not acknowledged again: still pending for the next presence
-            HostTestHooks::p25ClockU2U(*harness.m_control, 2500U);
-            drainTSBKs(*harness.m_control);
-            HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
-            CHECK(drainExtFunctions(*harness.m_control).empty());
-            HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-            drainTSBKs(*harness.m_control);
-            HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
-            CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::UNINHIBIT });
         }
 
-        SECTION("A_New_Operator_Inhibit_Replaces_It") {
+        SECTION("A_New_Operator_Inhibit_Replaces_It_When_Its_Delivery_Comes_Back") {
             REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, 9000000U));
+            injectSd(harness, operatorDelivery(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ), 0x33U));
             REQUIRE(client->roamerProfile(roamer, profile));
             CHECK(profile.inhibited);
             HostTestHooks::p25ClockU2U(*harness.m_control, 2500U);
@@ -10829,13 +10937,12 @@ TEST_CASE("P25 operator radio inhibit and uninhibit of a roamer from the host RE
         }
     }
 
-    // none of it is supplementary data with the FNE, and the WUID never reaches the network
-    CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
-    CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size() == rspBefore);
+    // the WUID never reaches the network as a trunking block
     CHECK(harness.network()->tsduWriteCount() == tsduBefore);
 }
 
-TEST_CASE("P25 operator radio inhibit of a roamer replaces an uninhibit from the FNE pending at the site", "[p25][host][roaming][rest][inhibit]")
+TEST_CASE("P25 operator radio inhibit of a roamer replaces an uninhibit pending at the site once its home's delivery comes back",
+    "[p25][host][roaming][rest][inhibit]")
 {
     using namespace network::roaming;
     using namespace p25::defines;
@@ -10857,8 +10964,9 @@ TEST_CASE("P25 operator radio inhibit of a roamer replaces an uninhibit from the
     drainTSBKs(*harness.m_control);
     CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
 
-    // the operator's inhibit replaces it, and is recorded
+    // the operator's inhibit goes to the home; its delivery replaces the pending uninhibit and is recorded
     REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, 9000000U));
+    injectSd(harness, operatorDelivery(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ), 0xAU));
     REQUIRE(client->roamerProfile(roamer, profile));
     CHECK(profile.inhibited);
     buildExtFunctionResponse((uint16_t)ExtendedFunctions::INHIBIT_ACK, WUID_FNE, 9000000U, raw);
@@ -10875,31 +10983,69 @@ TEST_CASE("P25 operator radio inhibit of a roamer replaces an uninhibit from the
     CHECK(profile.inhibited);
 }
 
-TEST_CASE("P25 operator radio inhibit and uninhibit of an own unit from the host REST interface are aired once as before",
+TEST_CASE("P25 operator radio check of a roamer and commands to an own unit from the host REST interface are aired at the site as before",
     "[p25][host][roaming][rest][inhibit]")
 {
+    using namespace network::roaming;
     using namespace p25::defines;
 
     const TSBKSiteDataGuard siteDataGuard;
     P25HostHarness harness(true, true, 0U, 1U, false, false, true);
     prepareSuppData(harness);
+    const SUID roamer = { 0xBB800U, 0x002U, 2001U };
+    p25::RoamingClient* client = HostTestHooks::p25RoamingClient(*harness.m_control);
+    REQUIRE(client != nullptr);
+    p25::RoamingClient::Profile profile;
+    drainTSBKs(*harness.m_control);
+
+    SECTION("Roamer_Check_Aired_Once_Not_Sent") {
+        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::CHECK, WUID_FNE, 9000000U));
+        CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::CHECK });
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
+        REQUIRE(client->roamerProfile(roamer, profile));
+        CHECK_FALSE(profile.inhibited);
+    }
+
+    SECTION("Own_Unit_Inhibit_And_Uninhibit_Aired_Once") {
+        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, 1001U));
+        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, 1001U));
+        // the abbreviated command is written as the local path writes it (each twice), and never repeated after
+        CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::INHIBIT, ExtendedFunctions::INHIBIT,
+            ExtendedFunctions::UNINHIBIT, ExtendedFunctions::UNINHIBIT });
+        for (uint32_t i = 0U; i < 5U; i++) {
+            HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+        }
+        CHECK(drainExtFunctions(*harness.m_control).empty());
+
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        buildGroupAffRequest(1001U, 0x001U, 500U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
+        CHECK(drainExtFunctions(*harness.m_control).empty());
+
+        // nothing goes to the FNE, and the roamer's profile is untouched
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_REQ).empty());
+        REQUIRE(client->roamerProfile(roamer, profile));
+        CHECK_FALSE(profile.inhibited);
+    }
+}
+
+TEST_CASE("P25 operator radio inhibit and uninhibit on a host without roaming are aired as before", "[p25][host][rest][inhibit]")
+{
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+    HostTestHooks::p25ConfigureU2U(*harness.m_control, false);                  // a control channel, roaming off
+    HostTestHooks::p25RegisterUnit(*harness.m_control, 1001U);
     drainTSBKs(*harness.m_control);
 
     REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, 1001U));
     REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, 1001U));
-    // the abbreviated command is written as the local path writes it (each twice), and never repeated after
     CHECK(drainExtFunctions(*harness.m_control) == std::vector<uint16_t>{ ExtendedFunctions::INHIBIT, ExtendedFunctions::INHIBIT,
         ExtendedFunctions::UNINHIBIT, ExtendedFunctions::UNINHIBIT });
-    for (uint32_t i = 0U; i < 5U; i++) {
-        HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
-    }
-    CHECK(drainExtFunctions(*harness.m_control).empty());
-
-    uint8_t raw[P25_TSBK_LENGTH_BYTES];
-    buildGroupAffRequest(1001U, 0x001U, 500U, raw);
-    HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
-    HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
-    CHECK(drainExtFunctions(*harness.m_control).empty());
+    CHECK(harness.network()->roamingWrites().empty());
 }
 
 TEST_CASE("P25 supplementary data control keeps its requests and deliveries consistent while the RF thread and the main loop run at once",

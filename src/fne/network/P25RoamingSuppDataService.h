@@ -153,6 +153,13 @@ namespace network
      *  arrived on the link toward that system. As the destination serving FNE of a roamer, it delivers r-inh and r-uinh
      *  only when they arrive on the link toward the roamer's home (ServingRecord::homeLink), and otherwise answers
      *  SDE_SU_NR_AT_SERVING. A refused request is sent nowhere else, and the unit's inhibit state is not changed.
+     *  Operator requests (local policy): an operator, an administrator in BACD's terms (2.1.1.11, 2.1.1.12), names
+     *  this system's General FNE address as the source of a radio inhibit or uninhibit it starts at a site host. As
+     *  calling serving and calling home, the FNE takes a request with that source only from a host link of this system
+     *  whose peer ID system.p25RoamingOperatorPeers lists, and only for r-inh and r-uinh, and holds the source known,
+     *  registered and authorized for it (BACD 5.4.2(2)); any other request with that source in those roles is refused
+     *  SDE_CALLING_NOT_AUTH before any record changes or anything is sent on. The destination home then applies its own
+     *  rules above, as for any requester of this system.
      *  Link rule (local policy, P25RoamingService::admitLinkClaim): an SD_REQ from another FNE speaks for one system,
      *  the calling serving RFSS (tag) for the calling home role, the source's home for the called home role, and the
      *  destination's home (unit or group) for the called serving role; a Group SD interest registration or
@@ -214,6 +221,13 @@ namespace network
          * @param systems Accepted requesting systems.
          */
         void setInhibitSystems(const std::vector<P25RoamingInhibitSystem>& systems);
+        /**
+         * @brief Sets this system's site hosts allowed to originate an operator's radio inhibit or uninhibit with this
+         *  system's General FNE address as the source (system.p25RoamingOperatorPeers), replacing the previous list. An
+         *  empty list allows no host.
+         * @param peers Allowed host peer IDs.
+         */
+        void setOperatorPeers(const std::vector<uint32_t>& peers);
 
     private:
         /**
@@ -403,6 +417,7 @@ namespace network
         std::vector<uint8_t> m_received;                //!< SD request being handled, as received (empty otherwise).
 
         std::set<uint32_t> m_inhibitSystems;            //!< Systems (SUID::systemKey) whose r-inh and r-uinh are accepted.
+        std::set<uint32_t> m_operatorPeers;             //!< Host peers allowed to originate operator r-inh and r-uinh.
 
         /**
          * @brief Makes the host-side lookups for a request.
@@ -652,6 +667,25 @@ namespace network
          * @param result Result the request is refused with (SuppDataResult::E).
          */
         void queueInhibitRefusal(ActionList& actions, const P25RoamingLink& ingress, const roaming::SuppDataMessage& msg, uint8_t result) const;
+        /**
+         * @brief Checks whether a request names this system's General FNE address as its source, as an operator's
+         *  request does (BACD 2.1.1 item 3).
+         * @param source Source SUID of the request.
+         * @param netId This system's WACN ID.
+         * @param sysId This system's System ID.
+         * @returns bool True if the source is this system's General FNE address; otherwise, false.
+         */
+        static bool isOperatorSource(const roaming::SUID& source, uint32_t netId, uint32_t sysId);
+        /**
+         * @brief Checks, as calling serving, whether a request with this system's General FNE address as its source is
+         *  an operator's request this FNE takes: from a host link of this system (not an FNE link, not an upstream
+         *  link) whose peer ID system.p25RoamingOperatorPeers lists, for r-inh or r-uinh of a unit.
+         * @param ingress Link the request arrived on.
+         * @param ingressFne Flag indicating the arrival link is an FNE link.
+         * @param msg Request.
+         * @returns bool True if the request is accepted; otherwise, false.
+         */
+        bool operatorRequestAccepted(const P25RoamingLink& ingress, bool ingressFne, const roaming::SuppDataMessage& msg) const;
         /**
          * @brief Polls the triggers of this FNE's Group SD interest registrations and runs their timers.
          * @param actions Deferred sends.

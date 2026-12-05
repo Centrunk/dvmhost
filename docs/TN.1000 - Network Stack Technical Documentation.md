@@ -903,7 +903,11 @@ transaction and the link its request went out on or arrived on, the home's and g
 the later call control messages are bound to the link of the registration or segment they belong to
 (above), and a call setup or group call setup at the home is accepted only for a registration that itself
 passed the rule. A supplementary data request is checked before the radio inhibit policy, which then
-applies its own link check to r-inh and r-uinh. The hop count binds nothing: the sender sets it and a relay only
+applies its own link check to r-inh and r-uinh. A ROAM_SD_REQ whose source is this system's General FNE
+address (Unit ID 0xFFFFFC) is an operator's request from a site host: in the calling serving role it is
+accepted only from a host link of this system listed in `p25RoamingOperatorPeers` and only for r-inh
+(0x0B) and r-uinh (0x0C), and in the calling home role only through this FNE's own calling serving role;
+anything else with that source is answered SD_RSP 0x16 `SDE_CALLING_NOT_AUTH`. The hop count binds nothing: the sender sets it and a relay only
 lowers it, so it does not tell an originating FNE from a relaying one. The rule is local policy: the
 standard binds no serving identity to a link, but lets a home refuse any registration it has not
 authorized.
