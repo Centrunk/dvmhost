@@ -1372,10 +1372,18 @@ void RESTAPI::restAPI_PutP25RID(const HTTPPayload& request, HTTPPayload& reply, 
         m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::CHECK, WUID_FNE, dstId);
     }
     else if (::strtolower(command) == RID_CMD_INHIBIT) {
-        m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, dstId);
+        // a roaming SU's inhibit goes through its home; the reply is sent once the request is sent, and the outcome is
+        //  logged when the home answers
+        if (!m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, dstId)) {
+            errorPayload(reply, "inhibit of a roaming unit could not be sent to its home system", HTTPPayload::SERVICE_UNAVAILABLE);
+            return;
+        }
     }
     else if (::strtolower(command) == RID_CMD_UNINHIBIT) {
-        m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, dstId);
+        if (!m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, dstId)) {
+            errorPayload(reply, "uninhibit of a roaming unit could not be sent to its home system", HTTPPayload::SERVICE_UNAVAILABLE);
+            return;
+        }
     }
     else if (::strtolower(command) == RID_CMD_DYN_REGRP) {
         // validate source ID is a integer within the JSON blob

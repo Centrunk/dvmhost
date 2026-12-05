@@ -34,6 +34,7 @@
 #include "common/network/NetRPC.h"
 #include "common/network/Network.h"
 #include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingSuppData.h"
 #include "common/p25/NID.h"
 #include "common/p25/P25Defines.h"
 #include "common/p25/P25Utils.h"
@@ -57,6 +58,7 @@
 
 extern network::NetRPC* g_RPC;
 #include "host/p25/Control.h"
+#include "host/p25/SuppDataControl.h"
 #include "host/p25/UnitCallControl.h"
 
 namespace {
@@ -1458,12 +1460,38 @@ TEST_CASE("P25 operator commands of the host REST interface take the extended fo
         }
 
         DYNAMIC_SECTION("Roamer_Extended_op_" << (uint32_t)op) {
-            REQUIRE(harness.m_control->writeRF_OperatorExtFunc(cmd.func, WUID_FNE, wuid));
             const std::vector<uint8_t> expected = {
                 0x37U, 0xFDU, 0x00U, 0xE0U, 0x00U, 0x00U, 0x81U, 0x24U, 0xBBU, 0x80U, 0xBEU, 0xD2U,
                 0x00U, 0x01U, 0x00U, op, 0xFFU, 0xFFU, 0xFCU, 0x00U, cmd.roamerCrc[0U], cmd.roamerCrc[1U], cmd.roamerCrc[2U],
                 cmd.roamerCrc[3U] };
-            CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_EXT_FNCT, 1U) == expected);
+            if (cmd.func == ExtendedFunctions::CHECK) {
+                REQUIRE(harness.m_control->writeRF_OperatorExtFunc(cmd.func, WUID_FNE, wuid));
+                CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_EXT_FNCT, 1U) == expected);
+            }
+            else {
+                // inhibit and uninhibit of a roamer go through its home and are never aired here on their own: the
+                //  command is sent to the FNE and nothing is aired for it
+                CHECK(harness.m_control->writeRF_OperatorExtFunc(cmd.func, WUID_FNE, wuid));
+                CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_EXT_FNCT, 1U).empty());
+
+                // the home's delivery of the operator's request (source this system's General FNE address) airs the
+                //  same octets
+                network::roaming::SuppDataMessage msg;
+                msg.subFunc = network::NET_SUBFUNC::ROAM_SD_REQ;
+                msg.txnId = 0x00000A01U;
+                msg.tagSeq = 0x00000A01U;
+                msg.tagRfss = { 0xBB800U, 0x001U, 1U };
+                msg.source = { 0xBB800U, 0x001U, WUID_FNE };
+                msg.destUnit = { 0xBB800U, 0x002U, 2002U };
+                msg.function = (cmd.func == ExtendedFunctions::INHIBIT) ? network::roaming::SuppDataFunction::RADIO_INHIBIT :
+                    network::roaming::SuppDataFunction::RADIO_UNINHIBIT;
+                msg.targetRole = network::roaming::SuppDataRole::CALLED_SERVING;
+                uint8_t buffer[network::roaming::MSG_ROAM_SD_MAX_LEN];
+                const uint32_t len = network::roaming::P25RoamingSuppData::encode(msg, buffer, sizeof(buffer));
+                REQUIRE(len > 0U);
+                HostTestHooks::p25SuppData(*harness.m_control)->processNetwork(network::NET_SUBFUNC::ROAM_SD_REQ, buffer, len);
+                CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_EXT_FNCT, 1U) == expected);
+            }
         }
     }
 

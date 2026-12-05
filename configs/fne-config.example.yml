@@ -539,6 +539,18 @@ system:
     #p25RoamingInhibitSystems:
     #    - netId: "DEE00"
     #      sysId: "911"
+    # Site hosts of this system allowed to send an operator's radio inhibit or uninhibit of a roaming SU (the
+    #   host REST "inhibit" and "uninhibit" commands) to the SU's home system. Each entry is the peer ID (decimal,
+    #   1 - 999999999) of a host logged in to this FNE directly, each listed once. Such a request names this
+    #   system's General FNE address as its source and is accepted only from a listed host and only for inhibit and
+    #   uninhibit; the SU's home then accepts it only if its own p25RoamingInhibitSystems lists this system. Absent
+    #   or empty (the default), every such request is refused ("calling SU not authorized") and a host's inhibit
+    #   or uninhibit of a roaming SU does nothing; own SUs at their home are unaffected. SECURITY: anyone who can
+    #   use the REST interface of a listed host can ask another system to disable a visiting radio; list only hosts
+    #   whose REST interface is protected. A malformed entry stops the FNE from starting. Read only while P25
+    #   roaming is available. Restart required.
+    #p25RoamingOperatorPeers:
+    #    - 9000100
     # First WUID of the system WUID pool (decimal, 1 - 16777211). When set with p25RoamingWuidEnd, this FNE
     #   chooses the working unit ID of every roaming SU for all sites of the system, so no two roamers at
     #   different sites share a WUID and a roamer keeps its WUID from site to site; a roamer that moves to

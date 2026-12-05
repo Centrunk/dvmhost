@@ -55,6 +55,7 @@ lies inside the pool is refused.
 | `p25RoamingUnitCall` | `0` | Unit-to-unit permission (u-ucall) stated for this system's roaming SUs: `0` none, `1` receive, `2` initiate, `3` both. Another value stops the FNE from starting. |
 | `p25RoamingUnitSecure` | `false` | This system's roaming SUs can take protected unit-to-unit calls (u-sec). |
 | `p25RoamingInhibitSystems` | absent | Other systems allowed to inhibit and uninhibit this system's SUs: a list of `netId` and `sysId` (hexadecimal) (see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). Absent refuses every other system. An entry naming this system is accepted and has no effect. Read only while roaming is available; a malformed entry, a WACN ID or System ID of 0 or out of range, a WACN ID in BEE00 - BEEFF or a system listed twice stops the FNE from starting. |
+| `p25RoamingOperatorPeers` | absent | Peer IDs (decimal) of this system's site hosts allowed to send an operator's radio inhibit or uninhibit of a roaming SU to the SU's home (see [Operator inhibit and uninhibit of a roamer](#operator-inhibit-and-uninhibit-of-a-roamer)). Absent or empty refuses every such request. Read only while roaming is available; an entry that is not a peer ID of 1 - 999999999 or a peer listed twice stops the FNE from starting. |
 
 The three keys give three modes:
 
@@ -482,23 +483,16 @@ behaviour](#known-limitations-and-unverified-behaviour). At the site:
 - Operator commands of the host REST interface (`PUT /p25/rid`) to a roaming SU's WUID take the
   extended format (TIA-102.AABC-E 6.2.4, 6.2.6): `page` (`CALL_ALRT`) and `check`, `inhibit` and
   `uninhibit` (`EXT_FNCT_CMD`) name the SU by its home identity and the source by the FNE address
-  of this system with this system's WACN ID and System ID, and are not sent to the network. To a
-  Home SU they are unchanged. `inhibit` and `uninhibit` to a roamer follow the site's rules for an
-  r-inh / r-uinh delivered from the FNE, with nothing sent to the network: the command is aired at
-  once and again on the delivery repeat schedule until the roamer acknowledges it or the delivery
-  time ends (TIA-102.AABD-B 13.3.1, 13.4.1). `inhibit` records the roamer radio inhibited in its
-  profile from the command on and ends an uninhibit pending at the site. An acknowledged `uninhibit`
-  records the roamer a normal unit; one not acknowledged is held pending at the site, the roamer is
-  a normal unit meanwhile (13.4), and its next group affiliation or location registration there airs
-  it again, as described under "Pending radio uninhibit". A command already on air for the roamer
-  is not started a second time, and the command stays on air when the network link is lost. These
-  records are the site's only: the roamer's home is not told, so the home's answer to the roamer's
-  next Serving Registration sets the profile's radio inhibited condition again from the home's own
-  record (see "Known limitations and unverified behaviour"). The individual regroup commands (`dyn-regrp`,
+  of this system with this system's WACN ID and System ID; `page` and `check` are aired at once and
+  are not sent to the network. To a Home SU they are unchanged. `inhibit` and `uninhibit` to a roamer
+  are not aired by the site on its own: they are sent to the roamer's home as an r-inh / r-uinh
+  `ROAM_SD_REQ` from this system's General FNE address and reach the roamer as the home's delivery
+  to this site, which airs, repeats and records them as for any r-inh / r-uinh (see "Operator
+  inhibit and uninhibit of a roamer"). The individual regroup commands (`dyn-regrp`,
   `dyn-regrp-cancel`, `dyn-regrp-lock`, `dyn-regrp-unlock`) are refused for a roaming SU with an
-  error and nothing is aired. `group-aff-req` stays abbreviated, as the site's own affiliation
-  query to a roamer does (the host has no extended `GRP_AFF_Q` encoder), and `unit-reg` has one
-  format.
+  error and nothing is aired. `group-aff-req` uses the abbreviated format, as the site's own affiliation
+  query to a roamer does: the query comes from this system and the queried SU is located in it, which is
+  the case the abbreviated format covers (AABC 6.2.7.1). `unit-reg` has one format.
 - Acknowledgement, status query, authentication, and radio monitor responses from a roaming SU
   are ignored (logged only in verbose mode).
 - A roaming SU's answer to a Group Affiliation Query is handled as a Home SU's answer
@@ -1518,8 +1512,8 @@ these messages and of the interest messages, with the function, role and result 
 
 | Role | Checks (failure code) |
 | --- | --- |
-| Calling serving | Holds the source's registration: an own unit registered at the sending host, or a roamer whose served-roamer record names the sending host and its RFSS (`SDE_CALLING_NR`). Fills the affiliated group. |
-| Calling home | Source in the RID ACL (`SDE_CALLING_UNKNOWN`); registered over the arriving link from the tagged RFSS (`SDE_CALLING_NR`); RID ACL entry not disabled (`SDE_CALLING_NOT_AUTH`); not recorded radio inhibited (`SDE_CALLING_INHIBITED`); destination home reachable (`SDE_HOME_RFSS_UNKNOWN`). |
+| Calling serving | Holds the source's registration: an own unit registered at the sending host, or a roamer whose served-roamer record names the sending host and its RFSS (`SDE_CALLING_NR`). This system's General FNE address as the source is an operator's request instead: r-inh or r-uinh from a host link of this system listed in `p25RoamingOperatorPeers`, or else `SDE_CALLING_NOT_AUTH`. Fills the affiliated group. |
+| Calling home | This system's General FNE address as the source only through the calling serving role at this FNE (`SDE_CALLING_NOT_AUTH`), which then passes the checks that follow. Source in the RID ACL (`SDE_CALLING_UNKNOWN`); registered over the arriving link from the tagged RFSS (`SDE_CALLING_NR`); RID ACL entry not disabled (`SDE_CALLING_NOT_AUTH`); not recorded radio inhibited (`SDE_CALLING_INHIBITED`); destination home reachable (`SDE_HOME_RFSS_UNKNOWN`). |
 | Destination home (unit) | Unit in the RID ACL and not a General FNE address (`SDE_CALLED_UNKNOWN`); the radio inhibit policy below (`SDE_CALLED_NOT_AUTH`); registered (`SDE_CALLED_NR`); RID ACL entry not disabled (`SDE_CALLED_NOT_AUTH`); not recorded radio inhibited, except for radio uninhibit, radio check and radio detach (`SDE_CALLED_INHIBITED`). A radio inhibit that passes is recorded as it is sent on toward the unit, a radio uninhibit that passes is recorded pending the same way, and an acknowledged radio uninhibit clears the record. |
 | Destination home (group) | Group active here (`SDE_GROUP_UNKNOWN`); at least one interested serving or own site holding the group (`SDE_NULL_TARGET`). |
 | Destination serving (unit) | Holds the unit's registration (`SDE_SU_NR_AT_SERVING`). |
@@ -1574,12 +1568,13 @@ recommend inhibiting only provisioned units, and an error from the called home i
 Each refusal logs one warning naming the link, the requester's system and SU, the target SU and the
 function, rate limited per link with the FNE's other roaming ingress drops; an accepted request is
 logged as before. A requester's host airs `SDE_CALLED_NOT_AUTH` as `DENY_RSP` with
-`DENY_TGT_UNIT_NOT_AUTH`; DVM hosts do not originate r-inh or r-uinh as supplementary data, so the
-refusal reaches only another implementation's requester. A DVM home FNE originates an r-uinh only for its
-own unit's pending uninhibit (see "Radio inhibited" under unit-to-unit calls), as destination home, so it
-passes no requester check; the serving FNE holds it to the link rule above. Requests that start in this system
-(consoles, sites, REST and `dvmfnemgmt`) do not pass these checks and are unchanged, and so are
-trunking blocks over links without negotiated roaming.
+`DENY_TGT_UNIT_NOT_AUTH`; a DVM host originates r-inh and r-uinh as supplementary data only for an
+operator (below), which no unit requested on air, so the host only logs the refusal. A DVM home FNE
+originates an r-uinh only for its own unit's pending uninhibit (see "Radio inhibited" under unit-to-unit
+calls), as destination home, so it passes no requester check; the serving FNE holds it to the link rule
+above. Other requests that start in this system (consoles, sites, REST to own units and `dvmfnemgmt`)
+do not pass these checks and are unchanged, and so are trunking blocks over links without negotiated
+roaming.
 
 The requester's system is the SUID WACN ID and System ID stated in the request by the sending FNE.
 The FNE knows only the link the request arrived on and checks that it is the link toward the
@@ -1590,6 +1585,47 @@ The other unit functions (call alert, short message, status query and update, ra
 radio check, radio detach, individual regroup) are not affected by this policy; they are held only to
 the link rule, which accepts a link that lists the requester's or the roamer's home under `behind` even
 when that is not the link toward it. r-inh and r-uinh pass the link rule first and then this policy.
+
+### Operator inhibit and uninhibit of a roamer
+
+Radio inhibit and uninhibit are functions a console or an administrator starts toward a mobile SU, an
+administrator being a console with an SUID (BACD Table 1, 2.1.1.11, 2.1.1.12), and they travel through
+the calling home and the SU's home, which decides on them (BACD 5.4.1 - 5.4.3). A host REST `inhibit`
+or `uninhibit` (`PUT /p25/rid`) of a roamer registered at the site follows that path:
+
+1. The host sends `ROAM_SD_REQ` with role calling serving, function r-inh or r-uinh, the roamer's home
+   SUID as the destination, and this system's General FNE address (`$WACN.$SYS.FFFFFC`, BACD 2.1.1
+   item 3) as the source, which stands for the operator. It is retransmitted unchanged until the FNE
+   answers, as any request from the site. Nothing is aired for the request itself: no unit asked for it,
+   so there is no `ACK_RSP_FNE` or `DENY_RSP`. The same request still waiting for an answer is not sent
+   again.
+2. The FNE, as calling serving and calling home, takes a request with that source only from a host link
+   of this system (not an FNE or upstream link) whose peer ID `p25RoamingOperatorPeers` lists, and only
+   for r-inh and r-uinh; it then holds the source known, registered and authorized (BACD 5.4.2(2)).
+   Anything else with that source, from any link, is answered `SDE_CALLING_NOT_AUTH` (`0x16`) with one
+   rate-limited warning, and nothing is recorded or sent on. This is local policy; the key is absent by
+   default, so the feature is off until it is configured.
+3. The roamer's home applies "Radio inhibit and uninhibit between systems" above: this system must be
+   listed in its `p25RoamingInhibitSystems` and the request must arrive on the link toward this system,
+   or it answers `SDE_CALLED_NOT_AUTH`. A passed r-inh is recorded at the home as it is sent toward the
+   serving system, and a passed r-uinh is recorded pending the same way.
+4. The home's delivery comes back to the site through the serving FNE, which takes it only from the
+   roamer's home link. The site airs the extended `EXT_FNCT_CMD` naming the roamer by its home identity
+   and the source by this system's General FNE address, repeats it until the roamer acknowledges it or
+   the delivery time ends, records the roamer radio inhibited from an r-inh on, and holds an
+   unacknowledged r-uinh pending, exactly as for any r-inh / r-uinh delivered from the FNE. The
+   roamer's acknowledgement goes back to the home, which clears a pending uninhibit or keeps it for the
+   roamer's next Confirmed registration (see "Pending radio uninhibit"), and then to the site that sent
+   the request.
+
+The REST reply is sent once the request is handed to the FNE; the outcome is asynchronous and is logged
+at the host (`P25 ROAMING SD, operator ... acknowledged` or `... not completed ... result = $xx`) and at
+each FNE on the path. A REST `inhibit` or `uninhibit` of a roamer fails with HTTP 503 and nothing is
+aired when roaming is not negotiated with the FNE or the request cannot be handed to the network; there is
+no fallback to airing it at the site, which would pass by the home's permission and record. An own unit
+at its home is unaffected: the REST command is aired in the abbreviated format as before, and nothing is
+sent to the FNE. Radio check (`check`), which BACD gives the same console-to-unit status (2.1.1.9), is
+still aired at the site directly and is not sent through the home.
 
 ### Group SD interest registration
 
@@ -1812,7 +1848,8 @@ Host limitations:
 - Not sent from RF:
   - status query: the inbound `STS_Q_REQ` has no local handling;
   - radio check, inhibit, uninhibit, detach and individual regroup: there is no subscriber
-    originator for these.
+    originator for these. A host REST `inhibit` or `uninhibit` of a roamer is sent as r-inh / r-uinh
+    for an operator (see "Operator inhibit and uninhibit of a roamer").
 - Not delivered (answered `SDE_UNSUCCESSFUL_FWD`): radio detach, individual regroup and its
   cancellation, and radio unit monitor. The `RAD_MON_CMD` encoder (`IOSP_RAD_MON::encode()`) adds
   the source and target addresses into one field, so the command would not name the target.
@@ -1827,7 +1864,7 @@ Host limitations:
 | `SDE_PREVIOUS_RESPONDER` | 5.4.3(4c) | A later success is ignored, not answered (there is no response acknowledgement). |
 | `SDE_REQUEST_UNKNOWN` | 5.3.4 | An unmatched response is dropped and logged. |
 | SD_CalledHome_Timeout start | 5.4.3(3b iii) | Started when the request is forwarded (there is no 200 OK). |
-| Inhibit and authorization checks | 5.4.2, 5.4.3 | Authorization is the RID ACL entry being enabled; radio inhibit is the home's in-memory record (see "Checks and timers" under unit-to-unit calls). Per-function authorization has no data source at the FNE, except the radio inhibit and uninhibit policy (`SDE_CALLED_NOT_AUTH`, see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). |
+| Inhibit and authorization checks | 5.4.2, 5.4.3 | Authorization is the RID ACL entry being enabled; radio inhibit is the home's in-memory record (see "Checks and timers" under unit-to-unit calls). Per-function authorization has no data source at the FNE, except the radio inhibit and uninhibit policy (`SDE_CALLED_NOT_AUTH`, see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)) and the operator's source, this system's General FNE address, authorized only for r-inh and r-uinh from a listed host (`SDE_CALLING_NOT_AUTH`, see [Operator inhibit and uninhibit of a roamer](#operator-inhibit-and-uninhibit-of-a-roamer)). |
 | General FNE destinations | 2.1.1 item 3 | Refused with `SDE_CALLED_UNKNOWN`. |
 | Group short message and status update | Table 1 | Accepted on the group path like the emergency functions. |
 | Group SD interest Query, Home Deregistration | BACA 5.5 | Not used. |
@@ -1870,14 +1907,9 @@ The sections above describe each limitation in context. In summary:
   address there); consoles and SysView still receive it.
 - Hosts do not encode the extended (SUID) form of radio unit monitor, and several supplementary data
   services are not sent from RF or not delivered (see "Supplementary data host behavior").
-- A host REST `inhibit` or `uninhibit` of a roamer is aired by the serving site directly and is not
-  sent through the roamer's home, so the home's radio inhibited record, its
-  `p25RoamingInhibitSystems` permission and its pending uninhibit do not apply to it, and the home's
-  answer to the roamer's next Serving Registration replaces the site's record. BACD routes a
-  console's radio inhibit and uninhibit as supplementary data through the calling home and the
-  destination home (BACD 2.1.1.11, 2.1.1.12, 5.4); a DVM host cannot yet originate one with the
-  General FNE address as its source, which the FNE's calling serving and calling home checks refuse
-  as an unregistered source.
+- A host REST `inhibit` or `uninhibit` of a roamer reports only that the request was sent; its outcome
+  is in the host and FNE logs. A host REST `check` of a roamer is aired by the site directly and is not
+  sent through the roamer's home.
 - An own unit cannot reach an own unit served by another system, and a unit route learned over an
   upstream link is not recorded.
 - Whether subscribers follow the unit-to-unit grant that brings them back onto a call after in-call

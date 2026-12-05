@@ -1395,3 +1395,129 @@ TEST_CASE("P25 roaming loopback: a pending uninhibit is started again by the hom
     world.hostA1.drainAir();
     CHECK(world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT).size() == 1U);
 }
+
+/**
+ * @brief Builds a roamer's EXT_FNCT RSP acknowledging an extended function sourced by the General FNE address (octets
+ *  2-3 the function, 4-6 the argument, 7-9 the responder).
+ * @param function Acknowledged extended function.
+ * @param wuid Responding roamer's WUID.
+ * @param[out] raw Trunking block with its CRC.
+ */
+static void extFunctionAck(uint32_t function, uint32_t wuid, uint8_t* raw)
+{
+    using namespace p25::defines;
+
+    ::memset(raw, 0x00U, P25_TSBK_LENGTH_BYTES);
+    raw[0U] = 0x80U | TSBKO::IOSP_EXT_FNCT;
+    raw[1U] = MFG_STANDARD;
+    raw[2U] = (function >> 8) & 0xFFU;
+    raw[3U] = function & 0xFFU;
+    raw[4U] = (WUID_FNE >> 16) & 0xFFU;
+    raw[5U] = (WUID_FNE >> 8) & 0xFFU;
+    raw[6U] = WUID_FNE & 0xFFU;
+    raw[7U] = (wuid >> 16) & 0xFFU;
+    raw[8U] = (wuid >> 8) & 0xFFU;
+    raw[9U] = wuid & 0xFFU;
+    edac::CRC::addCCITT162(raw, P25_TSBK_LENGTH_BYTES);
+}
+
+TEST_CASE("P25 roaming loopback: an operator's inhibit and uninhibit of a roamer at a site go through its home and are aired from it",
+    "[p25][roaming][roamloop][sd][inhibit][rest]")
+{
+    using namespace p25::defines;
+
+    TwoSystems world;
+    const std::string groupSystems = "p25RoamingGroupSystems:\n  - netId: \"DEE00\"\n    sysId: \"13B\"\n    talkgroups:\n      - 4001\n";
+    const uint32_t wuid = world.registerRoamerAtA();
+    REQUIRE(wuid != 0U);
+
+    SECTION("Inhibit_Listed_At_Both_Ends") {
+        // A lets its site host originate an operator's request; the roamer's home B accepts system A's inhibits
+        REQUIRE(world.fneA.loadRoamingConfig("p25RoamingOperatorPeers:\n  - 1001\n"));
+        REQUIRE(world.fneB.loadRoamingConfig(groupSystems + "p25RoamingInhibitSystems:\n  - netId: \"DEE00\"\n    sysId: \"13B\"\n"));
+        world.hostA1.drainAir();
+        world.hostA1.clearAir();
+
+        // nothing is aired until the home's delivery returns; then A airs the extended EXT_FNCT CMD to the WUID naming
+        //  system A's General FNE address as the source (header octets 8 - 9 and data octets 0 - 1 the source WACN ID
+        //  and System ID, 2 - 3 the function, 4 - 6 the argument)
+        REQUIRE(world.hostA1.control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, wuid));
+        REQUIRE(world.fabric.pump());
+        CHECK(world.fneB.traffic.roaming()->isHomeUnitInhibited(ROAMER));
+        world.hostA1.drainAir();
+        CHECK(world.hostA1.aired(TSBKO::IOSP_EXT_FNCT).empty());
+        const std::vector<AirFrame> ext = world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT);
+        REQUIRE_FALSE(ext.empty());
+        REQUIRE(ext[0U].pduData.size() >= 7U);
+        CHECK(ext[0U].pduHeader.getLLId() == wuid);
+        CHECK(ext[0U].pduHeader.getAMBTField8() == ((WACN >> 12) & 0xFFU));
+        CHECK(ext[0U].pduHeader.getAMBTField9() == ((WACN >> 4) & 0xFFU));
+        CHECK(ext[0U].pduData[0U] == (uint8_t)(((WACN & 0x0FU) << 4) | ((SYS_A >> 8) & 0x0FU)));
+        CHECK(ext[0U].pduData[1U] == (SYS_A & 0xFFU));
+        CHECK(((uint32_t)ext[0U].pduData[2U] << 8 | ext[0U].pduData[3U]) == ExtendedFunctions::INHIBIT);
+        CHECK(get24(ext[0U].pduData, 4U) == WUID_FNE);
+
+        // the roamer's acknowledgement ends the airing; the home keeps the unit radio inhibited
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        extFunctionAck(ExtendedFunctions::INHIBIT_ACK, wuid, raw);
+        REQUIRE(world.hostA1.rf(raw));
+        REQUIRE(world.fabric.advance(200U));
+        world.hostA1.drainAir();
+        world.hostA1.clearAir();
+        REQUIRE(world.fabric.advance(5000U));
+        world.hostA1.drainAir();
+        CHECK(world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT).empty());
+        CHECK(world.fneB.traffic.roaming()->isHomeUnitInhibited(ROAMER));
+    }
+
+    SECTION("Uninhibit_Listed_At_Both_Ends") {
+        REQUIRE(world.fneA.loadRoamingConfig("p25RoamingOperatorPeers:\n  - 1001\n"));
+        REQUIRE(world.fneB.loadRoamingConfig(groupSystems + "p25RoamingInhibitSystems:\n  - netId: \"DEE00\"\n    sysId: \"13B\"\n"));
+        world.fneB.traffic.roaming()->recordRadioInhibit(ROAMER);
+        world.hostA1.drainAir();
+        world.hostA1.clearAir();
+
+        // the uninhibit is pending at the home until the roamer acknowledges it, which clears the home's record
+        REQUIRE(world.hostA1.control->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, wuid));
+        REQUIRE(world.fabric.pump());
+        CHECK(world.fneB.traffic.roaming()->isUninhibitPending(ROAMER));
+        CHECK_FALSE(world.fneB.traffic.roaming()->isHomeUnitInhibited(ROAMER));
+        world.hostA1.drainAir();
+        const std::vector<AirFrame> ext = world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT);
+        REQUIRE_FALSE(ext.empty());
+        REQUIRE(ext[0U].pduData.size() >= 7U);
+        CHECK(ext[0U].pduData[1U] == (SYS_A & 0xFFU));
+        CHECK(((uint32_t)ext[0U].pduData[2U] << 8 | ext[0U].pduData[3U]) == ExtendedFunctions::UNINHIBIT);
+
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        extFunctionAck(ExtendedFunctions::UNINHIBIT_ACK, wuid, raw);
+        REQUIRE(world.hostA1.rf(raw));
+        REQUIRE(world.fabric.advance(200U));
+        CHECK_FALSE(world.fneB.traffic.roaming()->isUninhibitPending(ROAMER));
+        CHECK_FALSE(world.fneB.traffic.roaming()->isHomeUnitInhibited(ROAMER));
+    }
+
+    SECTION("Host_Not_Listed_At_Its_FNE") {
+        REQUIRE(world.fneB.loadRoamingConfig(groupSystems + "p25RoamingInhibitSystems:\n  - netId: \"DEE00\"\n    sysId: \"13B\"\n"));
+        world.hostA1.drainAir();
+        world.hostA1.clearAir();
+        REQUIRE(world.hostA1.control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, wuid));
+        REQUIRE(world.fabric.advance(5000U));
+        world.hostA1.drainAir();
+        CHECK(world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT).empty());
+        CHECK(world.hostA1.aired(TSBKO::IOSP_EXT_FNCT).empty());
+        CHECK_FALSE(world.fneB.traffic.roaming()->isHomeUnitInhibited(ROAMER));
+    }
+
+    SECTION("System_Not_Listed_At_The_Home") {
+        REQUIRE(world.fneA.loadRoamingConfig("p25RoamingOperatorPeers:\n  - 1001\n"));
+        world.hostA1.drainAir();
+        world.hostA1.clearAir();
+        REQUIRE(world.hostA1.control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, wuid));
+        REQUIRE(world.fabric.advance(5000U));
+        world.hostA1.drainAir();
+        CHECK(world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT).empty());
+        CHECK(world.hostA1.aired(TSBKO::IOSP_EXT_FNCT).empty());
+        CHECK_FALSE(world.fneB.traffic.roaming()->isHomeUnitInhibited(ROAMER));
+    }
+}

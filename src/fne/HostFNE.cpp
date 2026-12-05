@@ -716,6 +716,9 @@ bool HostFNE::createMasterNetwork()
     case network::RoamingConfigLoad::INVALID_WUID_POOL:
         identityError = "system.p25RoamingWuidStart and system.p25RoamingWuidEnd must both be 0 (sites assign their own WUIDs) or a range 1 <= start <= end <= 16777211";
         break;
+    case network::RoamingConfigLoad::INVALID_OPERATOR_PEERS:
+        identityError = "system.p25RoamingOperatorPeers entries must be peer IDs (decimal, 1 - 999999999), each listed once";
+        break;
     default:
         break;
     }
@@ -755,6 +758,9 @@ bool HostFNE::createMasterNetwork()
         for (const network::P25RoamingInhibitSystem& system : roamingConfig.inhibitSystems()) {
             LogInfo("    P25 Roaming Inhibit System: $%05X.$%03X may inhibit and uninhibit this system's units%s", system.netId, system.sysId,
                 (system.netId == roamingConfig.netId() && system.sysId == roamingConfig.sysId()) ? " (this system, no effect)" : "");
+        }
+        for (uint32_t peerId : roamingConfig.operatorPeers()) {
+            LogInfo("    P25 Roaming Operator Peer: PEER %u may originate operator inhibit and uninhibit of roaming units", peerId);
         }
         LogInfo("    P25 Roaming Unit-to-Unit Permission (u-ucall): %u", roamingConfig.unitProfile().unitCall);
         LogInfo("    P25 Roaming Unit Secure Capable (u-sec): %s", roamingConfig.unitProfile().secure ? "yes" : "no");

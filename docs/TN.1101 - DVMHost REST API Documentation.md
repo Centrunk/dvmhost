@@ -1955,14 +1955,19 @@ Content-Type: application/json
   * `"dyn-regrp-lock"`: Calls `writeRF_OperatorExtFunc(DYN_REGRP_LOCK, 0, dstId)`
   * `"dyn-regrp-unlock"`: Calls `writeRF_OperatorExtFunc(DYN_REGRP_UNLOCK, 0, dstId)`
   * A unit of this system gets the abbreviated TSBK as before. When `dstId` is the WUID of a P25
-    roaming SU registered at the site, `page`, `check`, `inhibit` and `uninhibit` take the extended
-    format naming the SU by its home identity, and the `dyn-regrp*` commands are refused. To such a
-    roamer, `inhibit` and `uninhibit` are aired again every second until the roamer acknowledges
-    them or the site's delivery time ends; `inhibit` records the roamer radio inhibited, an
-    acknowledged `uninhibit` records it a normal unit, and an unacknowledged `uninhibit` is held
-    pending at the site and aired again at the roamer's next affiliation or location registration
-    there. The reply is sent when the command is first aired, not when it is acknowledged; a command
-    already on air for the roamer is not started again (see "P25 Roaming Registration").
+    roaming SU registered at the site, `page` and `check` take the extended format naming the SU by
+    its home identity, and the `dyn-regrp*` commands are refused. To such a roamer, `inhibit` and
+    `uninhibit` are not aired by the site on its own: they are sent through the FNE to the roamer's
+    home system as supplementary data from this system's General FNE address, and the home's
+    delivery airs them at the site in the extended format until the roamer acknowledges them. The
+    site's FNE must list this host's peer ID in `p25RoamingOperatorPeers`, and the roamer's home
+    must list this system in `p25RoamingInhibitSystems`; otherwise the request is refused and
+    nothing is aired. The reply is sent once the request is sent, not when the home answers or the
+    roamer acknowledges it: the outcome is asynchronous and is logged by the host (`P25 ROAMING SD,
+    operator ...`) and the FNEs. The same request still waiting for an answer is not sent again.
+    When roaming is not negotiated with the FNE or the request cannot be sent, the reply is
+    `503 Service Unavailable` with the message "inhibit (or uninhibit) of a roaming unit could not
+    be sent to its home system" and nothing is aired (see "P25 Roaming Registration").
   * `"group-aff-req"`: Calls `writeRF_TSDU_Grp_Aff_Q(dstId)` - GAQ message
   * `"unit-reg"`: Calls `writeRF_TSDU_U_Reg_Cmd(dstId)` - U_REG message
   * `"emerg"`: Calls `writeRF_TSDU_Emerg_Alrm(srcId, dstId)`
