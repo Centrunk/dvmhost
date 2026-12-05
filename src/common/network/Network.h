@@ -494,6 +494,25 @@ namespace network
          */
         bool isMasterP25UnitCall() const { return m_masterP25UnitCall; }
         /**
+         * @brief Sets whether this peer offers to take the working unit IDs of its roaming units from the master (system
+         *  WUIDs), and the roaming WUID pool every assigned WUID must lie in. Offered only with unit call control.
+         * @param systemWuid Flag indicating system WUIDs are offered.
+         * @param wuidStart First WUID of this peer's roaming WUID pool.
+         * @param wuidEnd Last WUID of this peer's roaming WUID pool.
+         */
+        void setP25RoamingSystemWuid(bool systemWuid, uint32_t wuidStart, uint32_t wuidEnd)
+        {
+            m_p25RoamingSystemWuid = systemWuid;
+            m_p25RoamingWuidStart = wuidStart;
+            m_p25RoamingWuidEnd = wuidEnd;
+        }
+        /**
+         * @brief Gets whether the master answered that it assigns this peer's roaming WUIDs.
+         * @returns bool True if this peer offered system WUIDs with unit call control and the master's RPTC ACK confirmed
+         *  both; otherwise, false.
+         */
+        bool isMasterP25SystemWuid() const { return m_masterP25SystemWuid; }
+        /**
          * @brief Gets the ROAMING protocol version negotiated with the master (the version octet of its RPTC ACK; a
          *  6 byte roaming payload means version 1).
          * @returns uint8_t Negotiated version, valid while P25 roaming is active.
@@ -729,6 +748,12 @@ namespace network
         uint8_t m_p25RoamingRfssId;
         /** @brief Flag indicating the P25 roaming offer includes unit call control. */
         bool m_p25RoamingUnitCall;
+        /** @brief Flag indicating the P25 roaming offer includes taking system WUIDs from the master. */
+        bool m_p25RoamingSystemWuid;
+        /** @brief First WUID of the offered roaming WUID pool. */
+        uint32_t m_p25RoamingWuidStart;
+        /** @brief Last WUID of the offered roaming WUID pool. */
+        uint32_t m_p25RoamingWuidEnd;
         /**
          * @brief Flag indicating the master answered P25 roaming capable to this peer's offer.
          *  (Written by the RPTC ACK receive path and read from other threads; the master identity is stored before
@@ -741,6 +766,8 @@ namespace network
         std::atomic<uint32_t> m_masterP25SysId;
         /** @brief Flag indicating the master confirmed unit call control in the RPTC ACK. */
         std::atomic<bool> m_masterP25UnitCall;
+        /** @brief Flag indicating the master confirmed in the RPTC ACK that it assigns this peer's roaming WUIDs. */
+        std::atomic<bool> m_masterP25SystemWuid;
         /** @brief ROAMING protocol version negotiated in the RPTC ACK. */
         std::atomic<uint8_t> m_masterP25Version;
         /**

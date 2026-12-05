@@ -539,6 +539,17 @@ system:
     #p25RoamingInhibitSystems:
     #    - netId: "DEE00"
     #      sysId: "911"
+    # First WUID of the system WUID pool (decimal, 1 - 16777211). When set with p25RoamingWuidEnd, this FNE
+    #   chooses the working unit ID of every roaming SU for all sites of the system, so no two roamers at
+    #   different sites share a WUID and a roamer keeps its WUID from site to site. Applies to each control
+    #   channel host whose own pool (protocols.p25.roamingWuidStart/roamingWuidEnd in config.example.yml)
+    #   holds this whole pool; any other host keeps choosing from its own pool and a warning names it at
+    #   login. 0 with p25RoamingWuidEnd 0 leaves every site to its own pool. An invalid range stops the FNE
+    #   from starting. Read only while P25 roaming is available. Restart required.
+    p25RoamingWuidStart: 0
+    # Last WUID of the system WUID pool (decimal, p25RoamingWuidStart - 16777211; higher WUIDs are reserved).
+    #   The pool size limits the number of roaming SUs registered across the whole system at once.
+    p25RoamingWuidEnd: 0
 
     # Time in seconds between pings to peers. 0 defaults to 5; values above 59 are capped at 59.
     pingTime: 5

@@ -814,6 +814,20 @@ Two further login keys belong to roaming:
   call control only when the peer offered `unitCall` and the ACK carries bit 5. An absent member means no
   call control; a present one must be a number (otherwise the whole object is ignored), and any value
   of `1` or higher offers call control.
+- `"systemWuid": 1, "wuidStart": <first>, "wuidEnd": <last>` inside `p25Roaming` offer to take the
+  working unit IDs (WUIDs) of the host's roaming units from the master instead of the host's own pool,
+  and state that pool (`protocols.p25.roamingWuidStart`/`roamingWuidEnd`). A control channel host adds
+  them with its roaming and `unitCall` offer. The master sets RPTC ACK payload byte 0 bit 4 (`0x10`)
+  only toward a host link (never a downstream FNE or an upstream master) that offered them with
+  `unitCall`, when the master has a system WUID pool (`system.p25RoamingWuidStart`/`p25RoamingWuidEnd`)
+  that lies wholly inside the host's pool; otherwise it leaves bit 4 clear and logs one warning naming
+  the peer, and the host keeps assigning from its own pool exactly as before. Bit 4 is meaningful only
+  with bits 6 and 5. A link carries the WUID field of `ROAM_SERVING_REG` and `ROAM_SERVING_REG_RSP`
+  (below) only when the host offered `systemWuid` and the ACK carries bit 4. Absent members mean no
+  offer; present ones must be numbers (otherwise the whole object is ignored), and `systemWuid` of `1` or
+  higher with both pool members non-zero offers it. Older peers read neither the members nor bit 4, so
+  an older host behind a newer master, and a newer host behind an older master or one without a pool,
+  negotiate nothing new.
 - `"p25HomeIdentity": true` (top level of the RPTC configuration) is sent by every current host. It says
   the host understands parties named by home identity (`NET_CTRL_SRC_SUID`, `NET_CTRL_DST_SUID`, and
   `GRANT_REQ`/`GRANT_REL` bytes 4-8) without negotiating roaming. An FNE with P25 roaming available
@@ -905,8 +919,8 @@ is exact.
 
 | Code | Name | Direction | Body after the 6-byte header | Total |
 |------|------|-----------|------------------------------|-------|
-| 0x00 | ROAM_SERVING_REG | serving to home | SUID, serving RFSS, presence | 21 |
-| 0x01 | ROAM_SERVING_REG_RSP | home to serving | SUID, result, expires (4, seconds), access, flags (bit 7 inhibited); on a link with call control also u-ucall, u-upri, u-dup, u-sec, u-availcheck, u-prefsetup (1 each) | 21 or 27 |
+| 0x00 | ROAM_SERVING_REG | serving to home | SUID, serving RFSS, presence; from a host on a link with system WUIDs also the WUID held (3) | 21 or 24 |
+| 0x01 | ROAM_SERVING_REG_RSP | home to serving | SUID, result, expires (4, seconds), access, flags (bit 7 inhibited); on a link with call control also u-ucall, u-upri, u-dup, u-sec, u-availcheck, u-prefsetup (1 each); a success toward a host on a link with system WUIDs also the system WUID (3, last) | 21, 24, 27 or 30 |
 | 0x02 | ROAM_SERVING_DEREG | serving to home | SUID, serving RFSS | 20 |
 | 0x03 | ROAM_SERVING_DEREG_RSP | home to serving | SUID, result | 15 |
 | 0x04 | ROAM_HOME_DEREG | home to serving | SUID, qualifier (0 Roamed, 1 Non-Roamed) | 15 |
@@ -1115,7 +1129,7 @@ shown is rejected.
 **Unit mobility, 0x00-0x07.** Octets 0-5 are the common header and octets 6-13 the SUID of the unit (WACN
 ID 6-8, System ID 9-10, Unit ID 11-13) in every one of these messages.
 
-ROAM_SERVING_REG (0x00), 21 octets, serving to home:
+ROAM_SERVING_REG (0x00), 21 octets, or 24 octets with the WUID held, serving to home:
 
 | Offset | Length | Field | Description |
 |--------|--------|-------|-------------|
@@ -1123,8 +1137,30 @@ ROAM_SERVING_REG (0x00), 21 octets, serving to home:
 | 6-13 | 8 | SUID | the roaming unit |
 | 14-19 | 6 | Serving RFSS | RFSS that serves the unit (WACN ID 14-16, System ID 17-18, RFSS ID 19) |
 | 20 | 1 | Presence | 0 Not Confirmed, 1 Confirmed; any other value is rejected |
+| 21-23 | 3 | WUID held | 24-octet form only: the WUID the host holds for the unit, otherwise the WUID it would take from its own pool; 0 none; above $FFFFFB rejected |
 
-ROAM_SERVING_REG_RSP (0x01), 21 octets, or 27 octets with the unit service profile, home to serving:
+The 24-octet form is sent only by a site host to its own FNE on a link that negotiated system WUIDs
+(login above). The FNE drops it from any other link, and always forwards the 21-octet form toward the home,
+so the WUID never leaves the system that assigned it.
+
+**System WUID assignment.** An FNE with a system WUID pool keeps one table for the whole system: one WUID
+per roaming SUID served behind its host links that negotiated system WUIDs, and never one WUID for two
+SUIDs (TIA-102.AABD-B 6.2). When it relays a successful ROAM_SERVING_REG_RSP toward such a host it adds
+the WUID: the one the SUID already holds (so a unit keeps its WUID from site to site), otherwise the WUID
+the host offered when it lies in the pool and no SUID holds it, otherwise the lowest free WUID, otherwise
+0 (pool exhausted; the host answers the unit REG_DENY as for its own exhausted pool and sends
+ROAM_SERVING_DEREG). The WUID is freed by a ROAM_SERVING_DEREG from the host serving the unit (its
+deregistration and its WUID timer, the one expiry authority), by that host's ROAM_HOME_DEREG_RSP, by a
+refusal from the home relayed to it (results 0x18, 0x1B, 0x1C, 0x22, 0x2F or a GEN_RSP), by a success
+relayed toward a host that assigns its own WUIDs, and by the home recording the unit elsewhere after a
+link came up. When a host link goes down or logs in again the WUIDs of its units stay reserved for 4
+hours; within that time the host's resynchronisation (which offers the WUIDs it holds) or the unit
+registering at any site takes the same WUID back. An FNE that restarts learns the table again from the
+WUIDs the hosts offer in their resynchronisation; a host told another WUID in a refresh moves the unit
+to it and commands the unit to register again (U_REG_CMD on the old WUID).
+
+ROAM_SERVING_REG_RSP (0x01), 21 octets, or 27 octets with the unit service profile, or 24 or 30 octets with
+the system WUID, home to serving:
 
 | Offset | Length | Field | Description |
 |--------|--------|-------|-------------|
@@ -1134,7 +1170,11 @@ ROAM_SERVING_REG_RSP (0x01), 21 octets, or 27 octets with the unit service profi
 | 15-18 | 4 | Expires | home registration lifetime in seconds; meaningful with result 0x00, not checked by the codec |
 | 19 | 1 | Access | 0 none, 1 full, 2 emergency only; any other value is rejected on decode and refused on encode |
 | 20 | 1 | Flags | bit 7 (`0x80`, `ROAM_FLAG_RADIO_INHIBITED`) radio inhibited; bits 6-0 are reserved, rejected on decode and refused on encode if set |
-| 21-26 | 6 | Unit service profile | 27-octet form only; result must be 0x00 |
+| 21-26 | 6 | Unit service profile | 27- and 30-octet forms only; result must be 0x00 |
+| 21-23 or 27-29 | 3 | System WUID | 24- and 30-octet forms only (always the last three octets); result must be 0x00: the WUID the FNE assigned the unit for the whole system, 0 when the pool has none free; above $FFFFFB rejected |
+
+The 24- and 30-octet forms are sent only by an FNE to its own site host on a link that negotiated system
+WUIDs.
 
 ROAM_SERVING_DEREG (0x02), 20 octets, serving to home:
 

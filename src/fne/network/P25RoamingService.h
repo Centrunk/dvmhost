@@ -88,6 +88,15 @@ namespace network
     const uint32_t ROAM_FNE_ANSWER_CACHE_MAX = 32768U;
 
     /**
+     * @brief Time in milliseconds a system WUID stays reserved for its roaming unit after the site host serving the unit
+     *  goes down or logs in again (4 hours, the shortest WUID validity a host can be configured with). Within it the
+     *  host's resynchronisation, or the unit registering anywhere in the system, takes the same WUID back; past it the
+     *  WUID is free again.
+     * @ingroup fne_network
+     */
+    const uint64_t ROAM_WUID_ORPHAN_HOLD_MS = 14400000U;
+
+    /**
      * @brief Deferred sends and host updates a roaming service runs with runActions() after its lock is released.
      * @ingroup fne_network
      */
@@ -269,6 +278,8 @@ namespace network
             roaming::RfssIdentity serving;              //!< Serving RFSS identity the Serving Registration named.
             bool hasProfile = false;                    //!< Flag indicating the home gave a unit service profile.
             roaming::UnitProfile profile;               //!< Unit service profile from the home (BACA defaults when absent).
+            uint32_t wuid = 0U;                         //!< System WUID assigned to the SU (filled by servingRecord() and
+                                                        //!<  servingRecords(); 0 when this FNE assigns none to it).
         };
 
         /**
@@ -366,6 +377,15 @@ namespace network
          */
         void setIdentity(uint32_t netId, uint32_t sysId, uint32_t expires);
         /**
+         * @brief Sets the system WUID pool this FNE assigns the working unit IDs of roaming units from, for the site
+         *  hosts whose links negotiated system WUIDs. Changing the pool drops every assignment.
+         * @param start First WUID (0 with end 0 assigns none).
+         * @param end Last WUID.
+         * @param orphanHoldMs Time in milliseconds a WUID stays reserved after its host link went down or logged in
+         *  again.
+         */
+        void setWuidPool(uint32_t start, uint32_t end, uint64_t orphanHoldMs = ROAM_WUID_ORPHAN_HOLD_MS);
+        /**
          * @brief Gets whether the service has a system identity.
          * @returns bool True if enabled; otherwise, false.
          */
@@ -390,14 +410,18 @@ namespace network
          * @param sysId Far-end System ID.
          * @param unitCall Flag indicating unit call control was negotiated on the link as well.
          * @param version ROAMING protocol version negotiated on the link.
+         * @param systemWuid Flag indicating this FNE assigns the roaming WUIDs of the host behind the link (a host link
+         *  with unit call control only). The system WUIDs held for units behind a host link that logs in again stay
+         *  reserved for ROAM_WUID_ORPHAN_HOLD_MS.
          * @returns bool True if the link was recorded roaming capable; false if it was not offered, or was refused (an
          *  FNE carrying this system's identity, a system already held, or a pinned system).
          */
         bool linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall = false,
-            uint8_t version = roaming::ROAM_VERSION);
+            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false);
         /**
          * @brief Removes a link; its pending transactions complete as FAILED (a group Serving Registration as a
          *  timeout), its served and transit records are dropped, and the group affiliations of a host link are removed.
+         *  The system WUIDs of units behind it stay reserved for ROAM_WUID_ORPHAN_HOLD_MS.
          * @param link Link.
          */
         void linkDown(const P25RoamingLink& link);
@@ -414,6 +438,34 @@ namespace network
          * @returns bool True if the link negotiated both; otherwise, false.
          */
         bool linkCallControl(const P25RoamingLink& link, bool& fne) const;
+        /**
+         * @brief Gets whether this FNE assigns the roaming WUIDs of the host behind a link.
+         * @param link Link.
+         * @returns bool True if the link negotiated system WUIDs; otherwise, false.
+         */
+        bool linkSystemWuid(const P25RoamingLink& link) const;
+        /**
+         * @brief Gets the system WUID assigned to a roaming SU.
+         * @param suid Roaming SUID.
+         * @param[out] wuid Assigned WUID; written only on success.
+         * @returns bool True if the SU holds a system WUID (served, or reserved after its host link went down); otherwise,
+         *  false.
+         */
+        bool systemWuid(const roaming::SUID& suid, uint32_t& wuid) const;
+        /**
+         * @brief Gets the roaming SU a system WUID is assigned to.
+         * @param wuid System WUID.
+         * @param[out] suid SU holding it; written only on success.
+         * @param[out] reserved Optional flag indicating the WUID is only reserved, its host link having gone down or
+         *  logged in again; written only on success.
+         * @returns bool True if the WUID is assigned; otherwise, false.
+         */
+        bool systemWuidOwner(uint32_t wuid, roaming::SUID& suid, bool* reserved = nullptr) const;
+        /**
+         * @brief Gets the number of system WUIDs assigned or reserved.
+         * @returns size_t Assigned WUID count.
+         */
+        size_t systemWuidCount() const;
         /**
          * @brief Gets the ROAMING protocol version negotiated on a link; messages sent on it are encoded in this version.
          * @param link Link.
@@ -668,6 +720,7 @@ namespace network
             uint32_t sysId = 0U;                        //!< Far-end System ID.
             bool unitCall = false;                      //!< Unit call control negotiated.
             uint8_t version = roaming::ROAM_VERSION;    //!< ROAMING protocol version negotiated.
+            bool systemWuid = false;                    //!< This FNE assigns the roaming WUIDs of the host behind the link.
         };
 
         /**
@@ -695,6 +748,9 @@ namespace network
             uint8_t value = 0U;                         //!< Qualifier of a Home Deregistration originated here.
             uint32_t attempt = 0U;                      //!< Attempt number of a Home Deregistration originated here (1 first;
                                                         //!<  above ROAM_HOME_DEREG_ATTEMPTS once stopped).
+            uint32_t wuid = 0U;                         //!< WUID a relayed unit Serving Registration from a host link with
+                                                        //!<  system WUIDs carried (the WUID the host holds or would take; 0
+                                                        //!<  for none).
         };
 
         /** @brief Group home or transit table key: (packed SGID, packed serving RFSS identity). */
@@ -813,6 +869,26 @@ namespace network
                                                         //!<  answers are queued, so const send helpers record them as well.
 
         /**
+         * @brief Assignment of one system WUID to one roaming SU (TIA-102.AABD-B 6.2: the WUID of a foreign SU is
+         *  assigned from a pool of the serving system, and must name one SU at a time across all of its sites).
+         * @ingroup fne_network
+         */
+        struct WuidBinding {
+            uint64_t suid = 0U;                         //!< Packed SUID of the roaming SU.
+            P25RoamingLink link;                        //!< Host link the SU is served behind (the served-roamer record's
+                                                        //!<  link when the WUID was last assigned).
+            bool reserved = false;                      //!< Flag indicating the host link went down or logged in again, so
+                                                        //!<  the WUID is only reserved for the SU.
+            uint64_t reservedAtMs = 0U;                 //!< Time in milliseconds the reservation began (with reserved).
+        };
+        uint32_t m_wuidStart;                           //!< First WUID of the system WUID pool (0 for none).
+        uint32_t m_wuidEnd;                             //!< Last WUID of the system WUID pool (0 for none).
+        uint64_t m_wuidOrphanHoldMs;                    //!< Time in milliseconds a WUID stays reserved after its host link
+                                                        //!<  went down or logged in again.
+        std::map<uint32_t, WuidBinding> m_wuids;        //!< System WUID assignments, ordered by WUID.
+        std::unordered_map<uint64_t, uint32_t> m_wuidBySuid;    //!< Packed SUID -> assigned system WUID.
+
+        /**
          * @brief Checks a WACN ID and System ID against this system (caller holds m_mutex).
          * @param netId WACN ID.
          * @param sysId System ID.
@@ -837,6 +913,40 @@ namespace network
          * @returns bool True if negotiated; otherwise, false.
          */
         bool linkUnitCallLocked(const P25RoamingLink& link) const;
+        /**
+         * @brief Checks whether a link negotiated system WUIDs (caller holds m_mutex).
+         * @param link Link.
+         * @returns bool True if negotiated; otherwise, false.
+         */
+        bool linkSystemWuidLocked(const P25RoamingLink& link) const;
+        /**
+         * @brief Assigns the system WUID of a roaming SU whose Serving Registration success is relayed toward a host
+         *  link with system WUIDs (caller holds m_mutex). The SU keeps the WUID it already holds; otherwise it takes
+         *  the WUID the host offered when that lies in the pool and is free, otherwise the lowest free WUID. A WUID is
+         *  never assigned to a second SU, and an SU never holds two.
+         * @param suid Packed SUID.
+         * @param offered WUID the Serving Registration carried (0 for none).
+         * @param link Host link the SU's served-roamer record is on.
+         * @returns uint32_t Assigned WUID, or 0 when the pool has no free WUID or no pool is set.
+         */
+        uint32_t wuidAssignLocked(uint64_t suid, uint32_t offered, const P25RoamingLink& link);
+        /**
+         * @brief Frees the system WUID of a roaming SU (caller holds m_mutex).
+         * @param suid Packed SUID.
+         * @param link Only an assignment on this link is freed; an invalid link frees whatever link holds it.
+         * @param reason Short reason logged with the release.
+         */
+        void wuidReleaseLocked(uint64_t suid, const P25RoamingLink& link, const char* reason);
+        /**
+         * @brief Marks the system WUIDs of the units behind a host link reserved from now (caller holds m_mutex).
+         * @param link Host link that went down or logged in again.
+         */
+        void wuidReserveLinkLocked(const P25RoamingLink& link);
+        /**
+         * @brief Frees the reserved system WUIDs whose hold has passed (caller holds m_mutex).
+         * @param nowMs Current time in milliseconds.
+         */
+        void wuidClockLocked(uint64_t nowMs);
         /**
          * @brief Chooses a new upstream default among capable upstream links (caller holds m_mutex).
          */

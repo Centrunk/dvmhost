@@ -215,11 +215,22 @@ namespace p25
          */
         uint32_t accept(const lookups::P25WuidLookup::SUID& suid, const RoamingClient::Profile& profile);
         /**
-         * @brief Assigns (or reuses) a roaming SU's WUID and records its unit registration.
+         * @brief Assigns (or reuses) a roaming SU's WUID and records its unit registration. When the FNE assigns this
+         *  site's roaming WUIDs the SU takes the WUID the FNE assigned with the profile, or without one keeps only a
+         *  WUID it already holds here; otherwise the WUID comes from this site's own pool.
          * @param suid Roaming SUID.
-         * @returns uint32_t WUID, or 0 when the pool is exhausted.
+         * @param profile Service profile carrying the FNE's WUID assignment, or nullptr for none.
+         * @returns uint32_t WUID, or 0 when no WUID can be assigned (pool exhausted, or no FNE assignment).
          */
-        uint32_t admit(const lookups::P25WuidLookup::SUID& suid);
+        uint32_t admit(const lookups::P25WuidLookup::SUID& suid, const RoamingClient::Profile* profile = nullptr);
+        /**
+         * @brief Applies the system WUID the FNE gave with a refresh of a roamer held here. A different WUID moves the
+         *  roamer to it and commands the unit, still using the old one, to register again; no WUID, or one another unit
+         *  holds here, ends the roamer's registration here (the home is told) and commands re-registration.
+         * @param suid Roaming SUID.
+         * @param wuid System WUID the FNE gave (0 for none).
+         */
+        void refreshWuid(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid);
     };
 } // namespace p25
 

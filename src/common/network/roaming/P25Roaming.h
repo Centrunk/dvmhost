@@ -54,6 +54,15 @@ namespace network
         /** @brief Total ROAM_SERVING_REG_RSP length in bytes when it carries the unit service profile (sent only on
          *  links that negotiated unit call control). */
         const uint32_t MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN = 27U;
+        /** @brief Total ROAM_SERVING_REG length in bytes when it carries the WUID the serving host holds for the unit
+         *  (sent only by a site host to its own FNE on a link that negotiated system WUIDs). */
+        const uint32_t MSG_ROAM_SERVING_REG_WUID_LEN = 24U;
+        /** @brief Total length in bytes of a successful ROAM_SERVING_REG_RSP carrying the system WUID but no unit service
+         *  profile (sent only by an FNE to its own site host on a link that negotiated system WUIDs). */
+        const uint32_t MSG_ROAM_SERVING_REG_RSP_WUID_LEN = 24U;
+        /** @brief Total length in bytes of a successful ROAM_SERVING_REG_RSP carrying the unit service profile and the
+         *  system WUID (sent only by an FNE to its own site host on a link that negotiated system WUIDs). */
+        const uint32_t MSG_ROAM_SERVING_REG_RSP_PROFILE_WUID_LEN = 30U;
         /** @brief Total ROAM_SERVING_DEREG length in bytes. */
         const uint32_t MSG_ROAM_SERVING_DEREG_LEN = 20U;
         /** @brief Total ROAM_SERVING_DEREG_RSP length in bytes. */
@@ -69,8 +78,8 @@ namespace network
         /** @brief Total ROAM_GEN_RSP length in bytes. */
         const uint32_t MSG_ROAM_GEN_RSP_LEN = 8U;
         /** @brief Largest unit mobility ROAMING message (sub-functions $00 - $07 and $7F) in bytes: a
-         *  ROAM_SERVING_REG_RSP carrying the unit service profile. */
-        const uint32_t MSG_ROAM_MAX_LEN = 27U;
+         *  ROAM_SERVING_REG_RSP carrying the unit service profile and the system WUID. */
+        const uint32_t MSG_ROAM_MAX_LEN = 30U;
 
         /** @brief Total ROAM_GRP_SERVING_REG length in bytes. */
         const uint32_t MSG_ROAM_GRP_SERVING_REG_LEN = 19U;
@@ -170,6 +179,16 @@ namespace network
         /** @brief Value of the RPTC p25Roaming "unitCall" member this build offers; any value of at least 1 offers unit
          *  call control. */
         const uint32_t ROAM_CONFIG_UNIT_CALL_VERSION = 1U;
+        /** @brief RPTC ACK payload byte 0 flag: the master assigns the working unit IDs of this site's roaming units for
+         *  the whole system (the WUID field of ROAM_SERVING_REG and ROAM_SERVING_REG_RSP); meaningful only with
+         *  CONFIG_ACK_ROAMING_CAPABLE and CONFIG_ACK_UNIT_CALL, and set only toward a site host that offered it. */
+        const uint8_t CONFIG_ACK_SYSTEM_WUID = 0x10U;
+        /** @brief Value of the RPTC p25Roaming "systemWuid" member this build offers; any value of at least 1 offers to
+         *  take system WUIDs from the master. */
+        const uint32_t ROAM_CONFIG_SYSTEM_WUID_VERSION = 1U;
+        /** @brief Largest assignable working unit ID (TIA-102.AABD-B A.5.2.2 Table 18-5: assignable units $000001 -
+         *  $FFFFFB); $FFFFFC and above are reserved addresses. */
+        const uint32_t ROAM_MAX_WUID = 0xFFFFFBU;
 
         /** @brief QUERY_RSP interested value: the serving side still needs the SU registered (0 means it does not; no
          *  other value is defined). */
@@ -592,7 +611,13 @@ namespace network
             bool hasUnitProfile = false;                //!< Flag indicating a successful SERVING_REG_RSP carries the
                                                         //!<  unit service profile (27-byte form).
             UnitProfile unitProfile;                    //!< Unit service profile (SERVING_REG_RSP with hasUnitProfile).
-            uint8_t groupStatus = 0U;                   //!< Group status (RoamGroupStatus::E; HOST_GRP_AFFIL_RSP and
+            bool hasWuid = false;                       //!< Flag indicating a SERVING_REG, or a successful SERVING_REG_RSP,
+                                                        //!<  carries the system WUID field (site host to its own FNE only,
+                                                        //!<  on a link that negotiated system WUIDs).
+            uint32_t wuid = 0U;                         //!< System WUID (with hasWuid): in a SERVING_REG the WUID the host
+                                                        //!<  holds for the unit, in a SERVING_REG_RSP the WUID the FNE
+                                                        //!<  assigned; 0 for none (0 - ROAM_MAX_WUID).
+            uint8_t groupStatus = 0U;                 //!< Group status (RoamGroupStatus::E; HOST_GRP_AFFIL_RSP and
                                                         //!<  HOST_GRP_STATUS, which also carry profile).
         };
 
@@ -626,6 +651,10 @@ namespace network
             bool unitCall = false;                      //!< Flag indicating the peer offers unit call control.
             uint8_t version = ROAM_VERSION;             //!< ROAMING protocol version the link uses: the lower of the peer's
                                                         //!<  offered version and ROAM_VERSION.
+            bool systemWuid = false;                    //!< Flag indicating the peer offers to take system WUIDs from the
+                                                        //!<  master (offered with roaming and unit call control only).
+            uint32_t wuidStart = 0U;                    //!< First WUID of the peer's own roaming WUID pool (with systemWuid).
+            uint32_t wuidEnd = 0U;                      //!< Last WUID of the peer's own roaming WUID pool (with systemWuid).
         };
 
         // ---------------------------------------------------------------------------
@@ -675,20 +704,24 @@ namespace network
              */
             static bool isHostGroup(uint8_t subFunc);
             /**
-             * @brief Encodes a ROAMING message. A SERVING_REG_RSP with hasUnitProfile set is written in its 27-byte form.
+             * @brief Encodes a ROAMING message. A SERVING_REG_RSP with hasUnitProfile set is written in its 27-byte form;
+             *  a SERVING_REG with hasWuid set in its 24-byte form, and a SERVING_REG_RSP with hasWuid set in its 24-byte
+             *  (no profile) or 30-byte (with profile) form.
              * @param msg Message to encode.
              * @param[out] buffer Output buffer.
              * @param bufferLen Output buffer length in bytes.
-             * @returns uint32_t Bytes written, or 0 for an unknown sub-function, out-of-range field, a profile on a
-             *  failure response, or a short buffer.
+             * @returns uint32_t Bytes written, or 0 for an unknown sub-function, out-of-range field, a profile or WUID on a
+             *  failure response, a WUID above ROAM_MAX_WUID, or a short buffer.
              */
             static uint32_t encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bufferLen);
             /**
              * @brief Decodes a ROAMING message.
              * @param subFunc ROAMING sub-function from the FNE header.
              * @param[in] data Message bytes.
-             * @param length Available length in bytes; must equal messageLength(subFunc), or for SERVING_REG_RSP
-             *  MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN (a successful response carrying the unit service profile).
+             * @param length Available length in bytes; must equal messageLength(subFunc), or for SERVING_REG
+             *  MSG_ROAM_SERVING_REG_WUID_LEN, or for SERVING_REG_RSP MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN (a successful
+             *  response carrying the unit service profile), MSG_ROAM_SERVING_REG_RSP_WUID_LEN or
+             *  MSG_ROAM_SERVING_REG_RSP_PROFILE_WUID_LEN (a successful response carrying the system WUID).
              * @param[out] msg Decoded message; written only when the result is RoamDecode::OK.
              * @returns RoamDecode::E Decode status.
              */
@@ -758,9 +791,14 @@ namespace network
              * @param roaming Flag indicating the peer offers P25 roaming; when false the object carries
              *  "roaming": false and offers the identity for the login identity check only.
              * @param unitCall Flag indicating the peer offers unit call control; adds "unitCall": 1 when roaming is offered.
+             * @param systemWuid Flag indicating the peer offers to take system WUIDs from the master; adds "systemWuid": 1,
+             *  "wuidStart" and "wuidEnd" when roaming and unit call control are offered.
+             * @param wuidStart First WUID of the peer's own roaming WUID pool (with systemWuid).
+             * @param wuidEnd Last WUID of the peer's own roaming WUID pool (with systemWuid).
              * @returns json::object p25Roaming object.
              */
-            static json::object buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming = true, bool unitCall = false);
+            static json::object buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming = true, bool unitCall = false,
+                bool systemWuid = false, uint32_t wuidStart = 0U, uint32_t wuidEnd = 0U);
             /**
              * @brief Parses the RPTC p25Roaming object; a missing object or a version below ROAM_MIN_VERSION means not
              *  capable.
@@ -771,6 +809,8 @@ namespace network
              *  found; otherwise, false. An absent "roaming" member means the peer offers roaming; a present one must be a
              *  boolean. An absent "unitCall" member means no unit call control; a present one must be a number, and any
              *  value of at least ROAM_CONFIG_UNIT_CALL_VERSION offers it (the link uses the one version this build has).
+             *  The "systemWuid", "wuidStart" and "wuidEnd" members follow the same rule: absent means none, present must
+             *  be a number; systemWuid offers system WUIDs only with roaming, unit call control and a pool both given.
              */
             static bool parseConfig(const json::object& config, RoamingPeerConfig& peer);
             /**
@@ -783,11 +823,13 @@ namespace network
              * @param unitCall Flag indicating the master supports unit call control (sets CONFIG_ACK_UNIT_CALL when capable).
              * @param version ROAMING protocol version negotiated for the link (ROAM_MIN_VERSION - ROAM_VERSION), written as
              *  payload byte 6 when capable.
+             * @param systemWuid Flag indicating the master assigns this site's roaming WUIDs (sets CONFIG_ACK_SYSTEM_WUID
+             *  when capable with unit call control).
              * @returns uint32_t 1 (not capable) or CONFIG_ACK_ROAMING_LEN (capable), or 0 on a short buffer, out-of-range
              *  identity or version.
              */
             static uint32_t encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId,
-                bool unitCall = false, uint8_t version = ROAM_VERSION);
+                bool unitCall = false, uint8_t version = ROAM_VERSION, bool systemWuid = false);
             /**
              * @brief Decodes the RPTC ACK payload. A capable payload of CONFIG_ACK_ROAMING_V1_LEN bytes, or one whose byte
              *  6 is zero (the ACK frame's trailing zero padding behind a master built before the version octet),
@@ -801,11 +843,13 @@ namespace network
              *  false when not capable).
              * @param[out] version Optional ROAMING protocol version for the link (written on success when capable): the lower
              *  of the master's version octet and ROAM_VERSION.
+             * @param[out] systemWuid Optional flag indicating the master assigns this site's roaming WUIDs (written on
+             *  success; true only with the roaming capable and unit call control bits also set).
              * @returns bool True if the payload is well formed (capable or not); false if empty, truncated or out of
              *  range.
              */
             static bool decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
-                bool* unitCall = nullptr, uint8_t* version = nullptr);
+                bool* unitCall = nullptr, uint8_t* version = nullptr, bool* systemWuid = nullptr);
             /**
              * @brief Checks whether a ROAMING protocol version is one this build implements.
              * @param version Version from a message's common header.

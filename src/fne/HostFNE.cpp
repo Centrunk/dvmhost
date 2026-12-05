@@ -713,6 +713,9 @@ bool HostFNE::createMasterNetwork()
     case network::RoamingConfigLoad::INVALID_INHIBIT_SYSTEMS:
         identityError = "system.p25RoamingInhibitSystems entries require netId (hexadecimal, 1 - FFFFF, outside BEE00 - BEEFF) and sysId (hexadecimal, 1 - FFF), each system listed once";
         break;
+    case network::RoamingConfigLoad::INVALID_WUID_POOL:
+        identityError = "system.p25RoamingWuidStart and system.p25RoamingWuidEnd must both be 0 (sites assign their own WUIDs) or a range 1 <= start <= end <= 16777211";
+        break;
     default:
         break;
     }

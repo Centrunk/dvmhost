@@ -54,7 +54,12 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_resync(),
     m_resyncHold(),
     m_rx(),
-    m_answers(ROAM_FNE_ANSWER_CACHE_MAX)
+    m_answers(ROAM_FNE_ANSWER_CACHE_MAX),
+    m_wuidStart(0U),
+    m_wuidEnd(0U),
+    m_wuidOrphanHoldMs(ROAM_WUID_ORPHAN_HOLD_MS),
+    m_wuids(),
+    m_wuidBySuid()
 {
     assert(host != nullptr);
 
@@ -72,6 +77,21 @@ void P25RoamingService::setIdentity(uint32_t netId, uint32_t sysId, uint32_t exp
     m_expires = expires;
 }
 
+/* Sets the system WUID pool. */
+
+void P25RoamingService::setWuidPool(uint32_t start, uint32_t end, uint64_t orphanHoldMs)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (start != m_wuidStart || end != m_wuidEnd) {
+        m_wuids.clear();
+        m_wuidBySuid.clear();
+    }
+
+    m_wuidStart = (start != 0U && start <= end && end <= ROAM_MAX_WUID) ? start : 0U;
+    m_wuidEnd = (m_wuidStart != 0U) ? end : 0U;
+    m_wuidOrphanHoldMs = orphanHoldMs;
+}
+
 /* Gets whether the service has a system identity. */
 
 bool P25RoamingService::enabled() const
@@ -83,7 +103,7 @@ bool P25RoamingService::enabled() const
 /* Records a link that completed login. */
 
 bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall,
-    uint8_t version)
+    uint8_t version, bool systemWuid)
 {
     if (!link.valid()) {
         return false;
@@ -96,6 +116,9 @@ bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
     if (!fne && !link.upstream) {
         hostReportsDropPeer(actions, link.peerId, m_lastNowMs);
         groupPushChanges(actions);
+
+        // it has lost, or will register again, every roamer it served; their system WUIDs stay reserved for them
+        wuidReserveLinkLocked(link);
     }
 
     // Each SU has one Home RFSS (BACA 2.1.3.1.1), found from the WACN ID and System ID of its SUID, so exactly one FNE
@@ -149,6 +172,7 @@ bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
     state.sysId = sysId;
     state.unitCall = capable && unitCall;
     state.version = P25Roaming::knownVersion(version) ? version : ROAM_VERSION;
+    state.systemWuid = state.unitCall && !fne && !link.upstream && systemWuid && m_wuidStart != 0U;
     m_links[link.key()] = state;
 
     // each FNE keeps a table (WACN, System ID) -> peer link
@@ -175,8 +199,8 @@ bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
 
     // links that did not negotiate roaming stay silent
     if (capable) {
-        LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u link up, capable = %u, fne = %u, unitCall = %u, netId = $%05X, sysId = $%03X", linkName(link),
-            link.peerId, capable ? 1U : 0U, fne ? 1U : 0U, state.unitCall ? 1U : 0U, netId, sysId);
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u link up, capable = %u, fne = %u, unitCall = %u, systemWuid = %u, netId = $%05X, sysId = $%03X",
+            linkName(link), link.peerId, capable ? 1U : 0U, fne ? 1U : 0U, state.unitCall ? 1U : 0U, state.systemWuid ? 1U : 0U, netId, sysId);
     }
 
     lock.unlock();
@@ -230,6 +254,53 @@ bool P25RoamingService::linkCallControl(const P25RoamingLink& link, bool& fne) c
     return true;
 }
 
+/* Gets whether this FNE assigns the roaming WUIDs of the host behind a link. */
+
+bool P25RoamingService::linkSystemWuid(const P25RoamingLink& link) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return linkSystemWuidLocked(link);
+}
+
+/* Gets the system WUID assigned to a roaming SU. */
+
+bool P25RoamingService::systemWuid(const SUID& suid, uint32_t& wuid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_wuidBySuid.find(suid.pack());
+    if (it == m_wuidBySuid.end()) {
+        return false;
+    }
+
+    wuid = it->second;
+    return true;
+}
+
+/* Gets the roaming SU a system WUID is assigned to. */
+
+bool P25RoamingService::systemWuidOwner(uint32_t wuid, SUID& suid, bool* reserved) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_wuids.find(wuid);
+    if (it == m_wuids.end()) {
+        return false;
+    }
+
+    suid = SUID::unpack(it->second.suid);
+    if (reserved != nullptr) {
+        *reserved = it->second.reserved;
+    }
+    return true;
+}
+
+/* Gets the number of system WUIDs assigned or reserved. */
+
+size_t P25RoamingService::systemWuidCount() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_wuids.size();
+}
+
 /* Gets the ROAMING protocol version negotiated on a link. */
 
 uint8_t P25RoamingService::linkVersion(const P25RoamingLink& link) const
@@ -278,6 +349,8 @@ bool P25RoamingService::servingRecord(const SUID& suid, ServingRecord& record) c
     }
 
     record = it->second;
+    auto wuid = m_wuidBySuid.find(it->first);
+    record.wuid = (wuid != m_wuidBySuid.end()) ? wuid->second : 0U;
     return true;
 }
 
@@ -372,6 +445,14 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
     if (msg.hopCount == 0U) {
         LogWarning(LOG_MASTER, "P25 ROAMING, %s %u hop count exhausted, subFunc = $%02X, txnId = %08X, dropped", linkName(ingress),
             ingress.peerId, subFunc, msg.txnId);
+        return;
+    }
+
+    // the WUID field passes only from a site host to its own FNE, on a link that negotiated system WUIDs, in a Serving
+    //  Registration; an FNE answers it and never receives an answer carrying it
+    if (msg.hasWuid && (msg.subFunc != NET_SUBFUNC::ROAM_SERVING_REG || !linkSystemWuid(ingress))) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X carries a WUID the link did not negotiate, length = %u, dropped",
+            linkName(ingress), ingress.peerId, subFunc, length);
         return;
     }
 
@@ -503,6 +584,7 @@ void P25RoamingService::clock(uint64_t nowMs)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_lastNowMs = nowMs;
+        wuidClockLocked(nowMs);
 
         std::vector<std::pair<uint32_t, Pending>> groupRegs;
         const RfssIdentity own = ownRfss(m_netId, m_sysId);
@@ -770,6 +852,8 @@ std::vector<P25RoamingService::ServingRecord> P25RoamingService::servingRecords(
     records.reserve(m_serving.size());
     for (const auto& entry : m_serving) {
         records.push_back(entry.second);
+        auto wuid = m_wuidBySuid.find(entry.first);
+        records.back().wuid = (wuid != m_wuidBySuid.end()) ? wuid->second : 0U;
     }
     return records;
 }
@@ -1099,6 +1183,127 @@ bool P25RoamingService::linkUnitCallLocked(const P25RoamingLink& link) const
     return it != m_links.end() && it->second.capable && it->second.unitCall;
 }
 
+/* Checks whether a link negotiated system WUIDs. */
+
+bool P25RoamingService::linkSystemWuidLocked(const P25RoamingLink& link) const
+{
+    auto it = m_links.find(link.key());
+    return it != m_links.end() && it->second.capable && it->second.systemWuid;
+}
+
+/* Assigns the system WUID of a roaming SU. */
+
+uint32_t P25RoamingService::wuidAssignLocked(uint64_t suid, uint32_t offered, const P25RoamingLink& link)
+{
+    const SUID unit = SUID::unpack(suid);
+
+    // an SU never holds two WUIDs: the one it holds follows it to the site now serving it
+    auto held = m_wuidBySuid.find(suid);
+    if (held != m_wuidBySuid.end()) {
+        WuidBinding& binding = m_wuids[held->second];
+        if (binding.reserved || !(binding.link == link)) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, system WUID %u kept for suid = $%05X.$%03X.$%06X, served behind %s %u", held->second, unit.netId,
+                unit.sysId, unit.unitId, linkName(link), link.peerId);
+        }
+
+        binding.link = link;
+        binding.reserved = false;
+        binding.reservedAtMs = 0U;
+        return held->second;
+    }
+
+    if (m_wuidStart == 0U) {
+        return 0U;
+    }
+
+    // a WUID is never assigned to a second SU: the host's own choice is taken only when no SU holds or reserves it
+    uint32_t wuid = 0U;
+    if (offered >= m_wuidStart && offered <= m_wuidEnd && m_wuids.find(offered) == m_wuids.end()) {
+        wuid = offered;
+    }
+    else {
+        // walk the ordered assignments for the lowest gap in the pool
+        uint32_t candidate = m_wuidStart;
+        for (auto it = m_wuids.lower_bound(m_wuidStart); it != m_wuids.end() && it->first == candidate; ++it) {
+            candidate++;
+        }
+
+        if (candidate <= m_wuidEnd) {
+            wuid = candidate;
+        }
+    }
+
+    if (wuid == 0U) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, system WUID pool %u - %u exhausted, suid = $%05X.$%03X.$%06X behind %s %u is answered without a WUID",
+            m_wuidStart, m_wuidEnd, unit.netId, unit.sysId, unit.unitId, linkName(link), link.peerId);
+        return 0U;
+    }
+
+    WuidBinding binding;
+    binding.suid = suid;
+    binding.link = link;
+    m_wuids[wuid] = binding;
+    m_wuidBySuid[suid] = wuid;
+    LogInfoEx(LOG_MASTER, "P25 ROAMING, system WUID %u assigned to suid = $%05X.$%03X.$%06X behind %s %u", wuid, unit.netId, unit.sysId,
+        unit.unitId, linkName(link), link.peerId);
+    return wuid;
+}
+
+/* Frees the system WUID of a roaming SU. */
+
+void P25RoamingService::wuidReleaseLocked(uint64_t suid, const P25RoamingLink& link, const char* reason)
+{
+    auto held = m_wuidBySuid.find(suid);
+    if (held == m_wuidBySuid.end()) {
+        return;
+    }
+
+    // a late message from a site the SU has left does not free the WUID it holds at its new site
+    auto binding = m_wuids.find(held->second);
+    if (binding != m_wuids.end() && link.valid() && !(binding->second.link == link)) {
+        return;
+    }
+
+    const SUID unit = SUID::unpack(suid);
+    LogInfoEx(LOG_MASTER, "P25 ROAMING, system WUID %u released, suid = $%05X.$%03X.$%06X, %s", held->second, unit.netId, unit.sysId, unit.unitId,
+        reason);
+    if (binding != m_wuids.end()) {
+        m_wuids.erase(binding);
+    }
+
+    m_wuidBySuid.erase(held);
+}
+
+/* Marks the system WUIDs of the units behind a host link reserved. */
+
+void P25RoamingService::wuidReserveLinkLocked(const P25RoamingLink& link)
+{
+    for (auto& entry : m_wuids) {
+        if (entry.second.link == link && !entry.second.reserved) {
+            entry.second.reserved = true;
+            entry.second.reservedAtMs = m_lastNowMs;
+        }
+    }
+}
+
+/* Frees the reserved system WUIDs whose hold has passed. */
+
+void P25RoamingService::wuidClockLocked(uint64_t nowMs)
+{
+    for (auto it = m_wuids.begin(); it != m_wuids.end();) {
+        if (it->second.reserved && nowMs >= it->second.reservedAtMs && nowMs - it->second.reservedAtMs >= m_wuidOrphanHoldMs) {
+            const SUID unit = SUID::unpack(it->second.suid);
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, system WUID %u released, suid = $%05X.$%03X.$%06X, its site did not register it again within the hold",
+                it->first, unit.netId, unit.sysId, unit.unitId);
+            m_wuidBySuid.erase(it->second.suid);
+            it = m_wuids.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+}
+
 /* Chooses a new upstream default among capable upstream links. */
 
 void P25RoamingService::selectUpstreamDefault()
@@ -1404,6 +1609,9 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
                 m_serving.erase(it);
             }
 
+            // the serving host released the roamer (deregistration or its WUID timer), so its system WUID is free
+            wuidReleaseLocked(msg.suid.pack(), ingress, "serving deregistration");
+
             forwardTowardHome(actions, ingress, msg, nowMs);
         }
         break;
@@ -1705,12 +1913,16 @@ void P25RoamingService::forward(ActionList& actions, const P25RoamingLink& ingre
     pending.startedMs = nowMs;
     pending.requestSeq = ++m_requestSeq;
     pending.serving = msg.serving;
+    pending.wuid = msg.hasWuid ? msg.wuid : 0U;
     if (m_rx.active && m_rx.link == ingress && m_rx.txnId == msg.txnId) {
         pending.received = m_rx.bytes;
     }
 
+    // the WUID stays between the site host and this FNE; the home learns of the SU only by its SUID
     RoamingMessage fwd = msg;
     fwd.hopCount = (uint8_t)(msg.hopCount - 1U);
+    fwd.hasWuid = false;
+    fwd.wuid = 0U;
     if (!encodeFor(egress, fwd, pending.bytes)) {
         return;
     }
@@ -2118,6 +2330,7 @@ void P25RoamingService::unitResyncOutcome(ActionList& actions, const Pending& pe
 
     const P25RoamingLink link = served->second.link;
     m_serving.erase(served);
+    wuidReleaseLocked(pending.suid, link, "home records the SU at another serving RFSS");
     LogWarning(LOG_MASTER, "P25 ROAMING, home records the SU at another serving RFSS, roamer released behind %s %u, suid = $%05X.$%03X.$%06X",
         linkName(link), link.peerId, suid.netId, suid.sysId, suid.unitId);
     sendHomeDereg(actions, link, suid, RoamQualifier::ROAMED, nowMs);
@@ -2223,6 +2436,9 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
         if (served != m_serving.end() && served->second.link == from) {
             m_serving.erase(served);
         }
+
+        // the serving host released the roamer the home deregistered, so its system WUID is free
+        wuidReleaseLocked(pending.suid, from, "home deregistration");
     }
     else if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP) {
         // the group home's answer decides whether its requests for this serving RFSS route back over the relay link
@@ -2260,6 +2476,32 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
     // the profile is relayed only toward a link that negotiated unit call control (an older peer decodes 21 bytes)
     if (fwd.hasUnitProfile && !linkUnitCallLocked(pending.ingress)) {
         fwd.hasUnitProfile = false;
+    }
+
+    // the WUID the SU is to be answered with on air travels with the success toward a host whose WUIDs this FNE
+    //  assigns, so the site answers the unit with a WUID no other site of the system holds (TIA-102.AABD-B 6.2)
+    fwd.hasWuid = false;
+    fwd.wuid = 0U;
+    if (pending.subFunc == NET_SUBFUNC::ROAM_SERVING_REG && !linkIsFne(pending.ingress)) {
+        if (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP && msg.result == RoamResult::SUCCESS) {
+            if (linkSystemWuidLocked(pending.ingress)) {
+                // an earlier requester answered after a later one keeps the SU's WUID with the record's link
+                auto served = m_serving.find(pending.suid);
+                const P25RoamingLink holder = (served != m_serving.end()) ? served->second.link : pending.ingress;
+                fwd.hasWuid = true;
+                fwd.wuid = wuidAssignLocked(pending.suid, pending.wuid, holder);
+            }
+            else if (!staleSuccess) {
+                // the SU is now served by a site that assigns its own WUIDs
+                wuidReleaseLocked(pending.suid, P25RoamingLink(), "served behind a site that assigns its own WUIDs");
+            }
+        }
+        else if (msg.subFunc == NET_SUBFUNC::ROAM_GEN_RSP || msg.result == RoamResult::MME_SU_REG_DISALLOWED ||
+            msg.result == RoamResult::MME_MUST_CONFIRM_SU_PRESENCE || msg.result == RoamResult::GEN_PROC_UNSUPPORTED ||
+            msg.result == RoamResult::MME_SU_UNKNOWN || msg.result == RoamResult::MME_SU_AUTHEN_REQUIRED) {
+            // the host releases a roamer its home refused without telling this FNE, so the WUID is freed here
+            wuidReleaseLocked(pending.suid, pending.ingress, "home refused the registration");
+        }
     }
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING, relay response subFunc = $%02X from %s %u to %s %u, txnId = %08X, result = $%02X", msg.subFunc,
@@ -2330,6 +2572,10 @@ void P25RoamingService::linkDownLocked(ActionList& actions, const P25RoamingLink
     for (const auto& reg : groupRegs) {
         groupRegistrationOutcome(actions, reg.second, reg.first, nullptr, m_lastNowMs);
     }
+
+    // the system WUIDs of the roamers behind a host link stay reserved, so its resynchronisation or the unit
+    //  registering at another site gets the same WUID back
+    wuidReserveLinkLocked(link);
 
     for (auto it = m_serving.begin(); it != m_serving.end();) {
         if (it->second.link == link) {
