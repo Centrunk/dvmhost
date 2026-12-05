@@ -342,6 +342,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     });
     m_roamingClient->setRegCmdCallback([this](const network::roaming::SUID& suid) { return processRoamingRegCmd(suid); });
     m_roamingClient->setForcedExpiryCallback([this](const network::roaming::SUID& suid) { processRoamingRelease(suid); });
+    m_roamingClient->setPresenceCheckCallback([this](const network::roaming::SUID& suid) { return processRoamingPresenceCheck(suid); });
     m_roamingClient->setWuidBindingCallback([this](uint32_t wuid, bool bound, const network::roaming::SUID& suid,
         const network::roaming::SGID& sgid) {
         m_roamingUnit->processWuidBinding(wuid, bound, suid, sgid);
@@ -3671,11 +3672,30 @@ bool Control::processRoamingRegCmd(const network::roaming::SUID& suid)
     return true;
 }
 
-/* Releases a roamer that did not answer a Forced query. */
+/* Sends one Radio Check to a roamer's WUID for the presence check of a Confirmed query. */
+
+bool Control::processRoamingPresenceCheck(const network::roaming::SUID& suid)
+{
+    uint32_t wuid = 0U;
+    if (!resolveNetworkTarget(suid, wuid) || !m_wuidLookup->isPoolWuid(wuid) || !m_enableControl) {
+        return false;
+    }
+
+    if (m_verbose) {
+        LogInfoEx(LOG_P25, "roaming home presence check, suid = $%05X.$%03X.$%06X, wuid = %u", suid.netId, suid.sysId, suid.unitId, wuid);
+    }
+
+    // a roaming SU is away from its home, so the command takes the extended format (TIA-102.AABC-E 6.2.6), from the FNE
+    //  reserved source address of this system (TIA-102.AABD-B 13.2.1)
+    m_control->writeRF_TSDU_Ext_Func_Extended(ExtendedFunctions::CHECK, WUID_FNE, m_siteData.netId(), m_siteData.sysId(), wuid);
+    return true;
+}
+
+/* Releases a roamer that did not answer a Forced query or the presence check of a Confirmed query. */
 
 void Control::processRoamingRelease(const network::roaming::SUID& suid)
 {
-    // the client already sent the Serving Deregistration and forgot the roamer
+    // the client already forgot the roamer (and, for a Forced query, sent the Serving Deregistration)
     const lookups::P25WuidLookup::SUID wsuid = { suid.netId, suid.sysId, suid.unitId };
     m_roamingUnit->release(wsuid);
 }

@@ -802,7 +802,14 @@ namespace p25
          */
         bool processRoamingRegCmd(const network::roaming::SUID& suid);
         /**
-         * @brief Releases a roamer that did not answer a Forced query.
+         * @brief Sends one Radio Check to a roamer's WUID for the presence check of a Confirmed query.
+         * @param suid Roaming SUID.
+         * @returns bool True if the Radio Check was aired; false if the SU has no WUID here or this is not a control
+         *  channel.
+         */
+        bool processRoamingPresenceCheck(const network::roaming::SUID& suid);
+        /**
+         * @brief Releases a roamer that did not answer a Forced query or the presence check of a Confirmed query.
          * @param suid Roaming SUID.
          */
         void processRoamingRelease(const network::roaming::SUID& suid);

@@ -262,6 +262,8 @@ namespace network
                 MME_SG_UNKNOWN = 0x21U,                 //!< SG not homed at the home, or of no interest at the serving
                 MME_SU_UNKNOWN = 0x22U,                 //!< SU unknown at the home (also "Not Found")
                 MME_SU_AUTHEN_REQUIRED = 0x2FU,         //!< SU authentication required
+                MME_PROCESSING_HOME_QUERY = 0x55U,      //!< Provisional answer to a Home Query: the serving side is checking
+                                                        //!<  (QUERY_RSP only; never final)
                 MME_OBJ_NOT_REG_AT_SERV = 0x57U         //!< Object not registered at the named serving RFSS
             };
         }
@@ -312,8 +314,9 @@ namespace network
             enum E : uint8_t {
                 NORMAL_HOME = 0U,                       //!< Normal Home query
                 FORCED = 1U,                            //!< Forced query (serving host commands re-registration)
-                CONFIRMED = 2U,                         //!< Confirmed query (unsupported for an SU; answered from the
-                                                        //!<  affiliation state for an SG)
+                CONFIRMED = 2U,                         //!< Confirmed query (an SU's presence is checked on air, answered
+                                                        //!<  first with MME_PROCESSING_HOME_QUERY; an SG is answered from
+                                                        //!<  the affiliation state)
                 SERVING = 3U                            //!< Serving query (unsupported; never applies to an SG)
             };
         }

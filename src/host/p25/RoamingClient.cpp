@@ -33,6 +33,7 @@ RoamingClient::RoamingClient(uint32_t homeTimeoutMs) :
     m_holdOff(),
     m_deregs(),
     m_wuidQueries(),
+    m_presence(),
     m_nowMs(0U),
     m_answers(ROAM_HOST_ANSWER_CACHE_MAX),
     m_random(),
@@ -44,6 +45,7 @@ RoamingClient::RoamingClient(uint32_t homeTimeoutMs) :
     m_homeDereg(nullptr),
     m_regCmd(nullptr),
     m_forcedExpiry(nullptr),
+    m_presenceCheck(nullptr),
     m_wuidBinding(nullptr)
 {
     std::random_device rd;
@@ -115,11 +117,18 @@ void RoamingClient::setRegCmdCallback(std::function<bool(const SUID&)>&& callbac
     m_regCmd = callback;
 }
 
-/* Sets the callback that releases an SU that did not answer a Forced query. */
+/* Sets the callback that releases an SU that did not answer a Forced query or a presence check. */
 
 void RoamingClient::setForcedExpiryCallback(std::function<void(const SUID&)>&& callback)
 {
     m_forcedExpiry = callback;
+}
+
+/* Sets the callback that airs one Radio Check for the presence check of a Confirmed query. */
+
+void RoamingClient::setPresenceCheckCallback(std::function<bool(const SUID&)>&& callback)
+{
+    m_presenceCheck = callback;
 }
 
 /* Sets the callback that receives the answer to a WUID binding query. */
@@ -387,6 +396,46 @@ bool RoamingClient::queryWuid(uint32_t wuid)
     return true;
 }
 
+/* Ends the presence check of a Confirmed query because the SU answered on air. */
+
+bool RoamingClient::presenceConfirmed(const SUID& suid)
+{
+    if (!suid.valid()) {
+        return false;
+    }
+
+    PresenceCheck check;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_presence.find(suid.pack());
+
+        // an SU released meanwhile is answered as not present by clock()
+        if (it == m_presence.end() || m_roamers.find(suid.pack()) == m_roamers.end()) {
+            return false;
+        }
+
+        check = it->second;
+        m_presence.erase(it);
+    }
+
+    LogInfoEx(LOG_P25, "P25 ROAMING, SU answered the presence check of a Confirmed query, suid = $%05X.$%03X.$%06X, Radio Checks sent = %u",
+        suid.netId, suid.sysId, suid.unitId, check.sends);
+    answerPresence(check.suid, check.waiters, true);
+    return true;
+}
+
+/* Gets whether the presence check of a Confirmed query is running for an SU. */
+
+bool RoamingClient::isPresenceCheck(const SUID& suid) const
+{
+    if (!suid.valid()) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_presence.find(suid.pack()) != m_presence.end();
+}
+
 /* Processes a ROAMING message from the FNE. */
 
 void RoamingClient::processMessage(uint8_t subFunc, const uint8_t* data, uint32_t length)
@@ -512,6 +561,9 @@ void RoamingClient::clock(uint32_t ms)
     std::vector<Pending> failed;
     std::vector<SUID> forcedExpired;
     std::vector<uint32_t> unanswered;
+    std::vector<SUID> presenceResend;
+    std::vector<PresenceCheck> presenceEnded;
+    std::vector<SUID> presenceSilent;
     ActionList actions;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -585,6 +637,35 @@ void RoamingClient::clock(uint32_t ms)
             }
         }
 
+        // A presence check repeats its Radio Check until the SU answers or every transmission went unanswered
+        //  (TIA-102.AABD-B 13.2.1). An SU that never answered is not present: the queries waiting on it are answered
+        //  MME_SU_UNKNOWN and it is released as if deregistered, which that answer itself tells the home, so no
+        //  Serving Deregistration is sent (TIA-102.BACA-B 5.5.3(2)(b)(iv)(1)). An SU released here meanwhile ends
+        //  its check as not present at once.
+        for (auto it = m_presence.begin(); it != m_presence.end();) {
+            PresenceCheck& check = it->second;
+            check.elapsedMs += ms;
+            const bool held = m_roamers.find(it->first) != m_roamers.end();
+            if (!held || check.elapsedMs >= ROAM_PRESENCE_CHECK_MS) {
+                if (held) {
+                    // a pending refresh must not re-register an SU that is being released
+                    m_pending.erase(it->first);
+                    m_roamers.erase(it->first);
+                    presenceSilent.push_back(check.suid);
+                }
+
+                presenceEnded.push_back(check);
+                it = m_presence.erase(it);
+                continue;
+            }
+
+            if (check.sends < ROAM_PRESENCE_CHECK_SENDS && check.elapsedMs >= check.sends * ROAM_PRESENCE_CHECK_INTERVAL_MS) {
+                check.sends++;
+                presenceResend.push_back(check.suid);
+            }
+            ++it;
+        }
+
         for (auto it = m_roamers.begin(); it != m_roamers.end();) {
             Roamer& roamer = it->second;
             if (roamer.forcedMs > 0U) {
@@ -646,6 +727,24 @@ void RoamingClient::clock(uint32_t ms)
         LogWarning(LOG_P25, "P25 ROAMING, SU did not re-register after a Forced query, Serving Deregistration, suid = $%05X.$%03X.$%06X",
             suid.netId, suid.sysId, suid.unitId);
         sendServingDereg(suid);
+        if (m_forcedExpiry != nullptr) {
+            m_forcedExpiry(suid);
+        }
+    }
+
+    for (const SUID& suid : presenceResend) {
+        if (m_presenceCheck != nullptr) {
+            m_presenceCheck(suid);
+        }
+    }
+
+    for (const PresenceCheck& check : presenceEnded) {
+        answerPresence(check.suid, check.waiters, false);
+    }
+
+    for (const SUID& suid : presenceSilent) {
+        LogWarning(LOG_P25, "P25 ROAMING, SU did not answer the presence check of a Confirmed query, released, suid = $%05X.$%03X.$%06X",
+            suid.netId, suid.sysId, suid.unitId);
         if (m_forcedExpiry != nullptr) {
             m_forcedExpiry(suid);
         }
@@ -1028,8 +1127,60 @@ void RoamingClient::handleQuery(const RoamingMessage& msg, const std::vector<uin
             }
         }
         break;
+    case RoamQueryType::CONFIRMED:
+        {
+            // The serving side determines actively whether it still needs the SU and tells the home at once that it
+            //  is doing so (TIA-102.BACA-B 5.5.3(2)(b)(ii)): an SU held here is sent a Radio Check (TIA-102.AABD-B
+            //  13.2), which an inhibited SU answers as well (13.3.2), and the final answer follows when the check
+            //  ends. Another query for an SU already under check waits on the same check; nothing more is aired.
+            if (!held) {
+                rsp.result = RoamResult::MME_SU_UNKNOWN;
+                rsp.interested = 0U;
+                break;
+            }
+
+            PresenceWaiter waiter;
+            waiter.txnId = msg.txnId;
+            waiter.request = request;
+
+            bool checking = false;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                auto check = m_presence.find(key);
+                if (check != m_presence.end()) {
+                    check->second.waiters.push_back(waiter);
+                    checking = true;
+                }
+            }
+
+            if (!checking && m_presenceCheck != nullptr && m_presenceCheck(msg.suid)) {
+                PresenceCheck check;
+                check.suid = msg.suid;
+                check.sends = 1U;
+                check.waiters.push_back(waiter);
+
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_presence[key] = check;
+                checking = true;
+            }
+
+            if (checking) {
+                LogInfoEx(LOG_P25, "P25 ROAMING, Confirmed query, suid = $%05X.$%03X.$%06X, txnId = %08X, checking presence on air",
+                    msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
+                rsp.result = RoamResult::MME_PROCESSING_HOME_QUERY;
+                rsp.interested = ROAM_INTERESTED;
+            }
+            else {
+                // nothing can be aired to the SU here (no WUID, or not a control channel): the registration held answers
+                LogWarning(LOG_P25, "P25 ROAMING, Confirmed query, suid = $%05X.$%03X.$%06X, txnId = %08X, presence cannot be checked on air, answered from the registration held",
+                    msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
+                rsp.result = RoamResult::SUCCESS;
+                rsp.interested = ROAM_INTERESTED;
+            }
+        }
+        break;
     default:
-        // Confirmed and Serving queries are optional and answered unsupported
+        // a Serving query is optional and answered unsupported
         rsp.result = RoamResult::GEN_PROC_UNSUPPORTED;
         rsp.interested = 0U;
         break;
@@ -1037,6 +1188,29 @@ void RoamingClient::handleQuery(const RoamingMessage& msg, const std::vector<uin
 
     ActionList actions;
     queueAnswer(actions, request, msg.subFunc, rsp);
+    runActions(actions);
+}
+
+/* Answers every Confirmed query waiting on a presence check. */
+
+void RoamingClient::answerPresence(const SUID& suid, const std::vector<PresenceWaiter>& waiters, bool present)
+{
+    ActionList actions;
+    for (const PresenceWaiter& waiter : waiters) {
+        RoamingMessage rsp;
+        rsp.subFunc = NET_SUBFUNC::ROAM_QUERY_RSP;
+        rsp.txnId = waiter.txnId;
+        rsp.suid = suid;
+        rsp.result = present ? RoamResult::SUCCESS : RoamResult::MME_SU_UNKNOWN;
+        rsp.interested = present ? ROAM_INTERESTED : 0U;
+
+        LogInfoEx(LOG_P25, "P25 ROAMING, Confirmed query answered, suid = $%05X.$%03X.$%06X, txnId = %08X, result = $%02X", suid.netId, suid.sysId,
+            suid.unitId, waiter.txnId, rsp.result);
+
+        // the final answer replaces the provisional one kept for a retransmission of the query
+        queueAnswer(actions, waiter.request, NET_SUBFUNC::ROAM_QUERY, rsp);
+    }
+
     runActions(actions);
 }
 

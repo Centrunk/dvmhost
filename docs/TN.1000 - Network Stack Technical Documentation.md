@@ -1013,7 +1013,10 @@ either: 0x21 and 0x22 mean that the answering system is not the home, so the ori
 (FAILED for a unit, unreachable for a group). A home answers a unit whose RID ACL entry is disabled with
 0x18 (not authorized) and flags 0, and a unit missing from its RID ACL with 0x22; it sets flags bit 7
 (radio inhibited) on a success only for a unit it recorded radio inhibited after a Radio Inhibit was sent to
-it, until an acknowledged Radio Uninhibit (held in memory, lost on restart). Confirmed and Serving queries are answered ROAM_QUERY_RSP with 0x1C.
+it, until an acknowledged Radio Uninhibit (held in memory, lost on restart). A Serving query is answered ROAM_QUERY_RSP
+with 0x1C. A Confirmed query for a unit the serving host holds is answered first with the provisional result 0x55
+(MME_PROCESSING_HOME_QUERY) while the host checks the unit on air, then with 0x00 or 0x22 under the same transaction ID
+(see ROAM_QUERY_RSP below); a unit it does not hold is answered 0x22 at once. A DVM home never sends a Confirmed query.
 
 **Octet layouts of the ROAMING messages.** The tables that follow give the octet layout of every ROAMING
 message. They are written from the codec in `src/common/network/roaming` (`P25Roaming`, `P25RoamingCall`,
@@ -1214,8 +1217,15 @@ ROAM_QUERY_RSP (0x07), 16 octets, serving to home:
 |--------|--------|-------|-------------|
 | 0-5 | 6 | Common header | version, hop count, transaction ID of the query |
 | 6-13 | 8 | SUID | the unit |
-| 14 | 1 | Result | mobility result code; not range-checked |
+| 14 | 1 | Result | mobility result code; not range-checked. 0x55 (MME_PROCESSING_HOME_QUERY) is the provisional answer to a Confirmed query, sent with interested 1 |
 | 15 | 1 | Interested | 1 the serving side still needs the unit registered, 0 it does not; any other value is rejected |
+
+A provisional answer (result 0x55) never ends the transaction: every FNE relays it toward the home without keeping it
+as the answer to a retransmission and keeps the transaction open, and a home that sent the query keeps waiting, all
+within the existing transaction times. The final answer (0x00, or 0x22 when the unit did not answer the Radio Checks)
+follows within 5 seconds; an FNE that relays a 0x22 answer to a unit query drops its served record of the unit if the
+answer came over the link the record names. An FNE built before the provisional answer takes it as final and drops the
+final answer; only a Confirmed query draws one.
 
 **Group mobility, 0x08-0x0F.** Octets 0-5 are the common header and octets 6-12 the SGID of the group (WACN
 ID 6-8, System ID 9-10, Group ID 11-12) in every one of these messages. A group's serving function in an
