@@ -215,6 +215,26 @@ void TagP25Data::writeGroupFloorGranted(uint32_t peerId, const SGID& sgid, const
     write_TSDU_Grant(peerId, srcId, sgid.groupId, serviceOptions, true, true, netId, sysId, flags, third ? &talker : nullptr);
 }
 
+/* Gives this system's sites holding a group homed here the grant for a talker of another system. */
+
+void TagP25Data::writeGroupHomeFloorGranted(const SGID& sgid, const SUID& talker, uint8_t serviceOptions)
+{
+    uint32_t srcId = 0U, netId = 0U, sysId = 0U;
+    uint8_t flags = 0U;
+    groupHeaderView(m_network->m_roamingConfig.netId(), m_network->m_roamingConfig.sysId(), sgid, talker, false, srcId, flags, netId, sysId);
+
+    // the grant a request at one of this system's sites gives every other peer holding the group
+    //  (processGrantReq()); a link to another system hears the call on its segment instead
+    for (const auto& peer : m_network->peersSnapshot()) {
+        uint32_t linkNetId = 0U, linkSysId = 0U;
+        if (isForeignSystemLink(peer.first, false, linkNetId, linkSysId)) {
+            continue;
+        }
+
+        write_TSDU_Grant(peer.first, srcId, sgid.groupId, serviceOptions, true, false, netId, sysId, flags);
+    }
+}
+
 // ---------------------------------------------------------------------------
 //  Private Class Members
 // ---------------------------------------------------------------------------

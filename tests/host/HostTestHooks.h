@@ -284,6 +284,14 @@ public:
      */
     static uint32_t p25PermittedDstId(const p25::Control& control);
     /**
+     * @brief Names an RF terminator's link control for the network as the host does before sending it.
+     * @param control P25 control instance.
+     * @param[in,out] lc Terminator link control; rewritten with the network naming.
+     * @param[in,out] controlByte Network control byte; naming flags are added.
+     * @return bool True if the terminator can be named; otherwise, false.
+     */
+    static bool p25RfTerminatorNetworkNaming(const p25::Control& control, p25::lc::LC& lc, uint8_t& controlByte);
+    /**
      * @brief Gets whether P25 tail is currently active on idle transition.
      * @param control P25 control instance.
      * @return bool True if tail-on-idle is set.

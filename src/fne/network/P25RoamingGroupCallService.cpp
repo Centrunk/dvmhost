@@ -1475,6 +1475,19 @@ uint8_t P25RoamingGroupCallService::homeArbitrate(ActionList& actions, HomeCall&
         queueSend(actions, seg.second.link, start);
     }
 
+    // the home's own sites take part as a serving RFSS co-located with the home: a talker of another serving RFSS
+    //  has no grant request at any of them, so their control channels are given the grant a request at one of
+    //  this system's sites would have given them (a local talker's own request already did)
+    if (!local) {
+        P25RoamingGroupCallHost* callHost = m_callHost;
+        const SGID sgid = call.sgid;
+        const SUID talker = request.talker;
+        const uint8_t svc = request.serviceOptions;
+        actions.push_back([callHost, sgid, talker, svc]() {
+            callHost->groupHomeFloorGranted(sgid, talker, svc);
+        });
+    }
+
     return 0U;
 }
 

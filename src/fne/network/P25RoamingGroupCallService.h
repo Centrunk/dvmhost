@@ -137,6 +137,15 @@ namespace network
          * @param serviceOptions Service options of the talk spurt.
          */
         virtual void groupFloorGranted(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions) = 0;
+        /**
+         * @brief Tells the group home's own sites that the floor of a group homed here was granted to a talker at a
+         *  serving RFSS in another system, so that their control channels grant the group as for a call started at
+         *  another site of this system.
+         * @param sgid Group homed in this system.
+         * @param talker Talker.
+         * @param serviceOptions Service options of the talk spurt (ROAM_GRP_SVC_*).
+         */
+        virtual void groupHomeFloorGranted(const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions) = 0;
     };
 
     // ---------------------------------------------------------------------------

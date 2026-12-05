@@ -241,6 +241,16 @@ namespace network
             void writeGroupFloorGranted(uint32_t peerId, const network::roaming::SGID& sgid, const network::roaming::SUID& talker,
                 uint8_t serviceOptions);
             /**
+             * @brief Helper to give this system's sites holding a group homed here the group voice grant for a talker
+             *  of another system that the group home granted the floor, as processGrantReq() gives them for a grant
+             *  request at one of this system's sites. Links to another system are skipped.
+             * @param sgid Group homed in this system.
+             * @param talker Talker.
+             * @param serviceOptions Service options of the talk spurt.
+             */
+            void writeGroupHomeFloorGranted(const network::roaming::SGID& sgid, const network::roaming::SUID& talker,
+                uint8_t serviceOptions);
+            /**
              * @brief Helper to show an emergency alarm or its cancellation from another system to this FNE's own peers as
              *  the inbound emergency alarm trunking block of a local alarm: to the host peers holding the group and to
              *  every console and SysView peer, once each. A group emergency cancellation is shown to the console and
@@ -451,12 +461,20 @@ namespace network
              */
             bool isForeignSystemLink(uint32_t peerId, bool upstream, uint32_t& netId, uint32_t& sysId) const;
             /**
-             * @brief Helper to determine if a radio inhibit or uninhibit trunking block is accepted from a link. From a
-             *  link to another system that negotiated P25 roaming, one naming a unit of this system is accepted only
-             *  when the requesting system (the source's home, or the link's system for a source that is a system
-             *  address) is listed in system.p25RoamingInhibitSystems and the block arrived on the link toward it; one
-             *  naming a roamer of another system is accepted only from the link toward the roamer's home. From any
-             *  other link the block is accepted as before.
+             * @brief Helper to determine if a trunking block commands a radio under the roaming inhibit policy: radio
+             *  inhibit and uninhibit (standard and Harris), radio detach, individual regroup, its cancel, selector lock
+             *  and unlock, and radio unit monitor. Radio check and acknowledgements are not commands.
+             * @param[in] tsbk Instance of p25::lc::TSBK (may be nullptr).
+             * @returns bool True, if the block commands a radio, otherwise false.
+             */
+            static bool isRadioCommandTSBK(const p25::lc::TSBK* tsbk);
+            /**
+             * @brief Helper to determine if a trunking block commanding a radio (isRadioCommandTSBK()) is accepted from
+             *  a link. From a link to another system that negotiated P25 roaming, one naming a unit of this system is
+             *  accepted only when the requesting system (the source's home, or the link's system for a source that is
+             *  a system address) is listed in system.p25RoamingInhibitSystems and the block arrived on the link toward
+             *  it; one naming a roamer of another system is accepted only from the link toward the roamer's home. From
+             *  any other link the block is accepted as before.
              * @param peerId Peer ID the block arrived from.
              * @param fromUpstream Flag indicating the block is from an upstream master.
              * @param roamingSrc Flag indicating the source is named by its home identity (after naming from the link).
@@ -466,7 +484,7 @@ namespace network
              * @param srcId Source ID.
              * @returns bool True, if the block is accepted, otherwise false.
              */
-            bool isInhibitFromLinkAccepted(uint32_t peerId, bool fromUpstream, bool roamingSrc, bool roamingDst, uint32_t netId,
+            bool isRadioCommandFromLinkAccepted(uint32_t peerId, bool fromUpstream, bool roamingSrc, bool roamingDst, uint32_t netId,
                 uint32_t sysId, uint32_t srcId) const;
             /**
              * @brief Helper to name the parties of a message arriving from a link as this system sees them. An

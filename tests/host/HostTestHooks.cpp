@@ -480,6 +480,13 @@ void HostTestHooks::p25NetMI(const p25::Control& control, uint8_t* mi)
 
 uint32_t HostTestHooks::p25PermittedDstId(const p25::Control& control) { return control.m_permittedDstId; }
 
+/* Names an RF terminator's link control for the network. */
+
+bool HostTestHooks::p25RfTerminatorNetworkNaming(const p25::Control& control, p25::lc::LC& lc, uint8_t& controlByte)
+{
+    return control.rfTerminatorNetworkNaming(lc, controlByte);
+}
+
 /* Gets P25 tail-on-idle flag. */
 
 bool HostTestHooks::p25TailOnIdle(const p25::Control& control) { return control.m_tailOnIdle; }
