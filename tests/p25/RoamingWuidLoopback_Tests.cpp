@@ -159,8 +159,10 @@ namespace {
          *  9100000 - 9100010.
          * @param homeGroup Flag indicating group $0FA1 of system B may be registered by system A, whose two sites serve
          *  it on talkgroup 600 (strict roaming groups).
+         * @param startupHoldOff Flag indicating FNE A stays inside its start-up WUID hold-off, as just after it started;
+         *  otherwise the hold-off is ended before the sites log in.
          */
-        explicit TwoSites(bool systemPool, bool oldSite2 = false, bool homeGroup = false) :
+        explicit TwoSites(bool systemPool, bool oldSite2 = false, bool homeGroup = false, bool startupHoldOff = false) :
             fneA("FNE-A", FNE_A_ID, FNE_A_PORT, WACN, SYS_A),
             fneB("FNE-B", FNE_B_ID, FNE_B_PORT, WACN, SYS_B),
             hostA1("HOST-A1", HOST_A1_ID, HOST_A1_PORT, FNE_A_PORT, p25::SiteData(WACN, SYS_A, 1U, 1U, 1U, 1U, 1U, 0x00U, 0)),
@@ -173,6 +175,9 @@ namespace {
             REQUIRE(fneB.configLoaded);
             if (systemPool) {
                 REQUIRE(fneA.loadRoamingConfig("p25RoamingWuidStart: 9000000\np25RoamingWuidEnd: 9000010\n"));
+                if (!startupHoldOff) {
+                    endStartupHoldOff();
+                }
             }
 
             linkB->setMetadata("FNE-B", 0U, 0U, 0.0F, 0.0F, 0U, 0U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN, SYS_B, 1U, 1U);
@@ -226,6 +231,18 @@ namespace {
             hostA2.network->startLogin();
             hostB1.network->startLogin();
             REQUIRE(fabric.pump());
+        }
+
+        /**
+         * @brief Ends FNE A's start-up WUID hold-off: its roaming service starts at the wall clock now and is shown a time
+         *  ROAM_WUID_STARTUP_HOLD_MS later, after which the hold-off stays over.
+         */
+        void endStartupHoldOff()
+        {
+            const uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            fneA.traffic.roaming()->clock(now);
+            fneA.traffic.roaming()->clock(now + network::ROAM_WUID_STARTUP_HOLD_MS);
         }
 
         /**
@@ -542,6 +559,33 @@ TEST_CASE("P25 roaming WUIDs: a roamer registers its location at the other site 
         CHECK(world.commandedAt(world.hostA2, x));
         CHECK(world.heldAt(world.hostA1, ROAMER_X) == x);
     }
+}
+
+TEST_CASE("P25 roaming WUIDs: just after the FNE starts a roamer new to the system waits out the hold-off, its radio retrying by itself",
+    "[p25][roaming][wuid][holdoff][roamloop-wuid]")
+{
+    using namespace p25::defines;
+
+    TwoSites world(true, false, false, true);
+    const SUID roamer = { WACN, SYS_B, ROAMER_X };
+
+    // the radio is acknowledged and then hears nothing; the home is not asked and no WUID is assigned
+    CHECK(world.registerAt(world.hostA1, ROAMER_X) == 0U);
+    CHECK_FALSE(world.hostA1.aired(TSBKO::IOSP_ACK_RSP).empty());
+    CHECK(world.hostA1.aired(TSBKO::IOSP_U_REG).empty());
+    network::P25RoamingService::HomeRecord home;
+    CHECK_FALSE(world.fneB.traffic.roaming()->homeRecord(roamer, home));
+    CHECK(world.fneA.traffic.roaming()->systemWuidCount() == 0U);
+
+    // its own retry inside the hold-off is treated the same, never denied by the site's RetryTime rule
+    CHECK(world.registerAt(world.hostA1, ROAMER_X) == 0U);
+    CHECK_FALSE(world.hostA1.aired(TSBKO::IOSP_ACK_RSP).empty());
+    CHECK(world.hostA1.aired(TSBKO::IOSP_U_REG).empty());
+
+    // the retry after the hold-off reaches the home and is accepted
+    world.endStartupHoldOff();
+    CHECK(world.registerAt(world.hostA1, ROAMER_X) == WUID_START);
+    CHECK(world.fneB.traffic.roaming()->homeRecord(roamer, home));
 }
 
 TEST_CASE("P25 roaming WUIDs: a roamer denied after its home was unreachable frees its system WUID", "[p25][roaming][wuid][roamloop-wuid]")

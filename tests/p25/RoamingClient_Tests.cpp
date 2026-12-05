@@ -311,6 +311,47 @@ TEST_CASE("P25 roaming client Serving Registration outcomes", "[p25][roaming][cl
         CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::HELD_OFF);
     }
 
+    SECTION("Retry_Later_Leaves_The_SU_To_Retry_With_No_Hold_Off") {
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+        rig.respond(RoamResult::DVM_RETRY_LATER, RoamAccess::NONE);
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::RETRY_LATER);
+        CHECK(rig.outcomes[0U].onAir);
+        CHECK(rig.outcomes[0U].profile.result == RoamResult::DVM_RETRY_LATER);
+        CHECK_FALSE(rig.client.isPending(ROAMER));
+        CHECK_FALSE(rig.client.isRoamer(ROAMER));
+
+        // the SU's own retry is a new transaction toward the FNE, not held off by RetryTime
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
+        rig.respond(RoamResult::SUCCESS);
+        REQUIRE(rig.outcomes.size() == 2U);
+        CHECK(rig.outcomes[1U].outcome == RoamingClient::Outcome::SUCCESS);
+        CHECK(rig.client.isRoamer(ROAMER));
+    }
+
+    SECTION("Retry_Later_For_A_Refresh_Is_FAILED") {
+        rig.registerRoamer();
+        rig.outcomes.clear();
+        REQUIRE(rig.client.requestRegistration(ROAMER, false) == RoamingClient::RequestResult::SENT);
+        rig.respond(RoamResult::DVM_RETRY_LATER, RoamAccess::NONE);
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::FAILED);
+        CHECK_FALSE(rig.outcomes[0U].onAir);
+        CHECK(rig.client.isRoamer(ROAMER));
+    }
+
+    SECTION("A_Build_Without_Retry_Later_Reads_It_As_An_Unknown_Result") {
+        // A host of the previous revision has no DVM_RETRY_LATER case, so it reads $E0 like any other undefined code:
+        //  FAILED, RetryTime held off, and its SU answered REG_DENY (home unreachable). Shown here with $E1, which this
+        //  build does not define either.
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+        rig.respond((uint8_t)(RoamResult::DVM_RETRY_LATER + 1U), RoamAccess::NONE);
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::FAILED);
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::HELD_OFF);
+    }
+
     SECTION("General_Response_Rejecting_The_Request") {
         REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         RoamingMessage gen;

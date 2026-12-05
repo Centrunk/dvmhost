@@ -264,7 +264,12 @@ namespace network
                 MME_SU_AUTHEN_REQUIRED = 0x2FU,         //!< SU authentication required
                 MME_PROCESSING_HOME_QUERY = 0x55U,      //!< Provisional answer to a Home Query: the serving side is checking
                                                         //!<  (QUERY_RSP only; never final)
-                MME_OBJ_NOT_REG_AT_SERV = 0x57U         //!< Object not registered at the named serving RFSS
+                MME_OBJ_NOT_REG_AT_SERV = 0x57U,        //!< Object not registered at the named serving RFSS
+                DVM_RETRY_LATER = 0xE0U                 //!< DVM-local, not a TIA-102 value (BACA-B assigns no condition
+                                                        //!<  code in $87 - $FE): the FNE is inside its start-up WUID
+                                                        //!<  hold-off and cannot assign a new system WUID yet. Sent only
+                                                        //!<  by an FNE to its own site host in SERVING_REG_RSP; never
+                                                        //!<  relayed to or accepted from an FNE link
             };
         }
 

@@ -83,7 +83,10 @@ namespace p25
         enum class Outcome : uint8_t {
             SUCCESS,                                //!< The home answered success (see Profile::access).
             REJECTED,                               //!< The home answered a known failure code.
-            FAILED                                  //!< Timeout, link loss or unknown result (local outcome, BACA 2.1.4.1.1).
+            FAILED,                                 //!< Timeout, link loss or unknown result (local outcome, BACA 2.1.4.1.1).
+            RETRY_LATER                             //!< The FNE answered the DVM-local RoamResult::DVM_RETRY_LATER to a
+                                                    //!<  registration the SU caused: nothing is answered on air and no
+                                                    //!<  RetryTime hold-off starts, so the SU's own retry is sent again.
         };
 
         /**

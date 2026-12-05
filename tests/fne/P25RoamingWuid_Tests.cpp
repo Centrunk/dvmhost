@@ -133,17 +133,20 @@ namespace {
          * @brief Initializes a new instance of the ServingFne class.
          * @param poolStart First system WUID (0 for no pool).
          * @param poolEnd Last system WUID.
+         * @param holdOver Flag indicating the service is past its start-up WUID hold-off (it started at time 0 and has
+         *  seen ROAM_WUID_STARTUP_HOLD_MS); otherwise the hold-off starts at the first time the test passes it.
          */
-        explicit ServingFne(uint32_t poolStart = POOL_START, uint32_t poolEnd = POOL_END) :
+        explicit ServingFne(uint32_t poolStart = POOL_START, uint32_t poolEnd = POOL_END, bool holdOver = true) :
             host(),
             service(new P25RoamingService(&host)),
             txnId(0x1000U)
         {
-            start(poolStart, poolEnd);
+            start(poolStart, poolEnd, holdOver);
         }
 
         /**
-         * @brief Replaces the service with a new one, as when the FNE restarts, and brings every link up again.
+         * @brief Replaces the service with a new one, as when the FNE restarts, and brings every link up again. The new
+         *  service is inside its start-up WUID hold-off until the test ends it.
          * @param poolStart First system WUID.
          * @param poolEnd Last system WUID.
          */
@@ -151,7 +154,7 @@ namespace {
         {
             service.reset(new P25RoamingService(&host));
             host.sent.clear();
-            start(poolStart, poolEnd);
+            start(poolStart, poolEnd, false);
         }
 
         /**
@@ -272,8 +275,9 @@ namespace {
          * @brief Sets the identity and pool and brings every link up.
          * @param poolStart First system WUID.
          * @param poolEnd Last system WUID.
+         * @param holdOver Flag indicating the start-up WUID hold-off is ended before the test runs.
          */
-        void start(uint32_t poolStart, uint32_t poolEnd)
+        void start(uint32_t poolStart, uint32_t poolEnd, bool holdOver)
         {
             service->setIdentity(WACN, SYS_SERVING, ROAM_DEFAULT_EXPIRES);
             service->setWuidPool(poolStart, poolEnd, HOLD_MS);
@@ -281,6 +285,10 @@ namespace {
             service->linkUp(SITE_2, true, false, WACN, SYS_SERVING, true, ROAM_VERSION, true);
             service->linkUp(SITE_OLD, true, false, WACN, SYS_SERVING, true, ROAM_VERSION, false);
             service->linkUp(HOME_FNE, true, true, WACN, SYS_HOME, true);
+            if (holdOver) {
+                service->clock(0U);
+                service->clock(ROAM_WUID_STARTUP_HOLD_MS);
+            }
         }
     };
 } // namespace
@@ -749,5 +757,273 @@ TEST_CASE("P25 roaming system WUIDs: a site that no longer registers a roamer fr
         CHECK_FALSE(fne.service->releaseSystemWuid(SITE_1, ROAMER_X));
         uint32_t wuid = 0U;
         CHECK(fne.service->systemWuid(ROAMER_X, wuid));
+    }
+}
+
+namespace {
+    // ---------------------------------------------------------------------------
+    //  Constants
+    // ---------------------------------------------------------------------------
+
+    const P25RoamingLink OTHER_FNE = { 3001U, false };                              // FNE of a third system
+    const uint32_t SYS_OTHER = 0x922U;
+
+    /**
+     * @brief Decodes the last Serving Registration Response sent toward a link.
+     * @param fne Serving FNE.
+     * @param link Link.
+     * @param[out] rsp Decoded response.
+     * @returns bool True if one was sent; otherwise, false.
+     */
+    bool lastRegRsp(const ServingFne& fne, const P25RoamingLink& link, RoamingMessage& rsp)
+    {
+        const SentMessage* sent = fne.last(link, NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+        if (sent == nullptr) {
+            return false;
+        }
+
+        REQUIRE(P25Roaming::decode(sent->subFunc, sent->data.data(), (uint32_t)sent->data.size(), rsp) == RoamDecode::OK);
+        return true;
+    }
+} // namespace
+
+TEST_CASE("P25 roaming system WUIDs: a new roamer within the start-up hold-off is told to retry later and its home is not asked",
+    "[p25][fne][roaming][wuid][holdoff]")
+{
+    SECTION("the answer is the DVM-local retry later result, in the 21 octet form") {
+        ServingFne fne(POOL_START, POOL_END, false);
+        fne.service->clock(0U);
+        const uint32_t txn = fne.send(SITE_1, ROAMER_X, POOL_START, true, 1000U);
+
+        CHECK(fne.last(HOME_FNE, NET_SUBFUNC::ROAM_SERVING_REG) == nullptr);
+        const SentMessage* sent = fne.last(SITE_1, NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+        REQUIRE(sent != nullptr);
+
+        // version 1, hop count 8, txnId, SUID $DEE00.$911.$001234, result $E0, expires 0, access none, flags 0
+        const std::vector<uint8_t> expected = { 0x01U, 0x08U, (uint8_t)(txn >> 24), (uint8_t)(txn >> 16), (uint8_t)(txn >> 8), (uint8_t)txn,
+            0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x00U, 0x12U, 0x34U,
+            0xE0U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+        CHECK(sent->data == expected);
+        CHECK(RoamResult::DVM_RETRY_LATER == 0xE0U);
+
+        CHECK(fne.service->systemWuidCount() == 0U);
+        P25RoamingService::ServingRecord record;
+        CHECK_FALSE(fne.service->servingRecord(ROAMER_X, record));
+
+        // the host's retransmission of the same request gets the same answer, and still nothing goes toward the home
+        RoamingMessage again;
+        again.subFunc = NET_SUBFUNC::ROAM_SERVING_REG;
+        again.txnId = txn;
+        again.suid = ROAMER_X;
+        again.serving = SERVING_RFSS;
+        again.presence = RoamPresence::CONFIRMED;
+        again.hasWuid = true;
+        again.wuid = POOL_START;
+        const size_t before = fne.host.sent.size();
+        fne.deliver(SITE_1, again, 2000U);
+        REQUIRE(fne.host.sent.size() == before + 1U);
+        CHECK(fne.host.sent.back().data == expected);
+        CHECK(fne.last(HOME_FNE, NET_SUBFUNC::ROAM_SERVING_REG) == nullptr);
+    }
+
+    SECTION("it lasts 60 s from the service start; the SU's next request after it is assigned and accepted") {
+        ServingFne fne(POOL_START, POOL_END, false);
+        fne.service->clock(0U);
+
+        fne.send(SITE_1, ROAMER_X, POOL_START, true, ROAM_WUID_STARTUP_HOLD_MS - 1U);
+        RoamingMessage rsp;
+        REQUIRE(lastRegRsp(fne, SITE_1, rsp));
+        CHECK(rsp.result == RoamResult::DVM_RETRY_LATER);
+        CHECK(fne.last(HOME_FNE, NET_SUBFUNC::ROAM_SERVING_REG) == nullptr);
+
+        const RoamingMessage accepted = fne.registerAt(SITE_1, ROAMER_X, POOL_START, RoamResult::SUCCESS, true, ROAM_WUID_STARTUP_HOLD_MS);
+        CHECK(accepted.result == RoamResult::SUCCESS);
+        REQUIRE(accepted.hasWuid);
+        CHECK(accepted.wuid == POOL_START);
+
+        // once over it stays over, whatever time is seen next
+        CHECK(fne.registerAt(SITE_2, ROAMER_Y, 0U, RoamResult::SUCCESS, true, 1000U).wuid == POOL_START + 1U);
+    }
+
+    SECTION("the hold-off ends on the clock alone") {
+        ServingFne fne(POOL_START, POOL_END, false);
+        fne.service->clock(0U);
+        fne.service->clock(ROAM_WUID_STARTUP_HOLD_MS);
+        CHECK(fne.registerAt(SITE_1, ROAMER_X, POOL_START, RoamResult::SUCCESS, true, ROAM_WUID_STARTUP_HOLD_MS).wuid == POOL_START);
+    }
+
+    SECTION("a wall clock stepped back ends it rather than stretching it") {
+        ServingFne fne(POOL_START, POOL_END, false);
+        fne.service->clock(5000U);
+        CHECK(fne.registerAt(SITE_1, ROAMER_X, POOL_START, RoamResult::SUCCESS, true, 4999U).wuid == POOL_START);
+    }
+
+    SECTION("an FNE restart starts it again") {
+        ServingFne fne;
+        REQUIRE(fne.registerAt(SITE_1, ROAMER_X, 0U).wuid == POOL_START);
+        fne.restart();
+        fne.service->clock(0U);
+        fne.send(SITE_2, ROAMER_Y, 0U, true, 1000U);
+        RoamingMessage rsp;
+        REQUIRE(lastRegRsp(fne, SITE_2, rsp));
+        CHECK(rsp.result == RoamResult::DVM_RETRY_LATER);
+    }
+}
+
+TEST_CASE("P25 roaming system WUIDs: a site's report of a roamer it holds teaches the FNE the WUID as it arrives", "[p25][fne][roaming][wuid][holdoff]")
+{
+    ServingFne fne(POOL_START, POOL_END, false);
+    fne.service->clock(0U);
+
+    SECTION("with the home unreachable, and a new roamer after the hold-off is given another WUID") {
+        fne.service->linkDown(HOME_FNE);
+        fne.send(SITE_2, ROAMER_Y, POOL_START, true, 1000U, RoamPresence::NOT_CONFIRMED);
+        CHECK(fne.last(HOME_FNE, NET_SUBFUNC::ROAM_SERVING_REG) == nullptr);
+
+        SUID owner;
+        bool reserved = true;
+        REQUIRE(fne.service->systemWuidOwner(POOL_START, owner, &reserved));
+        CHECK(owner == ROAMER_Y);
+        CHECK_FALSE(reserved);
+
+        // a report naming a WUID another roamer holds, or one outside the pool, teaches nothing
+        fne.send(SITE_1, ROAMER_Z, POOL_START, true, 1000U, RoamPresence::NOT_CONFIRMED);
+        fne.send(SITE_1, ROAMER_W, POOL_END + 1U, true, 1000U, RoamPresence::NOT_CONFIRMED);
+        uint32_t wuid = 0U;
+        CHECK_FALSE(fne.service->systemWuid(ROAMER_Z, wuid));
+        CHECK_FALSE(fne.service->systemWuid(ROAMER_W, wuid));
+        CHECK(fne.service->systemWuidCount() == 1U);
+
+        // the hold-off ends with the home still silent; the WUID stays with the roamer
+        fne.service->clock(ROAM_WUID_STARTUP_HOLD_MS + ROAM_FNE_PENDING_TIMEOUT_MS);
+        REQUIRE(fne.service->systemWuidOwner(POOL_START, owner));
+        CHECK(owner == ROAMER_Y);
+
+        fne.service->linkUp(HOME_FNE, true, true, WACN, SYS_HOME, true);
+        const RoamingMessage x = fne.registerAt(SITE_1, ROAMER_X, POOL_START, RoamResult::SUCCESS, true,
+            ROAM_WUID_STARTUP_HOLD_MS + ROAM_FNE_PENDING_TIMEOUT_MS);
+        REQUIRE(x.hasWuid);
+        CHECK(x.wuid == POOL_START + 1U);
+    }
+
+    SECTION("with the home reachable but silent, the WUID outlives the transaction") {
+        fne.send(SITE_2, ROAMER_Y, POOL_START, true, 1000U, RoamPresence::NOT_CONFIRMED);
+        CHECK(fne.last(HOME_FNE, NET_SUBFUNC::ROAM_SERVING_REG) != nullptr);
+        fne.service->clock(1000U + ROAM_FNE_PENDING_TIMEOUT_MS);
+
+        SUID owner;
+        REQUIRE(fne.service->systemWuidOwner(POOL_START, owner));
+        CHECK(owner == ROAMER_Y);
+    }
+
+    SECTION("the home's refusal releases it") {
+        const RoamingMessage refused = fne.registerAt(SITE_2, ROAMER_Y, POOL_START, RoamResult::MME_SU_UNKNOWN, true, 1000U,
+            RoamPresence::NOT_CONFIRMED);
+        CHECK(refused.result == RoamResult::MME_SU_UNKNOWN);
+        CHECK(fne.service->systemWuidCount() == 0U);
+    }
+
+    SECTION("the hold after its site's link goes down releases it") {
+        fne.send(SITE_2, ROAMER_Y, POOL_START, true, 1000U, RoamPresence::NOT_CONFIRMED);
+        fne.service->clock(2000U);
+        fne.service->linkDown(SITE_2);
+        SUID owner;
+        bool reserved = false;
+        REQUIRE(fne.service->systemWuidOwner(POOL_START, owner, &reserved));
+        CHECK(reserved);
+        fne.service->clock(2000U + HOLD_MS);
+        CHECK(fne.service->systemWuidCount() == 0U);
+    }
+
+    SECTION("a site that does not take system WUIDs teaches nothing") {
+        fne.send(SITE_OLD, ROAMER_Y, 0U, false, 1000U, RoamPresence::NOT_CONFIRMED);
+        CHECK(fne.service->systemWuidCount() == 0U);
+    }
+}
+
+TEST_CASE("P25 roaming system WUIDs: within the start-up hold-off a roamer that holds a WUID is served", "[p25][fne][roaming][wuid][holdoff]")
+{
+    ServingFne fne(POOL_START, POOL_END, false);
+    fne.service->clock(0U);
+
+    SECTION("a resynchronised roamer that moves to another site keeps its WUID") {
+        REQUIRE(fne.registerAt(SITE_2, ROAMER_Y, POOL_START, RoamResult::SUCCESS, true, 1000U, RoamPresence::NOT_CONFIRMED).wuid ==
+            POOL_START);
+        const RoamingMessage moved = fne.registerAt(SITE_1, ROAMER_Y, POOL_START + 1U, RoamResult::SUCCESS, true, 2000U);
+        CHECK(moved.result == RoamResult::SUCCESS);
+        REQUIRE(moved.hasWuid);
+        CHECK(moved.wuid == POOL_START);
+    }
+
+    SECTION("a WUID reserved for a site that logged in again counts as held") {
+        fne.send(SITE_1, ROAMER_X, POOL_START, true, 1000U, RoamPresence::NOT_CONFIRMED);
+        fne.service->linkUp(SITE_1, true, false, WACN, SYS_SERVING, true, ROAM_VERSION, true);
+        CHECK(fne.registerAt(SITE_1, ROAMER_X, 0U, RoamResult::SUCCESS, true, 2000U).wuid == POOL_START);
+    }
+
+    SECTION("a site that assigns its own WUIDs is not held off") {
+        const RoamingMessage rsp = fne.registerAt(SITE_OLD, ROAMER_X, 0U, RoamResult::SUCCESS, false, 1000U);
+        CHECK(rsp.result == RoamResult::SUCCESS);
+        CHECK_FALSE(rsp.hasWuid);
+    }
+
+    SECTION("a request relayed by another FNE is not held off") {
+        fne.service->linkUp(OTHER_FNE, true, true, WACN, SYS_OTHER, true);
+        RoamingMessage reg;
+        reg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG;
+        reg.txnId = 0x7001U;
+        reg.suid = ROAMER_X;
+        reg.serving = { WACN, SYS_OTHER, 0x01U };
+        reg.presence = RoamPresence::CONFIRMED;
+        fne.deliver(OTHER_FNE, reg, 1000U);
+        CHECK(fne.last(HOME_FNE, NET_SUBFUNC::ROAM_SERVING_REG) != nullptr);
+        CHECK(fne.last(OTHER_FNE, NET_SUBFUNC::ROAM_SERVING_REG_RSP) == nullptr);
+    }
+}
+
+TEST_CASE("P25 roaming system WUIDs: without a system WUID pool there is no start-up hold-off", "[p25][fne][roaming][wuid][holdoff]")
+{
+    ServingFne fne(0U, 0U, false);
+    fne.service->clock(0U);
+    CHECK_FALSE(fne.service->linkSystemWuid(SITE_1));
+
+    const RoamingMessage rsp = fne.registerAt(SITE_1, ROAMER_X, 0U, RoamResult::SUCCESS, false, 1000U);
+    CHECK(rsp.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+    CHECK(rsp.result == RoamResult::SUCCESS);
+    CHECK(fne.service->systemWuidCount() == 0U);
+}
+
+TEST_CASE("P25 roaming system WUIDs: the retry later result never crosses an FNE link", "[p25][fne][roaming][wuid][holdoff]")
+{
+    ServingFne fne;
+
+    SECTION("a home answering it is not relayed, and its real answer still is") {
+        const uint32_t txn = fne.send(SITE_1, ROAMER_X, POOL_START);
+        REQUIRE(fne.last(HOME_FNE, NET_SUBFUNC::ROAM_SERVING_REG) != nullptr);
+
+        RoamingMessage relayed = fne.answer(SITE_1, ROAMER_X, txn, RoamResult::DVM_RETRY_LATER);
+        CHECK(relayed.subFunc == 0U);
+        CHECK(fne.last(SITE_1, NET_SUBFUNC::ROAM_SERVING_REG_RSP) == nullptr);
+        CHECK(fne.service->systemWuidCount() == 0U);
+
+        relayed = fne.answer(SITE_1, ROAMER_X, txn, RoamResult::SUCCESS);
+        CHECK(relayed.result == RoamResult::SUCCESS);
+        CHECK(relayed.wuid == POOL_START);
+    }
+
+    SECTION("a request from another FNE is relayed, so its answer is the home's") {
+        fne.service->linkUp(OTHER_FNE, true, true, WACN, SYS_OTHER, true);
+        RoamingMessage reg;
+        reg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG;
+        reg.txnId = 0x7002U;
+        reg.suid = ROAMER_X;
+        reg.serving = { WACN, SYS_OTHER, 0x01U };
+        reg.presence = RoamPresence::CONFIRMED;
+        fne.deliver(OTHER_FNE, reg);
+        REQUIRE(fne.last(HOME_FNE, NET_SUBFUNC::ROAM_SERVING_REG) != nullptr);
+
+        // the home answering the DVM-local value reaches neither FNE link
+        fne.answer(OTHER_FNE, ROAMER_X, reg.txnId, RoamResult::DVM_RETRY_LATER);
+        CHECK(fne.last(OTHER_FNE, NET_SUBFUNC::ROAM_SERVING_REG_RSP) == nullptr);
     }
 }
