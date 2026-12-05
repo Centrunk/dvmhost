@@ -11,6 +11,7 @@
 #include "host/network/RPCDefines.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 using namespace roamloop;
 using namespace roamloop::air;
@@ -35,7 +36,8 @@ namespace {
     //  Constants
     // ---------------------------------------------------------------------------
 
-    const uint32_t WACN = 0xDEE00U;                                                 // both systems share one WACN
+    const uint32_t WACN = 0xDEE00U;                                                 // system A's WACN (and B's unless given)
+    const uint32_t WACN_X = 0xA4321U;                                               // system B's WACN in a world of two WACNs
     const uint32_t SYS_A = 0x13BU;                                                  // serving system of the roamer
     const uint32_t SYS_B = 0x911U;                                                  // home system of the roamer
 
@@ -98,24 +100,27 @@ namespace {
     // ---------------------------------------------------------------------------
 
     /**
-     * @brief Two P25 systems on one WACN, each a dedicated control channel host plus a separate voice channel host
-     *  behind its own real FNE, the home system's FNE linked upstream to the serving system's FNE as a neighbour.
+     * @brief Two P25 systems, on one WACN or on two, each a dedicated control channel host plus a separate voice
+     *  channel host behind its own real FNE, the home system's FNE linked upstream to the serving system's FNE as a
+     *  neighbour.
      */
     class TrunkedSystems {
     public:
         /**
          * @brief Initializes a new instance of the TrunkedSystems class and logs every endpoint in.
+         * @param netIdB WACN ID of system B (system A's WACN unless the world spans two WACNs).
          */
-        TrunkedSystems() :
+        explicit TrunkedSystems(uint32_t netIdB = WACN) :
+            netB(netIdB),
             fneA("FNE-A", FNE_A_ID, FNE_A_PORT, WACN, SYS_A),
-            fneB("FNE-B", FNE_B_ID, FNE_B_PORT, WACN, SYS_B),
+            fneB("FNE-B", FNE_B_ID, FNE_B_PORT, netIdB, SYS_B),
             hostA1("HOST-A1", HOST_A1_ID, HOST_A1_PORT, FNE_A_PORT, p25::SiteData(WACN, SYS_A, 1U, 1U, 1U, CH_ID, CONTROL_CH_NO, 0x00U, 0),
                 HOST_A1_RPC, false),
             hostA2("HOST-A2", HOST_A2_ID, HOST_A2_PORT, FNE_A_PORT, p25::SiteData(WACN, SYS_A, 1U, 1U, 1U, CH_ID, VOICE_CH_NO, 0x00U, 0),
                 HOST_A2_RPC, true),
-            hostB1("HOST-B1", HOST_B1_ID, HOST_B1_PORT, FNE_B_PORT, p25::SiteData(WACN, SYS_B, 1U, 1U, 1U, CH_ID, CONTROL_CH_NO, 0x00U, 0),
+            hostB1("HOST-B1", HOST_B1_ID, HOST_B1_PORT, FNE_B_PORT, p25::SiteData(netIdB, SYS_B, 1U, 1U, 1U, CH_ID, CONTROL_CH_NO, 0x00U, 0),
                 HOST_B1_RPC, false),
-            hostB2("HOST-B2", HOST_B2_ID, HOST_B2_PORT, FNE_B_PORT, p25::SiteData(WACN, SYS_B, 1U, 1U, 1U, CH_ID, VOICE_CH_NO, 0x00U, 0),
+            hostB2("HOST-B2", HOST_B2_ID, HOST_B2_PORT, FNE_B_PORT, p25::SiteData(netIdB, SYS_B, 1U, 1U, 1U, CH_ID, VOICE_CH_NO, 0x00U, 0),
                 HOST_B2_RPC, true),
             linkB(new LoopbackPeerNetwork(FNE_A_PORT, LINK_B_ID)),
             fabric()
@@ -123,11 +128,11 @@ namespace {
             REQUIRE(fneA.configLoaded);
             REQUIRE(fneB.configLoaded);
 
-            linkB->setMetadata("FNE-B", 0U, 0U, 0.0F, 0.0F, 0U, 0U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN, SYS_B, 1U, 1U);
+            linkB->setMetadata("FNE-B", 0U, 0U, 0.0F, 0.0F, 0U, 0U, 0U, 0.0F, 0.0F, 0, "", 1U, netB, SYS_B, 1U, 1U);
             linkB->setLookups(&fneB.radios, &fneB.talkgroups);
             linkB->setPeerLookups(&fneB.peers);
             linkB->setMasterPeerId(FNE_B_ID);
-            linkB->setP25RoamingIdentity(WACN, SYS_B, 0U);
+            linkB->setP25RoamingIdentity(netB, SYS_B, 0U);
             linkB->setP25RoamingUnitCall(true);
             fneB.upstream.push_back(linkB);
             FNETestHooks::attachUpstreamPeer(fneB.traffic, LINK_B_ID, linkB);
@@ -142,8 +147,8 @@ namespace {
 
             hostA1.network->setMetadata("HOST-A1", 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN, SYS_A, 1U, 1U);
             hostA2.network->setMetadata("HOST-A2", 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN, SYS_A, 1U, 1U);
-            hostB1.network->setMetadata("HOST-B1", 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN, SYS_B, 1U, 1U);
-            hostB2.network->setMetadata("HOST-B2", 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN, SYS_B, 1U, 1U);
+            hostB1.network->setMetadata("HOST-B1", 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U, netB, SYS_B, 1U, 1U);
+            hostB2.network->setMetadata("HOST-B2", 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U, netB, SYS_B, 1U, 1U);
 
             // each site: a dedicated control channel whose only channel is the voice channel host, and the voice
             //  channel host that reports to the control channel
@@ -178,7 +183,9 @@ namespace {
             REQUIRE(fneB.loadRoamingConfig("p25RoamingGroupSystems:\n  - netId: \"DEE00\"\n    sysId: \"13B\"\n"
                 "    talkgroups:\n      - 4001\n"));
             yaml::Node map;
-            REQUIRE(yaml::Parse(map, std::string("roamingGroupMap:\n  - DEE00.911.0FA1=600\n")));
+            char mapText[64];
+            ::snprintf(mapText, sizeof(mapText), "roamingGroupMap:\n  - %05X.911.0FA1=600\n", netB);
+            REQUIRE(yaml::Parse(map, std::string(mapText)));
             REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*hostA1.control, map["roamingGroupMap"], true));
             REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*hostA2.control, map["roamingGroupMap"], true));
 
@@ -212,10 +219,24 @@ namespace {
         uint32_t registerRoamerAtA()
         {
             uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
-            unitRegRequest(WACN, SYS_B, ROAMER, raw);
+            unitRegRequest(netB, SYS_B, ROAMER, raw);
             REQUIRE(hostA1.rf(raw));
             REQUIRE(fabric.pump());
             hostA1.drainAir();
+
+            // an SU of another WACN is answered in the extended format (TIA-102.AABC-E 6.2.21.2), its WUID the header
+            //  Source Address and the RV in data octet 5
+            if (netB != WACN) {
+                CHECK(hostA1.aired(p25::defines::TSBKO::IOSP_U_REG).empty());
+                const std::vector<AirFrame> ext = hostA1.airedAMBT(p25::defines::TSBKO::IOSP_U_REG);
+                if (ext.empty() || ext.back().pduData.size() < 6U ||
+                    (ext.back().pduData[5U] & 0x03U) != p25::defines::ResponseCode::ACCEPT) {
+                    return 0U;
+                }
+
+                return ext.back().pduHeader.getLLId();
+            }
+
             const std::vector<std::vector<uint8_t>> rsp = hostA1.aired(p25::defines::TSBKO::IOSP_U_REG);
             if (rsp.empty() || ((rsp.back()[2U] >> 4) & 0x03U) != p25::defines::ResponseCode::ACCEPT) {
                 return 0U;
@@ -232,7 +253,7 @@ namespace {
         bool affiliateRoamerAtA(uint32_t wuid)
         {
             hostA1.select();
-            REQUIRE(HostTestHooks::p25ProcessAMBT(*hostA1.control, extendedGroupAff(wuid, WACN, SYS_B, GROUP_B)));
+            REQUIRE(HostTestHooks::p25ProcessAMBT(*hostA1.control, extendedGroupAff(wuid, netB, SYS_B, GROUP_B)));
             REQUIRE(fabric.pump());
             hostA1.drainAir();
             const std::vector<AirFrame> rsp = hostA1.airedAMBT(p25::defines::TSBKO::IOSP_GRP_AFF);
@@ -249,7 +270,7 @@ namespace {
         bool registerOwnUnit(LoopbackHost& host, uint32_t sysId, uint32_t unitId)
         {
             uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
-            unitRegRequest(WACN, sysId, unitId, raw);
+            unitRegRequest((&host == &hostB1) ? netB : WACN, sysId, unitId, raw);
             REQUIRE(host.rf(raw));
             REQUIRE(fabric.pump());
             host.drainAir();
@@ -298,14 +319,14 @@ namespace {
          * @param dstId Destination address the radio uses on the site.
          * @param dualWord True if the radio flags S and alternates the Source ID Extension for the unit with the voice-user word.
          * @param superframes Number of LDU1 and LDU2 pairs.
-         * @param homeNetId WACN ID of the radio's home system, for the extension.
+         * @param homeNetId WACN ID of the radio's home system, for the extension (0 for system B's).
          * @param homeSysId System ID of the radio's home system, for the extension.
          * @param homeUnitId Unit ID of the radio in its home system, for the extension.
          * @param unitToUnit True if the radio sends the abbreviated private call word instead of group voice.
          * @returns bool True if the host accepted every frame.
          */
         bool talk(LoopbackHost& voiceChannel, uint32_t srcId, uint32_t dstId, bool dualWord, uint32_t superframes,
-            uint32_t homeNetId = WACN, uint32_t homeSysId = SYS_B, uint32_t homeUnitId = ROAMER, bool unitToUnit = false)
+            uint32_t homeNetId = 0U, uint32_t homeSysId = SYS_B, uint32_t homeUnitId = ROAMER, bool unitToUnit = false)
         {
             using namespace p25::defines;
 
@@ -321,7 +342,7 @@ namespace {
             p25::lc::LC extension;
             extension.setLCO(LCO::EXPLICIT_SOURCE_ID);
             extension.setMFId(MFG_STANDARD);
-            extension.setNetId(homeNetId);
+            extension.setNetId((homeNetId == 0U) ? netB : homeNetId);
             extension.setSysId(homeSysId);
             extension.setSrcId(homeUnitId);
 
@@ -345,7 +366,7 @@ namespace {
         {
             hostA1.select();
             REQUIRE(HostTestHooks::p25ProcessAMBT(*hostA1.control,
-                extendedUnitRequest(p25::defines::TSBKO::IOSP_UU_VCH, wuid, WACN, SYS_B, HOME_UNIT_B)));
+                extendedUnitRequest(p25::defines::TSBKO::IOSP_UU_VCH, wuid, netB, SYS_B, HOME_UNIT_B)));
             REQUIRE(fabric.pump());
             uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
             uuAnswerResponse(HOME_UNIT_B, ROAMER, p25::defines::ResponseCode::ANS_PROCEED, raw);
@@ -376,6 +397,7 @@ namespace {
             }
         }
 
+        uint32_t netB;                              //!< WACN ID of system B.
         LoopbackFNE fneA;                           //!< System A's FNE (serving system of the roamer).
         LoopbackFNE fneB;                           //!< System B's FNE (home system of the roamer).
         LoopbackHost hostA1;                        //!< System A control channel host.
@@ -392,7 +414,8 @@ TEST_CASE("P25 trunked roaming loopback: a control channel host permits its voic
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -417,7 +440,7 @@ TEST_CASE("P25 trunked roaming loopback: a control channel host permits its voic
     // the permit reached the voice channel host over RPC and names the group by its home identity
     CHECK(HostTestHooks::p25PermittedDstId(*world.hostA2.control) == WGID_A);
     const SGID group = HostTestHooks::p25PermittedGroup(*world.hostA2.control);
-    CHECK(group.netId == WACN);
+    CHECK(group.netId == netB);
     CHECK(group.sysId == SYS_B);
     CHECK(group.groupId == GROUP_B);
 }
@@ -427,7 +450,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's group voice on the voice cha
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -447,7 +471,7 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's group voice on the voice cha
         CHECK(v.srcId == ROAMER);
         CHECK(v.dstId == GROUP_B);
         CHECK(v.sysId == SYS_B);
-        CHECK(v.netId == WACN);
+        CHECK(v.netId == netB);
         CHECK(v.controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
     }
 
@@ -458,7 +482,7 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's group voice on the voice cha
         CHECK(v.srcId == ROAMER);
         CHECK(v.dstId == GROUP_B);
         CHECK(v.sysId == SYS_B);
-        CHECK(v.netId == WACN);
+        CHECK(v.netId == netB);
         CHECK(v.controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
     }
 
@@ -486,7 +510,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's group voice is aired by the 
     // a dedicated control channel carries no network voice and grants a call started elsewhere only from the group
     //  voice grant block the FNE sends every site holding the group for a grant request at one of them; the group
     //  home gives its sites that same grant when it grants the floor to a talker at a serving system elsewhere
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -535,7 +560,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's radio that flags S and sends
     // a roamer's radio sends the Source ID Extension at least once in three link controls; the voice that carries it (LDU1
     //  LCO 9 and the LDU2 and terminator after it) is still named by the roamer's home identity on a group of the roamer's
     //  system, so the FNE keeps the talk spurt the grant named instead of denying it as another local talker
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -564,7 +590,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's call ends on the voice chann
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -601,7 +628,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's terminator on the voice chan
     // the control channel's release clears the voice channel's permit, the voice channel's only record of the roamer's
     //  home identity and of the group's; the voice channel names the terminator before it tells the control channel
     //  of the release, and the deferred terminator names the group by its home identity as the voice did
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -622,7 +650,7 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's terminator on the voice chan
     CHECK(ended.back().srcId == ROAMER);
     CHECK(ended.back().dstId == GROUP_B);
     CHECK(ended.back().sysId == SYS_B);
-    CHECK(ended.back().netId == WACN);
+    CHECK(ended.back().netId == netB);
     CHECK(ended.back().controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
 
     // exactly one terminator, carried on the call segment with the same naming
@@ -647,7 +675,8 @@ TEST_CASE("P25 trunked roaming loopback: the group home's sites hear the termina
     // the serving FNE sends the end of the talk spurt (PTT_END) on the call segment only after it has forwarded the
     //  terminator that caused it, so the group home still carries the talk spurt when the terminator arrives and its
     //  own sites hear it (P25RoamingGroupCallService::routeVoice() holds the end back for the caller)
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -679,7 +708,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's terminator lost toward the g
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -725,7 +755,8 @@ TEST_CASE("P25 trunked roaming loopback: the network rejecting a roamer's call i
     // the In-Call Control reject ends the call on the voice channel like the frame loss path does: the control channel
     //  withdraws the voice channel's permit when it is told of the release, and the permit is the voice channel's only
     //  record of the roamer's home identity and of the group's, so the terminator is named first
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -759,7 +790,7 @@ TEST_CASE("P25 trunked roaming loopback: the network rejecting a roamer's call i
     CHECK(ended.back().srcId == ROAMER);
     CHECK(ended.back().dstId == GROUP_B);
     CHECK(ended.back().sysId == SYS_B);
-    CHECK(ended.back().netId == WACN);
+    CHECK(ended.back().netId == netB);
     CHECK(ended.back().controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
 
     // and it reaches the group home, while the control channel still releases its grant and clears the permit
@@ -783,7 +814,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's terminator with link control
 
     // the RF terminator with link control is named by Control::rfTerminatorNetworkNaming() before it is sent; it is
     //  driven directly because the group voice channel user TDULC decoder misplaces the talkgroup (see the report)
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -803,7 +835,7 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's terminator with link control
     CHECK(lc.getSrcId() == ROAMER);
     CHECK(lc.getDstId() == GROUP_B);
     CHECK(lc.getSysId() == SYS_B);
-    CHECK(lc.getNetId() == WACN);
+    CHECK(lc.getNetId() == netB);
     CHECK(controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
 
     // an own unit on a talkgroup of this system is left as it is
@@ -823,7 +855,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's group call lost on the voice
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -859,7 +892,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's group grant to an unreachabl
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -894,7 +928,8 @@ TEST_CASE("P25 trunked roaming loopback: a home unit's group voice is aired to t
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -911,7 +946,7 @@ TEST_CASE("P25 trunked roaming loopback: a home unit's group voice is aired to t
     REQUIRE(HostTestHooks::p25PermittedDstId(*world.hostB2.control) == GROUP_B);
     world.fabric.trace.clear();
 
-    REQUIRE(world.talk(world.hostB2, HOME_UNIT_B, GROUP_B, false, 8U, WACN, SYS_B, HOME_UNIT_B));
+    REQUIRE(world.talk(world.hostB2, HOME_UNIT_B, GROUP_B, false, 8U, netB, SYS_B, HOME_UNIT_B));
     REQUIRE(world.fabric.advance(2000U));
     world.drainAll();
 
@@ -935,7 +970,7 @@ TEST_CASE("P25 trunked roaming loopback: a home unit's group voice is aired to t
     }
     REQUIRE_FALSE(extensions.empty());
     for (const SourceExtension& e : extensions) {
-        CHECK(e.netId == WACN);
+        CHECK(e.netId == netB);
         CHECK(e.sysId == SYS_B);
         CHECK(e.unitId == HOME_UNIT_B);
     }
@@ -948,7 +983,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's call to a unit of its home i
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
@@ -957,7 +993,7 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's call to a unit of its home i
     // the roamer asks for a call to the home unit by its full identity; the home site asks the unit to answer
     world.hostA1.select();
     REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control,
-        extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, WACN, SYS_B, HOME_UNIT_B)));
+        extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, netB, SYS_B, HOME_UNIT_B)));
     REQUIRE(world.fabric.pump());
     world.drainAll();
     REQUIRE_FALSE(world.hostB1.aired(TSBKO::IOSP_UU_ANS).empty());
@@ -989,7 +1025,7 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's call to a unit of its home i
 
     // the roamer keys up on the calling voice channel: its radio addresses the called unit as the grant named it
     world.fabric.trace.clear();
-    REQUIRE(world.talk(world.hostA2, wuid, 0U, false, 8U, WACN, SYS_B, ROAMER, true));
+    REQUIRE(world.talk(world.hostA2, wuid, 0U, false, 8U, netB, SYS_B, ROAMER, true));
     REQUIRE(world.fabric.advance(1000U));
     world.drainAll();
 
@@ -1003,7 +1039,7 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's call to a unit of its home i
         CHECK(v.srcId == ROAMER);
         CHECK(v.dstId == HOME_UNIT_B);
         CHECK(v.sysId == SYS_B);
-        CHECK(v.netId == WACN);
+        CHECK(v.netId == netB);
         CHECK(v.controlByte == (network::NET_CTRL_U2U | network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
     }
 
@@ -1107,13 +1143,14 @@ TEST_CASE("P25 trunked roaming loopback: the calling voice channel of a roamer's
     // the roamer's radio addresses the called home unit as 0 (it has no address at the calling site) while the control
     //  channel holds the grant under the roamer's WUID, the permit's destination: the voice channel touches the grant
     //  the control channel holds
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
     world.hostA1.select();
     REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control,
-        extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, WACN, SYS_B, HOME_UNIT_B)));
+        extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, netB, SYS_B, HOME_UNIT_B)));
     REQUIRE(world.fabric.pump());
     uint8_t raw[P25_TSBK_LENGTH_BYTES];
     uuAnswerResponse(HOME_UNIT_B, ROAMER, ResponseCode::ANS_PROCEED, raw);
@@ -1123,7 +1160,7 @@ TEST_CASE("P25 trunked roaming loopback: the calling voice channel of a roamer's
     REQUIRE(HostTestHooks::p25IsU2UGranted(*world.hostA1.control, wuid, 0U));
 
     LoopbackHost::rpcLog().clear();
-    REQUIRE(world.talk(world.hostA2, wuid, 0U, false, 4U, WACN, SYS_B, ROAMER, true));
+    REQUIRE(world.talk(world.hostA2, wuid, 0U, false, 4U, netB, SYS_B, ROAMER, true));
 
     uint32_t touches = 0U, refused = 0U;
     for (const LoopbackHost::RpcMessage& message : LoopbackHost::rpcLog()) {
@@ -1142,12 +1179,13 @@ TEST_CASE("P25 trunked roaming loopback: the calling voice channel of a roamer's
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
     REQUIRE(world.placeRoamerCall(wuid));
-    REQUIRE(world.talk(world.hostA2, wuid, 0U, false, 4U, WACN, SYS_B, ROAMER, true));
+    REQUIRE(world.talk(world.hostA2, wuid, 0U, false, 4U, netB, SYS_B, ROAMER, true));
     world.fabric.trace.clear();
     LoopbackHost::rpcLog().clear();
 
@@ -1163,7 +1201,7 @@ TEST_CASE("P25 trunked roaming loopback: the calling voice channel of a roamer's
     CHECK(ended[0U].srcId == ROAMER);
     CHECK(ended[0U].dstId == HOME_UNIT_B);
     CHECK(ended[0U].sysId == SYS_B);
-    CHECK(ended[0U].netId == WACN);
+    CHECK(ended[0U].netId == netB);
     CHECK((ended[0U].controlByte & (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID)) ==
         (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
 
@@ -1189,12 +1227,13 @@ TEST_CASE("P25 trunked roaming loopback: the terminator of a roamer's unit call 
 
     // a unit-to-unit terminator carries no unit-to-unit flag on the network (as on a non-roaming call); the roaming call
     //  record, not the header flag, maps it to its call, so it follows the call's voice to the called party's sites
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
     REQUIRE(world.placeRoamerCall(wuid));
-    REQUIRE(world.talk(world.hostA2, wuid, 0U, false, 4U, WACN, SYS_B, ROAMER, true));
+    REQUIRE(world.talk(world.hostA2, wuid, 0U, false, 4U, netB, SYS_B, ROAMER, true));
     world.fabric.trace.clear();
 
     REQUIRE(world.hostA2.rfTDU());
@@ -1227,12 +1266,13 @@ TEST_CASE("P25 trunked roaming loopback: the terminator of the called unit's rep
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
     REQUIRE(world.placeRoamerCall(wuid));
-    REQUIRE(world.talk(world.hostB2, HOME_UNIT_B, ROAMER, false, 4U, WACN, SYS_B, HOME_UNIT_B, true));
+    REQUIRE(world.talk(world.hostB2, HOME_UNIT_B, ROAMER, false, 4U, netB, SYS_B, HOME_UNIT_B, true));
     world.fabric.trace.clear();
 
     REQUIRE(world.hostB2.rfTDU());
@@ -1256,14 +1296,15 @@ TEST_CASE("P25 trunked roaming loopback: the calling voice channel keeps the gra
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
     REQUIRE(world.placeRoamerCall(wuid));
     LoopbackHost::rpcLog().clear();
 
-    REQUIRE(world.talk(world.hostB2, HOME_UNIT_B, ROAMER, false, 4U, WACN, SYS_B, HOME_UNIT_B, true));
+    REQUIRE(world.talk(world.hostB2, HOME_UNIT_B, ROAMER, false, 4U, netB, SYS_B, HOME_UNIT_B, true));
     REQUIRE(world.fabric.advance(1000U));
     world.drainAll();
 
@@ -1285,7 +1326,8 @@ TEST_CASE("P25 trunked roaming loopback: a home unit's voice in a call with a ro
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
@@ -1294,7 +1336,7 @@ TEST_CASE("P25 trunked roaming loopback: a home unit's voice in a call with a ro
     world.fabric.trace.clear();
 
     // the called unit keys up on the called voice channel; its radio addresses the roamer as the site's grant named it
-    REQUIRE(world.talk(world.hostB2, HOME_UNIT_B, ROAMER, false, 8U, WACN, SYS_B, HOME_UNIT_B, true));
+    REQUIRE(world.talk(world.hostB2, HOME_UNIT_B, ROAMER, false, 8U, netB, SYS_B, HOME_UNIT_B, true));
     REQUIRE(world.fabric.advance(1000U));
     world.drainAll();
 
@@ -1325,7 +1367,7 @@ TEST_CASE("P25 trunked roaming loopback: a home unit's voice in a call with a ro
     }
     REQUIRE_FALSE(extensions.empty());
     for (const SourceExtension& e : extensions) {
-        CHECK(e.netId == WACN);
+        CHECK(e.netId == netB);
         CHECK(e.sysId == SYS_B);
         CHECK(e.unitId == HOME_UNIT_B);
     }
@@ -1337,7 +1379,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer keying up on a voice channel w
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -1364,7 +1407,8 @@ TEST_CASE("P25 trunked roaming loopback: a roamer whose WUID lapsed is refused a
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
     REQUIRE(world.affiliateRoamerAtA(wuid));
@@ -1404,7 +1448,8 @@ TEST_CASE("P25 trunked roaming loopback: an operator's inhibit of a roamer is ai
 {
     using namespace p25::defines;
 
-    TrunkedSystems world;
+    const uint32_t netB = GENERATE(WACN, WACN_X);
+    TrunkedSystems world(netB);
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid != 0U);
 

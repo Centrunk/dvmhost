@@ -4073,7 +4073,9 @@ TEST_CASE("P25 roaming registration outcomes", "[p25][host][roaming][registratio
         CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, 9000005U));
     }
 
-    SECTION("Foreign_WACN_Denied_With_Extended_Format") {
+    SECTION("Foreign_WACN_Unverified_REG_FAIL_With_Extended_Format") {
+        // an SU of another WACN is a roamer like one of another system of this WACN: no home is reachable without a
+        //  network, and roamingAllowUnverified admits it locally, answered in the extended format
         prepareRoaming(harness, true, {});
         buildUnitRegRequest(0x12345U, 0x001U, 1001U, raw);
         REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
@@ -4082,21 +4084,46 @@ TEST_CASE("P25 roaming registration outcomes", "[p25][host][roaming][registratio
         ::memset(userData, 0x00U, sizeof(userData));
         REQUIRE(drainForPDU(*harness.m_control, header, userData));
 
-        // extended U_REG_RSP (TIA-102.AABC-D Figure 6.2.21-2) addressed to the foreign SUID: header octets 8-9
+        // extended U_REG_RSP (TIA-102.AABC-E Figure 6.2.21-2) addressed to the foreign SUID: header octets 8-9
         // WACN ID (b19-b4); data octet 0 WACN ID (b3-b0) and System ID (b11-b8), octet 1 System ID (b7-b0),
         // octets 2-4 Source ID, octet 5 RV, octets 6-7 reserved; the Source Address is header octets 3-5 (LLID)
         CHECK(header.getFormat() == p25::defines::PDUFormatType::AMBT);
         CHECK(header.getOutbound());
+        CHECK(header.getBlocksToFollow() == 1U);
+        CHECK(header.getAMBTOpcode() == p25::defines::TSBKO::IOSP_U_REG);
+        CHECK(header.getAMBTField8() == 0x12U);
+        CHECK(header.getAMBTField9() == 0x34U);
+        CHECK(header.getLLId() == 9000000U);                                        // Source Address (assigned WUID)
+        const uint8_t expected[8U] = { 0x50U, 0x01U, 0x00U, 0x03U, 0xE9U, 0x01U, 0x00U, 0x00U };   // RV %01 REG_FAIL
+        for (uint32_t i = 0U; i < 8U; i++) {
+            INFO("data octet " << i);
+            CHECK(userData[i] == expected[i]);
+        }
+        CHECK(HostTestHooks::p25IsUnitReg(*harness.m_control, 9000000U));
+        CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, 1001U));
+    }
+
+    SECTION("Foreign_WACN_Denied_With_Extended_Format_When_Home_Unreachable") {
+        // without roamingAllowUnverified an unreachable home of another WACN is denied, exactly as one of this WACN
+        prepareRoaming(harness, true, {}, 9000010U, false);
+        buildUnitRegRequest(0x12345U, 0x001U, 1001U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        p25::data::DataHeader header;
+        uint8_t userData[p25::defines::P25_MAX_PDU_BLOCKS * p25::defines::P25_PDU_CONFIRMED_LENGTH_BYTES + 2U];
+        ::memset(userData, 0x00U, sizeof(userData));
+        REQUIRE(drainForPDU(*harness.m_control, header, userData));
+
         CHECK(header.getAMBTOpcode() == p25::defines::TSBKO::IOSP_U_REG);
         CHECK(header.getAMBTField8() == 0x12U);
         CHECK(header.getAMBTField9() == 0x34U);
         CHECK(header.getLLId() == 0x000000U);                                       // Source Address ("No one")
-        const uint8_t expected[8U] = { 0x50U, 0x01U, 0x00U, 0x03U, 0xE9U, 0x02U, 0x00U, 0x00U };
+        const uint8_t expected[8U] = { 0x50U, 0x01U, 0x00U, 0x03U, 0xE9U, 0x02U, 0x00U, 0x00U };   // RV %10 REG_DENY
         for (uint32_t i = 0U; i < 8U; i++) {
             INFO("data octet " << i);
             CHECK(userData[i] == expected[i]);
         }
         CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, 1001U));
+        CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 0U);
     }
 
     SECTION("System_ID_Not_Listed_Denied") {
@@ -5389,6 +5416,193 @@ TEST_CASE("P25 roaming System ID list parsing is strict", "[p25][host][roaming][
     CHECK_FALSE(parse("roamingSysIds:\n  - \" 2A5\"\n", sysIds));
     CHECK_FALSE(parse("roamingSysIds:\n  - 1000\n", sysIds));
     CHECK_FALSE(parse("roamingSysIds:\n  - 100000001\n", sysIds));
+
+    // `WACN.SYSID` names a system of another WACN: the WACN ID in bits 31 - 12, the System ID in bits 11 - 0
+    CHECK(parse("roamingSysIds:\n  - 12345.2A5\n  - 3B\n", sysIds));
+    CHECK(sysIds == std::vector<uint32_t>({ 0x123452A5U, 0x03BU }));
+    CHECK_FALSE(parse("roamingSysIds:\n  - 0.2A5\n", sysIds));
+    CHECK_FALSE(parse("roamingSysIds:\n  - 123456.2A5\n", sysIds));
+    CHECK_FALSE(parse("roamingSysIds:\n  - 12345.\n", sysIds));
+    CHECK_FALSE(parse("roamingSysIds:\n  - \"12345. 2A5\"\n", sysIds));
+    CHECK_FALSE(parse("roamingSysIds:\n  - 12345.1000\n", sysIds));
+    CHECK_FALSE(parse("roamingSysIds:\n  - 12345.2A5.1\n", sysIds));
+    CHECK_FALSE(parse("roamingSysIds:\n  - .2A5\n", sysIds));
+}
+
+TEST_CASE("P25 roaming never admits or lists a WACN in BEE00 - BEEFF", "[p25][host][roaming][wacn][protected]")
+{
+    const TSBKSiteDataGuard siteDataGuard;
+    // duplex is required so single-block TSDUs are queued for getFrame() rather than written directly to the modem
+    P25HostHarness harness(true, false, 0U, 1U, false, false, true);
+    HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+    uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
+
+    SECTION("Configuration_Listing_A_Protected_System_Disables_Roaming") {
+        // the parser checks the form only; the configuration refuses the range and leaves roaming off
+        std::vector<uint32_t> sysIds;
+        yaml::Node root;
+        REQUIRE(yaml::Parse(root, std::string("roamingSysIds:\n  - BEE00.1B3\n")));
+        REQUIRE(HostTestHooks::p25ParseRoamingSysIds(root["roamingSysIds"], sysIds));
+        CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, sysIds, 9000000U, 9000010U));
+        CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, { 0xBEE80001U }, 9000000U, 9000010U));
+        CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, { 0xBEEFF001U, 0x002U }, 9000000U, 9000010U));
+        // this site's own system, named with or without its WACN ID, is refused as before
+        CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, { 0xBB800001U }, 9000000U, 9000010U));
+        CHECK_FALSE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, { 0x001U }, 9000000U, 9000010U));
+        // a neighbouring WACN outside the range is accepted
+        CHECK(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, { 0xBED00001U, 0xBEF00001U }, 9000000U, 9000010U));
+    }
+
+    SECTION("Group_Map_Naming_A_Protected_WACN_Is_Invalid") {
+        yaml::Node root;
+        REQUIRE(yaml::Parse(root, std::string("roamingGroupMap:\n  - BEE00.002.01F4=600\n")));
+        CHECK_FALSE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
+        REQUIRE(yaml::Parse(root, std::string("roamingGroupMap:\n  - 12345.002.01F4=600\n  - BEEFF.002.01F4=601\n")));
+        CHECK_FALSE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
+        REQUIRE(yaml::Parse(root, std::string("roamingGroupMap:\n  - BEDFF.002.01F4=600\n  - BEF00.002.01F4=601\n")));
+        CHECK(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
+    }
+
+    // every WACN of the range is refused at once with the extended REG_DENY naming no WUID, even with
+    //  roamingAllowUnverified on and an empty roamingSysIds (which permits every other system)
+    for (uint32_t netId : { 0xBEE00U, 0xBEE01U, 0xBEE7FU, 0xBEEFEU, 0xBEEFFU }) {
+        DYNAMIC_SECTION("Protected_WACN_Unit_Refused_" << std::hex << netId) {
+            REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U));
+            HostTestHooks::p25SetRoamingAllowUnverified(*harness.m_control, true);
+
+            for (uint32_t sysId : { 0x001U, 0x1B3U }) {
+                // a PDU held by the native modem pacing guard is dispatched once the guard has run out (750 ms)
+                HostTestHooks::p25ClockData(*harness.m_control, 750U);
+                buildUnitRegRequest(netId, sysId, 1001U, raw);
+                REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+                p25::data::DataHeader header;
+                uint8_t userData[p25::defines::P25_MAX_PDU_BLOCKS * p25::defines::P25_PDU_CONFIRMED_LENGTH_BYTES + 2U];
+                ::memset(userData, 0x00U, sizeof(userData));
+                REQUIRE(drainForPDU(*harness.m_control, header, userData));
+
+                CHECK(header.getAMBTOpcode() == p25::defines::TSBKO::IOSP_U_REG);
+                CHECK(header.getAMBTField8() == ((netId >> 12) & 0xFFU));
+                CHECK(header.getAMBTField9() == ((netId >> 4) & 0xFFU));
+                CHECK(header.getLLId() == 0x000000U);                               // Source Address ("No one")
+                CHECK(userData[0U] == (uint8_t)(((netId & 0x0FU) << 4) | (sysId >> 8)));
+                CHECK(userData[1U] == (sysId & 0xFFU));
+                CHECK(userData[5U] == 0x02U);                                       // RV %10 REG_DENY
+                CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 0U);
+                CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, 9000000U));
+                CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, 1001U));
+            }
+        }
+    }
+
+    SECTION("Protected_Group_Affiliation_Refused") {
+        REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U));
+        HostTestHooks::p25SetRoamingAllowUnverified(*harness.m_control, true);
+        const uint32_t wuid = registerUnit(harness, 0xBB800U, 0x002U, 1001U);
+        REQUIRE(wuid == 9000000U);
+        drainTSBKs(*harness.m_control);
+
+        // a group homed in the range is refused whether or not the map is strict
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildExtendedGroupAffRequest(wuid, 0xBEE00U, 0x002U, 500U)));
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<ExtGroupAffRsp> rsps;
+        drainFrames(*harness.m_control, tsbks, rsps);
+        REQUIRE(rsps.size() == 1U);
+        CHECK(rsps[0U].response == p25::defines::ResponseCode::REFUSED);
+        CHECK(rsps[0U].netId == 0xBEE00U);
+        CHECK(rsps[0U].dstId == 0U);
+        CHECK_FALSE(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 500U));
+    }
+}
+
+TEST_CASE("P25 roaming admits SUs of another WACN as roamers", "[p25][host][roaming][wacn]")
+{
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, false, 0U, 1U, false, false, true);
+    uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
+
+    // registers a unit and reads the Source Address and RV of the U_REG_RSP, extended for an SU of another WACN
+    auto reg = [&](uint32_t netId, uint32_t sysId, uint32_t unitId, uint32_t& address, uint8_t& rv, bool& extended) {
+        // a PDU held by the native modem pacing guard is dispatched once the guard has run out (750 ms)
+        HostTestHooks::p25ClockData(*harness.m_control, 750U);
+        buildUnitRegRequest(netId, sysId, unitId, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        p25::data::DataHeader header;
+        uint8_t userData[p25::defines::P25_MAX_PDU_BLOCKS * p25::defines::P25_PDU_CONFIRMED_LENGTH_BYTES + 2U];
+        ::memset(userData, 0x00U, sizeof(userData));
+        uint8_t rsp[p25::defines::P25_TSBK_LENGTH_BYTES];
+        bool pduSeen = false;
+        if (netId != 0xBB800U) {
+            REQUIRE(drainForPDU(*harness.m_control, header, userData));
+            extended = true;
+            address = header.getLLId();
+            rv = userData[5U] & 0x03U;
+            return;
+        }
+
+        REQUIRE(drainForTSBK(*harness.m_control, p25::defines::TSBKO::IOSP_U_REG, rsp, pduSeen));
+        extended = false;
+        address = getUint24(rsp, 7U);
+        rv = (rsp[2U] >> 4) & 0x03U;
+    };
+
+    uint32_t address = 0U;
+    uint8_t rv = 0xFFU;
+    bool extended = false;
+
+    SECTION("Site_System_ID_Of_Another_WACN_Is_A_Roamer") {
+        // the Unit ID of a Home SU of this site is also registered, so the two must not be confused
+        prepareRoaming(harness, true, {});
+        reg(0xBB800U, 0x001U, 1001U, address, rv, extended);
+        CHECK(address == 1001U);
+        reg(0x12345U, 0x001U, 1001U, address, rv, extended);
+        CHECK(extended);
+        CHECK(rv == p25::defines::ResponseCode::FAIL);
+        CHECK(address == 9000000U);
+        CHECK(HostTestHooks::p25IsUnitReg(*harness.m_control, 1001U));
+        CHECK(HostTestHooks::p25IsUnitReg(*harness.m_control, 9000000U));
+    }
+
+    SECTION("System_List_Names_Systems_Of_Another_WACN") {
+        // 12345.002 is listed; BB800.002 (this WACN) and 54321.002 are not
+        prepareRoaming(harness, true, { 0x12345002U, 0x003U });
+        reg(0xBB800U, 0x002U, 1001U, address, rv, extended);
+        CHECK_FALSE(extended);
+        CHECK(rv == p25::defines::ResponseCode::DENY);
+        reg(0x54321U, 0x002U, 1002U, address, rv, extended);
+        CHECK(rv == p25::defines::ResponseCode::DENY);
+        CHECK(address == 0U);
+        reg(0x12345U, 0x003U, 1003U, address, rv, extended);
+        CHECK(rv == p25::defines::ResponseCode::DENY);
+        reg(0x12345U, 0x002U, 1004U, address, rv, extended);
+        CHECK(rv == p25::defines::ResponseCode::FAIL);
+        CHECK(address == 9000000U);
+        reg(0xBB800U, 0x003U, 1005U, address, rv, extended);
+        CHECK_FALSE(extended);
+        CHECK(rv == p25::defines::ResponseCode::FAIL);
+        CHECK(address == 9000001U);
+    }
+
+    SECTION("Deregistration_Acknowledges_The_Foreign_SUID") {
+        prepareRoaming(harness, true, {});
+        HostTestHooks::p25InstallUnitDeregCallback(*harness.m_control);
+        reg(0x12345U, 0x002U, 1001U, address, rv, extended);
+        REQUIRE(address == 9000000U);
+
+        // U_DE_REG_ACK (TIA-102.AABC-E Figure 6.2.22-1): octets 3-5 WACN ID and System ID b11-b8, 6 System ID b7-b0,
+        //  7-9 Source ID
+        buildUnitDeregRequest(0x12345U, 0x002U, 1001U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* ack = findTSBK(tsbks, p25::defines::TSBKO::OSP_U_DEREG_ACK);
+        REQUIRE(ack != nullptr);
+        const uint8_t expected[7U] = { 0x12U, 0x34U, 0x50U, 0x02U, 0x00U, 0x03U, 0xE9U };
+        for (uint32_t i = 0U; i < 7U; i++) {
+            INFO("octet " << (i + 3U));
+            CHECK((*ack)[3U + i] == expected[i]);
+        }
+        CHECK_FALSE(HostTestHooks::p25IsUnitReg(*harness.m_control, 9000000U));
+        CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->count() == 0U);
+    }
 }
 
 TEST_CASE("P25 roaming registration skips the RID ACL", "[p25][host][roaming][acl]")

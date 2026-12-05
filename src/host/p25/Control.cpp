@@ -837,11 +837,12 @@ void Control::setOptions(yaml::Node& conf, const std::string cwCallsign, const :
             LogInfo("    Roaming Home Timeout: %ums", m_roamingClient->homeTimeout());
             LogInfo("    Roaming Strict Groups: %s", m_roamingStrictGroups ? "yes" : "no");
             if (m_roamingSysIds.empty()) {
-                LogInfo("    Roaming System IDs: any in WACN $%05X", m_siteData.netId());
+                LogInfo("    Roaming System IDs: any other system (WACN BEE00 - BEEFF never)");
             }
             else {
-                for (uint32_t sysId : m_roamingSysIds) {
-                    LogInfo("    Roaming System ID: $%03X", sysId);
+                for (uint32_t entry : m_roamingSysIds) {
+                    const uint32_t netId = (entry >> 12) & 0xFFFFFU;
+                    LogInfo("    Roaming System ID: $%05X.$%03X", (netId == 0U) ? m_siteData.netId() : netId, entry & 0xFFFU);
                 }
             }
         }
@@ -3487,13 +3488,22 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
         return false;
     }
 
-    for (uint32_t sysId : sysIds) {
-        if (sysId == 0U || sysId > 0xFFFU) {
-            LogError(LOG_P25, "Roaming disabled, invalid roaming System ID $%X", sysId);
+    for (uint32_t entry : sysIds) {
+        const uint32_t netId = (entry >> 12) & 0xFFFFFU;
+        const uint32_t sysId = entry & 0xFFFU;
+        if (sysId == 0U) {
+            LogError(LOG_P25, "Roaming disabled, invalid roaming System ID $%X", entry);
             return false;
         }
 
-        if (sysId == m_siteData.sysId()) {
+        // a WACN ID in BEE00 - BEEFF is never accepted as a roaming home (see AGENTS.md); it cannot be configured
+        if (netId >= network::roaming::ROAM_WACN_PROTECTED_START && netId <= network::roaming::ROAM_WACN_PROTECTED_END) {
+            LogError(LOG_P25, "Roaming disabled, roaming system $%05X.$%03X lies in the protected WACN range BEE00 - BEEFF, which must never be used",
+                netId, sysId);
+            return false;
+        }
+
+        if ((netId == 0U || netId == m_siteData.netId()) && sysId == m_siteData.sysId()) {
             LogError(LOG_P25, "Roaming disabled, roaming System ID $%03X is this site's System ID", sysId);
             return false;
         }
@@ -3635,6 +3645,12 @@ bool Control::parseRoamingGroupMap(yaml::Node& node, std::unordered_map<uint64_t
             return false;
         }
 
+        // a group homed in a WACN of BEE00 - BEEFF is never served here (see AGENTS.md)
+        if (netId >= network::roaming::ROAM_WACN_PROTECTED_START && netId <= network::roaming::ROAM_WACN_PROTECTED_END) {
+            groupMap.clear();
+            return false;
+        }
+
         const uint64_t key = roamingGroupKey((uint32_t)netId, (uint32_t)sysId, (uint32_t)groupId);
         if (groupMap.find(key) != groupMap.end()) {
             groupMap.clear();
@@ -3677,7 +3693,7 @@ bool Control::parseRoamingSysIds(yaml::Node& node, std::vector<uint32_t>& sysIds
 {
     sysIds.clear();
 
-    // an absent key permits any System ID in this WACN
+    // an absent key permits any other system
     if (node.isNone()) {
         return true;
     }
@@ -3705,16 +3721,58 @@ bool Control::parseRoamingSysIds(yaml::Node& node, std::vector<uint32_t>& sysIds
         }
 
         char* end = nullptr;
-        const unsigned long sysId = ::strtoul(value.c_str(), &end, 16);
+        unsigned long netId = 0UL;
+        unsigned long sysId = ::strtoul(value.c_str(), &end, 16);
+
+        // `WACN.SYSID` names a system of another WACN; a bare System ID names a system of this site's WACN
+        if (end != nullptr && *end == '.') {
+            netId = sysId;
+            const char* sys = end + 1;
+            if (netId == 0UL || netId > 0xFFFFFUL || !::isxdigit(static_cast<unsigned char>(*sys))) {
+                sysIds.clear();
+                return false;
+            }
+
+            sysId = ::strtoul(sys, &end, 16);
+        }
+
         if (end == nullptr || *end != '\0' || sysId > 0xFFFUL) {
             sysIds.clear();
             return false;
         }
 
-        sysIds.push_back(static_cast<uint32_t>(sysId));
+        sysIds.push_back(roamingSystemEntry(static_cast<uint32_t>(netId), static_cast<uint32_t>(sysId)));
     }
 
     return true;
+}
+
+/* Builds a roamingSysIds entry. */
+
+uint32_t Control::roamingSystemEntry(uint32_t netId, uint32_t sysId)
+{
+    return ((netId & 0xFFFFFU) << 12) | (sysId & 0xFFFU);
+}
+
+/* Checks whether a roamingSysIds entry names a system. */
+
+bool Control::roamingSystemEntryMatches(uint32_t entry, uint32_t netId, uint32_t sysId) const
+{
+    // an entry without a WACN ID names a system of this site's WACN
+    const uint32_t entryNetId = (entry >> 12) & 0xFFFFFU;
+    return ((entryNetId == 0U) ? m_siteData.netId() : entryNetId) == netId && (entry & 0xFFFU) == sysId;
+}
+
+/* Checks whether roamingSysIds permits a home system. */
+
+bool Control::isRoamingHomePermitted(uint32_t netId, uint32_t sysId) const
+{
+    if (m_roamingSysIds.empty()) {
+        return true;
+    }
+
+    return std::any_of(m_roamingSysIds.begin(), m_roamingSysIds.end(),
+        [this, netId, sysId](uint32_t entry) { return roamingSystemEntryMatches(entry, netId, sysId); });
 }
 
 /* Finds the registration identity an affiliation of an on-air unit is reported to the FNE by. */
@@ -4811,6 +4869,9 @@ void Control::processUnitDereg(uint32_t srcId, bool automatic)
             }
         }
 
+        // the unit's group homed elsewhere ends with its registration here (a move to another site included), so the
+        //  FNE drops this site's report now rather than at its next reconciliation
+        m_roamingGroupClient->release(srcId);
         m_wuidLookup->release(srcId);
     }
 

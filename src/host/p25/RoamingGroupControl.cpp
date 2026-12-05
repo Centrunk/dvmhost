@@ -52,6 +52,17 @@ bool RoamingGroupControl::processAffiliation(lc::TSBK* tsbk, uint32_t srcId, boo
     // the request is handled as it always was, on the same-numbered local talkgroup.
     if (m_p25->m_allowRoaming && (extended || (m_p25->m_wuidLookup->isPoolWuid(srcId) && groupId != 0U)) &&
         (reqNetId != m_p25->m_siteData.netId() || reqSysId != m_p25->m_siteData.sysId())) {
+        // a group homed in a WACN of BEE00 - BEEFF is never served or registered here (see AGENTS.md)
+        if (reqNetId >= network::roaming::ROAM_WACN_PROTECTED_START && reqNetId <= network::roaming::ROAM_WACN_PROTECTED_END) {
+            LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, group $%05X.$%03X.$%04X is homed in the protected WACN range BEE00 - BEEFF, srcId = %u",
+                tsbk->toString(true).c_str(), reqNetId, reqSysId, groupId, srcId);
+            ::ActivityLogEx(LOG_P25, true, "group affiliation request from %u to %s %u denied", srcId, "TG ", groupId);
+
+            release(srcId);
+            m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp_Ext(srcId, 0U, reqNetId, reqSysId, groupId, ResponseCode::REFUSED);
+            return false;
+        }
+
         uint32_t wgid = 0U;
         if (m_p25->resolveRoamingGroup(reqNetId, reqSysId, groupId, wgid)) {
             grpNetId = reqNetId;

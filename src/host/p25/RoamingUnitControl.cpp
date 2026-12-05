@@ -235,15 +235,8 @@ void RoamingUnitControl::processRegistration(const lookups::P25WuidLookup::SUID&
         }
     }
 
-    if (suid.sysId == 0U) {
-        // System ID $000 is not a valid home system
-        reason = "invalid home System ID";
-    }
-    else if (!m_p25->m_roamingSysIds.empty() &&
-        std::find(m_p25->m_roamingSysIds.begin(), m_p25->m_roamingSysIds.end(), suid.sysId) == m_p25->m_roamingSysIds.end()) {
-        reason = "home System ID not permitted";
-    }
-    else if (!m_p25->roamingSystemWuid() && !m_p25->m_wuidLookup->canAllocate(suid)) {
+    reason = homeDenial(suid.netId, suid.sysId);
+    if (reason == nullptr && !m_p25->roamingSystemWuid() && !m_p25->m_wuidLookup->canAllocate(suid)) {
         // no WUID can be assigned, so REG_FAIL is not possible; REG_DENY lets the SU try another site (when the FNE
         //  assigns the WUIDs it decides, with the home's answer)
         reason = "roaming WUID pool exhausted";
@@ -303,14 +296,9 @@ bool RoamingUnitControl::processRegistrationResponse(uint32_t netId, uint32_t sy
     ** a system that will not serve it; REG_DENY returns it to control channel hunting (6.4.1.2 b).
     */
 
-    // a SU from another WACN requires the extended format response (TIA-102.AABC-D 6.2.21.2)
-    if (suid.netId != m_p25->m_siteData.netId()) {
-        m_p25->m_control->writeRF_TSDU_U_Reg_Rsp_Foreign_WACN(suid);
-        return true;
-    }
-
-    // roaming SU -- same WACN, different home System ID (TIA-102.AABD-B 6.2)
-    if (suid.sysId != m_p25->m_siteData.sysId()) {
+    // roaming SU -- a home WACN ID or System ID other than this site's (TIA-102.AABD-B 6.2); every answer to an SU of
+    //  another WACN takes the extended format (TIA-102.AABC-E 6.2.21.2)
+    if (suid.netId != m_p25->m_siteData.netId() || suid.sysId != m_p25->m_siteData.sysId()) {
         // local admission checks and the Serving Registration request toward the home
         processRegistration(suid);
         return true;
@@ -566,16 +554,24 @@ void RoamingUnitControl::processWuidBinding(uint32_t wuid, bool bound, const net
     // the local admission checks of a unit registration apply to the SU the WUID names
     const char* reason = nullptr;
     lookups::P25WuidLookup::SUID holder;
-    if (suid.netId != m_p25->m_siteData.netId() || suid.sysId == m_p25->m_siteData.sysId() || suid.sysId == 0U) {
-        reason = "WUID names no roaming SU of this WACN";
+    network::roaming::SGID mapped;
+    if (suid.netId == m_p25->m_siteData.netId() && suid.sysId == m_p25->m_siteData.sysId()) {
+        reason = "WUID names a unit of this system";
     }
-    else if (!m_p25->m_roamingSysIds.empty() &&
-        std::find(m_p25->m_roamingSysIds.begin(), m_p25->m_roamingSysIds.end(), suid.sysId) == m_p25->m_roamingSysIds.end()) {
-        reason = "home System ID not permitted";
+    else if (homeDenial(suid.netId, suid.sysId) != nullptr) {
+        reason = homeDenial(suid.netId, suid.sysId);
     }
     else if (!m_p25->m_wuidLookup->isPoolWuid(wuid) || (m_p25->m_wuidLookup->findByWuid(wuid, holder) &&
         !(holder.netId == suid.netId && holder.sysId == suid.sysId && holder.unitId == suid.unitId))) {
         reason = "WUID outside the pool or held here by another unit";
+    }
+    else if (sgid.netId >= network::roaming::ROAM_WACN_PROTECTED_START && sgid.netId <= network::roaming::ROAM_WACN_PROTECTED_END) {
+        reason = "group homed in the protected WACN range BEE00 - BEEFF";
+    }
+    else if (sgid.groupId == 0U && loc.grp && loc.wgid != 0U && m_p25->mappedRoamingGroup(loc.wgid, mapped)) {
+        // the site the unit left reported no group homed elsewhere, yet the unit's WGID names one here: the unit's group
+        //  is not known, so it registers and affiliates again rather than being held on the talkgroup as a local group
+        reason = "WGID names a group homed elsewhere the site the unit left did not report";
     }
     else if (sgid.groupId != 0U) {
         // the unit keeps its WGID across the move (TIA-102.AABD-B 6.5); this site must serve its group homed elsewhere
@@ -646,6 +642,7 @@ bool RoamingUnitControl::processLocationGroup(uint32_t wuid, uint32_t wgid, uint
         LogWarning(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), group $%05X.$%03X.$%04X status %u, commanding registration, srcId = %u, dstId = %u",
             loc.sgid.netId, loc.sgid.sysId, loc.sgid.groupId, (uint32_t)status, wuid, wgid);
         m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(wuid, true);
+        endLocationInhibit(loc);
         return true;
     }
 
@@ -656,6 +653,29 @@ bool RoamingUnitControl::processLocationGroup(uint32_t wuid, uint32_t wgid, uint
 // ---------------------------------------------------------------------------
 //  Private Class Members
 // ---------------------------------------------------------------------------
+
+/* Applies the local admission checks of a roaming SU's home system. */
+
+const char* RoamingUnitControl::homeDenial(uint32_t netId, uint32_t sysId) const
+{
+    // a unit of a WACN in BEE00 - BEEFF is never admitted, whatever the configuration holds (see AGENTS.md)
+    if (netId >= network::roaming::ROAM_WACN_PROTECTED_START && netId <= network::roaming::ROAM_WACN_PROTECTED_END) {
+        return "home WACN in the protected range BEE00 - BEEFF";
+    }
+
+    // WACN ID $00000 and System ID $000 are not valid home systems
+    if (!network::roaming::SUID::validIdentity(netId, sysId)) {
+        return "invalid home WACN ID or System ID";
+    }
+
+    // a unit of another WACN is served exactly as a unit of another system of this WACN: the operator's list, then
+    //  its home system (TIA-102.BACA-B 2.1.3.1)
+    if (!m_p25->isRoamingHomePermitted(netId, sysId)) {
+        return "home system not permitted";
+    }
+
+    return nullptr;
+}
 
 /* Accepts a roaming SU the home authorized and applies its service profile on air. */
 
@@ -673,7 +693,8 @@ uint32_t RoamingUnitControl::accept(const lookups::P25WuidLookup::SUID& suid, co
 
 /* Applies the parts of an admission that follow the answer on air. */
 
-void RoamingUnitControl::announceAdmission(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid, const RoamingClient::Profile& profile)
+void RoamingUnitControl::announceAdmission(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid, const RoamingClient::Profile& profile,
+    bool inhibitNow)
 {
     // roamer services stay denied; emergency-only access is recorded by the client
     if (profile.access == network::roaming::RoamAccess::EMERGENCY_ONLY) {
@@ -682,22 +703,39 @@ void RoamingUnitControl::announceAdmission(const lookups::P25WuidLookup::SUID& s
     }
 
     // the home reports the radio inhibited: accept, then inhibit the WUID (TIA-102.AABD-B 13.3)
-    if (profile.inhibited) {
-        if (m_p25->m_control->m_verbose) {
-            LogInfoEx(LOG_RF, P25_TSDU_STR ", roaming SU inhibited by its home, suid = $%05X.$%03X.$%06X, wuid = %u",
-                suid.netId, suid.sysId, suid.unitId, wuid);
-        }
-
-        // a roaming SU is away from its home, so the command takes the extended format (TIA-102.AABC-E 6.2.6), from
-        //  the FNE reserved source address of this system
-        m_p25->m_control->writeRF_TSDU_Ext_Func_Extended(ExtendedFunctions::INHIBIT, WUID_FNE, m_p25->m_siteData.netId(),
-            m_p25->m_siteData.sysId(), wuid);
+    if (profile.inhibited && inhibitNow) {
+        airInhibit(suid, wuid);
     }
 
     // a roamer appears on the network only by its SUID
     if (m_p25->m_network != nullptr) {
         const network::roaming::SUID roamSuid = { suid.netId, suid.sysId, suid.unitId };
         m_p25->m_network->announceUnitRegistrationSUID(roamSuid);
+    }
+}
+
+/* Airs the radio inhibit of a roamer its home reports inhibited. */
+
+void RoamingUnitControl::airInhibit(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid)
+{
+    if (m_p25->m_control->m_verbose) {
+        LogInfoEx(LOG_RF, P25_TSDU_STR ", roaming SU inhibited by its home, suid = $%05X.$%03X.$%06X, wuid = %u",
+            suid.netId, suid.sysId, suid.unitId, wuid);
+    }
+
+    // a roaming SU is away from its home, so the command takes the extended format (TIA-102.AABC-E 6.2.6), from
+    //  the FNE reserved source address of this system
+    m_p25->m_control->writeRF_TSDU_Ext_Func_Extended(ExtendedFunctions::INHIBIT, WUID_FNE, m_p25->m_siteData.netId(),
+        m_p25->m_siteData.sysId(), wuid);
+}
+
+/* Airs the radio inhibit a location registration deferred. */
+
+void RoamingUnitControl::endLocationInhibit(const LocationRegistration& loc)
+{
+    if (loc.inhibit && m_p25->m_affiliations->isUnitReg(loc.wuid)) {
+        const lookups::P25WuidLookup::SUID suid = { loc.suid.netId, loc.suid.sysId, loc.suid.unitId };
+        airInhibit(suid, loc.wuid);
     }
 }
 
@@ -891,8 +929,11 @@ bool RoamingUnitControl::processLocationOutcome(const network::roaming::SUID& ro
         return true;
     }
 
+    // the unit waits for LOC_REG_RSP once acknowledged (TIA-102.AABD-B 6.5.1.3), and a radio inhibit is not an answer
+    //  to its request (6.5.1.2), so the command follows the answer
     admitted = true;
-    announceAdmission(suid, loc.wuid, profile);
+    loc.inhibit = profile.inhibited;
+    announceAdmission(suid, loc.wuid, profile, false);
 
     // the unit does not affiliate again after a location registration (TIA-102.AABD-B 6.7), so this site takes over
     //  the affiliation it holds; a group of this system is held by the answer alone
@@ -942,6 +983,7 @@ bool RoamingUnitControl::processLocationOutcome(const network::roaming::SUID& ro
     LogWarning(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), group $%05X.$%03X.$%04X cannot be registered here, commanding registration, srcId = %u, dstId = %u",
         loc.sgid.netId, loc.sgid.sysId, loc.sgid.groupId, loc.wuid, loc.wgid);
     m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(loc.wuid, true);
+    endLocationInhibit(loc);
     return true;
 }
 
@@ -949,12 +991,10 @@ bool RoamingUnitControl::processLocationOutcome(const network::roaming::SUID& ro
 
 bool RoamingUnitControl::finishLocation(const LocationRegistration& loc)
 {
-    // the answer may be written long after the request, off the RF thread, so it carries the standard MFID
+    // the answer may be written long after the request, off the RF thread, so it carries the standard MFID; an
+    //  accepted answer announces the affiliation by SUID
     const bool accepted = m_p25->m_control->writeRF_TSDU_Loc_Reg_Rsp(loc.wuid, loc.wgid, loc.grp, true);
-    if (accepted) {
-        m_p25->m_roamingGroup->announceAffiliation(loc.wuid, loc.wgid);
-    }
-
+    endLocationInhibit(loc);
     return accepted;
 }
 

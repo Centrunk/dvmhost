@@ -1406,8 +1406,8 @@ and 0x0F, octet 9 of 0x15, octet 7 of 0x7F):
 | Code | Name | Purpose |
 |------|------|---------|
 | 0x00 | SUCCESS | success |
-| 0x18 | MME_SU_REG_DISALLOWED | the serving system is not permitted to serve the unit, or the home's RID ACL entry for the unit is disabled |
-| 0x1A | MME_SG_REG_DISALLOWED | the serving system is not authorized for the group |
+| 0x18 | MME_SU_REG_DISALLOWED | the serving system is not permitted to serve the unit, the home's RID ACL entry for the unit is disabled, or the unit or serving RFSS has a WACN ID in BEE00 - BEEFF |
+| 0x1A | MME_SG_REG_DISALLOWED | the serving system is not authorized for the group, or the group or serving RFSS has a WACN ID in BEE00 - BEEFF |
 | 0x1B | MME_MUST_CONFIRM_SU_PRESENCE | the home requires a confirmed presence (Presence 1) |
 | 0x1C | GEN_PROC_UNSUPPORTED | procedure not supported |
 | 0x21 | MME_SG_UNKNOWN | the group is not homed at the home, or is of no interest at the serving system |

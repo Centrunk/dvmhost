@@ -1810,6 +1810,24 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
         return;
     }
 
+    // A unit, group or serving RFSS of a WACN in BEE00 - BEEFF is never registered, relayed or recorded, whatever the
+    //  configuration holds (see AGENTS.md); a registration is refused as disallowed, anything else is dropped.
+    const bool groupRequest = P25Roaming::isGroup(msg.subFunc);
+    const uint32_t objectNetId = groupRequest ? msg.sgid.netId : msg.suid.netId;
+    if ((objectNetId >= ROAM_WACN_PROTECTED_START && objectNetId <= ROAM_WACN_PROTECTED_END) ||
+        (msg.serving.netId >= ROAM_WACN_PROTECTED_START && msg.serving.netId <= ROAM_WACN_PROTECTED_END)) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X names WACN $%05X (serving $%05X) in the protected range BEE00 - BEEFF, txnId = %08X, refused",
+            linkName(ingress), ingress.peerId, msg.subFunc, objectNetId, msg.serving.netId, msg.txnId);
+        if (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG) {
+            queueReply(actions, ingress, msg, RoamResult::MME_SU_REG_DISALLOWED);
+        }
+        else if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG) {
+            queueReply(actions, ingress, msg, RoamResult::MME_SG_REG_DISALLOWED);
+        }
+
+        return;
+    }
+
     // A unit Serving Registration or Deregistration names the serving RFSS that sent it. A site host is an RFSS of this
     //  system and never relays, so it names this system; one from another FNE naming this system is a loop or a forgery.
     //  Another FNE names the system it presented at login, or a system configured behind its link; any other system is
@@ -2098,9 +2116,13 @@ void P25RoamingService::forwardTowardHome(ActionList& actions, const P25RoamingL
     const uint32_t homeNetId = group ? msg.sgid.netId : msg.suid.netId;
     const uint32_t homeSysId = group ? msg.sgid.sysId : msg.suid.sysId;
 
+    // a home of a WACN in BEE00 - BEEFF is never reachable (see AGENTS.md); handleRequest() refuses such a request first
     P25RoamingLink egress;
     auto sys = m_systems.find(SUID::systemKey(homeNetId, homeSysId));
-    if (sys != m_systems.end()) {
+    if (homeNetId >= ROAM_WACN_PROTECTED_START && homeNetId <= ROAM_WACN_PROTECTED_END) {
+        egress = P25RoamingLink();
+    }
+    else if (sys != m_systems.end()) {
         egress = sys->second;
     }
     else if (m_upstreamDefault.valid()) {
@@ -2939,6 +2961,11 @@ void P25RoamingService::linkDownLocked(ActionList& actions, const P25RoamingLink
 bool P25RoamingService::systemLinkLocked(uint32_t netId, uint32_t sysId, P25RoamingLink& link) const
 {
     if (m_netId == 0U || m_sysId == 0U || isOwnSystem(netId, sysId) || !SUID::validIdentity(netId, sysId)) {
+        return false;
+    }
+
+    // a system of a WACN in BEE00 - BEEFF is never reachable (see AGENTS.md)
+    if (netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END) {
         return false;
     }
 

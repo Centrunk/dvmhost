@@ -10,6 +10,8 @@
 #include "common/network/roaming/P25Roaming.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cstdint>
 
 using namespace roamloop;
 using namespace network::roaming;
@@ -664,4 +666,150 @@ TEST_CASE("P25 roaming WUIDs: a roamer refused a group under strict roaming grou
     REQUIRE(FNETestHooks::findSuidRegistration(world.fneA.traffic, roamer, entry));
     CHECK(entry.talkgroup == 0U);
     CHECK(entry.peerId == HOST_A1_ID);
+}
+
+TEST_CASE("P25 roaming WUIDs: a roamer's location registration moves its group report and affiliation to the new site at once",
+    "[p25][roaming][wuid][locreg][roamloop-wuid]")
+{
+    using namespace p25::defines;
+
+    TwoSites world(true, false, true);
+    const SUID roamer = { WACN, SYS_B, ROAMER_X };
+    const uint32_t x = world.registerAt(world.hostA1, ROAMER_X);
+    REQUIRE(x == WUID_START);
+
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    groupAffRequest(x, SYS_B, GROUP_B, raw);
+    world.hostA1.rf(raw);
+    REQUIRE(world.fabric.pump());
+    REQUIRE(HostTestHooks::p25IsGroupAff(*world.hostA1.control, x, WGID_B));
+
+    network::P25RoamingService::HostGroupReport report;
+    REQUIRE(world.fneA.traffic.roaming()->hostGroupReport(HOST_A1_ID, roamer, report));
+
+    // the roamer moves to site 2 and registers its location there
+    CHECK(world.locRegAt(world.hostA2, x, WGID_B) == ResponseCode::ACCEPT);
+    CHECK_FALSE(world.commandedAt(world.hostA2, x));
+
+    // the new site reports the group homed elsewhere and announces the affiliation by SUID; the site the unit left
+    //  removes its report as it lets the unit go, without waiting for a refresh or the report expiry
+    CHECK(world.fneA.traffic.roaming()->hostGroupReport(HOST_A2_ID, roamer, report));
+    CHECK(report.sgid == network::roaming::SGID{ WACN, SYS_B, GROUP_B });
+    CHECK_FALSE(world.fneA.traffic.roaming()->hostGroupReport(HOST_A1_ID, roamer, report));
+    fne_lookups::P25ForeignAffiliationLookup::Entry entry;
+    REQUIRE(FNETestHooks::findSuidRegistration(world.fneA.traffic, roamer, entry));
+    CHECK(entry.peerId == HOST_A2_ID);
+    CHECK(entry.talkgroup == WGID_B);
+    CHECK_FALSE(HostTestHooks::p25IsGroupAff(*world.hostA1.control, x, WGID_B));
+}
+
+TEST_CASE("P25 roaming WUIDs: a location registration answers the roamer before airing the radio inhibit its home reports",
+    "[p25][roaming][wuid][locreg][inhibit][roamloop-wuid]")
+{
+    using namespace p25::defines;
+
+    // position on the air log of the first trunking block with an LCO, or of the first AMBT with an opcode
+    auto tsbkAt = [](const LoopbackHost& host, uint8_t lco) -> size_t {
+        for (size_t i = 0U; i < host.air.size(); i++) {
+            if (!host.air[i].tsbk.empty() && (host.air[i].tsbk[0U] & 0x3FU) == lco) {
+                return i;
+            }
+        }
+        return SIZE_MAX;
+    };
+    auto ambtAt = [](const LoopbackHost& host, uint8_t opcode) -> size_t {
+        for (size_t i = 0U; i < host.air.size(); i++) {
+            const AirFrame& f = host.air[i];
+            if (f.pduComplete && f.pduHeader.getFormat() == PDUFormatType::AMBT && f.pduHeader.getAMBTOpcode() == opcode) {
+                return i;
+            }
+        }
+        return SIZE_MAX;
+    };
+
+    const bool groupHomedElsewhere = GENERATE(false, true);
+    TwoSites world(true, false, true);
+    const uint32_t x = world.registerAt(world.hostA1, ROAMER_X);
+    REQUIRE(x == WUID_START);
+
+    uint32_t wgid = TG_LOCAL;
+    if (groupHomedElsewhere) {
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        groupAffRequest(x, SYS_B, GROUP_B, raw);
+        world.hostA1.rf(raw);
+        REQUIRE(world.fabric.pump());
+        REQUIRE(HostTestHooks::p25IsGroupAff(*world.hostA1.control, x, WGID_B));
+        wgid = WGID_B;
+    }
+
+    // the home inhibits the unit, then the unit moves to site 2
+    world.fneB.traffic.roaming()->recordRadioInhibit(ROAMER_X);
+    CHECK(world.locRegAt(world.hostA2, x, wgid) == ResponseCode::ACCEPT);
+
+    // ACK_RSP_FNE, then LOC_REG_RSP, and only then the extended radio inhibit from the FNE address (TIA-102.AABD-B
+    //  6.5.1.2, 6.5.1.3, 13.3)
+    const size_t ack = tsbkAt(world.hostA2, TSBKO::IOSP_ACK_RSP);
+    const size_t rsp = tsbkAt(world.hostA2, TSBKO::OSP_LOC_REG_RSP);
+    const size_t inhibit = ambtAt(world.hostA2, TSBKO::IOSP_EXT_FNCT);
+    REQUIRE(rsp != SIZE_MAX);
+    REQUIRE(inhibit != SIZE_MAX);
+    CHECK(ack < rsp);
+    CHECK(rsp < inhibit);
+    const std::vector<AirFrame> ext = world.hostA2.airedAMBT(TSBKO::IOSP_EXT_FNCT);
+    REQUIRE(ext.size() == 1U);
+    CHECK(ext[0U].pduHeader.getLLId() == x);
+    CHECK(((uint32_t)ext[0U].pduData[2U] << 8 | ext[0U].pduData[3U]) == ExtendedFunctions::INHIBIT);
+}
+
+TEST_CASE("P25 roaming WUIDs: a location registration whose WGID names a group homed elsewhere the old site did not report is commanded to register",
+    "[p25][roaming][wuid][locreg][roamloop-wuid]")
+{
+    using namespace p25::defines;
+
+    TwoSites world(true, false, true);
+    const SUID roamer = { WACN, SYS_B, ROAMER_X };
+    const uint32_t x = world.registerAt(world.hostA1, ROAMER_X);
+    REQUIRE(x == WUID_START);
+
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    groupAffRequest(x, SYS_B, GROUP_B, raw);
+    world.hostA1.rf(raw);
+    REQUIRE(world.fabric.pump());
+    REQUIRE(HostTestHooks::p25IsGroupAff(*world.hostA1.control, x, WGID_B));
+
+    // site 1's report is lost (the FNE dropped it, site 1 keeps the unit on the group)
+    world.hostA1.select();
+    REQUIRE(HostTestHooks::p25RoamingGroupClient(*world.hostA1.control)->release(x));
+    REQUIRE(world.fabric.pump());
+    network::P25RoamingService::HostGroupReport report;
+    REQUIRE_FALSE(world.fneA.traffic.roaming()->hostGroupReport(HOST_A1_ID, roamer, report));
+
+    // site 2 cannot tell the unit's group: it is not held on the talkgroup as a local group, but commanded to register
+    CHECK(world.locRegAt(world.hostA2, x, WGID_B) == 0xFFU);
+    CHECK(world.commandedAt(world.hostA2, x));
+    CHECK_FALSE(HostTestHooks::p25IsGroupAff(*world.hostA2.control, x, WGID_B));
+    CHECK(world.heldAt(world.hostA1, ROAMER_X) == x);
+}
+
+TEST_CASE("P25 roaming WUIDs: a roamer's location registration at the site that holds it announces its new affiliation by SUID",
+    "[p25][roaming][wuid][locreg][roamloop-wuid]")
+{
+    using namespace p25::defines;
+
+    TwoSites world(true);
+    const SUID roamer = { WACN, SYS_B, ROAMER_X };
+    const uint32_t x = world.registerAt(world.hostA1, ROAMER_X);
+    REQUIRE(x == WUID_START);
+    REQUIRE(world.locRegAt(world.hostA1, x, TG_LOCAL) == ResponseCode::ACCEPT);
+
+    fne_lookups::P25ForeignAffiliationLookup::Entry entry;
+    REQUIRE(FNETestHooks::findSuidRegistration(world.fneA.traffic, roamer, entry));
+    CHECK(entry.peerId == HOST_A1_ID);
+    CHECK(entry.talkgroup == TG_LOCAL);
+
+    // a location registration naming no group leaves the unit registered with no group at the FNE as well
+    REQUIRE(world.locRegAt(world.hostA1, x, 0U) == ResponseCode::ACCEPT);
+    REQUIRE(FNETestHooks::findSuidRegistration(world.fneA.traffic, roamer, entry));
+    CHECK(entry.peerId == HOST_A1_ID);
+    CHECK(entry.talkgroup == 0U);
 }
