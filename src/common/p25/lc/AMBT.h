@@ -107,6 +107,25 @@ namespace p25
              * @param[out] pduUserData P25 PDU user data
              */
             void encode(data::DataHeader& dataHeader, uint8_t* pduUserData);
+
+            /**
+             * @brief Internal helper to write the source and target identities shared by the two data block extended
+             *  formats of the unit-addressed control and status OSPs (ACK_RSP_FNE, CALL_ALRT, MSG_UPDT, STS_Q and
+             *  STS_UPDT): the source WACN ID in header octets 8 - 9, and in the data blocks the rest of the source
+             *  identity, the Source Address and the target identity. First data block octets 5 - 9 are left to the
+             *  message; the Target Address in the header is set by the caller after encode().
+             * @param[out] dataHeader P25 PDU data header.
+             * @param[out] pduUserData P25 PDU user data (two data blocks).
+             * @param srcNetId Source SU's home WACN ID.
+             * @param srcSysId Source SU's home System ID.
+             * @param srcUnitId Source SU's home Unit ID (Source ID).
+             * @param srcAddress Source SU's address at this site: its WUID, or 0 ("No unit") when it has none here.
+             * @param dstNetId Target SU's home WACN ID.
+             * @param dstSysId Target SU's home System ID.
+             * @param dstUnitId Target SU's home Unit ID (Target ID).
+             */
+            static void encodeExtendedIdentities(data::DataHeader& dataHeader, uint8_t* pduUserData, uint32_t srcNetId,
+                uint32_t srcSysId, uint32_t srcUnitId, uint32_t srcAddress, uint32_t dstNetId, uint32_t dstSysId, uint32_t dstUnitId);
         };
     } // namespace lc
 } // namespace p25

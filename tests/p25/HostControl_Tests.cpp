@@ -381,6 +381,155 @@ std::vector<std::vector<uint8_t>> drainTSBKs(p25::Control& control)
 }
 
 /**
+ * @brief Alternate multiple block trunking packet disassembled from a drained PDU frame.
+ */
+struct AiredAMBT {
+    p25::data::DataHeader header;               //!< Decoded PDU header.
+    std::vector<uint8_t> data;                  //!< Packet user data (data block octets, without the packet CRC-32).
+    size_t tsbksBefore = 0U;                    //!< Number of TSDUs drained before this packet.
+};
+
+/**
+ * @brief Drains queued RF frames, keeping every TSDU's raw bytes and every alternate multiple block trunking packet.
+ * @param control P25 controller.
+ * @param[out] tsbks Raw TSBK bytes of the drained TSDUs, in queue order.
+ * @param[out] ambts Disassembled alternate multiple block trunking packets, in queue order.
+ */
+static void drainTSBKsAndAMBTs(p25::Control& control, std::vector<std::vector<uint8_t>>& tsbks, std::vector<AiredAMBT>& ambts)
+{
+    using namespace p25::defines;
+
+    tsbks.clear();
+    ambts.clear();
+
+    uint8_t frame[P25_PDU_FRAME_LENGTH_BYTES + 2U];
+    uint32_t len = 0U;
+    for (uint32_t round = 0U; round < 64U; round++) {
+        // a PDU held by the native modem pacing guard is dispatched once the guard has run out (750 ms)
+        if (round > 0U) {
+            if (!HostTestHooks::p25RFPDUPaced(control)) {
+                break;
+            }
+
+            HostTestHooks::p25ClockData(control, 750U);
+        }
+
+        while ((len = control.getFrame(frame)) > 0U) {
+            if (frame[0U] == modem::TAG_EOT) {
+                continue;
+            }
+
+            if (len == P25_TSDU_FRAME_LENGTH_BYTES + 2U) {
+                std::unique_ptr<p25::lc::TSBK> tsbk = p25::lc::tsbk::TSBKFactory::createTSBK(frame + 2U);
+                if (tsbk != nullptr && tsbk->getDecodedRaw() != nullptr) {
+                    const uint8_t* raw = tsbk->getDecodedRaw();
+                    tsbks.push_back(std::vector<uint8_t>(raw, raw + P25_TSBK_LENGTH_BYTES));
+                }
+                continue;
+            }
+
+            uint8_t bits[P25_PDU_FRAME_LENGTH_BYTES];
+            ::memset(bits, 0x00U, sizeof(bits));
+            const uint32_t bitLength = p25::P25Utils::decode(frame + 2U, bits, 0U, (len - 2U) * 8U);
+
+            p25::data::Assembler assembler;
+            bool complete = false;
+            for (uint32_t i = P25_PREAMBLE_LENGTH_BITS; i + P25_PDU_FEC_LENGTH_BITS <= bitLength; i += P25_PDU_FEC_LENGTH_BITS) {
+                uint8_t block[P25_PDU_FEC_LENGTH_BYTES];
+                ::memset(block, 0x00U, sizeof(block));
+                Utils::getBitRange(bits, block, i, P25_PDU_FEC_LENGTH_BITS);
+                if (!assembler.disassemble(block, P25_PDU_FEC_LENGTH_BYTES, i == P25_PREAMBLE_LENGTH_BITS)) {
+                    break;
+                }
+
+                complete = assembler.getComplete();
+                if (complete) {
+                    break;
+                }
+            }
+
+            if (complete && assembler.dataHeader.getFormat() == PDUFormatType::AMBT) {
+                uint8_t userData[P25_MAX_PDU_BLOCKS * P25_PDU_CONFIRMED_LENGTH_BYTES + 2U];
+                ::memset(userData, 0x00U, sizeof(userData));
+                const uint32_t userLen = assembler.getUserData(userData);
+
+                AiredAMBT ambt;
+                ambt.header = assembler.dataHeader;
+                ambt.data.assign(userData, userData + userLen);
+                ambt.tsbksBefore = tsbks.size();
+                ambts.push_back(ambt);
+            }
+        }
+    }
+
+    // a PDU written within the native-modem guard of the last one would wait for the guard
+    HostTestHooks::p25SetRFPDUPacing(control, 0U);
+}
+
+/**
+ * @brief Finds the first drained alternate multiple block trunking packet with the given opcode.
+ * @param ambts Drained packets.
+ * @param opcode Alternate trunking opcode (header octet 7, b5-b0).
+ * @returns const AiredAMBT* The packet, or nullptr when none was aired.
+ */
+static const AiredAMBT* findAMBT(const std::vector<AiredAMBT>& ambts, uint8_t opcode)
+{
+    for (const AiredAMBT& ambt : ambts) {
+        if (ambt.header.getAMBTOpcode() == opcode) {
+            return &ambt;
+        }
+    }
+
+    return nullptr;
+}
+
+/**
+ * @brief Checks the identities of an extended format two block OSP (ACK_RSP_FNE, CALL_ALRT, MSG_UPDT, STS_UPDT,
+ *  STS_Q): header target address and source WACN ID b19-b4; data octets 0-1 source WACN ID b3-b0 and System ID, 2-4
+ *  Source ID, 10-12 Source Address, 13-16 target WACN ID and System ID, 17-19 Target ID.
+ * @param ambt Drained packet.
+ * @param targetAddress Expected Target Address.
+ * @param srcNetId Expected source WACN ID.
+ * @param srcSysId Expected source System ID.
+ * @param srcUnitId Expected Source ID.
+ * @param srcAddress Expected Source Address (0 for "No unit").
+ * @param dstNetId Expected target WACN ID.
+ * @param dstSysId Expected target System ID.
+ * @param dstUnitId Expected Target ID.
+ */
+static void checkExtendedOSP(const AiredAMBT& ambt, uint32_t targetAddress, uint32_t srcNetId, uint32_t srcSysId, uint32_t srcUnitId,
+    uint32_t srcAddress, uint32_t dstNetId, uint32_t dstSysId, uint32_t dstUnitId)
+{
+    REQUIRE(ambt.data.size() >= 20U);
+    CHECK(ambt.header.getOutbound());
+    CHECK(ambt.header.getMFId() == p25::defines::MFG_STANDARD);
+    CHECK(ambt.header.getBlocksToFollow() == 2U);
+    CHECK(ambt.header.getLLId() == targetAddress);
+    CHECK(((uint32_t)ambt.header.getAMBTField8() << 12 | (uint32_t)ambt.header.getAMBTField9() << 4 | (ambt.data[0U] >> 4)) == srcNetId);
+    CHECK((((uint32_t)(ambt.data[0U] & 0x0FU) << 8) | ambt.data[1U]) == srcSysId);
+    CHECK(getUint24(ambt.data.data(), 2U) == srcUnitId);
+    CHECK(getUint24(ambt.data.data(), 10U) == srcAddress);
+    CHECK((getUint24(ambt.data.data(), 13U) >> 4) == dstNetId);
+    CHECK((getUint24(ambt.data.data(), 14U) & 0xFFFU) == dstSysId);
+    CHECK(getUint24(ambt.data.data(), 17U) == dstUnitId);
+}
+
+/**
+ * @brief Drains queued RF frames and returns whether an alternate multiple block trunking packet with the given opcode
+ *  was aired.
+ * @param control P25 controller.
+ * @param opcode Alternate trunking opcode (header octet 7, b5-b0).
+ * @returns bool True if such a packet was aired; otherwise, false.
+ */
+static bool airedAMBT(p25::Control& control, uint8_t opcode)
+{
+    std::vector<std::vector<uint8_t>> tsbks;
+    std::vector<AiredAMBT> ambts;
+    drainTSBKsAndAMBTs(control, tsbks, ambts);
+    return findAMBT(ambts, opcode) != nullptr;
+}
+
+/**
  * @brief Finds the last drained TSBK with the given LCO.
  * @param tsbks Drained raw TSBKs.
  * @param lco LCO to find.
@@ -5550,18 +5699,30 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         drainTSBKs(*harness.m_control);
         HostTestHooks::p25SetLastMFId(*harness.m_control, p25::defines::MFG_MOT);
         answerServingRegistration(harness, RoamResult::SUCCESS, RoamAccess::FULL, ROAM_FLAG_RADIO_INHIBITED);
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
         const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
         REQUIRE(rsp != nullptr);
         CHECK((*rsp)[1U] == p25::defines::MFG_STANDARD);
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::ACCEPT);
-        // EXT_FNCT CMD: octets 2-3 function ($007F inhibit), 4-6 argument, 7-9 target (the WUID)
-        const std::vector<uint8_t>* ext = findTSBK(tsbks, p25::defines::TSBKO::IOSP_EXT_FNCT);
+        // a roamer is inhibited by the extended EXT_FNCT CMD: header target address the WUID, source WACN b19-b4;
+        //  data octets 0-1 source WACN b3-b0 and System ID, 2-3 function ($007F inhibit), 4-6 argument (the FNE)
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_EXT_FNCT) == nullptr);
+        const AiredAMBT* ext = findAMBT(ambts, p25::defines::TSBKO::IOSP_EXT_FNCT);
         REQUIRE(ext != nullptr);
-        CHECK((*ext)[1U] == p25::defines::MFG_STANDARD);
-        CHECK((*ext)[2U] == 0x00U);
-        CHECK((*ext)[3U] == 0x7FU);
-        CHECK(getUint24(ext->data(), 7U) == 9000000U);
+        REQUIRE(ext->data.size() >= 8U);
+        CHECK(ext->header.getMFId() == p25::defines::MFG_STANDARD);
+        CHECK(ext->header.getOutbound());
+        CHECK(ext->header.getBlocksToFollow() == 1U);
+        CHECK(ext->header.getLLId() == 9000000U);
+        CHECK(ext->header.getAMBTField8() == 0xBBU);
+        CHECK(ext->header.getAMBTField9() == 0x80U);
+        CHECK(ext->data[0U] == 0x00U);
+        CHECK(ext->data[1U] == 0x01U);
+        CHECK(ext->data[2U] == 0x00U);
+        CHECK(ext->data[3U] == 0x7FU);
+        CHECK(getUint24(ext->data.data(), 4U) == p25::defines::WUID_FNE);
 
         // a home failure code
         buildUnitRegRequest(0xBB800U, 0x002U, 1002U, raw);
@@ -5603,25 +5764,21 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         // the link is down, so the held roamer is re-accepted from its stored profile (AABD 13.3)
         harness.network()->deactivateRoamingForTest();
         REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        size_t accept = tsbks.size();
-        size_t inhibit = tsbks.size();
-        for (size_t i = 0U; i < tsbks.size(); i++) {
-            if ((tsbks[i][0U] & 0x3FU) == p25::defines::TSBKO::IOSP_U_REG && accept == tsbks.size()) {
-                accept = i;
-            }
-            if ((tsbks[i][0U] & 0x3FU) == p25::defines::TSBKO::IOSP_EXT_FNCT && inhibit == tsbks.size()) {
-                inhibit = i;
-            }
-        }
-        REQUIRE(accept < tsbks.size());
-        REQUIRE(inhibit < tsbks.size());
-        CHECK(accept < inhibit);
-        CHECK(((tsbks[accept][2U] >> 4) & 0x03U) == p25::defines::ResponseCode::ACCEPT);
-        CHECK(getUint24(tsbks[accept].data(), 7U) == 9000000U);
-        CHECK(tsbks[inhibit][1U] == p25::defines::MFG_STANDARD);
-        CHECK(tsbks[inhibit][3U] == 0x7FU);
-        CHECK(getUint24(tsbks[inhibit].data(), 7U) == 9000000U);
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        const std::vector<uint8_t>* accept = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
+        REQUIRE(accept != nullptr);
+        CHECK((((*accept)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::ACCEPT);
+        CHECK(getUint24(accept->data(), 7U) == 9000000U);
+        // the inhibit is the extended EXT_FNCT CMD addressed to the WUID
+        const AiredAMBT* inhibit = findAMBT(ambts, p25::defines::TSBKO::IOSP_EXT_FNCT);
+        REQUIRE(inhibit != nullptr);
+        REQUIRE(inhibit->data.size() >= 8U);
+        CHECK(inhibit->header.getMFId() == p25::defines::MFG_STANDARD);
+        CHECK(inhibit->header.getLLId() == 9000000U);
+        CHECK(inhibit->data[3U] == 0x7FU);
+        CHECK(inhibit->tsbksBefore > (size_t)(accept - tsbks.data()));
         p25::RoamingClient::Profile held;
         REQUIRE(HostTestHooks::p25RoamingClient(*harness.m_control)->roamerProfile(roamer, held));
         CHECK(held.access == RoamAccess::EMERGENCY_ONLY);
@@ -9335,6 +9492,40 @@ static std::unique_ptr<p25::lc::AMBT> buildCallAlertAMBT(uint32_t srcId, uint8_t
 }
 
 /**
+ * @brief Builds an inbound single block AMBT from hand-written header octets 8 - 9 and data block octets 0 - 7.
+ * @param opcode Alternate trunking opcode.
+ * @param llId Header Logical Link ID.
+ * @param octet8 Header octet 8.
+ * @param octet9 Header octet 9.
+ * @param data Data block octets 0 - 7.
+ * @returns std::unique_ptr<p25::lc::AMBT> Decoded AMBT.
+ */
+static std::unique_ptr<p25::lc::AMBT> buildInboundAMBT(uint8_t opcode, uint32_t llId, uint8_t octet8, uint8_t octet9, const uint8_t (&data)[8U])
+{
+    p25::data::DataHeader header;
+    header.setFormat(p25::defines::PDUFormatType::AMBT);
+    header.setSAP(p25::defines::PDUSAP::TRUNK_CTRL);
+    header.setMFId(p25::defines::MFG_STANDARD);
+    header.setOutbound(false);
+    header.setLLId(llId);
+    header.setBlocksToFollow(1U);
+    header.setAMBTOpcode(opcode);
+    header.setAMBTField8(octet8);
+    header.setAMBTField9(octet9);
+
+    uint8_t raw[p25::defines::P25_PDU_UNCONFIRMED_LENGTH_BYTES] = { 0U };
+    ::memcpy(raw, data, sizeof(data));
+
+    p25::data::DataBlock blocks[1U];
+    blocks[0U].setFormat(header);
+    blocks[0U].setData(raw);
+
+    std::unique_ptr<p25::lc::AMBT> ambt = p25::lc::tsbk::TSBKFactory::createAMBT(header, blocks);
+    REQUIRE(ambt != nullptr);
+    return ambt;
+}
+
+/**
  * @brief Prepares a control channel host with roaming negotiated, own unit 1001 registered, and a roamer of System
  *  $002 (Unit ID 2001) registered through its home as WUID 9000000.
  * @param harness Harness.
@@ -9409,15 +9600,30 @@ TEST_CASE("P25 supplementary data from a roamer is sent to the FNE, acknowledged
             // the request never reaches the network as a trunking block naming the WUID
             CHECK(harness.network()->tsduWriteCount() == tsduBefore);
 
-            // the target accepted: ACK_RSP_FNE sourced by the target unit (octets 4-6 the target)
+            // the target accepted: the roaming requester is away from its home, so the extended ACK_RSP_FNE names
+            //  the requester (target) and the own unit (source) by their full identities
             answerSd(harness, req, SuppDataResult::SUCCESS);
-            tsbks = drainTSBKs(*harness.m_control);
-            ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
-            REQUIRE(ack != nullptr);
-            CHECK(((*ack)[2U] & 0xC0U) == 0x80U);
-            CHECK(((*ack)[2U] & 0x3FU) == svc.lco);
-            CHECK(getUint24(ack->data(), 4U) == 1001U);
-            CHECK(getUint24(ack->data(), 7U) == 9000000U);
+            std::vector<AiredAMBT> ambts;
+            drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+            CHECK(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) == nullptr);
+            const AiredAMBT* ext = findAMBT(ambts, TSBKO::IOSP_ACK_RSP);
+            REQUIRE(ext != nullptr);
+            REQUIRE(ext->data.size() >= 20U);
+            CHECK(ext->header.getOutbound());
+            CHECK(ext->header.getBlocksToFollow() == 2U);
+            CHECK(ext->header.getLLId() == 9000000U);
+            CHECK(ext->header.getAMBTField8() == 0xBBU);                    // source WACN $BB800
+            CHECK(ext->header.getAMBTField9() == 0x80U);
+            CHECK(ext->data[0U] == 0x00U);                                  // source System $001
+            CHECK(ext->data[1U] == 0x01U);
+            CHECK(getUint24(ext->data.data(), 2U) == 1001U);                // Source ID
+            CHECK((ext->data[9U] & 0x3FU) == svc.lco);                      // Service Type
+            CHECK(getUint24(ext->data.data(), 10U) == 1001U);               // Source Address
+            CHECK(ext->data[13U] == 0xBBU);                                 // target WACN $BB800, System $002
+            CHECK(ext->data[14U] == 0x80U);
+            CHECK(ext->data[15U] == 0x00U);
+            CHECK(ext->data[16U] == 0x02U);
+            CHECK(getUint24(ext->data.data(), 17U) == 2001U);               // Target ID
             CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
         }
     }
@@ -9687,13 +9893,16 @@ TEST_CASE("P25 supplementary data to a unit of another system names it by its fu
     std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
     REQUIRE(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) != nullptr);
 
-    // the extended ACK_RSP_FNE is not encoded here: the acceptance is aired as sourced by the FNE
+    // the extended ACK_RSP_FNE names the requester (target) and the called unit (source, "No unit" as its address
+    //  here) by their full identities
     answerSd(harness, req, SuppDataResult::SUCCESS);
-    tsbks = drainTSBKs(*harness.m_control);
-    const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+    std::vector<AiredAMBT> ambts;
+    drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+    CHECK(findTSBK(tsbks, TSBKO::IOSP_ACK_RSP) == nullptr);
+    const AiredAMBT* ack = findAMBT(ambts, TSBKO::IOSP_ACK_RSP);
     REQUIRE(ack != nullptr);
-    CHECK(getUint24(ack->data(), 4U) == WUID_SYSTEM);
-    CHECK(getUint24(ack->data(), 7U) == 1001U);
+    checkExtendedOSP(*ack, 1001U, 0xBB800U, 0x5A3U, 3003U, 0U, 0xBB800U, 0x001U, 1001U);
+    CHECK((ack->data[9U] & 0x3FU) == TSBKO::IOSP_CALL_ALRT);
 }
 
 TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit and answered on its acknowledgement", "[p25][host][roaming][sd]")
@@ -9710,12 +9919,15 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
     uint8_t raw[P25_TSBK_LENGTH_BYTES];
 
     SECTION("Call_Alert_From_A_Roamer_Here_To_An_Own_Unit") {
+        // the source's home is not the destination's: the extended CALL_ALRT names both by their full identities
         injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own));
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* osp = findTSBK(tsbks, TSBKO::IOSP_CALL_ALRT);
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_CALL_ALRT) == nullptr);
+        const AiredAMBT* osp = findAMBT(ambts, TSBKO::IOSP_CALL_ALRT);
         REQUIRE(osp != nullptr);
-        CHECK(getUint24(osp->data(), 4U) == 1001U);
-        CHECK(getUint24(osp->data(), 7U) == 9000000U);
+        checkExtendedOSP(*osp, 1001U, 0xBB800U, 0x002U, 2001U, 9000000U, 0xBB800U, 0x001U, 1001U);
         CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
 
         // ACK_RSP_U from the unit: SD_RSP SUCCESS echoing the request
@@ -9733,12 +9945,12 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
         // a repeated request is answered again without airing anything
         injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own));
         CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size() == 2U);
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) == nullptr);
+        CHECK_FALSE(airedAMBT(*harness.m_control, TSBKO::IOSP_CALL_ALRT));
 
         // the record lingers, then goes: the same request is then delivered anew
         HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_SD_LINGER_MS);
         injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own));
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) != nullptr);
+        CHECK(airedAMBT(*harness.m_control, TSBKO::IOSP_CALL_ALRT));
         CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size() == 2U);
     }
 
@@ -9748,26 +9960,63 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
         msg.params[0U] = 0xBEU;
         msg.params[1U] = 0x01U;
         injectSd(harness, msg);
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* osp = findTSBK(tsbks, TSBKO::IOSP_MSG_UPDT);
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_MSG_UPDT) == nullptr);
+        const AiredAMBT* osp = findAMBT(ambts, TSBKO::IOSP_MSG_UPDT);
         REQUIRE(osp != nullptr);
-        CHECK(osp->at(2U) == 0xBEU);
-        CHECK(osp->at(3U) == 0x01U);
-        CHECK(getUint24(osp->data(), 4U) == 9000000U);
-        CHECK(getUint24(osp->data(), 7U) == 1002U);
+        checkExtendedOSP(*osp, 9000000U, 0xBB800U, 0x001U, 1002U, 1002U, 0xBB800U, 0x002U, 2001U);
+        CHECK(osp->data[5U] == 0xBEU);                                      // Message
+        CHECK(osp->data[6U] == 0x01U);
 
-        buildAckResponseUnit(9000000U, 1002U, TSBKO::IOSP_MSG_UPDT, raw);
-        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        // the roamer answers with the extended ACK_RSP_U naming the source by its full identity: header LLID the
+        //  responder, octet 8 the service type, octet 9 the target WACN ID b19 - b12; data octets 0 - 2 the rest of
+        //  the WACN ID and the System ID, 3 - 5 the Target ID
+        const uint8_t ack[8U] = { 0x80U, 0x00U, 0x01U, 0x00U, 0x03U, 0xEAU, 0x00U, 0x00U };
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control,
+            buildInboundAMBT(TSBKO::IOSP_ACK_RSP, 9000000U, TSBKO::IOSP_MSG_UPDT, 0xBBU, ack)));
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+    }
+
+    SECTION("Extended_Acknowledgement_Naming_Another_Source_Is_Not_Matched") {
+        SuppDataMessage msg = sdDelivery(SuppDataFunction::STATUS_UPDATE, SUID{ 0xBB800U, 0x001U, 1002U }, roamer);
+        msg.paramLen = 2U;
+        msg.params[0U] = 0x12U;
+        msg.params[1U] = 0x34U;
+        injectSd(harness, msg);
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        const AiredAMBT* osp = findAMBT(ambts, TSBKO::IOSP_STS_UPDT);
+        REQUIRE(osp != nullptr);
+        checkExtendedOSP(*osp, 9000000U, 0xBB800U, 0x001U, 1002U, 1002U, 0xBB800U, 0x002U, 2001U);
+        CHECK(osp->data[5U] == 0x12U);                                      // Status
+        CHECK(osp->data[6U] == 0x34U);
+
+        // an extended ACK_RSP_U naming Unit ID 1003 is not this delivery's acknowledgement, and it is not forwarded
+        const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+        const uint8_t other[8U] = { 0x80U, 0x00U, 0x01U, 0x00U, 0x03U, 0xEBU, 0x00U, 0x00U };
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control,
+            buildInboundAMBT(TSBKO::IOSP_ACK_RSP, 9000000U, TSBKO::IOSP_STS_UPDT, 0xBBU, other)));
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+        const uint8_t ack[8U] = { 0x80U, 0x00U, 0x01U, 0x00U, 0x03U, 0xEAU, 0x00U, 0x00U };
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control,
+            buildInboundAMBT(TSBKO::IOSP_ACK_RSP, 9000000U, TSBKO::IOSP_STS_UPDT, 0xBBU, ack)));
         CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
     }
 
     SECTION("Status_Query_Answered_With_The_Unit_Status") {
         injectSd(harness, sdDelivery(SuppDataFunction::STATUS_QUERY, roamer, own));
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* osp = findTSBK(tsbks, TSBKO::OSP_STS_Q);
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        CHECK(findTSBK(tsbks, TSBKO::OSP_STS_Q) == nullptr);
+        const AiredAMBT* osp = findAMBT(ambts, TSBKO::OSP_STS_Q);
         REQUIRE(osp != nullptr);
-        CHECK(getUint24(osp->data(), 4U) == 1001U);
-        CHECK(getUint24(osp->data(), 7U) == 9000000U);
+        checkExtendedOSP(*osp, 1001U, 0xBB800U, 0x002U, 2001U, 9000000U, 0xBB800U, 0x001U, 1001U);
 
         // STS_Q_RSP: octets 2-3 user and unit status, 4-6 target, 7-9 the responding unit
         buildUnitSdRequest(TSBKO::ISP_STS_Q_RSP, 1001U, 9000000U, 0x4321U, raw);
@@ -9779,19 +10028,46 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
         CHECK(rsp.params[1U] == 0x21U);
     }
 
-    SECTION("Radio_Inhibit_From_A_Source_With_No_Address_Here") {
-        // a console of another system: the system-directed extended function names the FNE as its argument
-        injectSd(harness, sdDelivery(SuppDataFunction::RADIO_INHIBIT, foreign, own));
-        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
-        const std::vector<uint8_t>* osp = findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT);
-        REQUIRE(osp != nullptr);
-        CHECK((((uint32_t)osp->at(2U) << 8) | osp->at(3U)) == ExtendedFunctions::INHIBIT);
-        CHECK(getUint24(osp->data(), 4U) == WUID_FNE);
-        CHECK(getUint24(osp->data(), 7U) == 1001U);
+    SECTION("Extended_Status_Query_Response_Answers_The_Query") {
+        injectSd(harness, sdDelivery(SuppDataFunction::STATUS_QUERY, roamer, own));
+        REQUIRE(airedAMBT(*harness.m_control, TSBKO::OSP_STS_Q));
 
+        // extended STS_Q_RSP: header LLID the responding unit, octets 8 - 9 the user and unit status; data octets
+        //  0 - 3 the target WACN ID $BB800 and System ID $002, 4 - 6 the Target ID 2001 ($0007D1)
+        const uint8_t data[8U] = { 0xBBU, 0x80U, 0x00U, 0x02U, 0x00U, 0x07U, 0xD1U, 0x00U };
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildInboundAMBT(TSBKO::ISP_STS_Q_RSP, 1001U, 0x56U, 0x78U, data)));
+        const SuppDataMessage rsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(rsp.result == SuppDataResult::SUCCESS);
+        REQUIRE(rsp.paramLen == 2U);
+        CHECK(rsp.params[0U] == 0x56U);
+        CHECK(rsp.params[1U] == 0x78U);
+    }
+
+    SECTION("Radio_Inhibit_From_A_Source_With_No_Address_Here") {
+        // a console of another system: the extended EXT_FNCT CMD carries its Source ID as the argument, qualified
+        //  by its home WACN ID and System ID
+        injectSd(harness, sdDelivery(SuppDataFunction::RADIO_INHIBIT, foreign, own));
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT) == nullptr);
+        const AiredAMBT* osp = findAMBT(ambts, TSBKO::IOSP_EXT_FNCT);
+        REQUIRE(osp != nullptr);
+        REQUIRE(osp->data.size() >= 8U);
+        CHECK(osp->header.getBlocksToFollow() == 1U);
+        CHECK(osp->header.getLLId() == 1001U);
+        CHECK(osp->header.getAMBTField8() == 0xBBU);
+        CHECK(osp->header.getAMBTField9() == 0x80U);
+        CHECK(osp->data[0U] == 0x00U);
+        CHECK(osp->data[1U] == 0x03U);
+        CHECK((((uint32_t)osp->data[2U] << 8) | osp->data[3U]) == ExtendedFunctions::INHIBIT);
+        CHECK(getUint24(osp->data.data(), 4U) == 3003U);
+
+        // the extended EXT_FNCT_RSP: header LLID the responding unit, octets 8 - 9 and data octets 0 - 1 the
+        //  target WACN ID and System ID, 2 - 3 the function, 4 - 6 the argument (the target's Source ID)
         const uint32_t tsduBefore = harness.network()->tsduWriteCount();
-        buildExtFunctionResponse((uint16_t)ExtendedFunctions::INHIBIT_ACK, WUID_FNE, 1001U, raw);
-        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        const uint8_t data[8U] = { 0x00U, 0x03U, 0x00U, 0xFFU, 0x00U, 0x0BU, 0xBBU, 0x00U };
+        REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildInboundAMBT(TSBKO::IOSP_EXT_FNCT, 1001U, 0xBBU, 0x80U, data)));
         CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
         CHECK(harness.network()->tsduWriteCount() == tsduBefore);
     }
@@ -9817,11 +10093,11 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
 
     SECTION("No_Acknowledgement_Repeated_Then_Unsuccessful") {
         injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own));
-        REQUIRE(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) != nullptr);
+        REQUIRE(airedAMBT(*harness.m_control, TSBKO::IOSP_CALL_ALRT));
 
         // aired again each second, answered before the FNE's local timer
         HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) != nullptr);
+        CHECK(airedAMBT(*harness.m_control, TSBKO::IOSP_CALL_ALRT));
         CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
         HostTestHooks::p25ClockU2U(*harness.m_control, 1500U);
         const SuppDataMessage rsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
@@ -9842,7 +10118,7 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
         msg.result = SuppDataResult::SUCCESS;
         injectSd(harness, msg);
         HostTestHooks::p25ClockU2U(*harness.m_control, 1000U);
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) == nullptr);
+        CHECK_FALSE(airedAMBT(*harness.m_control, TSBKO::IOSP_CALL_ALRT));
         HostTestHooks::p25ClockU2U(*harness.m_control, 2000U);
         CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
     }
@@ -9850,7 +10126,7 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
     SECTION("Unit_Not_Registered_Here") {
         injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, SUID{ 0xBB800U, 0x001U, 1005U }));
         CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_SU_NR_AT_SERVING);
-        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_CALL_ALRT) == nullptr);
+        CHECK_FALSE(airedAMBT(*harness.m_control, TSBKO::IOSP_CALL_ALRT));
 
         injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, foreign, 0x2U));
         CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_SU_NR_AT_SERVING);
@@ -9874,14 +10150,26 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
             CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
         }
 
-        // the enhanced (eleven octet) radio unit monitor, and a call alert from a unit with no address here
+        // the enhanced (eleven octet) radio unit monitor
         SuppDataMessage msg = sdDelivery(SuppDataFunction::RADIO_UNIT_MONITOR, own, roamer, txnId++);
         msg.paramLen = 11U;
         injectSd(harness, msg);
         CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        CHECK(tsbks.empty());
+        CHECK(ambts.empty());
+
+        // a call alert from a unit with no address here is delivered in the extended format, naming the source by
+        //  its full identity and its Source Address as "No unit"
+        const size_t answers = sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size();
         injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, foreign, own, txnId++));
-        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
-        CHECK(drainTSBKs(*harness.m_control).empty());
+        CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).size() == answers);
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        const AiredAMBT* osp = findAMBT(ambts, TSBKO::IOSP_CALL_ALRT);
+        REQUIRE(osp != nullptr);
+        checkExtendedOSP(*osp, 1001U, 0xBB800U, 0x003U, 3003U, 0U, 0xBB800U, 0x001U, 1001U);
     }
 
     SECTION("Calling_Serving_Role_Not_Taken") {
@@ -9889,8 +10177,37 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
         msg.targetRole = SuppDataRole::CALLING_SERVING;
         injectSd(harness, msg);
         CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
-        CHECK(drainTSBKs(*harness.m_control).empty());
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        CHECK(tsbks.empty());
+        CHECK(ambts.empty());
     }
+}
+
+TEST_CASE("P25 extended status query response that answers no delivery is consumed with or without roaming", "[p25][host][roaming][sd]")
+{
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+    HostTestHooks::p25ConfigureU2U(*harness.m_control, false);                  // a control channel, roaming off
+    HostTestHooks::p25RegisterUnit(*harness.m_control, 1001U);
+    drainTSBKs(*harness.m_control);
+
+    // the local path reads only the abbreviated response; the extended one is not written to the network
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+    const uint8_t data[8U] = { 0xBBU, 0x80U, 0x00U, 0x01U, 0x00U, 0x03U, 0xEAU, 0x00U };
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildInboundAMBT(TSBKO::ISP_STS_Q_RSP, 1001U, 0x12U, 0x34U, data)));
+    CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+
+    prepareSuppData(harness);
+    drainTSBKs(*harness.m_control);
+    const uint32_t tsduRoaming = harness.network()->tsduWriteCount();
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*harness.m_control, buildInboundAMBT(TSBKO::ISP_STS_Q_RSP, 1001U, 0x12U, 0x34U, data)));
+    CHECK(harness.network()->tsduWriteCount() == tsduRoaming);
+    CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
 }
 
 TEST_CASE("P25 supplementary data control keeps its requests and deliveries consistent while the RF thread and the main loop run at once",

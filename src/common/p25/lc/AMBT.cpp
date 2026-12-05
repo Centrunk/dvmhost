@@ -216,3 +216,33 @@ void AMBT::encode(data::DataHeader& dataHeader, uint8_t* pduUserData)
         edac::CRC::addCRC32(pduUserData, P25_PDU_UNCONFIRMED_LENGTH_BYTES);
     }
 }
+
+/* Internal helper to write the source and target identities shared by the two data block extended OSP formats. */
+
+void AMBT::encodeExtendedIdentities(data::DataHeader& dataHeader, uint8_t* pduUserData, uint32_t srcNetId, uint32_t srcSysId,
+    uint32_t srcUnitId, uint32_t srcAddress, uint32_t dstNetId, uint32_t dstSysId, uint32_t dstUnitId)
+{
+    assert(pduUserData != nullptr);
+
+    // TIA-102.AABC-E Figures 6.2.1-4, 6.2.4-2, 6.2.10-2, 6.2.17-2 and 6.2.18-2 share this layout
+    dataHeader.setBlocksToFollow(2U);
+    dataHeader.setAMBTField8((srcNetId >> 12) & 0xFFU);                             // Source Network ID (b19-b12)
+    dataHeader.setAMBTField9((srcNetId >> 4) & 0xFFU);                              // Source Network ID (b11-b4)
+
+    /** Block 1 */
+    pduUserData[0U] = ((srcNetId & 0x0FU) << 4) +                                   // Source Network ID (b3-b0)
+        ((srcSysId >> 8) & 0x0FU);                                                  // Source System ID (b11-b8)
+    pduUserData[1U] = (srcSysId & 0xFFU);                                           // Source System ID (b7-b0)
+    SET_UINT24(srcUnitId, pduUserData, 2U);                                         // Source ID
+    pduUserData[10U] = ((srcAddress >> 16) & 0xFFU);                                // Source Address (b23-b16)
+    pduUserData[11U] = ((srcAddress >> 8) & 0xFFU);                                 // Source Address (b15-b8)
+
+    /** Block 2 */
+    pduUserData[12U] = (srcAddress & 0xFFU);                                        // Source Address (b7-b0)
+    pduUserData[13U] = ((dstNetId >> 12) & 0xFFU);                                  // Target Network ID (b19-b12)
+    pduUserData[14U] = ((dstNetId >> 4) & 0xFFU);                                   // Target Network ID (b11-b4)
+    pduUserData[15U] = ((dstNetId & 0x0FU) << 4) +                                  // Target Network ID (b3-b0)
+        ((dstSysId >> 8) & 0x0FU);                                                  // Target System ID (b11-b8)
+    pduUserData[16U] = (dstSysId & 0xFFU);                                          // Target System ID (b7-b0)
+    SET_UINT24(dstUnitId, pduUserData, 17U);                                        // Target ID
+}

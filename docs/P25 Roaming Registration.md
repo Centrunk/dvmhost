@@ -156,7 +156,8 @@ the roaming log.
    number, an untagged registration and a traffic-learned route stay in place.
 4. The site answers on air. Every message driven by the home's outcome uses the standard MFID.
    - Success with access full or emergency only: REG_ACCEPT with a WUID. Inhibited radios are then
-     inhibited by WUID. Any other access value is treated as no access, and a response with an
+     inhibited by WUID with the extended `EXT_FNCT_CMD` (source: the FNE address of this system). Any
+     other access value is treated as no access, and a response with an
      undefined access or flags value is rejected by the codec.
    - Success with access none, and every home failure code: REG_DENY.
    - FAILED: REG_DENY, or with `roamingAllowUnverified` REG_FAIL with a local WUID. A roamer the host
@@ -890,8 +891,9 @@ Called serving (`ROAM_CALL_SETUP` with role called serving):
 1. A called SU not registered at this site answers `VCE_SU_NOT_REG_BY_CALLED_SERV`; a called SU in
    a grant or another call answers `VCE_CALLED_SU_BUSY`; another role answers
    `GEN_PROC_UNSUPPORTED`. An in-call roaming segment follows the next section instead.
-2. Without the direct flag the host sends an answer request (extended, naming the caller by SUID,
-   when the caller has no address here). Proceed continues; deny answers
+2. Without the direct flag the host sends an answer request. It is extended, naming the caller by
+   SUID, unless both units are own units named by their addresses; a roamer holding a WUID here is
+   named by its SUID too. Proceed continues; deny answers
    `VCE_CALLED_SU_REFUSE_CALL`; wait sends `ROAM_CALL_PROGRESS` ringing; no answer in 15 s answers
    `VCE_CALLED_SU_BUSY`. A Cancel Service Request from the called SU before the setup is answered
    (while it is alerted, or while the host waits for RF) answers `VCE_CALLED_SU_REFUSE_CALL` (BACA
@@ -1529,8 +1531,10 @@ Calling serving (requests from RF):
   identity, so this system's own peers see the alarm. A repeat of a pending request is
   acknowledged again but not sent again.
 - On `ROAM_SD_RSP` (matched by transaction ID, tag sequence and function):
-  - Success is aired as `ACK_RSP_FNE` sourced by the target unit (additional information = the
-    target's address here).
+  - Success is aired as `ACK_RSP_FNE` sourced by the target unit. Between two own units it is the
+    abbreviated form (additional information = the target's address here). Otherwise it is the
+    extended form, which names the requester and the target by their SUIDs (Source Address "No
+    unit" when the target has no address here).
   - A failure is aired as a deny with the reason from the table above.
   - A general response rejecting the request is aired as `DENY_SYS_UNSUPPORTED_SVC`.
   - With no answer within 5 s (longer than the FNE's own end-to-end timer) the request is denied
@@ -1541,12 +1545,17 @@ Destination serving (`ROAM_SD_REQ` with target role called serving):
 
 - Unit delivery: the destination must be registered at this site, or the host answers
   `SDE_SU_NR_AT_SERVING`. The source is named by its address here: its WUID when it roams here,
-  its Unit ID when it is an own unit. The host airs:
+  its Unit ID when it is an own unit. The OSP is abbreviated only when the source and the
+  destination are both own units; otherwise it is the extended form, which names both by their
+  SUIDs (a source with no address here has Source Address "No unit"). The host airs:
   - `CALL_ALRT`, `MSG_UPDT` or `STS_UPDT`, and waits for `ACK_RSP_U` from the unit for that
     service;
   - `STS_Q`, and waits for `STS_Q_RSP`; the two status octets go back as the response parameters;
   - `EXT_FNCT_CMD` check, inhibit or uninhibit, and waits for the matching `EXT_FNCT_RSP`
-    acknowledgement. A source with no address here is named by the FNE's WUID as the argument.
+    acknowledgement. The extended command carries the source's Unit ID as the argument with its
+    WACN ID and System ID.
+- The unit may answer in either form. An extended answer matches only when it names the delivery's
+  source by its SUID; one that matches no delivery is consumed and not forwarded.
 - The OSP is aired again every second. The unit's acknowledgement is answered `SUCCESS`.
   Without one by 2.5 s the host answers `SDE_UNSUCCESSFUL_FWD`.
 - `ROAM_SD_SRSP` ends the repeats.
@@ -1565,12 +1574,9 @@ Host limitations:
 - A console or other peer built without home identity support shows a roamer's alarm under the
   roamer's home Unit ID as an ordinary source ID; SysView shows it by the roamer's full identity.
   Older hosts, bridges and patch peers do not receive it at all (see "Emergency alarm visibility").
-- Units that have no address here can be named on air only by the extended (SUID) forms, and the
-  host does not encode the extended `ACK_RSP_FNE`, `CALL_ALRT`, `MSG_UPDT`, `STS_UPDT` or
-  `RAD_MON_CMD`. So:
-  - a success for such a target is acknowledged as sourced by the FNE;
-  - a delivery from such a source other than an extended function is answered
-    `SDE_UNSUCCESSFUL_FWD`.
+- The pending `ACK_RSP_FNE` (sourced by the FNE) stays abbreviated, also to a roamer. It names one
+  SU only, as the abbreviated form allows.
+- The host does not encode the extended `RAD_MON_CMD`.
 - The host cannot tell that an own unit is registered in another system (away). A request
   between own units keeps the local path.
 - Not sent from RF:
@@ -1632,9 +1638,8 @@ The sections above describe each limitation in context. In summary:
 - In-call roaming to a site that already serves the other party takes a second voice channel.
 - A roaming SU's emergency alarm is not aired at a conventional or DVRS site (the roamer has no
   address there); consoles and SysView still receive it.
-- Hosts do not encode the extended (SUID) forms of call alert, message, status, radio unit monitor or
-  `ACK_RSP_FNE`, and several supplementary data services are not sent from RF or not delivered (see
-  "Supplementary data host behavior").
+- Hosts do not encode the extended (SUID) form of radio unit monitor, and several supplementary data
+  services are not sent from RF or not delivered (see "Supplementary data host behavior").
 - An own unit cannot reach an own unit served by another system, and a unit route learned over an
   upstream link is not recorded.
 - Whether subscribers follow the unit-to-unit grant that brings them back onto a call after in-call

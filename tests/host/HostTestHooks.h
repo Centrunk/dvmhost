@@ -363,6 +363,21 @@ public:
     static bool p25WriteUnitGrant(p25::Control& control, const p25::UnitParty& src, const p25::UnitParty& dst,
         uint8_t serviceOptions);
     /**
+     * @brief Airs an alternate multiple block trunking packet immediately, as the control channel helpers do.
+     * @param control P25 control instance.
+     * @param ambt Packet to air.
+     */
+    static void p25WriteAMBT(p25::Control& control, p25::lc::AMBT* ambt);
+    /**
+     * @brief Airs a P25 unit-to-unit answer request for a call set up by unit call control.
+     * @param control P25 control instance.
+     * @param caller Calling party (address and home identity).
+     * @param called Called party (address and home identity).
+     * @param serviceOptions Service options of the request.
+     */
+    static void p25WriteUUAnsReq(p25::Control& control, const p25::UnitParty& caller, const p25::UnitParty& called,
+        uint8_t serviceOptions);
+    /**
      * @brief Configures P25 unit-to-unit call-procedure policy for a test.
      * @param control P25 control instance.
      * @param availabilityCheck Flag indicating whether the availability check is enabled.

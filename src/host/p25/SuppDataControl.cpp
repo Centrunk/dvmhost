@@ -77,6 +77,9 @@ SuppDataControl::Delivery::Delivery() :
     req(),
     srcAddress(0U),
     dstAddress(0U),
+    extended(false),
+    srcIdentity(),
+    dstIdentity(),
     answered(false),
     answer(),
     elapsedMs(0U),
@@ -129,7 +132,24 @@ bool SuppDataControl::processRF(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId)
         }
 
         runActions(actions);
-        return handled;
+
+        if (handled) {
+            return true;
+        }
+
+        // the local path takes only the abbreviated status query response; an extended response that answers a unit
+        //  of another system and matches no delivery is not forwarded either
+        if (dynamic_cast<lc::AMBT*>(tsbk) != nullptr) {
+            const bool otherSystem = m_p25->m_allowRoaming &&
+                (tsbk->getNetId() != m_p25->m_siteData.netId() || tsbk->getSysId() != m_p25->m_siteData.sysId());
+            if (tsbk->getLCO() == TSBKO::ISP_STS_Q_RSP || otherSystem) {
+                LogWarning(LOG_RF, P25_TSDU_STR ", %s, extended response matches no delivery, not forwarded, srcId = %u, dstId = %u",
+                    tsbk->toString(true).c_str(), srcId, dstId);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     case TSBKO::IOSP_CALL_ALRT:
@@ -791,23 +811,30 @@ void SuppDataControl::airResult(const Request& req, uint8_t result)
         return;
     }
 
-    // the target accepted: ACK_RSP_FNE sourced by the target unit (TIA-102.AABD-B 10.1.5, 10.2.5, 10.3.5, 10.5.6)
-    if (req.dest.address != 0U) {
-        std::unique_ptr<IOSP_ACK_RSP> iosp = std::make_unique<IOSP_ACK_RSP>();
-        iosp->setAIV(true);
-        iosp->setEX(false);
-        iosp->setSrcId(req.source.address);
-        iosp->setDstId(req.dest.address);
-        iosp->setService(req.lco);
-        m_p25->m_control->writeRF_TSDU_SBF_Imm(iosp.get(), true);
+    // the target accepted: ACK_RSP_FNE addressed to the requesting SU as its target and sourced by the called SU
+    //  (TIA-102.AABD-B 10.1.5, 10.2.5, 10.3.5, 10.5.6); naming two SUs, the abbreviated format serves only a requester
+    //  at its home with a called SU of that home, otherwise the extended format names both by their full identities
+    //  (TIA-102.AABC-E 6.2.1)
+    if (!UnitParty::isPlainPair(req.source, req.dest)) {
+        std::unique_ptr<MBT_IOSP_ACK_RSP> osp = std::make_unique<MBT_IOSP_ACK_RSP>();
+        osp->setService(req.lco);
+        osp->setSrcId(req.dest.address);
+        osp->setSrcIdentity(req.dest.suid.netId, req.dest.suid.sysId, req.dest.suid.unitId);
+        osp->setDstId(req.source.address);
+        osp->setDstIdentity(req.source.suid.netId, req.source.suid.sysId, req.source.suid.unitId);
+        m_p25->m_control->writeRF_TSDU_AMBT(osp.get(), true);
         return;
     }
 
-    // a target with no address here can be named only by the extended ACK_RSP_FNE, which this host does not encode;
-    //  the acceptance is aired as sourced by the FNE
-    LogWarning(LOG_RF, "P25 ROAMING SD, %s accepted by a unit with no address here, acknowledged as sourced by the FNE, srcId = %u",
-        P25RoamingSuppData::functionName(req.function), req.source.address);
-    m_p25->m_control->writeRF_TSDU_ACK_FNE(req.source.address, req.lco, false, true);
+    // the abbreviated ACK_RSP_FNE carries the requester in the Target Address and the called SU in the Additional
+    //  Information
+    std::unique_ptr<IOSP_ACK_RSP> iosp = std::make_unique<IOSP_ACK_RSP>();
+    iosp->setAIV(true);
+    iosp->setEX(false);
+    iosp->setSrcId(req.source.address);
+    iosp->setDstId(req.dest.address);
+    iosp->setService(req.lco);
+    m_p25->m_control->writeRF_TSDU_SBF_Imm(iosp.get(), true);
 }
 
 /* Handles an SD_REQ asking this host for the destination serving role. */
@@ -831,6 +858,8 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
     uint32_t ackValue = 0U;
     bool delivered = false;
     uint32_t srcAddress = 0U;
+    UnitParty source;
+    bool extended = false;
     if (msg.groupDest) {
         m_p25->roamingContext(serving);
         groupHere = m_p25->resolveRoamingGroup(msg.destGroup.netId, msg.destGroup.sysId, msg.destGroup.groupId, wgid);
@@ -843,14 +872,19 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
 
         // the source is named by its address here: its WUID when it roams here, its Unit ID when it is an own unit; a
         //  system-directed extended function names the FNE when the source has no address here
-        UnitParty source;
-        if (m_p25->homeUnitParty(msg.source, source)) {
+        const bool sourceKnown = m_p25->homeUnitParty(msg.source, source);
+        if (sourceKnown) {
             srcAddress = source.address;
         }
 
         if (srcAddress == 0U && ackLco == TSBKO::IOSP_EXT_FNCT) {
             srcAddress = WUID_FNE;
         }
+
+        // the abbreviated formats serve only a destination at its home whose source shares that home; otherwise the
+        //  extended format names both parties by their full identities (TIA-102.AABC-E 6.2.4, 6.2.6, 6.2.10, 6.2.17,
+        //  6.2.18)
+        extended = destHere && sourceKnown && !UnitParty::isPlainPair(source, dest);
     }
 
     ActionList actions;
@@ -911,8 +945,8 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
                     dest.address);
                 answerDelivery(actions, delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
             }
-            else if (srcAddress == 0U) {
-                // the extended (SUID-addressed) outbound forms are not encoded by this host
+            else if (srcAddress == 0U && !extended) {
+                // only the extended formats name a source with no address here
                 LogWarning(LOG_NET, "P25 ROAMING SD, %s source has no address here, not delivered, dstId = %u",
                     P25RoamingSuppData::functionName(msg.function), dest.address);
                 answerDelivery(actions, delivery, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
@@ -920,6 +954,9 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
             else {
                 delivery.srcAddress = srcAddress;
                 delivery.dstAddress = dest.address;
+                delivery.extended = extended;
+                delivery.srcIdentity = source.suid;
+                delivery.dstIdentity = dest.suid;
                 const Delivery aired = delivery;
                 actions.push_back([this, aired]() { airDelivery(aired); });
             }
@@ -935,9 +972,21 @@ bool SuppDataControl::airDelivery(const Delivery& delivery)
 {
     const SuppDataMessage& msg = delivery.req;
     ControlSignaling* control = m_p25->m_control;
+    const SUID& src = delivery.srcIdentity;
+    const SUID& dst = delivery.dstIdentity;
     switch (msg.function) {
     case SuppDataFunction::CALL_ALERT:
     {
+        if (delivery.extended) {
+            std::unique_ptr<MBT_IOSP_CALL_ALRT> osp = std::make_unique<MBT_IOSP_CALL_ALRT>();
+            osp->setSrcId(delivery.srcAddress);
+            osp->setDstId(delivery.dstAddress);
+            osp->setSrcIdentity(src.netId, src.sysId, src.unitId);
+            osp->setDstIdentity(dst.netId, dst.sysId, dst.unitId);
+            control->writeRF_TSDU_AMBT(osp.get(), true);
+            return true;
+        }
+
         std::unique_ptr<IOSP_CALL_ALRT> osp = std::make_unique<IOSP_CALL_ALRT>();
         osp->setSrcId(delivery.srcAddress);
         osp->setDstId(delivery.dstAddress);
@@ -946,26 +995,58 @@ bool SuppDataControl::airDelivery(const Delivery& delivery)
     }
     case SuppDataFunction::SHORT_MESSAGE:
     {
+        const uint16_t message = GET_UINT16(msg.params, 0U);
+        if (delivery.extended) {
+            std::unique_ptr<MBT_IOSP_MSG_UPDT> osp = std::make_unique<MBT_IOSP_MSG_UPDT>();
+            osp->setSrcId(delivery.srcAddress);
+            osp->setDstId(delivery.dstAddress);
+            osp->setSrcIdentity(src.netId, src.sysId, src.unitId);
+            osp->setDstIdentity(dst.netId, dst.sysId, dst.unitId);
+            osp->setMessage(message);
+            control->writeRF_TSDU_AMBT(osp.get(), true);
+            return true;
+        }
+
         std::unique_ptr<IOSP_MSG_UPDT> osp = std::make_unique<IOSP_MSG_UPDT>();
         osp->setSrcId(delivery.srcAddress);
         osp->setDstId(delivery.dstAddress);
-        const uint16_t message = GET_UINT16(msg.params, 0U);
         osp->setMessage(message);
         control->writeRF_TSDU_SBF_Imm(osp.get(), true);
         return true;
     }
     case SuppDataFunction::STATUS_UPDATE:
     {
+        const uint16_t status = GET_UINT16(msg.params, 0U);
+        if (delivery.extended) {
+            std::unique_ptr<MBT_IOSP_STS_UPDT> osp = std::make_unique<MBT_IOSP_STS_UPDT>();
+            osp->setSrcId(delivery.srcAddress);
+            osp->setDstId(delivery.dstAddress);
+            osp->setSrcIdentity(src.netId, src.sysId, src.unitId);
+            osp->setDstIdentity(dst.netId, dst.sysId, dst.unitId);
+            osp->setStatus(status);
+            control->writeRF_TSDU_AMBT(osp.get(), true);
+            return true;
+        }
+
         std::unique_ptr<IOSP_STS_UPDT> osp = std::make_unique<IOSP_STS_UPDT>();
         osp->setSrcId(delivery.srcAddress);
         osp->setDstId(delivery.dstAddress);
-        const uint16_t status = GET_UINT16(msg.params, 0U);
         osp->setStatus(status);
         control->writeRF_TSDU_SBF_Imm(osp.get(), true);
         return true;
     }
     case SuppDataFunction::STATUS_QUERY:
     {
+        if (delivery.extended) {
+            std::unique_ptr<MBT_OSP_STS_Q> osp = std::make_unique<MBT_OSP_STS_Q>();
+            osp->setSrcId(delivery.srcAddress);
+            osp->setDstId(delivery.dstAddress);
+            osp->setSrcIdentity(src.netId, src.sysId, src.unitId);
+            osp->setDstIdentity(dst.netId, dst.sysId, dst.unitId);
+            control->writeRF_TSDU_AMBT(osp.get(), true);
+            return true;
+        }
+
         std::unique_ptr<OSP_STS_Q> osp = std::make_unique<OSP_STS_Q>();
         osp->setSrcId(delivery.srcAddress);
         osp->setDstId(delivery.dstAddress);
@@ -973,14 +1054,21 @@ bool SuppDataControl::airDelivery(const Delivery& delivery)
         return true;
     }
     case SuppDataFunction::RADIO_CHECK:
-        control->writeRF_TSDU_Ext_Func(ExtendedFunctions::CHECK, delivery.srcAddress, delivery.dstAddress, true);
-        return true;
     case SuppDataFunction::RADIO_INHIBIT:
-        control->writeRF_TSDU_Ext_Func(ExtendedFunctions::INHIBIT, delivery.srcAddress, delivery.dstAddress, true);
-        return true;
     case SuppDataFunction::RADIO_UNINHIBIT:
-        control->writeRF_TSDU_Ext_Func(ExtendedFunctions::UNINHIBIT, delivery.srcAddress, delivery.dstAddress, true);
+    {
+        const uint32_t func = (msg.function == SuppDataFunction::RADIO_CHECK) ? ExtendedFunctions::CHECK :
+            (msg.function == SuppDataFunction::RADIO_INHIBIT) ? ExtendedFunctions::INHIBIT : ExtendedFunctions::UNINHIBIT;
+
+        // the extended format carries the source's Source ID as the argument, qualified by its home system
+        if (delivery.extended) {
+            control->writeRF_TSDU_Ext_Func_Extended(func, src.unitId, src.netId, src.sysId, delivery.dstAddress);
+            return true;
+        }
+
+        control->writeRF_TSDU_Ext_Func(func, delivery.srcAddress, delivery.dstAddress, true);
         return true;
+    }
     default:
         return false;
     }
@@ -1022,10 +1110,19 @@ bool SuppDataControl::processAcknowledgement(ActionList& actions, lc::TSBK* tsbk
             continue;
         }
 
+        // an extended response names the unit it answers by its full identity (TIA-102.AABC-E 6.1.1.2, 6.1.7.2,
+        //  6.1.14.2): the delivery's source
+        const bool extendedRsp = dynamic_cast<lc::AMBT*>(tsbk) != nullptr;
+        const SUID& src = delivery.srcIdentity;
+
         switch (ackLco) {
         case TSBKO::IOSP_ACK_RSP:
             // ACK_RSP_U from the destination SU, addressed to the source (TIA-102.AABD-B 10.1.4, 10.2.4, 10.3.4, 10.5.5)
-            if (tsbk->getSrcId() != delivery.dstAddress || tsbk->getService() != (uint8_t)ackValue ||
+            if (tsbk->getSrcId() != delivery.dstAddress || tsbk->getService() != (uint8_t)ackValue) {
+                continue;
+            }
+
+            if (extendedRsp ? (tsbk->getNetId() != src.netId || tsbk->getSysId() != src.sysId || tsbk->getDstId() != src.unitId) :
                 (tsbk->getAIV() && tsbk->getDstId() != delivery.srcAddress)) {
                 continue;
             }
@@ -1035,13 +1132,26 @@ bool SuppDataControl::processAcknowledgement(ActionList& actions, lc::TSBK* tsbk
 
         case TSBKO::ISP_STS_Q_RSP:
         {
-            ISP_STS_Q_RSP* rsp = dynamic_cast<ISP_STS_Q_RSP*>(tsbk);
-            if (rsp == nullptr || tsbk->getSrcId() != delivery.dstAddress) {
+            // user status and unit status, the s-qry response parameters (BACD 3.9.6 Table 9)
+            uint16_t status = 0U;
+            if (ISP_STS_Q_RSP* rsp = dynamic_cast<ISP_STS_Q_RSP*>(tsbk)) {
+                status = rsp->getStatus();
+            }
+            else if (MBT_ISP_STS_Q_RSP* ext = dynamic_cast<MBT_ISP_STS_Q_RSP*>(tsbk)) {
+                if (ext->getNetId() != src.netId || ext->getSysId() != src.sysId || ext->getDstId() != src.unitId) {
+                    continue;
+                }
+
+                status = ext->getStatus();
+            }
+            else {
                 continue;
             }
 
-            // user status and unit status, the s-qry response parameters (BACD 3.9.6 Table 9)
-            const uint16_t status = rsp->getStatus();
+            if (tsbk->getSrcId() != delivery.dstAddress) {
+                continue;
+            }
+
             uint8_t params[2U];
             SET_UINT16(status, params, 0U);
             answerDelivery(actions, delivery, SuppDataResult::SUCCESS, params, 2U);
@@ -1050,9 +1160,24 @@ bool SuppDataControl::processAcknowledgement(ActionList& actions, lc::TSBK* tsbk
 
         case TSBKO::IOSP_EXT_FNCT:
         {
-            // EXT_FNCT_RSP: the responding unit is in the source address field (TIA-102.AABC-D 6.1.7)
-            IOSP_EXT_FNCT* rsp = dynamic_cast<IOSP_EXT_FNCT*>(tsbk);
-            if (rsp == nullptr || tsbk->getDstId() != delivery.dstAddress || rsp->getExtendedFunction() != ackValue) {
+            // EXT_FNCT_RSP: the responding unit is in the source address field (TIA-102.AABC-D 6.1.7); the extended
+            //  form's argument is the Target ID of the unit that sent the command
+            uint32_t function = 0U;
+            if (IOSP_EXT_FNCT* rsp = dynamic_cast<IOSP_EXT_FNCT*>(tsbk)) {
+                function = rsp->getExtendedFunction();
+            }
+            else if (MBT_IOSP_EXT_FNCT* ext = dynamic_cast<MBT_IOSP_EXT_FNCT*>(tsbk)) {
+                if (ext->getNetId() != src.netId || ext->getSysId() != src.sysId || ext->getSrcId() != src.unitId) {
+                    continue;
+                }
+
+                function = ext->getExtendedFunction();
+            }
+            else {
+                continue;
+            }
+
+            if (tsbk->getDstId() != delivery.dstAddress || function != ackValue) {
                 continue;
             }
 

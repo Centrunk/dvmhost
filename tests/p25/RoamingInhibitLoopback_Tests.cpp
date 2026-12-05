@@ -222,15 +222,23 @@ namespace {
         }
 
         /**
-         * @brief Gets the extended function trunking blocks host B1 aired to the target unit.
+         * @brief Counts the extended function commands host B1 aired to the target unit. The source is a unit of
+         *  system A, so each is the extended format: header target address the target unit and source WACN ID
+         *  b19-b4, data octets 0-1 the source WACN ID b3-b0 and System ID, 2-3 the function, 4-6 the argument (the
+         *  source's Source ID).
          * @param function Extended function.
          * @returns size_t Number aired.
          */
         size_t airedAtB(uint32_t function) const
         {
             size_t count = 0U;
-            for (const std::vector<uint8_t>& tsbk : hostB1.aired(p25::defines::TSBKO::IOSP_EXT_FNCT)) {
-                if ((((uint32_t)tsbk[2U] << 8) | tsbk[3U]) == function && get24(tsbk, 7U) == HOME_UNIT_B) {
+            for (const AirFrame& ext : hostB1.airedAMBT(p25::defines::TSBKO::IOSP_EXT_FNCT)) {
+                const std::vector<uint8_t>& d = ext.pduData;
+                const uint32_t netId = ((uint32_t)ext.pduHeader.getAMBTField8() << 12) |
+                    ((uint32_t)ext.pduHeader.getAMBTField9() << 4) | (d[0U] >> 4);
+                const uint32_t sysId = ((uint32_t)(d[0U] & 0x0FU) << 8) | d[1U];
+                if (ext.pduHeader.getLLId() == HOME_UNIT_B && ((((uint32_t)d[2U] << 8) | d[3U]) == function) &&
+                    get24(d, 4U) == OWN_A && netId == WACN && sysId == SYS_A) {
                     count++;
                 }
             }

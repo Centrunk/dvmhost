@@ -146,8 +146,14 @@ namespace p25
         struct Delivery {
             network::roaming::SuppDataMessage req; //!< SD_REQ as received.
             uint32_t srcAddress;                //!< Address the source is named by on air (WUID_FNE for a
-                                                //!<  system-directed extended function).
+                                                //!<  system-directed extended function in the abbreviated format;
+                                                //!<  0, "No unit", for a source with no address here).
             uint32_t dstAddress;                //!< Address of the destination SU here.
+            bool extended;                      //!< Flag indicating the OSP takes the extended format, which names
+                                                //!<  both parties by their full identities: either party is a unit
+                                                //!<  of another system or roams here.
+            network::roaming::SUID srcIdentity; //!< Home identity of the source (this system for an own unit).
+            network::roaming::SUID dstIdentity; //!< Home identity of the destination SU.
             bool answered;                      //!< Flag indicating SD_RSP was sent.
             network::roaming::SuppDataMessage answer; //!< SD_RSP sent (repeated for a repeated request).
             uint32_t elapsedMs;                 //!< Time since the request arrived (or since the answer, once

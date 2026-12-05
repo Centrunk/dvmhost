@@ -3601,26 +3601,22 @@ void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const Un
 
     // a called unit with no address here is not at this site; the request only goes to the network
     if (dstId != 0U) {
-        if (srcId == 0U) {
-            // a calling unit with no address here is named on air by its full identity
-            std::unique_ptr<MBT_IOSP_UU_ANS> osp = std::make_unique<MBT_IOSP_UU_ANS>();
-            osp->setMFId(mfId);
-            osp->setDstId(dstId);
-            osp->setSourceIdentity(caller.suid.netId, caller.suid.sysId, caller.suid.unitId);
-            osp->setEmergency(iosp->getEmergency());
-            osp->setEncrypted(iosp->getEncrypted());
-            osp->setPriority(iosp->getPriority());
+        // the abbreviated format serves only two units at their common home (TIA-102.AABC-E 4.2.4.1); otherwise the
+        //  extended format names the calling unit by its full identity (4.2.4.2)
+        std::unique_ptr<MBT_IOSP_UU_ANS> osp = std::make_unique<MBT_IOSP_UU_ANS>();
+        osp->setMFId(mfId);
+        osp->setDstId(dstId);
+        osp->setSourceIdentity(caller.suid.netId, caller.suid.sysId, caller.suid.unitId);
+        osp->setEmergency(iosp->getEmergency());
+        osp->setEncrypted(iosp->getEncrypted());
+        osp->setPriority(iosp->getPriority());
 
-            if (m_verbose) {
-                LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, caller $%05X.$%03X.%u, dstId = %u", osp->toString().c_str(),
-                    caller.suid.netId, caller.suid.sysId, caller.suid.unitId, dstId);
-            }
+        if (m_verbose) {
+            LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, caller $%05X.$%03X.%u, dstId = %u", osp->toString().c_str(),
+                caller.suid.netId, caller.suid.sysId, caller.suid.unitId, dstId);
+        }
 
-            writeRF_TSDU_AMBT(osp.get(), true);
-        }
-        else {
-            writeRF_TSDU_SBF_Imm(iosp.get(), true);
-        }
+        writeRF_TSDU_AMBT(osp.get(), true);
     }
 }
 
@@ -3670,6 +3666,38 @@ void ControlSignaling::writeRF_TSDU_ACK_FNE_WUID(uint32_t srcId, uint32_t servic
     }
 
     writeRF_TSDU_ACK_FNE(srcId, service, true, noNetwork);
+}
+
+/* Helper to write an extended function command in the extended format. */
+
+void ControlSignaling::writeRF_TSDU_Ext_Func_Extended(uint32_t func, uint32_t arg, uint32_t srcNetId, uint32_t srcSysId, uint32_t dstId)
+{
+    std::unique_ptr<MBT_IOSP_EXT_FNCT> osp = std::make_unique<MBT_IOSP_EXT_FNCT>();
+    osp->setExtendedFunction(func);
+    osp->setSrcId(arg);
+    osp->setDstId(dstId);
+    osp->setSrcSystem(srcNetId, srcSysId);
+
+    if (m_verbose) {
+        LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, op = $%04X, src = $%05X.$%03X, arg = %u, tgt = %u",
+            osp->toString().c_str(), func, srcNetId, srcSysId, arg, dstId);
+    }
+
+    switch (func) {
+    case ExtendedFunctions::CHECK:
+        ::ActivityLogEx(LOG_P25, true, "radio check request from %u ($%05X.$%03X) to %u", arg, srcNetId, srcSysId, dstId);
+        break;
+    case ExtendedFunctions::INHIBIT:
+        ::ActivityLogEx(LOG_P25, true, "radio inhibit request from %u ($%05X.$%03X) to %u", arg, srcNetId, srcSysId, dstId);
+        break;
+    case ExtendedFunctions::UNINHIBIT:
+        ::ActivityLogEx(LOG_P25, true, "radio uninhibit request from %u ($%05X.$%03X) to %u", arg, srcNetId, srcSysId, dstId);
+        break;
+    default:
+        break;
+    }
+
+    writeRF_TSDU_AMBT(osp.get(), true);
 }
 
 /* Helper to write a deny packet. */

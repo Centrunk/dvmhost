@@ -343,6 +343,8 @@ std::unique_ptr<AMBT> TSBKFactory::createAMBT(const data::DataHeader& dataHeader
         MBT_IS_AMBT return decode(new MBT_ISP_CAN_SRV_REQ(), dataHeader, blocks);
     case TSBKO::IOSP_EXT_FNCT:
         MBT_IS_AMBT return decode(new MBT_IOSP_EXT_FNCT(), dataHeader, blocks);
+    case TSBKO::ISP_STS_Q_RSP:
+        MBT_IS_AMBT return decode(new MBT_ISP_STS_Q_RSP(), dataHeader, blocks);
     case TSBKO::ISP_AUTH_RESP_M:
         MBT_IS_AMBT return decode(new MBT_ISP_AUTH_RESP_M(), dataHeader, blocks);
     case TSBKO::ISP_AUTH_SU_DMD:
