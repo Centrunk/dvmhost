@@ -589,7 +589,8 @@ P25RoamingCallService::PartyView P25RoamingCallService::viewParty(const SUID& su
     view.own = suid.netId == netId && suid.sysId == sysId;
     if (view.own) {
         view.authorized = m_host->isHomeUnitAuthorized(suid.unitId);
-        view.inhibited = m_host->isHomeUnitInhibited(suid.unitId);
+        view.known = m_host->isHomeUnitKnown(suid.unitId);
+        view.inhibited = m_roaming->isHomeUnitInhibited(suid.unitId);
         view.localPeer = m_host->findLocalUnitPeer(suid.unitId);
         view.profile = m_host->homeUnitProfile(suid.unitId);
     }
@@ -1093,8 +1094,9 @@ void P25RoamingCallService::handleSetup(ActionList& actions, const P25RoamingLin
                 return;
             }
 
-            // calling home checks, in BACA 6.5.2.2 order; radio inhibited is a unit the RID ACL lists as disabled, and
-            //  the media resource check has no source at the FNE and never fails
+            // calling home checks, in BACA 6.5.2.2 order; radio inhibited is a unit recorded after an inhibit command, a
+            //  RID ACL entry that is disabled is a known unit not authorized to call, and the media resource check has no
+            //  source at the FNE and never fails
             const Location loc = locate(msg.calling, calling);
             const bool registered = ((call.roles & roleBit(CallRole::CALLING_SERVING)) != 0U) ||
                 (loc.kind == LOC_HOME_RECORD && loc.linkKey == ingress.key() && loc.serving == msg.origin);
@@ -1114,12 +1116,12 @@ void P25RoamingCallService::handleSetup(ActionList& actions, const P25RoamingLin
                 return;
             }
 
-            if (!calling.authorized) {
+            if (!calling.known) {
                 queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_CALLING_SU_UNKNOWN);
                 return;
             }
 
-            if ((calling.profile.unitCall & RoamUnitCall::INITIATE) == 0U) {
+            if (!calling.authorized || (calling.profile.unitCall & RoamUnitCall::INITIATE) == 0U) {
                 queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_CALLING_SU_NOT_AUTHOR);
                 return;
             }
@@ -1150,8 +1152,9 @@ void P25RoamingCallService::handleSetup(ActionList& actions, const P25RoamingLin
                 return;
             }
 
-            // called home checks, in BACA 6.5.2.3 order; the location comes from this home's own records only, and
-            //  radio inhibited is a unit the RID ACL lists as disabled
+            // called home checks, in BACA 6.5.2.3 order; the location comes from this home's own records only, radio
+            //  inhibited is a unit recorded after an inhibit command, and a RID ACL entry that is disabled is a known
+            //  unit not authorized to receive the call
             const Location loc = locate(msg.called, called);
             if (loc.kind != LOC_HOME_RECORD && loc.kind != LOC_LOCAL_PEER) {
                 queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_CALLED_SU_NOT_REG);
@@ -1163,12 +1166,12 @@ void P25RoamingCallService::handleSetup(ActionList& actions, const P25RoamingLin
                 return;
             }
 
-            if ((called.profile.unitCall & RoamUnitCall::RECEIVE) == 0U) {
+            if ((called.known && !called.authorized) || (called.profile.unitCall & RoamUnitCall::RECEIVE) == 0U) {
                 queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_CALLED_SU_NOT_AUTHOR);
                 return;
             }
 
-            if (!called.authorized) {
+            if (!called.known) {
                 queueFailure(actions, ingress, msg.segmentId, msg, CallResult::VCE_CALLED_SU_UNKNOWN);
                 return;
             }

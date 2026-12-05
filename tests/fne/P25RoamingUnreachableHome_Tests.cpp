@@ -174,36 +174,36 @@ TEST_CASE("A transit FNE past its cap for a link leaves the request to time out,
     CHECK(c.fabric.count("T>S", NET_SUBFUNC::ROAM_SERVING_REG_RSP) == 0U);
 }
 
-TEST_CASE("A home answers a unit its RID ACL disables as registered and radio inhibited",
+TEST_CASE("A home refuses a unit its RID ACL disables as not authorized, never as radio inhibited",
     "[p25][fne][roaming][inhibit][unreachable]")
 {
     ChainOfThree c;
     c.m.authorized.erase(ROAMER.unitId);
-    c.m.inhibited.insert(ROAMER.unitId);
+    c.m.disabled.insert(ROAMER.unitId);
 
-    SECTION("Accepted_With_The_Radio_Inhibit_Flag") {
+    SECTION("Refused_With_MME_SU_REG_DISALLOWED") {
         REQUIRE(c.host.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         REQUIRE(c.host.outcomes.size() == 1U);
-        CHECK(c.host.outcomes[0U] == RoamingClient::Outcome::SUCCESS);
-        CHECK(c.host.profiles[0U].inhibited);
-        REQUIRE(c.m.mobility.homeRecords().size() == 1U);
-        CHECK(c.m.mobility.homeRecords()[0U].inhibited);
+        CHECK(c.host.outcomes[0U] == RoamingClient::Outcome::REJECTED);
+        CHECK(c.m.mobility.homeRecords().empty());
+        CHECK(c.s.mobility.servingRecords().empty());
+        CHECK_FALSE(c.m.mobility.isHomeUnitInhibited(ROAMER.unitId));
 
-        // known-answer octets of the SERVING_REG_RSP: result at offset 14, flags at offset 20 with bit 7 for u-radinhib
+        // known-answer octets of the 21-octet SERVING_REG_RSP (TN.1000 layout): octets 6-8 the SUID WACN ID, 9-10 its
+        //  System ID, 11-13 its Unit ID, octet 14 the result ($18, MME_SU_REG_DISALLOWED, TIA-102.BACA-B cause table),
+        //  octet 20 the flags, with no radio inhibit bit
         const std::vector<Datagram> rsp = c.fabric.sent("M>T", NET_SUBFUNC::ROAM_SERVING_REG_RSP);
         REQUIRE(rsp.size() == 1U);
-        REQUIRE(rsp[0U].bytes.size() > 20U);
-        CHECK(rsp[0U].bytes[14U] == RoamResult::SUCCESS);
-        CHECK((rsp[0U].bytes[20U] & ROAM_FLAG_RADIO_INHIBITED) != 0U);
-
-        // revalidation leaves an unchanged state alone
-        c.m.mobility.revalidateHomeRecords(c.fabric.now);
-        CHECK(c.host.homeDeregs.empty());
-        CHECK(c.m.mobility.homeRecords().size() == 1U);
+        const std::vector<uint8_t>& b = rsp[0U].bytes;
+        REQUIRE(b.size() == 21U);
+        const std::vector<uint8_t> suid = { 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0x42U, 0x40U };
+        CHECK(std::vector<uint8_t>(b.begin() + 6, b.begin() + 14) == suid);
+        CHECK(b[14U] == 0x18U);
+        CHECK(b[20U] == 0x00U);
     }
 
     SECTION("A_Unit_Not_Listed_At_All_Is_Still_Unknown") {
-        c.m.inhibited.erase(ROAMER.unitId);
+        c.m.disabled.erase(ROAMER.unitId);
         REQUIRE(c.host.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         REQUIRE(c.host.outcomes.size() == 1U);
         CHECK(c.host.outcomes[0U] == RoamingClient::Outcome::REJECTED);
@@ -212,32 +212,67 @@ TEST_CASE("A home answers a unit its RID ACL disables as registered and radio in
         CHECK(rsp[0U].bytes[14U] == RoamResult::MME_SU_UNKNOWN);
     }
 
-    SECTION("A_Change_Of_State_Is_Pushed_With_A_Non_Roamed_Home_Deregistration") {
-        c.m.inhibited.erase(ROAMER.unitId);
+    SECTION("Disabled_While_Roaming_It_Is_Deregistered_And_Enabled_Again_Nothing_Is_Sent") {
+        c.m.disabled.erase(ROAMER.unitId);
         c.m.authorized.insert(ROAMER.unitId);
         REQUIRE(c.host.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
         REQUIRE(c.host.outcomes.back() == RoamingClient::Outcome::SUCCESS);
         CHECK_FALSE(c.host.profiles.back().inhibited);
 
-        // the home disables the unit: the serving side is told to have it register again, and the answer says so
+        // the home disables the unit: a Non-Roamed Home Deregistration (BACA 5.5.5(3), local policy) removes it
         c.m.authorized.erase(ROAMER.unitId);
-        c.m.inhibited.insert(ROAMER.unitId);
+        c.m.disabled.insert(ROAMER.unitId);
         c.m.mobility.revalidateHomeRecords(c.fabric.now);
         REQUIRE(c.host.homeDeregs.size() == 1U);
         CHECK(c.host.homeDeregs[0U] == RoamQualifier::NON_ROAMED);
         CHECK(c.m.mobility.homeRecords().empty());
 
+        // it registers again and is refused; nothing is recorded inhibited
         c.fabric.advance(1000U);
         REQUIRE(c.host.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
-        CHECK(c.host.outcomes.back() == RoamingClient::Outcome::SUCCESS);
-        CHECK(c.host.profiles.back().inhibited);
-        c.m.mobility.revalidateHomeRecords(c.fabric.now);
-        CHECK(c.host.homeDeregs.size() == 1U);
+        CHECK(c.host.outcomes.back() == RoamingClient::Outcome::REJECTED);
+        CHECK_FALSE(c.m.mobility.isHomeUnitInhibited(ROAMER.unitId));
 
-        // enabled again: pushed the same way
-        c.m.inhibited.erase(ROAMER.unitId);
+        // enabled again: nothing is sent; the unit registers again on its own and is accepted without the flag
+        const size_t sentBefore = c.fabric.sent("M>T", NET_SUBFUNC::ROAM_HOME_DEREG).size();
+        c.m.disabled.erase(ROAMER.unitId);
         c.m.authorized.insert(ROAMER.unitId);
         c.m.mobility.revalidateHomeRecords(c.fabric.now);
-        CHECK(c.host.homeDeregs.size() == 2U);
+        CHECK(c.host.homeDeregs.size() == 1U);
+        CHECK(c.fabric.sent("M>T", NET_SUBFUNC::ROAM_HOME_DEREG).size() == sentBefore);
+        REQUIRE(c.host.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+        CHECK(c.host.outcomes.back() == RoamingClient::Outcome::SUCCESS);
+        CHECK_FALSE(c.host.profiles.back().inhibited);
     }
+}
+
+TEST_CASE("A home reports a unit radio inhibited only after an inhibit command, at every serving system",
+    "[p25][fne][roaming][inhibit][unreachable]")
+{
+    ChainOfThree c;
+
+    // a Radio Inhibit sent to the home unit: its next registration carries u-radinhib (flags octet 20, bit 7)
+    c.m.mobility.recordRadioInhibit(ROAMER.unitId);
+    REQUIRE(c.host.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+    REQUIRE(c.host.outcomes.back() == RoamingClient::Outcome::SUCCESS);
+    CHECK(c.host.profiles.back().inhibited);
+    std::vector<Datagram> rsp = c.fabric.sent("M>T", NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+    REQUIRE(rsp.size() == 1U);
+    REQUIRE(rsp[0U].bytes.size() > 20U);
+    CHECK(rsp[0U].bytes[14U] == 0x00U);
+    CHECK(rsp[0U].bytes[20U] == 0x80U);
+
+    // a recorded change pushes nothing to the serving side: the serving RFSS that airs the command records it there
+    c.m.mobility.revalidateHomeRecords(c.fabric.now);
+    CHECK(c.host.homeDeregs.empty());
+    CHECK(c.m.mobility.homeRecords().size() == 1U);
+
+    // an acknowledged uninhibit clears it: the next registration has no flag
+    c.m.mobility.recordRadioUninhibit(ROAMER.unitId);
+    REQUIRE(c.host.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+    REQUIRE(c.host.outcomes.back() == RoamingClient::Outcome::SUCCESS);
+    CHECK_FALSE(c.host.profiles.back().inhibited);
+    rsp = c.fabric.sent("M>T", NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+    REQUIRE(rsp.size() == 2U);
+    CHECK(rsp[1U].bytes[20U] == 0x00U);
 }

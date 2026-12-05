@@ -959,6 +959,12 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
                 delivery.dstIdentity = dest.suid;
                 const Delivery aired = delivery;
                 actions.push_back([this, aired]() { airDelivery(aired); });
+
+                // a roamer is considered radio inhibited from the command on, acknowledged or not (TIA-102.AABD-B 13.3.1)
+                if (msg.function == SuppDataFunction::RADIO_INHIBIT && m_p25->m_roamingClient != nullptr) {
+                    const SUID roamer = msg.destUnit;
+                    actions.push_back([this, roamer]() { m_p25->m_roamingClient->setRoamerInhibited(roamer, true); });
+                }
             }
         }
     }
@@ -1184,6 +1190,12 @@ bool SuppDataControl::processAcknowledgement(ActionList& actions, lc::TSBK* tsbk
             LogInfoEx(LOG_RF, "P25 ROAMING SD, %s acknowledged, dstId = %u", P25RoamingSuppData::functionName(delivery.req.function),
                 delivery.dstAddress);
             answerDelivery(actions, delivery, SuppDataResult::SUCCESS);
+
+            // only an acknowledged uninhibit makes a roamer a normal unit again (TIA-102.AABD-B 13.4.1)
+            if (delivery.req.function == SuppDataFunction::RADIO_UNINHIBIT && m_p25->m_roamingClient != nullptr) {
+                const SUID roamer = delivery.req.destUnit;
+                actions.push_back([this, roamer]() { m_p25->m_roamingClient->setRoamerInhibited(roamer, false); });
+            }
             return true;
         }
 
