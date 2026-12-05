@@ -57,15 +57,30 @@ namespace network
         const uint32_t MSG_ROAM_GRP_CALL_RELEASE_LEN = 25U;
         /** @brief Total ROAM_GRP_CALL_RELEASE_ACK length in bytes (the octets of the GRP_CALL_RELEASE it acknowledges). */
         const uint32_t MSG_ROAM_GRP_CALL_RELEASE_ACK_LEN = 25U;
+        /** @brief Total ROAM_GRP_PTT_WAIT length in bytes. */
+        const uint32_t MSG_ROAM_GRP_PTT_WAIT_LEN = 35U;
+        /** @brief Total ROAM_GRP_CALL_MODIFY length in bytes. */
+        const uint32_t MSG_ROAM_GRP_CALL_MODIFY_LEN = 32U;
+        /** @brief Total ROAM_GRP_CALL_MODIFY_ACK length in bytes (the octets of the GRP_CALL_MODIFY it acknowledges). */
+        const uint32_t MSG_ROAM_GRP_CALL_MODIFY_ACK_LEN = 32U;
+        /** @brief Total ROAM_GRP_HOST_RF_STATUS length in bytes. */
+        const uint32_t MSG_ROAM_GRP_HOST_RF_STATUS_LEN = 7U;
+        /** @brief Total ROAM_GRP_HOST_FLOOR_WAIT length in bytes. */
+        const uint32_t MSG_ROAM_GRP_HOST_FLOOR_WAIT_LEN = 21U;
         /** @brief Largest group call message in bytes. */
         const uint32_t MSG_ROAM_GRP_CALL_MAX_LEN = 36U;
         static_assert(MSG_ROAM_GRP_CALL_MAX_LEN <= MSG_ROAM_ANY_MAX_LEN, "MSG_ROAM_ANY_MAX_LEN must cover group call messages");
 
-        /** @brief GRP_CALL_SETUP flags bit 7: confirmed group call (from g-ccsetupT). */
+        /** @brief GRP_CALL_SETUP flags bit 7: confirmed group call (c-groupcalltype, from g-ccsetupT; BACA 3.8.5.6).
+         *  GRP_CALL_RESULT flags bit 7, sent only on a link that negotiated confirmed group calls: the serving RFSS runs
+         *  the confirmed call procedures for the segment (its RF flag is its real RF resource state and it takes
+         *  GRP_PTT_WAIT). */
         const uint8_t ROAM_GRP_CALL_FLAG_CONFIRMED = 0x80U;
-        /** @brief GRP_CALL_SETUP and GRP_CALL_RESULT flags bit 6: RF resource available at the serving RFSS (BACA
-         *  6.6.1.2.1, 6.6.1.3.2). */
+        /** @brief GRP_CALL_SETUP, GRP_CALL_RESULT and GRP_CALL_MODIFY flags bit 6: RF resource available at the serving
+         *  RFSS (c-resavail, BACA 3.8.5.2, 6.6.1.2.1, 6.6.1.3.2). */
         const uint8_t ROAM_GRP_CALL_FLAG_RF_AVAILABLE = 0x40U;
+        /** @brief GRP_HOST_RF_STATUS flags bit 7: the site host can grant a voice channel now. */
+        const uint8_t ROAM_GRP_HOST_RF_AVAILABLE = 0x80U;
         /** @brief GRP_CALL_RESULT flags bit 5: the call carries protected audio (the Protected value of the 200 OK,
          *  BACA 6.6.1.2.2). */
         const uint8_t ROAM_GRP_CALL_FLAG_PROTECTED = 0x20U;
@@ -94,6 +109,14 @@ namespace network
         /** @brief Time without voice after which a granted or announced talk spurt counts as ended, in milliseconds
          *  (DVM; replaces TEndLoss and TFirstPacketTime, which assume per-packet RTP timing). */
         const uint32_t ROAM_GRP_PTT_LOSS_TIMEOUT_MS = 1000U;
+        /** @brief WaitTimeout: time a serving RFSS waits for the grant or denial after a PTT_WAIT before it requests the
+         *  floor again, in milliseconds (BACA 7.9.5, 7.10.2, Annex B default). */
+        const uint32_t ROAM_GRP_PTT_WAIT_TIMEOUT_MS = 5000U;
+        /** @brief g-ccsetupT value of an infinite confirmed call setup time (BACA 3.8.1.7). */
+        const uint16_t ROAM_GRP_CCSETUPT_INFINITE = 32767U;
+        /** @brief Time a confirmed call setup time unit (g-ccsetupT) stands for, in milliseconds (tenths of seconds,
+         *  BACA 3.8.1.7). */
+        const uint32_t ROAM_GRP_CCSETUPT_UNIT_MS = 100U;
 
         /** @} */
 
@@ -166,7 +189,8 @@ namespace network
         // ---------------------------------------------------------------------------
 
         /**
-         * @brief Decoded group call message. Fields that a sub-function does not carry are ignored.
+         * @brief Decoded group call message. Fields that a sub-function does not carry are ignored. The two site host
+         *  messages (HOST_RF_STATUS, HOST_FLOOR_WAIT) carry only the common header (segment ID 0) and their own fields.
          * @ingroup network_core
          */
         struct DVM_COMMON_API GroupCallMessage {
@@ -179,14 +203,18 @@ namespace network
             SGID sgid;                                  //!< Group of the call.
             RfssIdentity serving;                       //!< Serving RFSS at the far end of the segment from the group home.
             RfssIdentity origin;                        //!< RFSS that originated the call (SETUP, RESULT).
-            uint8_t flags = 0U;                         //!< Flags (ROAM_GRP_CALL_FLAG_*; SETUP, RESULT).
+            uint8_t flags = 0U;                         //!< Flags (ROAM_GRP_CALL_FLAG_*; SETUP, RESULT, MODIFY;
+                                                        //!<  ROAM_GRP_HOST_RF_AVAILABLE, HOST_RF_STATUS).
             uint8_t serviceOptions = 0U;                //!< Service options (ROAM_GRP_SVC_*; SETUP, PTT_REQUEST, PTT_START).
             uint8_t result = 0U;                        //!< Result (GroupCallResult::E, RESULT).
-            SUID talker;                                //!< Talker; all zero when unknown (PTT_START, PTT_END only).
+            SUID talker;                                //!< Talker (PTT messages, HOST_FLOOR_WAIT); all zero when unknown
+                                                        //!<  (PTT_START, PTT_END only).
             uint32_t streamId = 0U;                     //!< Stream ID the talk spurt's voice carries (PTT messages).
             uint8_t reason = 0U;                        //!< Reason (GroupPttDeny::E for PTT_DENY, GroupReleaseReason::E for
                                                         //!<  GRP_CALL_RELEASE).
             uint8_t scope = 0U;                         //!< Release scope (GroupReleaseScope::E, GRP_CALL_RELEASE).
+            uint16_t sequence = 0U;                     //!< Modification sequence number chosen by the sender, one more for
+                                                        //!<  each new modification of the segment (GRP_CALL_MODIFY).
         };
 
         // ---------------------------------------------------------------------------
@@ -216,6 +244,13 @@ namespace network
              * @returns bool True if group call control must process the message; otherwise, false.
              */
             static bool isGroupCallMessage(uint8_t subFunc, const uint8_t* data, uint32_t length);
+            /**
+             * @brief Gets whether a group call sub-function is one exchanged between a site host and its own FNE
+             *  (HOST_RF_STATUS, HOST_FLOOR_WAIT); such a message never crosses an FNE link.
+             * @param subFunc ROAMING sub-function.
+             * @returns bool True for a site host group call sub-function; otherwise, false.
+             */
+            static bool isHostSubFunc(uint8_t subFunc);
             /**
              * @brief Gets the exact length of a group call message.
              * @param subFunc ROAMING sub-function.

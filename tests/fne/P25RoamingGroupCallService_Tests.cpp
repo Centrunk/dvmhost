@@ -10,17 +10,20 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "fne/FNETestHooks.h"
+#include "fne/network/P25RoamingConfig.h"
 #include "fne/network/P25RoamingGroupCallService.h"
 #include "fne/network/P25RoamingService.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingGroupCall.h"
 #include "common/network/RTPFNEHeader.h"
+#include "common/yaml/Yaml.h"
 
 #include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <set>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -212,15 +215,16 @@ namespace {
          * @param master Master FNE (sees a downstream peer link).
          * @param peerId Peer ID of the link.
          * @param peer Peer FNE (sees an upstream link).
+         * @param confirmed Flag indicating the confirmed group call procedures are negotiated on the link as well.
          */
-        void connect(Node& master, uint32_t peerId, Node& peer)
+        void connect(Node& master, uint32_t peerId, Node& peer, bool confirmed = false)
         {
             const P25RoamingLink down = { peerId, false };
             const P25RoamingLink up = { peerId, true };
             wires[std::make_pair(&master, down.key())] = std::make_pair(&peer, up);
             wires[std::make_pair(&peer, up.key())] = std::make_pair(&master, down);
-            master.mobility.linkUp(down, true, true, WACN, peer.sysId, true);
-            peer.mobility.linkUp(up, true, true, WACN, master.sysId, true);
+            master.mobility.linkUp(down, true, true, WACN, peer.sysId, true, ROAM_VERSION, false, confirmed);
+            peer.mobility.linkUp(up, true, true, WACN, master.sysId, true, ROAM_VERSION, false, confirmed);
         }
 
         /**
@@ -503,8 +507,9 @@ namespace {
         /**
          * @brief Initializes a new instance of the Star structure.
          * @param profile Group service profile of SG at the group home.
+         * @param confirmed Flag indicating every link negotiates the confirmed group call procedures.
          */
-        explicit Star(const GroupServiceProfile& profile = profileOf()) :
+        explicit Star(const GroupServiceProfile& profile = profileOf(), bool confirmed = false) :
             net(), home(net.add(SYS_HOME)), s1(net.add(SYS_S1)), s2(net.add(SYS_S2)), s3(net.add(SYS_S3))
         {
             home.groups[SG.groupId] = profile;
@@ -518,9 +523,9 @@ namespace {
             }
             home.mobility.setGroupSystems(systems);
 
-            net.connect(home, 2001U, s1);
-            net.connect(home, 2002U, s2);
-            net.connect(home, 2003U, s3);
+            net.connect(home, 2001U, s1, confirmed);
+            net.connect(home, 2002U, s2, confirmed);
+            net.connect(home, 2003U, s3, confirmed);
         }
 
         /**
@@ -1133,7 +1138,7 @@ TEST_CASE("Group call control refuses links without call control between FNEs an
 
     // an unassigned request in the range is answered as unsupported
     uint8_t unknown[MSG_ROAM_GRP_CALL_RELEASE_LEN] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x09U };
-    star.home.calls.process(star.homeToS1, 0x5AU, unknown, sizeof(unknown), star.net.now);
+    star.home.calls.process(star.homeToS1, 0x5EU, unknown, sizeof(unknown), star.net.now);
     CHECK(count(star.home, NET_SUBFUNC::ROAM_GEN_RSP, star.homeToS1) == 1U);
 }
 
@@ -1454,5 +1459,586 @@ TEST_CASE("Group call release for no segment is acknowledged, and crossing relea
         CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS2) == 1U);
         CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.homeToS2) == 1U);
         CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.s2Up) == 1U);
+    }
+}
+
+// ---------------------------------------------------------------------------
+//  Confirmed group calls
+// ---------------------------------------------------------------------------
+
+namespace {
+    /** @brief g-ccsetupT of the confirmed test group, in tenths of a second (2 s). */
+    const uint16_t SETUP_TIME = 20U;
+
+    /**
+     * @brief Builds the group service profile of a confirmed group.
+     * @param setupTime g-ccsetupT in tenths of a second.
+     * @returns GroupServiceProfile Profile.
+     */
+    GroupServiceProfile confirmedProfile(uint16_t setupTime = SETUP_TIME)
+    {
+        GroupServiceProfile profile = profileOf();
+        profile.present |= ROAM_GSP_CCSETUPT;
+        profile.ccSetupTime = setupTime;
+        return profile;
+    }
+
+    /**
+     * @brief Raises a site host link at a node, as a control channel host that logged in with roaming and unit call
+     *  control.
+     * @param node Node.
+     * @param peerId Host peer ID.
+     * @param confirmed Flag indicating the confirmed group call procedures are negotiated as well.
+     */
+    void hostUp(Node& node, uint32_t peerId, bool confirmed = true)
+    {
+        REQUIRE(node.mobility.linkUp(P25RoamingLink{ peerId, false }, true, false, WACN, node.sysId, true, ROAM_VERSION, false, confirmed));
+    }
+
+    /**
+     * @brief Delivers a site host's RF resource report to a node.
+     * @param net Network.
+     * @param node Node.
+     * @param peerId Host peer ID.
+     * @param available Flag indicating the host can grant a voice channel.
+     */
+    void hostRf(Net& net, Node& node, uint32_t peerId, bool available)
+    {
+        GroupCallMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS;
+        msg.flags = available ? ROAM_GRP_HOST_RF_AVAILABLE : 0U;
+        inject(net, node, P25RoamingLink{ peerId, false }, msg);
+    }
+
+    /**
+     * @brief Raises both host links of a serving node, then registers SG there.
+     * @param star Star.
+     * @param node Serving node.
+     * @param confirmed Flag indicating the host links negotiate the confirmed group call procedures.
+     */
+    void confirmedJoin(Star& star, Node& node, bool confirmed = true)
+    {
+        hostUp(node, TALKER_PEER, confirmed);
+        hostUp(node, LISTENER_PEER, confirmed);
+        star.join(node);
+    }
+
+    /**
+     * @brief Sends the grant request of serving S1's talker and delivers what follows.
+     * @param star Star.
+     * @param svc Service options.
+     */
+    void s1Asks(Star& star, uint8_t svc = 0U)
+    {
+        REQUIRE(star.s1.calls.grantRequest(TALKER_PEER, SG, star.s1.unit(0x7D1U), svc, star.net.now));
+        star.net.pump();
+    }
+
+    /**
+     * @brief Gets the position of a node's first send of a sub-function on a link.
+     * @param node Node.
+     * @param subFunc Sub-function.
+     * @param link Link.
+     * @returns size_t Position, or the number of sends when there is none.
+     */
+    size_t firstSend(const Node& node, uint8_t subFunc, const P25RoamingLink& link)
+    {
+        for (size_t i = 0U; i < node.sent.size(); i++) {
+            if (node.sent[i].subFunc == subFunc && node.sent[i].link == link) {
+                return i;
+            }
+        }
+        return node.sent.size();
+    }
+
+    /** @brief Host link of the talker at a serving node. */
+    const P25RoamingLink TALKER_HOST = { TALKER_PEER, false };
+} // namespace
+
+TEST_CASE("Confirmed group call: the group home holds the first request until every serving's RF is known, then grants",
+    "[p25][fne][roaming][grpcall][confirmed]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+    confirmedJoin(star, star.s2);
+
+    s1Asks(star);
+
+    // the serving's setup and the invited serving's result carry the confirmed flag and the real RF state
+    CHECK(last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up).flags == (ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_RF_AVAILABLE));
+    CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2).flags == ROAM_GRP_CALL_FLAG_CONFIRMED);
+    CHECK(last(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s2Up).flags == (ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_RF_AVAILABLE));
+
+    // the request came while S2's segment was being set up: held with a single wait, granted once S2 answered with RF
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    CHECK(firstSend(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) < firstSend(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1));
+    const GroupCallMessage wait = last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1);
+    CHECK(wait.talker == star.s1.unit(0x7D1U));
+    CHECK(wait.streamId == last(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, star.s1Up).streamId);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS2) == 1U);
+
+    // the talker's host heard the wait before the grant
+    REQUIRE(count(star.s1, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT, TALKER_HOST) == 1U);
+    const GroupCallMessage hostWait = last(star.s1, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT, TALKER_HOST);
+    CHECK(hostWait.sgid == SG);
+    CHECK(hostWait.talker == star.s1.unit(0x7D1U));
+    REQUIRE(star.s1.grants.size() == 1U);
+    CHECK(star.s1.denials.empty());
+}
+
+TEST_CASE("Confirmed group call: enough RF at the first request is granted at once", "[p25][fne][roaming][grpcall][confirmed]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+
+    s1Asks(star);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT) == 0U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT) == 0U);
+    CHECK(star.s1.grants.size() == 1U);
+}
+
+TEST_CASE("Confirmed group call: a serving without RF is waited for, and its modification starts the call", "[p25][fne][roaming][grpcall][confirmed]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+    confirmedJoin(star, star.s2);
+    hostRf(star.net, star.s2, LISTENER_PEER, false);
+
+    s1Asks(star);
+    CHECK(last(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s2Up).flags == ROAM_GRP_CALL_FLAG_CONFIRMED);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+
+    // within the setup time nothing changes; the serving stops repeating its request while it waits
+    advance(star.net, 1000U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, star.s1Up) == 1U);
+    CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY) == 0U);
+    CHECK(star.s1.denials.empty());
+
+    // the host gains a channel: S2 tells the group home, which acknowledges with the same octets and grants
+    hostRf(star.net, star.s2, LISTENER_PEER, true);
+    star.net.clock(100U);
+    REQUIRE(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up) == 1U);
+    const GroupCallMessage mod = last(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up);
+    CHECK(mod.flags == ROAM_GRP_CALL_FLAG_RF_AVAILABLE);
+    CHECK(mod.sequence == 1U);
+    CHECK(mod.serving == (RfssIdentity{ WACN, SYS_S2, 0x00U }));
+    CHECK(sends(star.home, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK, star.homeToS2) == sends(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up));
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS2) == 1U);
+    CHECK(star.s1.grants.size() == 1U);
+
+    // a later change is still reported; the call has started, so it holds nothing
+    hostRf(star.net, star.s2, LISTENER_PEER, false);
+    star.net.clock(100U);
+    CHECK(last(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up).sequence == 2U);
+    advance(star.net, 1000U);
+    CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up) == 2U);
+}
+
+TEST_CASE("Confirmed group call: Tgchstartconfirmed expiry grants the held request", "[p25][fne][roaming][grpcall][confirmed]")
+{
+    Star star(confirmedProfile(SETUP_TIME), true);
+    confirmedJoin(star, star.s1);
+    confirmedJoin(star, star.s2);
+    hostRf(star.net, star.s2, TALKER_PEER, false);
+
+    s1Asks(star);
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+    advance(star.net, 1800U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+    advance(star.net, 300U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS2) == 1U);
+    CHECK(star.s1.grants.size() == 1U);
+    CHECK(star.s1.denials.empty());
+}
+
+TEST_CASE("Confirmed group call: the requesting serving's own missing RF holds the call; with an infinite setup time it waits for the RF",
+    "[p25][fne][roaming][grpcall][confirmed]")
+{
+    Star star(confirmedProfile(ROAM_GRP_CCSETUPT_INFINITE), true);
+    confirmedJoin(star, star.s1);
+    hostRf(star.net, star.s1, TALKER_PEER, false);
+
+    s1Asks(star);
+    CHECK(last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up).flags == ROAM_GRP_CALL_FLAG_CONFIRMED);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+
+    // WaitTimeout: the serving asks again after 5 s, and is told to wait again, as is its host
+    advance(star.net, ROAM_GRP_PTT_WAIT_TIMEOUT_MS + 100U);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, star.s1Up) == 2U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 2U);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT, TALKER_HOST) == 2U);
+    advance(star.net, 5000U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+    CHECK(star.s1.denials.empty());
+
+    hostRf(star.net, star.s1, TALKER_PEER, true);
+    star.net.clock(100U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    CHECK(star.s1.grants.size() == 1U);
+}
+
+TEST_CASE("Confirmed group call: a talker letting go while held is no longer held", "[p25][fne][roaming][grpcall][confirmed]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+    confirmedJoin(star, star.s2);
+    hostRf(star.net, star.s2, TALKER_PEER, false);
+
+    // voice starts the request (no host floor wait: no grant request to queue); a PTT_END for the held stream before
+    //  the decision ends it at the group home, and the setup time then has nothing to grant
+    star.s1Talks();
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT) == 0U);
+    GroupCallMessage end = last(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, star.s1Up);
+    end.subFunc = NET_SUBFUNC::ROAM_GRP_PTT_END;
+    inject(star.net, star.home, star.homeToS1, end);
+    advance(star.net, 3000U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY) == 0U);
+}
+
+TEST_CASE("Confirmed group call profile left at 0 keeps an unconfirmed call byte for byte", "[p25][fne][roaming][grpcall][confirmed]")
+{
+    std::vector<std::vector<uint8_t>> setups, results, grants;
+    for (bool negotiated : { false, true }) {
+        Star star(profileOf(), negotiated);
+        confirmedJoin(star, star.s1, negotiated);
+        confirmedJoin(star, star.s2, negotiated);
+        hostRf(star.net, star.s1, TALKER_PEER, false);
+        hostRf(star.net, star.s2, TALKER_PEER, false);
+
+        s1Asks(star);
+        CHECK(last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up).flags == ROAM_GRP_CALL_FLAG_RF_AVAILABLE);
+        CHECK(last(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s2Up).flags == ROAM_GRP_CALL_FLAG_RF_AVAILABLE);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT) == 0U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+
+        hostRf(star.net, star.s2, TALKER_PEER, true);
+        advance(star.net, 1000U);
+        CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY) == 0U);
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT) == 0U);
+
+        setups.push_back(sends(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up).front());
+        results.push_back(sends(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s2Up).front());
+        grants.push_back(sends(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1).front());
+    }
+
+    CHECK(setups[0U] == setups[1U]);
+    CHECK(results[0U] == results[1U]);
+    CHECK(grants[0U] == grants[1U]);
+}
+
+TEST_CASE("Confirmed group call with an older serving behaves as unconfirmed for that serving", "[p25][fne][roaming][grpcall][confirmed]")
+{
+    SECTION("Older_Invited_Serving_Counts_As_Ready") {
+        Star star(confirmedProfile(), true);
+        // S2 logs in again without the confirmed procedures
+        star.home.mobility.linkUp(star.homeToS2, true, true, WACN, SYS_S2, true);
+        star.s2.mobility.linkUp(star.s2Up, true, true, WACN, SYS_HOME, true);
+        confirmedJoin(star, star.s1);
+        confirmedJoin(star, star.s2, false);
+        hostRf(star.net, star.s2, TALKER_PEER, false);
+
+        s1Asks(star);
+        CHECK(last(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s2Up).flags == ROAM_GRP_CALL_FLAG_RF_AVAILABLE);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+        CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY) == 0U);
+        CHECK(star.s1.grants.size() == 1U);
+    }
+
+    SECTION("Older_Requesting_Serving_Is_Granted_At_Once") {
+        Star star(confirmedProfile(), true);
+        star.home.mobility.linkUp(star.homeToS1, true, true, WACN, SYS_S1, true);
+        star.s1.mobility.linkUp(star.s1Up, true, true, WACN, SYS_HOME, true);
+        confirmedJoin(star, star.s1, false);
+        confirmedJoin(star, star.s2);
+        hostRf(star.net, star.s2, TALKER_PEER, false);
+
+        // the older serving's setup keeps its bytes (confirmed flag from the profile, RF always available)
+        s1Asks(star);
+        CHECK(last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up).flags == (ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_RF_AVAILABLE));
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT) == 0U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT) == 0U);
+        CHECK(star.s1.grants.size() == 1U);
+    }
+
+    SECTION("Host_Report_Without_Negotiation_Is_Dropped") {
+        Star star(confirmedProfile(), true);
+        confirmedJoin(star, star.s1, false);
+        hostRf(star.net, star.s1, TALKER_PEER, false);
+        s1Asks(star);
+        CHECK(last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up).flags == (ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_RF_AVAILABLE));
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+        // the grant request's host gets no floor wait it did not negotiate
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT) == 0U);
+    }
+}
+
+TEST_CASE("Confirmed group call modification is retransmitted until acknowledged and acted on once", "[p25][fne][roaming][grpcall][confirmed][retransmit]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+    confirmedJoin(star, star.s2);
+    hostRf(star.net, star.s2, TALKER_PEER, false);
+    s1Asks(star);
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+
+    // the first copy is lost: retransmitted unchanged after T1
+    star.net.lose[std::make_tuple(&star.s2, star.s2Up.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_MODIFY)] = 1U;
+    hostRf(star.net, star.s2, TALKER_PEER, true);
+    star.net.clock(100U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+    advance(star.net, 600U);
+    std::vector<std::vector<uint8_t>> copies = sends(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up);
+    REQUIRE(copies.size() == 2U);
+    CHECK(copies[0U] == copies[1U]);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK, star.homeToS2) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+
+    // the acknowledgement is lost: the retransmission is acknowledged again with the same octets, and acted on once
+    star.net.lose[std::make_tuple(&star.home, star.homeToS2.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK)] = 1U;
+    hostRf(star.net, star.s2, TALKER_PEER, false);
+    star.net.clock(100U);
+    advance(star.net, 600U);
+    copies = sends(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up);
+    REQUIRE(copies.size() == 4U);
+    CHECK(copies[2U] == copies[3U]);
+    const std::vector<std::vector<uint8_t>> acks = sends(star.home, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK, star.homeToS2);
+    REQUIRE(acks.size() == 3U);
+    CHECK(acks[1U] == copies[2U]);
+    CHECK(acks[2U] == copies[2U]);
+
+    // acknowledged: no further copies
+    advance(star.net, 5000U);
+    CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up) == 4U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+}
+
+TEST_CASE("Confirmed group call modification counts only on the segment's link, and its acknowledgement only from that link",
+    "[p25][fne][roaming][grpcall][confirmed][retransmit]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+    confirmedJoin(star, star.s2);
+    star.net.connect(star.s2, 3001U, star.s3, true);
+    hostRf(star.net, star.s2, TALKER_PEER, false);
+    s1Asks(star);
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+
+    // a modification naming S2's segment from S3's link is acknowledged there and changes nothing
+    const GroupCallMessage invite = last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2);
+    GroupCallMessage mod;
+    mod.subFunc = NET_SUBFUNC::ROAM_GRP_CALL_MODIFY;
+    mod.segmentId = invite.segmentId;
+    mod.callId = invite.callId;
+    mod.sgid = SG;
+    mod.serving = invite.serving;
+    mod.origin = invite.origin;
+    mod.flags = ROAM_GRP_CALL_FLAG_RF_AVAILABLE;
+    mod.sequence = 7U;
+    inject(star.net, star.home, star.homeToS3, mod);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK, star.homeToS3) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+
+    // S2's own modification: its acknowledgement is lost, and a copy from another link does not stop the retransmission
+    star.net.lose[std::make_tuple(&star.home, star.homeToS2.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK)] = 1U;
+    hostRf(star.net, star.s2, TALKER_PEER, true);
+    star.net.clock(100U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    const std::vector<uint8_t> sentMod = sends(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up).front();
+    star.s2.calls.process(P25RoamingLink{ 3001U, false }, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK, sentMod.data(), (uint32_t)sentMod.size(), star.net.now);
+    advance(star.net, 600U);
+    CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up) == 2U);
+    advance(star.net, 5000U);
+    CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, star.s2Up) == 2U);
+}
+
+TEST_CASE("Transit FNE relays the confirmed call procedures between links that negotiated them", "[p25][fne][roaming][grpcall][confirmed][transit]")
+{
+    for (bool servingNegotiated : { true, false }) {
+        Net net;
+        Node& home = net.add(SYS_HOME);
+        Node& transit = net.add(SYS_TRANSIT);
+        Node& s1 = net.add(SYS_S1);
+        Node& s2 = net.add(SYS_S2);
+        home.groups[SG.groupId] = confirmedProfile();
+        std::vector<P25RoamingGroupSystem> systems;
+        for (uint32_t sys : { SYS_S1, SYS_S2 }) {
+            P25RoamingGroupSystem allowed;
+            allowed.netId = WACN;
+            allowed.sysId = sys;
+            allowed.talkgroups = { SG.groupId };
+            systems.push_back(allowed);
+        }
+        home.mobility.setGroupSystems(systems);
+        P25RoamingPeerSystem relay;
+        relay.peerId = 2005U;
+        relay.netId = WACN;
+        relay.sysId = SYS_TRANSIT;
+        relay.behind = { RfssIdentity{ WACN, SYS_S1, 0x00U } };
+        home.mobility.setPinnedSystems({ relay });
+
+        net.connect(home, 2005U, transit, true);
+        net.connect(transit, 2101U, s1, servingNegotiated);
+        net.connect(home, 2002U, s2, true);
+        const P25RoamingLink homeToTransit = { 2005U, false };
+        const P25RoamingLink transitUp = { 2005U, true };
+        const P25RoamingLink transitToS1 = { 2101U, false };
+        const P25RoamingLink s1Up = { 2101U, true };
+        const P25RoamingLink homeToS2 = { 2002U, false };
+
+        for (Node* node : { &s1, &s2 }) {
+            hostUp(*node, TALKER_PEER, node != &s1 || servingNegotiated);
+            REQUIRE(node->mobility.groupAffiliation(SG, TALKER_PEER, 0x0007D1U, net.now));
+            net.pump();
+        }
+        hostRf(net, s1, TALKER_PEER, false);
+
+        // S2 asks; S1 behind the transit FNE is invited
+        REQUIRE(s2.calls.grantRequest(TALKER_PEER, SG, s2.unit(0x7D1U), 0U, net.now));
+        net.pump();
+        REQUIRE(count(home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, homeToS2) == 1U);
+
+        if (servingNegotiated) {
+            // S1's result keeps its confirmed flag across the transit FNE: no RF, so the call waits
+            CHECK(last(transit, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, transitUp).flags == ROAM_GRP_CALL_FLAG_CONFIRMED);
+            CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+
+            // the modification goes on hop by hop; the transit FNE's own copy is lost once and retransmitted
+            net.lose[std::make_tuple(&transit, transitUp.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_MODIFY)] = 1U;
+            hostRf(net, s1, TALKER_PEER, true);
+            net.clock(100U);
+            CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK, transitToS1) == 1U);
+            CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+            advance(net, 600U);
+            CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, transitUp) == 2U);
+            CHECK(count(home, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK, homeToTransit) == 1U);
+            CHECK(count(s1, NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, s1Up) == 1U);
+            CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, homeToS2) == 1U);
+            CHECK(s2.grants.size() == 1U);
+        }
+        else {
+            // S1 runs no confirmed procedures: its result carries no confirmed flag and counts as ready, and its host's
+            //  report is not taken
+            CHECK(last(transit, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, transitUp).flags == ROAM_GRP_CALL_FLAG_RF_AVAILABLE);
+            CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, homeToS2) == 1U);
+        }
+
+        // S1 asks next, behind the transit FNE: its setup reaches the home with the confirmed flag only when S1 runs the
+        //  procedures; the call has started, so it is arbitrated (busy) either way
+        voice(net, s2, P25RoamingLink{ TALKER_PEER, false }, false, 0x8200U, s2.unit(0x7D1U));
+        REQUIRE(s1.calls.grantRequest(TALKER_PEER, SG, s1.unit(0x7D1U), 0U, net.now));
+        net.pump();
+        CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_PTT_WAIT) == 0U);
+        CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, homeToTransit) == 1U);
+    }
+}
+
+TEST_CASE("Transit FNE clears the confirmed flag of a setup from a serving without the procedures toward a home with them",
+    "[p25][fne][roaming][grpcall][confirmed][transit]")
+{
+    Net net;
+    Node& home = net.add(SYS_HOME);
+    Node& transit = net.add(SYS_TRANSIT);
+    Node& s1 = net.add(SYS_S1);
+    Node& s2 = net.add(SYS_S2);
+    home.groups[SG.groupId] = confirmedProfile();
+    std::vector<P25RoamingGroupSystem> systems;
+    for (uint32_t sys : { SYS_S1, SYS_S2 }) {
+        P25RoamingGroupSystem allowed;
+        allowed.netId = WACN;
+        allowed.sysId = sys;
+        allowed.talkgroups = { SG.groupId };
+        systems.push_back(allowed);
+    }
+    home.mobility.setGroupSystems(systems);
+    P25RoamingPeerSystem relay;
+    relay.peerId = 2005U;
+    relay.netId = WACN;
+    relay.sysId = SYS_TRANSIT;
+    relay.behind = { RfssIdentity{ WACN, SYS_S1, 0x00U } };
+    home.mobility.setPinnedSystems({ relay });
+
+    net.connect(home, 2005U, transit, true);
+    net.connect(transit, 2101U, s1, false);
+    net.connect(home, 2002U, s2, true);
+    const P25RoamingLink transitUp = { 2005U, true };
+    const P25RoamingLink s1Up = { 2101U, true };
+    const P25RoamingLink homeToTransit = { 2005U, false };
+
+    for (Node* node : { &s1, &s2 }) {
+        hostUp(*node, TALKER_PEER, node == &s2);
+        REQUIRE(node->mobility.groupAffiliation(SG, TALKER_PEER, 0x0007D1U, net.now));
+        net.pump();
+    }
+    hostRf(net, s2, TALKER_PEER, false);
+
+    REQUIRE(s1.calls.grantRequest(TALKER_PEER, SG, s1.unit(0x7D1U), 0U, net.now));
+    net.pump();
+    CHECK(last(s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, s1Up).flags == (ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_RF_AVAILABLE));
+    CHECK(last(transit, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, transitUp).flags == ROAM_GRP_CALL_FLAG_RF_AVAILABLE);
+
+    // the group home treats S1 as a serving without the procedures: granted at once, though S2 has no RF
+    CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT) == 0U);
+    CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, homeToTransit) == 1U);
+    CHECK(s1.grants.size() == 1U);
+}
+
+TEST_CASE("Confirmed groups are configured per group and absent means unconfirmed", "[p25][fne][roaming][grpcall][confirmed][config]")
+{
+    auto loadWith = [](const std::string& extra, P25RoamingConfig& config) {
+        yaml::Node root;
+        REQUIRE(yaml::Parse(root, "systemIdentityEnforcement: true\np25NetId: \"DEE00\"\np25SysId: \"911\"\n" + extra));
+        return config.load(root);
+    };
+
+    SECTION("Absent") {
+        P25RoamingConfig config;
+        REQUIRE(loadWith("", config) == RoamingConfigLoad::OK);
+        CHECK(config.confirmedGroups().empty());
+        CHECK(config.confirmedSetupTime(0x0FA1U) == 0U);
+    }
+
+    SECTION("Listed") {
+        P25RoamingConfig config;
+        REQUIRE(loadWith("p25RoamingConfirmedGroups:\n  - talkgroup: 4001\n    setupTime: 30\n  - talkgroup: 4002\n    setupTime: 32767\n", config) ==
+            RoamingConfigLoad::OK);
+        CHECK(config.confirmedSetupTime(4001U) == 30U);
+        CHECK(config.confirmedSetupTime(4002U) == ROAM_GRP_CCSETUPT_INFINITE);
+        CHECK(config.confirmedSetupTime(4003U) == 0U);
+    }
+
+    SECTION("Malformed") {
+        for (const char* entry : { "  - talkgroup: 4001\n    setupTime: 0\n", "  - talkgroup: 4001\n    setupTime: 32768\n",
+                 "  - talkgroup: 0\n    setupTime: 30\n", "  - talkgroup: 65536\n    setupTime: 30\n", "  - talkgroup: 4001\n",
+                 "  - setupTime: 30\n", "  - talkgroup: 4001\n    setupTime: -1\n", "  - talkgroup: 4001\n    setupTime: 3.5\n",
+                 "  - 4001\n", "  - talkgroup: 4001\n    setupTime: 30\n  - talkgroup: 4001\n    setupTime: 40\n" }) {
+            P25RoamingConfig config;
+            CHECK(loadWith(std::string("p25RoamingConfirmedGroups:\n") + entry, config) == RoamingConfigLoad::INVALID_CONFIRMED_GROUPS);
+            CHECK(config.confirmedGroups().empty());
+        }
+
+        P25RoamingConfig scalar;
+        CHECK(loadWith("p25RoamingConfirmedGroups: 4001\n", scalar) == RoamingConfigLoad::INVALID_CONFIRMED_GROUPS);
+    }
+
+    SECTION("Set_Directly") {
+        P25RoamingConfig config;
+        REQUIRE(config.set(WACN, SYS_HOME, ROAM_DEFAULT_EXPIRES));
+        P25RoamingConfirmedGroup group;
+        group.talkgroup = 4001U;
+        group.setupTime = 50U;
+        REQUIRE(config.setConfirmedGroups({ group }));
+        CHECK(config.confirmedSetupTime(4001U) == 50U);
+        group.setupTime = 0U;
+        CHECK_FALSE(config.setConfirmedGroups({ group }));
+        CHECK(config.confirmedSetupTime(4001U) == 50U);
     }
 }

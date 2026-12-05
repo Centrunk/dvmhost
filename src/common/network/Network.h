@@ -513,6 +513,13 @@ namespace network
          */
         bool isMasterP25SystemWuid() const { return m_masterP25SystemWuid; }
         /**
+         * @brief Gets whether the master answered that it runs the confirmed group call procedures (the site host RF
+         *  status and floor wait), which this peer offers with unit call control.
+         * @returns bool True if this peer offered unit call control and the master's RPTC ACK confirmed the procedures
+         *  with it; otherwise, false.
+         */
+        bool isMasterP25ConfirmedGroup() const { return m_masterP25ConfirmedGroup; }
+        /**
          * @brief Gets the ROAMING protocol version negotiated with the master (the version octet of its RPTC ACK; a
          *  6 byte roaming payload means version 1).
          * @returns uint8_t Negotiated version, valid while P25 roaming is active.
@@ -768,6 +775,8 @@ namespace network
         std::atomic<bool> m_masterP25UnitCall;
         /** @brief Flag indicating the master confirmed in the RPTC ACK that it assigns this peer's roaming WUIDs. */
         std::atomic<bool> m_masterP25SystemWuid;
+        /** @brief Flag indicating the master confirmed the confirmed group call procedures in the RPTC ACK. */
+        std::atomic<bool> m_masterP25ConfirmedGroup;
         /** @brief ROAMING protocol version negotiated in the RPTC ACK. */
         std::atomic<uint8_t> m_masterP25Version;
         /**

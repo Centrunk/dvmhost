@@ -276,6 +276,22 @@ namespace network
             uint64_t deadlineMs = 0U;                   //!< Setup timeout (SETTING_UP) in milliseconds.
             std::vector<uint8_t> setup;                 //!< Invitation as encoded (invited segments).
             roaming::RetransmitTimer resend;            //!< Retransmission of the invitation until it is answered.
+            bool confirmedCapable = false;              //!< Flag indicating the serving RFSS runs the confirmed call
+                                                        //!<  procedures for the segment (negotiated link, and the confirmed
+                                                        //!<  flag in its setup or result).
+            bool rfAvailable = false;                   //!< RF resource state the serving RFSS last reported (c-resavail).
+            bool modifySeen = false;                    //!< Flag indicating a GRP_CALL_MODIFY was applied.
+            uint16_t modifySequence = 0U;               //!< Sequence number of the last GRP_CALL_MODIFY applied.
+        };
+
+        /**
+         * @brief Floor request a confirmed group call holds at the group home until enough RF resources are available or
+         *  Tgchstartconfirmed expires (BACA 6.6.1.3.1).
+         * @ingroup fne_network
+         */
+        struct ConfirmWaiter {
+            uint64_t serving = 0U;                      //!< Packed serving RFSS identity of the requester.
+            Spurt request;                              //!< Requested talk spurt.
         };
 
         /**
@@ -296,6 +312,12 @@ namespace network
             bool floorLocal = false;                    //!< Flag indicating the floor holder is at one of the home's sites.
             uint32_t floorPeerId = 0U;                  //!< Host peer of a local floor holder.
             uint64_t floorServing = 0U;                 //!< Packed serving RFSS identity of a remote floor holder.
+            bool started = false;                       //!< Flag indicating a talk spurt of the call was granted; later
+                                                        //!<  requests are arbitrated without the RF check (BACA
+                                                        //!<  6.6.1.3.1(4)).
+            bool confirmWaiting = false;                //!< Flag indicating Tgchstartconfirmed runs.
+            uint64_t confirmDeadlineMs = 0U;            //!< Tgchstartconfirmed expiry in milliseconds, or 0 when infinite.
+            std::vector<ConfirmWaiter> waiters;         //!< Requests held while Tgchstartconfirmed runs, in arrival order.
         };
 
         /**
@@ -316,6 +338,8 @@ namespace network
             uint64_t nextTxMs = 0U;                     //!< Time of the next PTT_REQUEST repetition in milliseconds.
             uint64_t timeoutMs = 0U;                    //!< RequestTimeout or setup timeout in milliseconds.
             uint64_t lastVoiceMs = 0U;                  //!< Time of the last voice frame (or the grant) in milliseconds.
+            bool waiting = false;                       //!< Flag indicating the group home answered GRP_PTT_WAIT.
+            uint64_t waitTimeoutMs = 0U;                //!< WaitTimeout expiry in milliseconds (waiting only).
         };
 
         /**
@@ -338,6 +362,11 @@ namespace network
             LocalRequest request;                       //!< Local talker's request.
             bool remoteActive = false;                  //!< Flag indicating the group home announced a talk spurt.
             Spurt remote;                               //!< Announced talk spurt.
+            bool confirmed = false;                     //!< Flag indicating this FNE runs the confirmed call procedures for
+                                                        //!<  the segment: it reports its real RF resource state and takes
+                                                        //!<  GRP_PTT_WAIT.
+            bool rfReported = true;                     //!< RF resource state last reported to the group home (confirmed).
+            uint16_t modifySequence = 0U;               //!< Sequence number of the last GRP_CALL_MODIFY sent.
         };
 
         /**
@@ -376,9 +405,12 @@ namespace network
         std::map<std::pair<uint64_t, uint32_t>, uint64_t> m_denied;        //!< (host peer ID, RTP stream ID) -> time the
                                                                             //!<  host was denied.
         roaming::P25RoamingAnswerCache m_answers;       //!< Answers to setups (also failures relayed as transit FNE),
-                                                        //!<  and the GRP_CALL_RELEASE_ACKs of releases handled.
-        roaming::P25RoamingAckList m_acks;              //!< Releases this FNE sent (relayed ones included), retransmitted
-                                                        //!<  on their link until acknowledged.
+                                                        //!<  and the acknowledgements of releases and modifications handled.
+        roaming::P25RoamingAckList m_acks;              //!< Releases and modifications this FNE sent (relayed ones
+                                                        //!<  included), retransmitted on their link until acknowledged.
+        std::map<uint32_t, bool> m_hostRf;              //!< Host peer ID -> RF resource state the site host last reported
+                                                        //!<  (GRP_HOST_RF_STATUS); a host that never reported counts as
+                                                        //!<  available.
         std::vector<uint8_t> m_received;                //!< Message being handled, as received (empty otherwise).
         uint8_t m_receivedSubFunc;                      //!< Sub-function of m_received.
         uint64_t m_nowMs;                               //!< Time of the message or clock being handled, in milliseconds.
@@ -464,8 +496,16 @@ namespace network
          */
         void queueRelease(ActionList& actions, const P25RoamingLink& link, const roaming::GroupCallMessage& msg);
         /**
-         * @brief Answers a retransmitted setup with the answer the first copy got, and a retransmitted release with its
-         *  acknowledgement (caller holds m_mutex).
+         * @brief Queues a GRP_CALL_MODIFY this FNE sends (or relays as transit FNE) and retransmits it until its
+         *  GRP_CALL_MODIFY_ACK arrives (caller holds m_mutex).
+         * @param actions Deferred actions.
+         * @param link Destination link.
+         * @param msg Modification.
+         */
+        void queueModify(ActionList& actions, const P25RoamingLink& link, const roaming::GroupCallMessage& msg);
+        /**
+         * @brief Answers a retransmitted setup with the answer the first copy got, and a retransmitted release or
+         *  modification with its acknowledgement (caller holds m_mutex).
          * @param actions Deferred actions.
          * @param ingress Link the message arrived on.
          * @param subFunc ROAMING sub-function.
@@ -473,13 +513,76 @@ namespace network
          */
         bool answeredBefore(ActionList& actions, const P25RoamingLink& ingress, uint8_t subFunc);
         /**
-         * @brief Acknowledges the GRP_CALL_RELEASE being handled (m_received) with a GRP_CALL_RELEASE_ACK repeating its
-         *  octets, and keeps the acknowledgement for its retransmissions; does nothing for any other message (caller
-         *  holds m_mutex).
+         * @brief Acknowledges the GRP_CALL_RELEASE or GRP_CALL_MODIFY being handled (m_received) with a
+         *  GRP_CALL_RELEASE_ACK or GRP_CALL_MODIFY_ACK repeating its octets, and keeps the acknowledgement for its
+         *  retransmissions; does nothing for any other message (caller holds m_mutex).
          * @param actions Deferred actions.
-         * @param ingress Link the release arrived on.
+         * @param ingress Link the message arrived on.
          */
-        void acknowledgeRelease(ActionList& actions, const P25RoamingLink& ingress);
+        void acknowledgeHop(ActionList& actions, const P25RoamingLink& ingress);
+        /**
+         * @brief Handles a message between a site host and this FNE (GRP_HOST_RF_STATUS); such a message is taken only
+         *  from a host link that negotiated the confirmed group call procedures.
+         * @param ingress Link the message arrived on.
+         * @param subFunc ROAMING sub-function.
+         * @param[in] data Message bytes.
+         * @param length Message length in bytes.
+         */
+        void processHost(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length);
+        /**
+         * @brief Gets the RF resource state of this FNE for a group homed elsewhere: available unless a site host
+         *  holding the group last reported that it cannot grant a voice channel (caller holds m_mutex).
+         * @param reg Group serving record.
+         * @returns bool True if RF resources are available; otherwise, false.
+         */
+        bool servingRfAvailable(const P25RoamingService::GroupServingRecord& reg) const;
+        /**
+         * @brief Gets the result flags a serving segment answers a setup with: its real RF resource state and the
+         *  confirmed flag for a confirmed segment, RF always available otherwise; plus the protected flag.
+         * @param seg Segment.
+         * @param serviceOptions Service options of the setup answered.
+         * @returns uint8_t Result flags (ROAM_GRP_CALL_FLAG_*).
+         */
+        static uint8_t servingResultFlags(const ServingSegment& seg, uint8_t serviceOptions);
+        /**
+         * @brief Checks a floor request against g-sec, g-access and g-ecap at the group home (BACA 7.9.1(11)).
+         * @param request Requested talk spurt.
+         * @param profile Group service profile of the group.
+         * @returns uint8_t 0 when the request may be arbitrated; otherwise, the deny reason (GroupPttDeny::E).
+         */
+        static uint8_t homeAdmission(const Spurt& request, const roaming::GroupServiceProfile& profile);
+        /**
+         * @brief Gets whether every segment of a confirmed call is established with RF resources available; a segment
+         *  whose serving RFSS does not run the confirmed call procedures counts as ready once established.
+         * @param call Call.
+         * @returns bool True if the call may start; otherwise, false.
+         */
+        static bool homeReady(const HomeCall& call);
+        /**
+         * @brief Handles a PTT request of a confirmed call that has not started: holds it with GRP_PTT_WAIT and starts
+         *  Tgchstartconfirmed while RF resources are insufficient (BACA 6.6.1.3.1(3), 7.9.3(4)).
+         * @param actions Deferred actions.
+         * @param call Call.
+         * @param seg Requester's segment.
+         * @param servingKey Packed serving RFSS identity of the requester.
+         * @param request Requested talk spurt.
+         * @param profile Group service profile of the group.
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if the request is held (or was held before and is answered GRP_PTT_WAIT again); false if
+         *  it is to be arbitrated now.
+         */
+        bool homeConfirmHold(ActionList& actions, HomeCall& call, const HomeSegment& seg, uint64_t servingKey, const Spurt& request,
+            const roaming::GroupServiceProfile& profile, uint64_t nowMs);
+        /**
+         * @brief Starts a confirmed call whose held requests may now be decided: when RF resources are sufficient, when
+         *  Tgchstartconfirmed expires, or when a talk spurt was granted otherwise; one held request is arbitrated by
+         *  precedence, then arrival, and the others are denied busy (BACA 6.6.1.3.1(3a, 3b), 7.9.1).
+         * @param actions Deferred actions.
+         * @param call Call.
+         * @param profile Group service profile of the group.
+         * @param nowMs Current time in milliseconds.
+         */
+        void homeConfirmCheck(ActionList& actions, HomeCall& call, const roaming::GroupServiceProfile& profile, uint64_t nowMs);
         /**
          * @brief Queues a GRP_CALL_RESULT answering a setup, and keeps it for a retransmission of the setup being handled
          *  (caller holds m_mutex).
@@ -604,10 +707,11 @@ namespace network
          * @param ingress Ingress link.
          * @param msg Message.
          * @param interest Flag indicating this FNE holds interest in the group.
+         * @param reg Group serving record (valid with interest).
          * @param nowMs Current time in milliseconds.
          */
         void handleServing(ActionList& actions, const P25RoamingLink& ingress, const roaming::GroupCallMessage& msg, bool interest,
-            uint64_t nowMs);
+            const P25RoamingService::GroupServingRecord& reg, uint64_t nowMs);
         /**
          * @brief Sends the pending local request on an established segment.
          * @param actions Deferred actions.

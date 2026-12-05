@@ -23,7 +23,11 @@ using namespace network::roaming;
 /** @brief GRP_CALL_SETUP flag bits that are defined; the others must be zero. */
 const uint8_t GRP_SETUP_FLAGS_DEFINED = ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_RF_AVAILABLE;
 /** @brief GRP_CALL_RESULT flag bits that are defined; the others must be zero. */
-const uint8_t GRP_RESULT_FLAGS_DEFINED = ROAM_GRP_CALL_FLAG_RF_AVAILABLE | ROAM_GRP_CALL_FLAG_PROTECTED;
+const uint8_t GRP_RESULT_FLAGS_DEFINED = ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_RF_AVAILABLE | ROAM_GRP_CALL_FLAG_PROTECTED;
+/** @brief GRP_CALL_MODIFY flag bits that are defined (the RF resource state only); the others must be zero. */
+const uint8_t GRP_MODIFY_FLAGS_DEFINED = ROAM_GRP_CALL_FLAG_RF_AVAILABLE;
+/** @brief GRP_HOST_RF_STATUS flag bits that are defined; the others must be zero. */
+const uint8_t GRP_HOST_RF_FLAGS_DEFINED = ROAM_GRP_HOST_RF_AVAILABLE;
 /** @brief Service option bits that are defined for group voice (E, P and the priority level); the duplex, mode and
  *  reserved bits must be zero. */
 const uint8_t GRP_SVC_DEFINED = ROAM_GRP_SVC_EMERGENCY | ROAM_GRP_SVC_PROTECTED | ROAM_GRP_SVC_PRIORITY_MASK;
@@ -51,6 +55,13 @@ bool P25RoamingGroupCall::isGroupCallMessage(uint8_t subFunc, const uint8_t* dat
     return P25Roaming::rejectedSubFunc(subFunc, data, length, rejected) && isGroupCallSubFunc(rejected);
 }
 
+/* Gets whether a group call sub-function is one exchanged between a site host and its own FNE. */
+
+bool P25RoamingGroupCall::isHostSubFunc(uint8_t subFunc)
+{
+    return subFunc == NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS || subFunc == NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT;
+}
+
 /* Gets the exact length of a group call message. */
 
 uint32_t P25RoamingGroupCall::messageLength(uint8_t subFunc)
@@ -74,6 +85,16 @@ uint32_t P25RoamingGroupCall::messageLength(uint8_t subFunc)
         return MSG_ROAM_GRP_CALL_RELEASE_LEN;
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK:
         return MSG_ROAM_GRP_CALL_RELEASE_ACK_LEN;
+    case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
+        return MSG_ROAM_GRP_PTT_WAIT_LEN;
+    case NET_SUBFUNC::ROAM_GRP_CALL_MODIFY:
+        return MSG_ROAM_GRP_CALL_MODIFY_LEN;
+    case NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK:
+        return MSG_ROAM_GRP_CALL_MODIFY_ACK_LEN;
+    case NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS:
+        return MSG_ROAM_GRP_HOST_RF_STATUS_LEN;
+    case NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT:
+        return MSG_ROAM_GRP_HOST_FLOOR_WAIT_LEN;
     default:
         return 0U;
     }
@@ -93,6 +114,19 @@ uint32_t P25RoamingGroupCall::encode(const GroupCallMessage& msg, uint8_t* buffe
     buffer[0U] = msg.version;                                                       // Version
     buffer[1U] = msg.hopCount;                                                      // Hop Count
     SET_UINT32(msg.segmentId, buffer, 2U);                                          // Segment ID
+
+    // the site host messages carry their own fields after the common header
+    if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS) {
+        buffer[6U] = msg.flags;                                                     // Flags
+        return length;
+    }
+
+    if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT) {
+        P25Roaming::writeSGID(msg.sgid, buffer, 6U);                                // SGID
+        P25Roaming::writeSUID(msg.talker, buffer, 13U);                             // Talker SUID
+        return length;
+    }
+
     SET_UINT32(msg.callId, buffer, 6U);                                             // Call ID
     P25Roaming::writeSGID(msg.sgid, buffer, 10U);                                   // SGID
     P25Roaming::writeRfss(msg.serving, buffer, 17U);                                // Serving RFSS
@@ -117,6 +151,7 @@ uint32_t P25RoamingGroupCall::encode(const GroupCallMessage& msg, uint8_t* buffe
     case NET_SUBFUNC::ROAM_GRP_PTT_START:
     case NET_SUBFUNC::ROAM_GRP_PTT_DENY:
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
+    case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
     {
         P25Roaming::writeSUID(msg.talker, buffer, 23U);                             // Talker SUID
         SET_UINT32(msg.streamId, buffer, 31U);                                      // Stream ID
@@ -132,6 +167,12 @@ uint32_t P25RoamingGroupCall::encode(const GroupCallMessage& msg, uint8_t* buffe
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK:
         buffer[23U] = msg.scope;                                                    // Scope
         buffer[24U] = msg.reason;                                                   // Reason
+        break;
+    case NET_SUBFUNC::ROAM_GRP_CALL_MODIFY:
+    case NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK:
+        P25Roaming::writeRfss(msg.origin, buffer, 23U);                             // Originating RFSS
+        buffer[29U] = msg.flags;                                                    // Flags
+        SET_UINT16(msg.sequence, buffer, 30U);                                      // Sequence Number
         break;
     default:
         break;
@@ -163,6 +204,23 @@ RoamDecode::E P25RoamingGroupCall::decode(uint8_t subFunc, const uint8_t* data, 
         return RoamDecode::BAD_VERSION;
     }
 
+    // the site host messages carry their own fields after the common header
+    if (subFunc == NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS || subFunc == NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT) {
+        if (subFunc == NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS) {
+            out.flags = data[6U];
+        }
+        else if (!P25Roaming::readSGID(data, 6U, out.sgid) || !P25Roaming::readSUID(data, 13U, out.talker)) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
+
+        if (!validate(out)) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
+
+        msg = out;
+        return RoamDecode::OK;
+    }
+
     out.callId = GET_UINT32(data, 6U);
     if (!P25Roaming::readSGID(data, 10U, out.sgid) || !P25Roaming::readRfss(data, 17U, out.serving)) {
         return RoamDecode::OUT_OF_RANGE;
@@ -188,6 +246,7 @@ RoamDecode::E P25RoamingGroupCall::decode(uint8_t subFunc, const uint8_t* data, 
     case NET_SUBFUNC::ROAM_GRP_PTT_START:
     case NET_SUBFUNC::ROAM_GRP_PTT_DENY:
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
+    case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
         if (!P25Roaming::readSUID(data, 23U, out.talker)) {
             return RoamDecode::OUT_OF_RANGE;
         }
@@ -212,6 +271,14 @@ RoamDecode::E P25RoamingGroupCall::decode(uint8_t subFunc, const uint8_t* data, 
         if (out.reason > GroupReleaseReason::NO_MEMBERS) {
             out.reason = GroupReleaseReason::NORMAL;
         }
+        break;
+    case NET_SUBFUNC::ROAM_GRP_CALL_MODIFY:
+    case NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK:
+        if (!P25Roaming::readRfss(data, 23U, out.origin)) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
+        out.flags = data[29U];
+        out.sequence = (uint16_t)GET_UINT16(data, 30U);
         break;
     default:
         break;
@@ -252,6 +319,17 @@ bool P25RoamingGroupCall::isKnownResult(uint8_t result)
 
 bool P25RoamingGroupCall::validate(const GroupCallMessage& msg)
 {
+    // the site host messages name no segment: the RF status carries only defined flags, the floor wait a group and a
+    //  talker by assigned identities
+    if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS) {
+        return P25Roaming::knownVersion(msg.version) && (msg.flags & ~GRP_HOST_RF_FLAGS_DEFINED) == 0U;
+    }
+
+    if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT) {
+        return P25Roaming::knownVersion(msg.version) && msg.sgid.valid() && msg.sgid.groupId != 0U &&
+            SUID::validIdentity(msg.sgid.netId, msg.sgid.sysId) && P25Roaming::validParty(msg.talker);
+    }
+
     // every message names its call, its group and the serving RFSS of its segment by assigned identities (BACA
     //  Table 6); segment ID and call ID zero are never assigned
     if (!P25Roaming::knownVersion(msg.version) || msg.segmentId == 0U || msg.callId == 0U || !msg.sgid.valid() || msg.sgid.groupId == 0U ||
@@ -274,6 +352,7 @@ bool P25RoamingGroupCall::validate(const GroupCallMessage& msg)
     case NET_SUBFUNC::ROAM_GRP_PTT_REQUEST:
         return P25Roaming::validParty(msg.talker) && msg.streamId != 0U && (msg.serviceOptions & ~GRP_SVC_DEFINED) == 0U;
     case NET_SUBFUNC::ROAM_GRP_PTT_GRANT:
+    case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
         return P25Roaming::validParty(msg.talker) && msg.streamId != 0U;
     case NET_SUBFUNC::ROAM_GRP_PTT_DENY:
         return P25Roaming::validParty(msg.talker) && msg.streamId != 0U && msg.reason <= GroupPttDeny::PREEMPTED;
@@ -285,6 +364,9 @@ bool P25RoamingGroupCall::validate(const GroupCallMessage& msg)
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE:
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK:
         return msg.scope <= GroupReleaseScope::CALL && msg.reason <= GroupReleaseReason::NO_MEMBERS;
+    case NET_SUBFUNC::ROAM_GRP_CALL_MODIFY:
+    case NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK:
+        return SUID::validIdentity(msg.origin.netId, msg.origin.sysId) && (msg.flags & ~GRP_MODIFY_FLAGS_DEFINED) == 0U;
     default:
         return false;
     }

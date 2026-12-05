@@ -425,11 +425,13 @@ namespace network
          * @param systemWuid Flag indicating this FNE assigns the roaming WUIDs of the host behind the link (a host link
          *  with unit call control only). The system WUIDs held for units behind a host link that logs in again stay
          *  reserved for ROAM_WUID_ORPHAN_HOLD_MS.
+         * @param confirmedGroup Flag indicating the confirmed group call procedures were negotiated on the link (with
+         *  unit call control only).
          * @returns bool True if the link was recorded roaming capable; false if it was not offered, or was refused (an
          *  FNE carrying this system's identity, a system already held, or a pinned system).
          */
         bool linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall = false,
-            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false);
+            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false);
         /**
          * @brief Removes a link; its pending transactions complete as FAILED (a group Serving Registration as a
          *  timeout), its served and transit records are dropped, and the group affiliations of a host link are removed.
@@ -456,6 +458,12 @@ namespace network
          * @returns bool True if the link negotiated system WUIDs; otherwise, false.
          */
         bool linkSystemWuid(const P25RoamingLink& link) const;
+        /**
+         * @brief Gets whether a link negotiated the confirmed group call procedures (with unit call control).
+         * @param link Link.
+         * @returns bool True if the link negotiated them; otherwise, false.
+         */
+        bool linkConfirmedGroup(const P25RoamingLink& link) const;
         /**
          * @brief Gets the system WUID assigned to a roaming SU.
          * @param suid Roaming SUID.
@@ -787,6 +795,8 @@ namespace network
             bool unitCall = false;                      //!< Unit call control negotiated.
             uint8_t version = roaming::ROAM_VERSION;    //!< ROAMING protocol version negotiated.
             bool systemWuid = false;                    //!< This FNE assigns the roaming WUIDs of the host behind the link.
+            bool confirmedGroup = false;                //!< Confirmed group call procedures negotiated (with unit call
+                                                        //!<  control only).
         };
 
         /**

@@ -489,6 +489,17 @@ system:
     #      talkgroups:
     #          - 1
     #          - 2
+    # Talkgroups of this system whose calls with other systems are confirmed: the call waits, for at most setupTime,
+    #   until every other system taking part reports a free voice channel, and the requesting radio is told its
+    #   request is queued meanwhile. Each entry is a talkgroup (decimal, 1 - 65535, each listed once) and its
+    #   setupTime (tenths of a second, decimal, 1 - 32767; 32767 waits without limit). Sent to the other systems
+    #   as the talkgroup's call setup time; another system, or an FNE or host of an earlier roaming release, that
+    #   does not run confirmed calls takes part unconfirmed. Absent, or a talkgroup not listed, calls are
+    #   unconfirmed (setup time 0), as before. Calls within this system are unaffected. A malformed entry stops the
+    #   FNE from starting. Read only while P25 roaming is available. Restart required.
+    #p25RoamingConfirmedGroups:
+    #    - talkgroup: 1
+    #      setupTime: 30
     # Downstream FNE peers of other P25 systems pinned to the one system each may claim at login. Each entry names
     #   a peer by peerId (decimal, 1 - 999999999, each peer listed once) and the system it may claim by netId and
     #   sysId (hexadecimal strings, outside BEE00 - BEEFF and not this system). A pinned peer claiming another

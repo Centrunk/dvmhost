@@ -32,6 +32,7 @@ P25RoamingConfig::P25RoamingConfig() :
     m_peerSystems(),
     m_inhibitSystems(),
     m_operatorPeers(),
+    m_confirmedGroups(),
     m_wuidStart(0U),
     m_wuidEnd(0U)
 {
@@ -41,7 +42,7 @@ P25RoamingConfig::P25RoamingConfig() :
 /* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId, system.p25RoamingExpires,
    system.p25RoamingUnitCall, system.p25RoamingUnitSecure, system.p25RoamingGroupSystems and
    system.p25RoamingPeerSystems; and system.p25RoamingInhibitSystems, system.p25RoamingWuidStart,
-   system.p25RoamingWuidEnd and system.p25RoamingOperatorPeers. */
+   system.p25RoamingWuidEnd, system.p25RoamingOperatorPeers and system.p25RoamingConfirmedGroups. */
 
 RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
 {
@@ -53,6 +54,7 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
     m_peerSystems.clear();
     m_inhibitSystems.clear();
     m_operatorPeers.clear();
+    m_confirmedGroups.clear();
     m_wuidStart = 0U;
     m_wuidEnd = 0U;
     m_expires = systemConf["p25RoamingExpires"].as<uint32_t>(ROAM_DEFAULT_EXPIRES);
@@ -144,12 +146,19 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
         return RoamingConfigLoad::INVALID_OPERATOR_PEERS;
     }
 
+    // a malformed entry fails startup rather than silently running a group's calls confirmed or unconfirmed
+    std::vector<P25RoamingConfirmedGroup> confirmedGroups;
+    if (!parseConfirmedGroups(systemConf["p25RoamingConfirmedGroups"], confirmedGroups)) {
+        return RoamingConfigLoad::INVALID_CONFIRMED_GROUPS;
+    }
+
     m_wuidStart = wuidStart;
     m_wuidEnd = wuidEnd;
     m_groupSystems = groupSystems;
     m_peerSystems = peerSystems;
     m_inhibitSystems = inhibitSystems;
     m_operatorPeers = operatorPeers;
+    m_confirmedGroups = confirmedGroups;
     m_enabled = true;
     return RoamingConfigLoad::OK;
 }
@@ -167,6 +176,7 @@ bool P25RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
     m_peerSystems.clear();
     m_inhibitSystems.clear();
     m_operatorPeers.clear();
+    m_confirmedGroups.clear();
 
     if (!SUID::validIdentity(netId, sysId) || expires <= ROAM_MIN_EXPIRES ||
         (netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END)) {
@@ -271,6 +281,31 @@ bool P25RoamingConfig::setOperatorPeers(const std::vector<uint32_t>& peers)
     return true;
 }
 
+/* Sets the confirmed groups directly. */
+
+bool P25RoamingConfig::setConfirmedGroups(const std::vector<P25RoamingConfirmedGroup>& groups)
+{
+    if (!m_enabled || !validConfirmedGroups(groups)) {
+        return false;
+    }
+
+    m_confirmedGroups = groups;
+    return true;
+}
+
+/* Gets the confirmed call setup time this home states for one of its groups. */
+
+uint16_t P25RoamingConfig::confirmedSetupTime(uint32_t groupId) const
+{
+    for (const P25RoamingConfirmedGroup& group : m_confirmedGroups) {
+        if (group.talkgroup == groupId) {
+            return group.setupTime;
+        }
+    }
+
+    return 0U;
+}
+
 /* Evaluates the p25Roaming object of an RPTC configuration. */
 
 RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, bool neighbor, RoamingPeerConfig& peer, uint32_t peerId) const
@@ -330,10 +365,12 @@ RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, 
 
 /* Builds the RPTC ACK payload. */
 
-uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused, uint8_t version, bool systemWuid) const
+uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused, uint8_t version, bool systemWuid,
+    bool confirmedGroup) const
 {
     const bool capable = m_enabled && !refused;
-    return P25Roaming::encodeConfigAck(payload, payloadLen, capable, m_netId, m_sysId, capable, version, capable && systemWuid);
+    return P25Roaming::encodeConfigAck(payload, payloadLen, capable, m_netId, m_sysId, capable, version, capable && systemWuid,
+        capable && confirmedGroup);
 }
 
 /* Sets the system WUID pool directly. */
@@ -725,6 +762,84 @@ bool P25RoamingConfig::validOperatorPeers(const std::vector<uint32_t>& peers)
         // a peer is listed once
         for (size_t j = 0U; j < i; j++) {
             if (peers[j] == peers[i]) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+/* Parses system.p25RoamingConfirmedGroups. */
+
+bool P25RoamingConfig::parseConfirmedGroups(yaml::Node& node, std::vector<P25RoamingConfirmedGroup>& groups)
+{
+    std::vector<P25RoamingConfirmedGroup> out;
+
+    // an absent key leaves every group's roaming calls unconfirmed (g-ccsetupT 0)
+    if (node.isNone()) {
+        groups.swap(out);
+        return true;
+    }
+
+    if (!node.isSequence()) {
+        return false;
+    }
+
+    for (size_t i = 0U; i < node.size(); i++) {
+        yaml::Node& entry = node[i];
+        if (!entry.isMap()) {
+            return false;
+        }
+
+        P25RoamingConfirmedGroup group;
+        if (!parseGroupId(entry["talkgroup"].as<std::string>(""), group.talkgroup)) {
+            return false;
+        }
+
+        // at most 5 decimal digits fit 32767, the largest setup time
+        const std::string text = entry["setupTime"].as<std::string>("");
+        if (text.empty() || text.size() > 5U) {
+            return false;
+        }
+
+        for (char c : text) {
+            if (::isdigit(static_cast<unsigned char>(c)) == 0) {
+                return false;
+            }
+        }
+
+        const uint32_t setupTime = (uint32_t)::strtoul(text.c_str(), nullptr, 10);
+        if (setupTime == 0U || setupTime > ROAM_GSP_MAX_TIME) {
+            return false;
+        }
+
+        group.setupTime = (uint16_t)setupTime;
+        out.push_back(group);
+    }
+
+    if (!validConfirmedGroups(out)) {
+        return false;
+    }
+
+    groups.swap(out);
+    return true;
+}
+
+/* Validates confirmed groups. */
+
+bool P25RoamingConfig::validConfirmedGroups(const std::vector<P25RoamingConfirmedGroup>& groups)
+{
+    for (size_t i = 0U; i < groups.size(); i++) {
+        const P25RoamingConfirmedGroup& group = groups[i];
+        if (group.talkgroup == 0U || group.talkgroup > ROAM_MAX_GROUP_ID || group.setupTime == 0U ||
+            group.setupTime > ROAM_GSP_MAX_TIME) {
+            return false;
+        }
+
+        // a group is listed once
+        for (size_t j = 0U; j < i; j++) {
+            if (groups[j].talkgroup == group.talkgroup) {
                 return false;
             }
         }

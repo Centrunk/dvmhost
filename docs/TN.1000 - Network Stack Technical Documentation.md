@@ -814,6 +814,13 @@ Two further login keys belong to roaming:
   call control only when the peer offered `unitCall` and the ACK carries bit 5. An absent member means no
   call control; a present one must be a number (otherwise the whole object is ignored), and any value
   of `1` or higher offers call control.
+- `"groupCallConfirmed": 1` inside `p25Roaming` offers the confirmed group call procedures
+  (sub-functions `0x57`, `0x5A`-`0x5D` and the confirmed flag of `0x51`). A peer adds it whenever it adds
+  `unitCall`. The master sets RPTC ACK payload byte 0 bit 3 (`0x08`) only toward a peer that offered it
+  with `unitCall`, and only with bit 5; a link carries the procedures only when both hold. Absent means
+  no offer; a present member must be a number (otherwise the whole object is ignored), and `1` or higher
+  offers it. A peer of an earlier revision neither sends the member nor reads bit 3, and the master
+  never sets bit 3 toward it, so its RPTC ACK is unchanged.
 - `"systemWuid": 1, "wuidStart": <first>, "wuidEnd": <last>` inside `p25Roaming` offer to take the
   working unit IDs (WUIDs) of the host's roaming units from the master instead of the host's own pool,
   and state that pool (`protocols.p25.roamingWuidStart`/`roamingWuidEnd`). A control channel host adds
@@ -961,8 +968,13 @@ is exact.
 | 0x54 | ROAM_GRP_PTT_START | group home to the other servings | talk spurt start | 36 |
 | 0x55 | ROAM_GRP_PTT_DENY | group home to serving | floor denial with reason | 36 |
 | 0x56 | ROAM_GRP_PTT_END | either direction | talk spurt end | 35 |
+| 0x57 | ROAM_GRP_PTT_WAIT | group home to serving | confirmed call: floor request held | 35 |
 | 0x58 | ROAM_GRP_CALL_RELEASE | either direction | segment or call release | 25 |
 | 0x59 | ROAM_GRP_CALL_RELEASE_ACK | answers 0x58, one hop | group call release acknowledgement | 25 |
+| 0x5A | ROAM_GRP_CALL_MODIFY | serving to group home | confirmed call: RF availability changed | 32 |
+| 0x5B | ROAM_GRP_CALL_MODIFY_ACK | answers 0x5A, one hop | modification acknowledgement | 32 |
+| 0x5C | ROAM_GRP_HOST_RF_STATUS | host to FNE | confirmed calls: the host's RF resource state | 7 |
+| 0x5D | ROAM_GRP_HOST_FLOOR_WAIT | FNE to host | confirmed calls: the host's group grant request is held | 21 |
 | 0x60 | ROAM_SD_REQ | toward the destination | supplementary data request | 49 + 0-11 |
 | 0x61 | ROAM_SD_RSP | toward the source | supplementary data response | 49 + 0-11 |
 | 0x63 | ROAM_SD_SRSP | destination home to destination servings | secondary response | 49 + 0-11 |
@@ -975,11 +987,11 @@ is exact.
 **Sub-function numbering.** An even sub-function is a request or an unsolicited message that may be
 answered with ROAM_GEN_RSP; an odd one is a response or an indication, which is never answered. A new
 sub-function must follow that rule. Unassigned values inside the assigned ranges: 0x42, 0x45, 0x48-0x4F,
-0x57, 0x5A-0x5F, 0x62 and 0x68-0x6F. Free ranges: 0x16-0x3F and 0x70-0x7E (0x7F is ROAM_GEN_RSP), and
+0x5E, 0x5F, 0x62 and 0x68-0x6F. Free ranges: 0x16-0x3F and 0x70-0x7E (0x7F is ROAM_GEN_RSP), and
 0x80-0xFF. Sub-functions 0x40-0x4F, 0x50-0x5F and 0x60-0x6F are handled by
 unit call control, group call control and supplementary data respectively. Unit and group call control
 are used only on a link that also negotiated call control (`unitCall`), and group call control only on a
-link between FNEs; supplementary data needs only P25 roaming. The octet layouts of all of these messages,
+link between FNEs, except the two host messages 0x5C and 0x5D; supplementary data needs only P25 roaming. The octet layouts of all of these messages,
 of the host group reports and of the service profiles follow in this section ("Octet layouts of the
 ROAMING messages"); `docs/P25 Roaming Registration.md` describes how the FNE and host use them.
 Host group reports (0x10-0x13) and the WUID binding query (0x14, 0x15) are used only between a host and its
@@ -1052,7 +1064,9 @@ would reject, except where a table below says otherwise.
 | 0x10-0x13 | host group reports | P25 roaming | host links only: 0x10 and 0x12 toward the FNE, 0x11 and 0x13 toward the host | exact |
 | 0x14-0x15 | WUID binding query | P25 roaming and system WUIDs (RPTC ACK bit 4); sent only by a host whose FNE assigns its WUIDs, and an FNE that predates it answers 0x7F with 0x1C | host links only: 0x14 toward the FNE, 0x15 toward the host | exact |
 | 0x40-0x47 | unit call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | host links and FNE links that negotiated both | exact |
-| 0x50-0x59 | group call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | FNE links only | exact |
+| 0x50-0x56, 0x58, 0x59 | group call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | FNE links only | exact |
+| 0x57, 0x5A, 0x5B | confirmed group call control | as 0x50-0x59, and the confirmed group call procedures (RPTC ACK bit 3) | FNE links only | exact |
+| 0x5C, 0x5D | confirmed group call host messages | P25 roaming, `unitCall` and the confirmed group call procedures (RPTC ACK bits 5 and 3) | host links only: 0x5C toward the FNE (from a host, never an FNE), 0x5D toward the host | exact |
 | 0x60-0x67 | supplementary data and Group SD interest | P25 roaming | host links and FNE links | 0x60, 0x61, 0x63: 49 plus the parameter count in octet 48 (at most 60); 0x64-0x67: exact |
 
 A ROAM_GEN_RSP (0x7F) is handled by the family of the sub-function it rejects (octet 6). Decoders accept
@@ -1069,7 +1083,7 @@ supplementary data transaction messages.
 | 1 | 1 | Hop Count | the originator writes 8 (`ROAM_DEFAULT_HOP_COUNT`), each forwarding FNE decrements it and drops the message at 0; the codec does not check it |
 | 2-5 | 4 | Transaction ID | chosen by the originator of a request and echoed in its response; a retransmitted mobility, call control or supplementary data message repeats the whole message unchanged (in call control messages these octets carry the segment ID) (see "Delivery" in P25 Roaming Registration); no range check |
 
-Call control (0x40-0x47) and group call control (0x50-0x59) messages replace octets 2-5 with a Segment ID
+Call control (0x40-0x47) and group call control (0x50-0x5B) messages replace octets 2-5 with a Segment ID
 (the hop segment, chosen by the sender of that segment's setup) and add a Call ID at octets 6-9. The
 supplementary data transaction messages (0x60, 0x61, 0x63) carry a hop transaction ID at octets 2-5 and an
 SD tag sequence at octets 6-9. Their layouts follow.
@@ -1560,7 +1574,7 @@ Call Result (CALL_RESULT octet 32); only these are valid in a result:
 | 0x2C | VCE_CANNOT_UNPROTECT_AUDIO | called unit cannot take clear audio |
 | 0x50 | VCE_NO_RF_AT_CALLED_SERV | provisional: sent as CALL_PROGRESS 2, never as a result; a CALL_RESULT carrying it is rejected |
 
-**Group call control, 0x50-0x59.** Every message starts with the same 23 octets. A decoder requires a
+**Group call control, 0x50-0x5B.** Every message starts with the same 23 octets. A decoder requires a
 nonzero Segment ID and Call ID, an assigned SGID with a nonzero Group ID, and an assigned serving RFSS
 (RFSS ID not range checked). The serving RFSS is the one at the far end of the segment from the group home.
 
@@ -1582,7 +1596,8 @@ ROAM_GRP_CALL_SETUP (0x50), 31 octets, serving to group home or group home to se
 | 29 | 1 | Flags | setup flags (below); a reserved bit set is rejected |
 | 30 | 1 | Service Options | group service options (below); a reserved bit set is rejected |
 
-ROAM_GRP_CALL_RESULT (0x51), 31 octets, answers 0x50:
+ROAM_GRP_CALL_RESULT (0x51), 31 octets, answers 0x50 (the confirmed flag is set only on a link with the
+confirmed group call procedures):
 
 | Offset | Length | Field | Description |
 |--------|--------|-------|-------------|
@@ -1593,14 +1608,15 @@ ROAM_GRP_CALL_RESULT (0x51), 31 octets, answers 0x50:
 
 ROAM_GRP_PTT_REQUEST (0x52, serving to group home, 36 octets), ROAM_GRP_PTT_GRANT (0x53, group home to
 serving, 35), ROAM_GRP_PTT_START (0x54, group home to the other servings, 36), ROAM_GRP_PTT_DENY (0x55,
-group home to serving, 36) and ROAM_GRP_PTT_END (0x56, either direction, 35):
+group home to serving, 36), ROAM_GRP_PTT_END (0x56, either direction, 35) and ROAM_GRP_PTT_WAIT (0x57,
+group home to serving, 35, same checks as 0x53):
 
 | Offset | Length | Field | Description |
 |--------|--------|-------|-------------|
 | 0-22 | 23 | Group call identity | as above |
 | 23-30 | 8 | Talker SUID | the talker (WACN ID 23-25, System ID 26-27, Unit ID 28-30); assigned with a nonzero Unit ID, except that 0x54 and 0x56 may carry all eight octets zero when the talker is not known |
 | 31-34 | 4 | Stream ID | stream ID that the talk spurt's voice carries; nonzero |
-| 35 | 1 | Service Options (0x52, 0x54) or Reason (0x55) | 0x52 and 0x54: group service options (below), a reserved bit set is rejected. 0x55: floor denial reason 0-5 (below), an undefined value above 5 is read as 0 and the encoder refuses it. 0x53 and 0x56 have no octet 35 |
+| 35 | 1 | Service Options (0x52, 0x54) or Reason (0x55) | 0x52 and 0x54: group service options (below), a reserved bit set is rejected. 0x55: floor denial reason 0-5 (below), an undefined value above 5 is read as 0 and the encoder refuses it. 0x53, 0x56 and 0x57 have no octet 35 |
 
 ROAM_GRP_CALL_RELEASE (0x58), 25 octets, either direction:
 
@@ -1615,13 +1631,42 @@ received, with the same checks. It is sent back on the link the release came in 
 for a release that names no segment held. The sender of the release stops retransmitting when octets
 2-24 match on that link; octets 0-1 are not compared.
 
+ROAM_GRP_CALL_MODIFY (0x5A), 32 octets, serving to group home, and ROAM_GRP_CALL_MODIFY_ACK (0x5B), 32
+octets, answers 0x5A at one hop with the octets of the modification as received (acknowledged and
+retransmitted exactly as 0x58 and 0x59):
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-22 | 23 | Group call identity | as above |
+| 23-28 | 6 | Originating RFSS | RFSS that originated the call; assigned identity |
+| 29 | 1 | Flags | modification flags (below); only `0x40` is defined, any other bit set is rejected |
+| 30-31 | 2 | Sequence | big-endian, incremented by the serving for each change on the segment; the group home applies a modification only when the sequence is newer (16-bit serial comparison) |
+
+ROAM_GRP_HOST_RF_STATUS (0x5C), 7 octets, host to its FNE:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0 | 1 | Version | 1 |
+| 1 | 1 | Hop Count | 8; not checked |
+| 2-5 | 4 | Reserved | zero; not checked |
+| 6 | 1 | Flags | `0x80` the host can grant a voice channel; any other bit set is rejected |
+
+ROAM_GRP_HOST_FLOOR_WAIT (0x5D), 21 octets, FNE to the host that sent a group grant request:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Header | version 1, hop count, octets 2-5 zero (not checked) |
+| 6-12 | 7 | SGID | the group (WACN ID 6-8, System ID 9-10, Group ID 11-12); assigned, nonzero Group ID |
+| 13-20 | 8 | Talker SUID | the requester by full SUID (WACN ID 13-15, System ID 16-17, Unit ID 18-20); assigned, nonzero Unit ID |
+
 | Bit Mask | Name | Description |
 |----------|------|-------------|
-| `0x80` | `ROAM_GRP_CALL_FLAG_CONFIRMED` | setup flags: confirmed group call (from g-ccsetupT) |
-| `0x40` | `ROAM_GRP_CALL_FLAG_RF_AVAILABLE` | setup and result flags: an RF resource is available at the serving RFSS |
+| `0x80` | `ROAM_GRP_CALL_FLAG_CONFIRMED` | setup flags: confirmed group call (from g-ccsetupT). Result flags: the serving runs the confirmed procedures for this call, sent only on a link with them |
+| `0x40` | `ROAM_GRP_CALL_FLAG_RF_AVAILABLE` | setup, result and modification flags: an RF resource is available at the serving RFSS |
 | `0x3F` | (reserved) | setup flags: zero on transmit, message rejected if set |
 | `0x20` | `ROAM_GRP_CALL_FLAG_PROTECTED` | result flags: the call carries protected audio |
-| `0x9F` | (reserved) | result flags: zero on transmit, message rejected if set |
+| `0x1F` | (reserved) | result flags: zero on transmit, message rejected if set |
+| `0xBF` | (reserved) | modification flags: zero on transmit, message rejected if set |
 | `0x80` | `ROAM_GRP_SVC_EMERGENCY` | service options: emergency |
 | `0x40` | `ROAM_GRP_SVC_PROTECTED` | service options: protected audio |
 | `0x38` | (reserved) | service options (duplex, mode and reserved bits): zero on transmit, message rejected if set |

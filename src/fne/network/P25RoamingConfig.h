@@ -56,7 +56,9 @@ namespace network
             INVALID_WUID_POOL = 9U,                     //!< P25 roaming enabled with p25RoamingWuidStart and
                                                         //!<  p25RoamingWuidEnd not both 0 and not a valid range; startup must
                                                         //!<  fail
-            INVALID_OPERATOR_PEERS = 10U                //!< P25 roaming enabled with a malformed p25RoamingOperatorPeers
+            INVALID_OPERATOR_PEERS = 10U,               //!< P25 roaming enabled with a malformed p25RoamingOperatorPeers
+                                                        //!<  entry; startup must fail
+            INVALID_CONFIRMED_GROUPS = 11U              //!< P25 roaming enabled with a malformed p25RoamingConfirmedGroups
                                                         //!<  entry; startup must fail
         };
     }
@@ -143,6 +145,21 @@ namespace network
     struct HOST_SW_API P25RoamingInhibitSystem {
         uint32_t netId = 0U;                            //!< WACN ID of the requesting system (1 - FFFFF).
         uint32_t sysId = 0U;                            //!< System ID of the requesting system (1 - FFF).
+    };
+
+    // ---------------------------------------------------------------------------
+    //  Structure Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief A group of this system whose roaming group calls are confirmed, with its confirmed call setup time
+     *  (system.p25RoamingConfirmedGroups; the g-ccsetupT this home states in the group's service profile).
+     * @ingroup fne_network
+     */
+    struct HOST_SW_API P25RoamingConfirmedGroup {
+        uint32_t talkgroup = 0U;                        //!< Group ID of this system (1 - 65535).
+        uint16_t setupTime = 0U;                        //!< Confirmed call setup time in tenths of a second (1 - 32766), or
+                                                        //!<  32767 for an infinite setup time.
     };
 
     // ---------------------------------------------------------------------------
@@ -287,6 +304,24 @@ namespace network
          *  list is left unchanged).
          */
         bool setOperatorPeers(const std::vector<uint32_t>& peers);
+        /**
+         * @brief Gets the groups of this system whose roaming group calls are confirmed (empty confirms none).
+         * @returns const std::vector<P25RoamingConfirmedGroup>& Confirmed groups.
+         */
+        const std::vector<P25RoamingConfirmedGroup>& confirmedGroups() const { return m_confirmedGroups; }
+        /**
+         * @brief Sets the confirmed groups directly (used by tests and harnesses); applies the same validation as load().
+         * @param groups Confirmed groups.
+         * @returns bool True if every entry is valid and roaming is enabled (the list is taken); otherwise, false (the
+         *  list is left unchanged).
+         */
+        bool setConfirmedGroups(const std::vector<P25RoamingConfirmedGroup>& groups);
+        /**
+         * @brief Gets the confirmed call setup time this home states for one of its groups (g-ccsetupT).
+         * @param groupId Group ID of this system.
+         * @returns uint16_t Setup time in tenths of a second (32767 infinite), or 0 for an unconfirmed group.
+         */
+        uint16_t confirmedSetupTime(uint32_t groupId) const;
 
         /**
          * @brief Gets the first WUID of the system WUID pool this FNE assigns roaming units from.
@@ -343,10 +378,13 @@ namespace network
          *  1 byte form a peer without roaming gets.
          * @param version ROAMING protocol version negotiated for the link.
          * @param systemWuid Flag indicating this FNE assigns the host's roaming WUIDs (see evaluateSystemWuid()).
+         * @param confirmedGroup Flag indicating the peer offered the confirmed group call procedures; this build runs
+         *  them wherever it runs unit call control, and answers bit 3 only to a peer that offered them, so that an older
+         *  peer gets the bytes it got before.
          * @returns uint32_t Payload length (1 or roaming::CONFIG_ACK_ROAMING_LEN), or 0 on a short buffer.
          */
         uint32_t buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused = false,
-            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false) const;
+            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false) const;
 
         /**
          * @brief Parses a hexadecimal identity string (optional 0x prefix, hex digits only).
@@ -368,6 +406,7 @@ namespace network
         std::vector<P25RoamingPeerSystem> m_peerSystems;   //!< Downstream FNE peers pinned to one system each.
         std::vector<P25RoamingInhibitSystem> m_inhibitSystems; //!< Systems whose inhibit and uninhibit requests are accepted.
         std::vector<uint32_t> m_operatorPeers;          //!< Host peers allowed to originate operator inhibit and uninhibit.
+        std::vector<P25RoamingConfirmedGroup> m_confirmedGroups; //!< Groups whose roaming group calls are confirmed.
         uint32_t m_wuidStart;                           //!< First WUID of the system WUID pool (0 for none).
         uint32_t m_wuidEnd;                             //!< Last WUID of the system WUID pool (0 for none).
 
@@ -438,6 +477,21 @@ namespace network
          * @returns bool True if every entry is valid; otherwise, false.
          */
         static bool validOperatorPeers(const std::vector<uint32_t>& peers);
+        /**
+         * @brief Parses system.p25RoamingConfirmedGroups: a sequence of entries, each with talkgroup (decimal Group ID
+         *  1 - 65535) and setupTime (decimal tenths of a second, 1 - 32767; 32767 is infinite).
+         * @param node p25RoamingConfirmedGroups node (absent or an empty sequence confirms no group).
+         * @param[out] groups Parsed entries; written only on success.
+         * @returns bool True if every entry is well formed; false for a malformed entry, a setup time outside 1 - 32767,
+         *  or a group listed twice.
+         */
+        static bool parseConfirmedGroups(yaml::Node& node, std::vector<P25RoamingConfirmedGroup>& groups);
+        /**
+         * @brief Validates confirmed groups: each Group ID 1 - 65535 listed once, each setup time 1 - 32767.
+         * @param groups Confirmed groups.
+         * @returns bool True if every entry is valid; otherwise, false.
+         */
+        static bool validConfirmedGroups(const std::vector<P25RoamingConfirmedGroup>& groups);
     };
 } // namespace network
 

@@ -108,7 +108,7 @@ bool P25RoamingService::enabled() const
 /* Records a link that completed login. */
 
 bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall,
-    uint8_t version, bool systemWuid)
+    uint8_t version, bool systemWuid, bool confirmedGroup)
 {
     if (!link.valid()) {
         return false;
@@ -178,6 +178,7 @@ bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
     state.unitCall = capable && unitCall;
     state.version = P25Roaming::knownVersion(version) ? version : ROAM_VERSION;
     state.systemWuid = state.unitCall && !fne && !link.upstream && systemWuid && m_wuidStart != 0U;
+    state.confirmedGroup = state.unitCall && confirmedGroup;
     m_links[link.key()] = state;
 
     // each FNE keeps a table (WACN, System ID) -> peer link
@@ -265,6 +266,15 @@ bool P25RoamingService::linkSystemWuid(const P25RoamingLink& link) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return linkSystemWuidLocked(link);
+}
+
+/* Gets whether a link negotiated the confirmed group call procedures. */
+
+bool P25RoamingService::linkConfirmedGroup(const P25RoamingLink& link) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_links.find(link.key());
+    return it != m_links.end() && it->second.capable && it->second.unitCall && it->second.confirmedGroup;
 }
 
 /* Gets the system WUID assigned to a roaming SU. */

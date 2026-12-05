@@ -35,7 +35,10 @@ GroupCallControl::GroupCallControl(Control* p25) :
     m_p25(p25),
     m_requests(),
     m_grants(),
-    m_mutex()
+    m_mutex(),
+    m_rfSent(false),
+    m_rfReported(true),
+    m_rfElapsedMs(0U)
 {
     /* stub */
 }
@@ -275,6 +278,54 @@ void GroupCallControl::clock(uint32_t ms)
             req.sgid.netId, req.sgid.sysId, req.sgid.groupId, req.srcId, req.wgid);
         deny(req.srcId, req.wgid, ReasonCode::DENY_CALL_TIMEOUT);
     }
+
+    clockRfStatus(ms);
+}
+
+/* Processes a group call message the FNE sends this host. */
+
+void GroupCallControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint32_t length)
+{
+    // only the floor wait travels toward a host
+    GroupCallMessage msg;
+    if (subFunc != NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT || P25RoamingGroupCall::decode(subFunc, data, length, msg) != RoamDecode::OK) {
+        LogWarning(LOG_NET, "P25 ROAMING GROUP CALL, malformed or unexpected subFunc = $%02X from the FNE, len = %u, dropped", subFunc, length);
+        return;
+    }
+
+    // the FNE names the talker as the GRANT_REQ did: an own unit by this system's identity, a roaming unit of the
+    //  group's system by its home identity
+    Request req;
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const bool own = msg.talker.netId != msg.sgid.netId || msg.talker.sysId != msg.sgid.sysId;
+        for (Request& pending : m_requests) {
+            if (pending.sgid == msg.sgid && pending.netSrcId == msg.talker.unitId &&
+                ((pending.roamFlags & ROAM_GRANT_REQ_SRC_OWN) != 0U) == own) {
+                // the answer timer starts again; the group home decides later with a grant or a denial
+                pending.elapsedMs = 0U;
+                req = pending;
+                found = true;
+                break;
+            }
+        }
+    }
+
+    if (!found) {
+        LogWarning(LOG_NET, "P25 ROAMING GROUP CALL, floor wait for group $%05X.$%03X.$%04X without a pending request, srcId = %u, dropped",
+            msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.talker.unitId);
+        return;
+    }
+
+    LogInfoEx(LOG_RF, P25_TSDU_STR ", IOSP_GRP_VCH (Group Voice Channel Request), group $%05X.$%03X.$%04X held by the group home, queued, srcId = %u, dstId = %u",
+        req.sgid.netId, req.sgid.sysId, req.sgid.groupId, req.srcId, req.wgid);
+
+    // the unit's request is queued until the grant or denial (AABD 7.1.2); the response names this site's talkgroup,
+    //  which must not reach the network as this system's talkgroup
+    if (m_p25->m_enableControl) {
+        m_p25->m_control->writeRF_TSDU_Queue(req.srcId, req.wgid, ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL, TSBKO::IOSP_GRP_VCH, true, true, true);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -288,6 +339,42 @@ std::vector<GroupCallControl::Request>::iterator GroupCallControl::findRequest(u
     return std::find_if(m_requests.begin(), m_requests.end(), [srcId, wgid](const Request& req) {
         return req.srcId == srcId && req.wgid == wgid;
     });
+}
+
+/* Reports this control channel host's RF resource state to its FNE. */
+
+void GroupCallControl::clockRfStatus(uint32_t ms)
+{
+    // only a control channel host behind an FNE that negotiated the confirmed group call procedures reports
+    network::Network* network = m_p25->m_network;
+    if (!m_p25->m_enableControl || network == nullptr || !network->isP25RoamingActive() || !network->isMasterP25ConfirmedGroup()) {
+        m_rfSent = false;
+        m_rfElapsedMs = 0U;
+        return;
+    }
+
+    m_rfElapsedMs += ms;
+    const bool available = m_p25->m_affiliations->rfCh()->isRFChAvailable();
+    if (m_rfSent && available == m_rfReported && m_rfElapsedMs < GROUP_CALL_RF_STATUS_REFRESH_MS) {
+        return;
+    }
+
+    GroupCallMessage msg;
+    msg.subFunc = NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS;
+    msg.version = network->getMasterP25Version();
+    msg.flags = available ? ROAM_GRP_HOST_RF_AVAILABLE : 0U;
+
+    uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
+    const uint32_t len = P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer));
+    if (len == 0U) {
+        return;
+    }
+
+    if (network->writeRoaming(NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS, buffer, len)) {
+        m_rfSent = true;
+        m_rfReported = available;
+        m_rfElapsedMs = 0U;
+    }
 }
 
 /* Denies a group voice request on air. */

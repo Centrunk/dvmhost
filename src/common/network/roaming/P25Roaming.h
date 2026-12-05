@@ -190,6 +190,13 @@ namespace network
         /** @brief Value of the RPTC p25Roaming "systemWuid" member this build offers; any value of at least 1 offers to
          *  take system WUIDs from the master. */
         const uint32_t ROAM_CONFIG_SYSTEM_WUID_VERSION = 1U;
+        /** @brief RPTC ACK payload byte 0 flag: the master runs the confirmed group call procedures (GRP_PTT_WAIT,
+         *  GRP_CALL_MODIFY and the real RF resource state of a segment; the site host RF status and floor wait toward a
+         *  host); meaningful only with CONFIG_ACK_ROAMING_CAPABLE and CONFIG_ACK_UNIT_CALL. */
+        const uint8_t CONFIG_ACK_CONFIRMED_GROUP = 0x08U;
+        /** @brief Value of the RPTC p25Roaming "groupCallConfirmed" member this build offers with unit call control; any
+         *  value of at least 1 offers the confirmed group call procedures. */
+        const uint32_t ROAM_CONFIG_CONFIRMED_GROUP_VERSION = 1U;
         /** @brief Largest assignable working unit ID (TIA-102.AABD-B A.5.2.2 Table 18-5: assignable units $000001 -
          *  $FFFFFB); $FFFFFC and above are reserved addresses. */
         const uint32_t ROAM_MAX_WUID = 0xFFFFFBU;
@@ -671,6 +678,8 @@ namespace network
                                                         //!<  master (offered with roaming and unit call control only).
             uint32_t wuidStart = 0U;                    //!< First WUID of the peer's own roaming WUID pool (with systemWuid).
             uint32_t wuidEnd = 0U;                      //!< Last WUID of the peer's own roaming WUID pool (with systemWuid).
+            bool confirmedGroup = false;                //!< Flag indicating the peer offers the confirmed group call
+                                                        //!<  procedures (offered with roaming and unit call control only).
         };
 
         // ---------------------------------------------------------------------------
@@ -813,7 +822,8 @@ namespace network
              * @param rfssId RFSS ID (0 for a downstream FNE).
              * @param roaming Flag indicating the peer offers P25 roaming; when false the object carries
              *  "roaming": false and offers the identity for the login identity check only.
-             * @param unitCall Flag indicating the peer offers unit call control; adds "unitCall": 1 when roaming is offered.
+             * @param unitCall Flag indicating the peer offers unit call control; adds "unitCall": 1 and
+             *  "groupCallConfirmed": 1 when roaming is offered.
              * @param systemWuid Flag indicating the peer offers to take system WUIDs from the master; adds "systemWuid": 1,
              *  "wuidStart" and "wuidEnd" when roaming and unit call control are offered.
              * @param wuidStart First WUID of the peer's own roaming WUID pool (with systemWuid).
@@ -834,6 +844,7 @@ namespace network
              *  value of at least ROAM_CONFIG_UNIT_CALL_VERSION offers it (the link uses the one version this build has).
              *  The "systemWuid", "wuidStart" and "wuidEnd" members follow the same rule: absent means none, present must
              *  be a number; systemWuid offers system WUIDs only with roaming, unit call control and a pool both given.
+             *  "groupCallConfirmed" follows the same rule and is an offer only with roaming and unit call control.
              */
             static bool parseConfig(const json::object& config, RoamingPeerConfig& peer);
             /**
@@ -848,11 +859,13 @@ namespace network
              *  payload byte 6 when capable.
              * @param systemWuid Flag indicating the master assigns this site's roaming WUIDs (sets CONFIG_ACK_SYSTEM_WUID
              *  when capable with unit call control).
+             * @param confirmedGroup Flag indicating the master runs the confirmed group call procedures (sets
+             *  CONFIG_ACK_CONFIRMED_GROUP when capable with unit call control).
              * @returns uint32_t 1 (not capable) or CONFIG_ACK_ROAMING_LEN (capable), or 0 on a short buffer, out-of-range
              *  identity or version.
              */
             static uint32_t encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId,
-                bool unitCall = false, uint8_t version = ROAM_VERSION, bool systemWuid = false);
+                bool unitCall = false, uint8_t version = ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false);
             /**
              * @brief Decodes the RPTC ACK payload. A capable payload of CONFIG_ACK_ROAMING_V1_LEN bytes, or one whose byte
              *  6 is zero (the ACK frame's trailing zero padding behind a master built before the version octet),
@@ -868,11 +881,13 @@ namespace network
              *  of the master's version octet and ROAM_VERSION.
              * @param[out] systemWuid Optional flag indicating the master assigns this site's roaming WUIDs (written on
              *  success; true only with the roaming capable and unit call control bits also set).
+             * @param[out] confirmedGroup Optional flag indicating the master runs the confirmed group call procedures
+             *  (written on success; true only with the roaming capable and unit call control bits also set).
              * @returns bool True if the payload is well formed (capable or not); false if empty, truncated or out of
              *  range.
              */
             static bool decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
-                bool* unitCall = nullptr, uint8_t* version = nullptr, bool* systemWuid = nullptr);
+                bool* unitCall = nullptr, uint8_t* version = nullptr, bool* systemWuid = nullptr, bool* confirmedGroup = nullptr);
             /**
              * @brief Checks whether a ROAMING protocol version is one this build implements.
              * @param version Version from a message's common header.

@@ -11,6 +11,7 @@
 
 #include "common/network/roaming/P25RoamingGroupCall.h"
 #include "common/network/RTPFNEHeader.h"
+#include "common/json/json.h"
 
 #include <cstring>
 #include <vector>
@@ -283,7 +284,7 @@ TEST_CASE("Group call codec rejects malformed and out-of-range messages", "[p25]
 
     SECTION("Unassigned_Sub_Function") {
         GroupCallMessage msg;
-        CHECK(P25RoamingGroupCall::decode(0x5AU, good.data(), (uint32_t)good.size(), msg) == RoamDecode::UNKNOWN_SUBFUNC);
+        CHECK(P25RoamingGroupCall::decode(0x5EU, good.data(), (uint32_t)good.size(), msg) == RoamDecode::UNKNOWN_SUBFUNC);
         CHECK(P25RoamingGroupCall::messageLength(0x5FU) == 0U);
     }
 
@@ -436,4 +437,219 @@ TEST_CASE("Group call messages are told apart from other ROAMING messages", "[p2
     gen[6U] = 0x40U;
     CHECK_FALSE(P25RoamingGroupCall::isGroupCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, sizeof(gen)));
     CHECK_FALSE(P25RoamingGroupCall::isGroupCallMessage(NET_SUBFUNC::ROAM_GEN_RSP, gen, sizeof(gen) - 1U));
+}
+
+TEST_CASE("Confirmed group call messages encode known-answer vectors", "[p25][network][roaming][grpcall][confirmed]")
+{
+    SECTION("PTT_Wait") {
+        GroupCallMessage msg = base(NET_SUBFUNC::ROAM_GRP_PTT_WAIT);
+        msg.talker = SUID{ 0xDEE00U, 0x13BU, 0x0007D1U };
+        msg.streamId = 0x00000042U;
+        CHECK(encode(msg) == expected({ 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x07U, 0xD1U, 0x00U, 0x00U, 0x00U, 0x42U }));
+        CHECK(P25RoamingGroupCall::messageLength(NET_SUBFUNC::ROAM_GRP_PTT_WAIT) == 35U);
+    }
+
+    SECTION("Modify_And_Ack") {
+        for (uint8_t subFunc : { (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK }) {
+            GroupCallMessage msg = base(subFunc);
+            msg.origin = RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U };
+            msg.flags = ROAM_GRP_CALL_FLAG_RF_AVAILABLE;
+            msg.sequence = 0x1234U;
+            CHECK(encode(msg) == expected({ 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x40U, 0x12U, 0x34U }));
+            msg.flags = 0U;
+            msg.sequence = 0xFFFFU;
+            CHECK(encode(msg) == expected({ 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x00U, 0xFFU, 0xFFU }));
+        }
+    }
+
+    SECTION("Result_Confirmed") {
+        GroupCallMessage msg = base(NET_SUBFUNC::ROAM_GRP_CALL_RESULT);
+        msg.origin = RfssIdentity{ 0xDEE00U, 0x911U, 0x02U };
+        msg.result = GroupCallResult::SUCCESS;
+        msg.flags = ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_PROTECTED;
+        CHECK(encode(msg) == expected({ 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x02U, 0x00U, 0xA0U }));
+        msg.flags = ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_RF_AVAILABLE;
+        CHECK(encode(msg) == expected({ 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x02U, 0x00U, 0xC0U }));
+    }
+
+    SECTION("Host_RF_Status") {
+        GroupCallMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS;
+        msg.flags = ROAM_GRP_HOST_RF_AVAILABLE;
+        CHECK(encode(msg) == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U }));
+        msg.flags = 0U;
+        CHECK(encode(msg) == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U }));
+    }
+
+    SECTION("Host_Floor_Wait") {
+        GroupCallMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT;
+        msg.sgid = SGID{ 0xDEE00U, 0x911U, 0x0FA1U };
+        msg.talker = SUID{ 0xDEE00U, 0x13BU, 0x0007D1U };
+        CHECK(encode(msg) == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U,
+            0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U,
+            0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x07U, 0xD1U }));
+    }
+}
+
+TEST_CASE("Confirmed group call messages decode known-answer vectors and reject undefined values", "[p25][network][roaming][grpcall][confirmed]")
+{
+    SECTION("Modify") {
+        const std::vector<uint8_t> bytes = expected({ 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x40U, 0x80U, 0x01U });
+        GroupCallMessage msg;
+        REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, bytes.data(), (uint32_t)bytes.size(), msg) == RoamDecode::OK);
+        CHECK(msg.segmentId == 0x01020304U);
+        CHECK(msg.callId == 0xCA11CA11U);
+        CHECK(msg.sgid == (SGID{ 0xDEE00U, 0x911U, 0x0FA1U }));
+        CHECK(msg.serving == (RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U }));
+        CHECK(msg.origin == (RfssIdentity{ 0xDEE00U, 0x13BU, 0x00U }));
+        CHECK(msg.flags == ROAM_GRP_CALL_FLAG_RF_AVAILABLE);
+        CHECK(msg.sequence == 0x8001U);
+
+        // only the RF flag is defined; the length is exact
+        std::vector<uint8_t> bad = bytes;
+        for (uint8_t flag : { 0x80U, 0x20U, 0x01U }) {
+            bad[29U] = flag;
+            CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, bad.data(), (uint32_t)bad.size(), msg) == RoamDecode::OUT_OF_RANGE);
+        }
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_MODIFY, bytes.data(), (uint32_t)bytes.size() - 1U, msg) == RoamDecode::MALFORMED_LENGTH);
+        bad = bytes;
+        bad[26U] = bad[27U] = 0x00U;                                            // originating System ID 0
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_MODIFY_ACK, bad.data(), (uint32_t)bad.size(), msg) == RoamDecode::OUT_OF_RANGE);
+    }
+
+    SECTION("PTT_Wait") {
+        const std::vector<uint8_t> bytes = expected({ 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x07U, 0xD1U, 0x00U, 0x00U, 0x00U, 0x42U });
+        GroupCallMessage msg;
+        REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_WAIT, bytes.data(), (uint32_t)bytes.size(), msg) == RoamDecode::OK);
+        CHECK(msg.talker == (SUID{ 0xDEE00U, 0x13BU, 0x0007D1U }));
+        CHECK(msg.streamId == 0x42U);
+
+        // a wait names its talker and stream
+        std::vector<uint8_t> bad = bytes;
+        bad[31U] = bad[32U] = bad[33U] = bad[34U] = 0x00U;
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_PTT_WAIT, bad.data(), (uint32_t)bad.size(), msg) == RoamDecode::OUT_OF_RANGE);
+    }
+
+    SECTION("Result_Confirmed_Flag") {
+        const std::vector<uint8_t> bytes = expected({ 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x02U, 0x00U, 0x80U });
+        GroupCallMessage msg;
+        REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_RESULT, bytes.data(), (uint32_t)bytes.size(), msg) == RoamDecode::OK);
+        CHECK(msg.flags == ROAM_GRP_CALL_FLAG_CONFIRMED);
+        std::vector<uint8_t> bad = bytes;
+        bad[30U] = 0x10U;
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_RESULT, bad.data(), (uint32_t)bad.size(), msg) == RoamDecode::OUT_OF_RANGE);
+    }
+
+    SECTION("Host_Messages") {
+        const uint8_t status[7U] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U };
+        GroupCallMessage msg;
+        REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS, status, sizeof(status), msg) == RoamDecode::OK);
+        CHECK(msg.flags == ROAM_GRP_HOST_RF_AVAILABLE);
+        uint8_t bad[7U];
+        ::memcpy(bad, status, sizeof(bad));
+        bad[6U] = 0x40U;
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS, bad, sizeof(bad), msg) == RoamDecode::OUT_OF_RANGE);
+        bad[6U] = 0x80U;
+        bad[0U] = 0x02U;
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS, bad, sizeof(bad), msg) == RoamDecode::BAD_VERSION);
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS, status, sizeof(status) - 1U, msg) == RoamDecode::MALFORMED_LENGTH);
+
+        const std::vector<uint8_t> wait = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U,
+            0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U,
+            0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x00U, 0x07U, 0xD1U };
+        REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT, wait.data(), (uint32_t)wait.size(), msg) == RoamDecode::OK);
+        CHECK(msg.sgid == (SGID{ 0xDEE00U, 0x911U, 0x0FA1U }));
+        CHECK(msg.talker == (SUID{ 0xDEE00U, 0x13BU, 0x0007D1U }));
+        std::vector<uint8_t> badWait = wait;
+        badWait[11U] = badWait[12U] = 0x00U;                                    // Group ID 0
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT, badWait.data(), (uint32_t)badWait.size(), msg) == RoamDecode::OUT_OF_RANGE);
+        badWait = wait;
+        badWait[18U] = badWait[19U] = badWait[20U] = 0x00U;                     // talker Unit ID 0
+        CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT, badWait.data(), (uint32_t)badWait.size(), msg) == RoamDecode::OUT_OF_RANGE);
+
+        CHECK(P25RoamingGroupCall::isHostSubFunc(NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS));
+        CHECK(P25RoamingGroupCall::isHostSubFunc(NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT));
+        CHECK_FALSE(P25RoamingGroupCall::isHostSubFunc(NET_SUBFUNC::ROAM_GRP_CALL_MODIFY));
+    }
+}
+
+TEST_CASE("Confirmed group call procedures are negotiated at login with unit call control, compatibly", "[p25][network][roaming][grpcall][confirmed]")
+{
+    SECTION("RPTC_Object") {
+        json::object offer = P25Roaming::buildConfig(0xDEE00U, 0x13BU, 1U, true, true);
+        REQUIRE(offer.find("groupCallConfirmed") != offer.end());
+        CHECK(offer["groupCallConfirmed"].get<uint32_t>() == ROAM_CONFIG_CONFIRMED_GROUP_VERSION);
+        json::object plain = P25Roaming::buildConfig(0xDEE00U, 0x13BU, 1U, true, false);
+        CHECK(plain.find("groupCallConfirmed") == plain.end());
+
+        json::object config;
+        RoamingPeerConfig peer;
+        config["p25Roaming"].set<json::object>(offer);
+        REQUIRE(P25Roaming::parseConfig(config, peer));
+        CHECK(peer.confirmedGroup);
+
+        // an older peer of the branch offers unit call control without it
+        json::object older = offer;
+        older.erase("groupCallConfirmed");
+        config["p25Roaming"].set<json::object>(older);
+        REQUIRE(P25Roaming::parseConfig(config, peer));
+        CHECK(peer.unitCall);
+        CHECK_FALSE(peer.confirmedGroup);
+
+        // never without unit call control; a non-numeric value fails the object
+        json::object alone = plain;
+        uint32_t one = 1U;
+        alone["groupCallConfirmed"].set<uint32_t>(one);
+        config["p25Roaming"].set<json::object>(alone);
+        REQUIRE(P25Roaming::parseConfig(config, peer));
+        CHECK_FALSE(peer.confirmedGroup);
+        json::object wrong = offer;
+        std::string text = "1";
+        wrong["groupCallConfirmed"].set<std::string>(text);
+        config["p25Roaming"].set<json::object>(wrong);
+        CHECK_FALSE(P25Roaming::parseConfig(config, peer));
+    }
+
+    SECTION("RPTC_ACK_Bit_3") {
+        uint8_t payload[CONFIG_ACK_ROAMING_LEN];
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, true, 1U, false, true) == 7U);
+        CHECK(std::vector<uint8_t>(payload, payload + 7U) == std::vector<uint8_t>({ 0xE8U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U }));
+        // without unit call control, or not asked for, the byte is the one an older master sends
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, false, 1U, false, true) == 7U);
+        CHECK(payload[0U] == 0xC0U);
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, true, 1U, false, false) == 7U);
+        CHECK(payload[0U] == 0xE0U);
+
+        bool capable = false;
+        uint32_t netId = 0U;
+        uint32_t sysId = 0U;
+        bool unitCall = false;
+        uint8_t version = 0U;
+        bool systemWuid = true;
+        bool confirmed = false;
+        const uint8_t ack[7U] = { 0xE8U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
+        REQUIRE(P25Roaming::decodeConfigAck(ack, sizeof(ack), capable, netId, sysId, &unitCall, &version, &systemWuid, &confirmed));
+        CHECK(capable);
+        CHECK(unitCall);
+        CHECK_FALSE(systemWuid);
+        CHECK(confirmed);
+
+        // the bit means nothing without unit call control; an older master never sets it
+        const uint8_t noUnitCall[7U] = { 0xC8U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
+        REQUIRE(P25Roaming::decodeConfigAck(noUnitCall, sizeof(noUnitCall), capable, netId, sysId, &unitCall, &version, &systemWuid, &confirmed));
+        CHECK_FALSE(confirmed);
+        const uint8_t older[7U] = { 0xE0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
+        REQUIRE(P25Roaming::decodeConfigAck(older, sizeof(older), capable, netId, sysId, &unitCall, &version, &systemWuid, &confirmed));
+        CHECK_FALSE(confirmed);
+        const uint8_t notCapable[1U] = { 0x88U };
+        confirmed = true;
+        REQUIRE(P25Roaming::decodeConfigAck(notCapable, sizeof(notCapable), capable, netId, sysId, &unitCall, &version, &systemWuid, &confirmed));
+        CHECK_FALSE(confirmed);
+
+        // an older peer's decoder reads the new bit as nothing it knows
+        REQUIRE(P25Roaming::decodeConfigAck(ack, sizeof(ack), capable, netId, sysId, &unitCall, &version, &systemWuid));
+        CHECK(unitCall);
+        CHECK_FALSE(systemWuid);
+    }
 }
