@@ -417,7 +417,10 @@ ID is admitted as a home SU, and a request presenting another System ID is answe
 by the original System ID check (no WUID is assigned).
 
 Roaming SUs are not checked against this site's RID ACL, are never automatically inhibited by this
-site's ACL, and are not LLA-authenticated even when `requireLLAForReg` is enabled. The local checks
+site's ACL, and are not LLA-authenticated even when `requireLLAForReg` is enabled. With
+`inhibitUnauthorized` on, a denial never inhibits a pool WUID, held or lapsed (a roamer keying up
+under a WUID the site no longer holds is denied only), nor an address the site knows as a roaming
+SU's: a radio inhibit is sent only when directed (TIA-102.AABD-B 13.3). The local checks
 rely only on the WACN ID and `roamingSysIds`; the home system's RID ACL decides whether the unit is
 allowed.
 
@@ -457,6 +460,23 @@ behaviour](#known-limitations-and-unverified-behaviour). At the site:
   channel sends them to the FNE as `ROAM_SD_REQ` when roaming is negotiated, and denies them with
   `DENY_SYS_UNSUPPORTED_SVC` otherwise. They are never forwarded as a trunking block (see
   "Supplementary data host behavior").
+- Every `ACK_RSP_FNE` the site sources to a roaming SU names that SU alone, by its home WACN ID,
+  System ID and Unit ID (AIV=1, EX=1, TIA-102.AABC-E 6.2.1.1): the acknowledgement of a pending
+  supplementary data or unit-to-unit request, of a cancellation, of an emergency alarm, of a location
+  registration, and the one sent in place of a deny when deny responses are disabled. It is never
+  sent to the network. A Home SU's acknowledgements are unchanged.
+- Operator commands of the host REST interface (`PUT /p25/rid`) to a roaming SU's WUID take the
+  extended format (TIA-102.AABC-E 6.2.4, 6.2.6): `page` (`CALL_ALRT`) and `check`, `inhibit` and
+  `uninhibit` (`EXT_FNCT_CMD`) name the SU by its home identity and the source by the FNE address
+  of this system with this system's WACN ID and System ID, and are not sent to the network. To a
+  Home SU they are unchanged. `inhibit` records the roamer radio inhibited in its profile from the
+  command on (TIA-102.AABD-B 13.3.1). The roamer's acknowledgement of an `uninhibit` sent this way
+  is consumed without being matched, so the record stays until the roamer registers again or a
+  roaming uninhibit is acknowledged (13.4.1). The individual regroup commands (`dyn-regrp`,
+  `dyn-regrp-cancel`, `dyn-regrp-lock`, `dyn-regrp-unlock`) are refused for a roaming SU with an
+  error and nothing is aired. `group-aff-req` stays abbreviated, as the site's own affiliation
+  query to a roamer does (the host has no extended `GRP_AFF_Q` encoder), and `unit-reg` has one
+  format.
 - Acknowledgement, status query, authentication, and radio monitor responses from a roaming SU
   are ignored (logged only in verbose mode).
 - A roaming SU's answer to a Group Affiliation Query is handled as a Home SU's answer
@@ -1638,8 +1658,9 @@ Calling serving (requests from RF):
 - The request carries the host's transaction ID, a tag of the site's RFSS identity and a sequence
   (seeded from the clock at start-up), the full source and destination identities, and the group
   the source is affiliated to here by its home identity (zero when it has none).
-- When the request is sent, the requester gets `ACK_RSP_FNE` sourced by the FNE (pending). The
-  emergency functions get the same acknowledgement as a local alarm. They also go to the FNE as
+- When the request is sent, the requester gets `ACK_RSP_FNE` sourced by the FNE (pending). It names
+  the requester alone; a roamer is named by its home WACN ID, System ID and Unit ID (AIV=1, EX=1,
+  TIA-102.AABC-E 6.2.1.1), an own unit by its address as before. The emergency functions get the same acknowledgement as a local alarm. They also go to the FNE as
   the emergency alarm trunking block that the local path writes, with a roamer named by its home
   identity, so this system's own peers see the alarm. A repeat of a pending request is
   acknowledged again but not sent again.
@@ -1687,8 +1708,6 @@ Host limitations:
 - A console or other peer built without home identity support shows a roamer's alarm under the
   roamer's home Unit ID as an ordinary source ID; SysView shows it by the roamer's full identity.
   Older hosts, bridges and patch peers do not receive it at all (see "Emergency alarm visibility").
-- The pending `ACK_RSP_FNE` (sourced by the FNE) stays abbreviated, also to a roamer. It names one
-  SU only, as the abbreviated form allows.
 - The host does not encode the extended `RAD_MON_CMD`.
 - The host cannot tell that an own unit is registered in another system (away). A request
   between own units keeps the local path.

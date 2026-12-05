@@ -1365,16 +1365,17 @@ void RESTAPI::restAPI_PutP25RID(const HTTPPayload& request, HTTPPayload& reply, 
         m_p25->control()->setLastMFId(mfId);
     }
     else if (::strtolower(command) == RID_CMD_PAGE) {
-        m_p25->control()->writeRF_TSDU_Call_Alrt(WUID_FNE, dstId);
+        // a roaming SU addressed by its WUID takes the extended format, naming it by its home identity
+        m_p25->writeRF_OperatorCallAlert(dstId);
     }
     else if (::strtolower(command) == RID_CMD_CHECK) {
-        m_p25->control()->writeRF_TSDU_Ext_Func(ExtendedFunctions::CHECK, WUID_FNE, dstId);
+        m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::CHECK, WUID_FNE, dstId);
     }
     else if (::strtolower(command) == RID_CMD_INHIBIT) {
-        m_p25->control()->writeRF_TSDU_Ext_Func(ExtendedFunctions::INHIBIT, WUID_FNE, dstId);
+        m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, dstId);
     }
     else if (::strtolower(command) == RID_CMD_UNINHIBIT) {
-        m_p25->control()->writeRF_TSDU_Ext_Func(ExtendedFunctions::UNINHIBIT, WUID_FNE, dstId);
+        m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, dstId);
     }
     else if (::strtolower(command) == RID_CMD_DYN_REGRP) {
         // validate source ID is a integer within the JSON blob
@@ -1385,16 +1386,28 @@ void RESTAPI::restAPI_PutP25RID(const HTTPPayload& request, HTTPPayload& reply, 
 
         uint32_t tgId = req["tgId"].get<uint32_t>();
 
-        m_p25->control()->writeRF_TSDU_Ext_Func(ExtendedFunctions::DYN_REGRP_REQ, tgId, dstId);
+        if (!m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::DYN_REGRP_REQ, tgId, dstId)) {
+            errorPayload(reply, "command not supported for a roaming unit");
+            return;
+        }
     }
     else if (::strtolower(command) == RID_CMD_DYN_REGRP_CANCEL) {
-        m_p25->control()->writeRF_TSDU_Ext_Func(ExtendedFunctions::DYN_REGRP_CANCEL, 0U, dstId);
+        if (!m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::DYN_REGRP_CANCEL, 0U, dstId)) {
+            errorPayload(reply, "command not supported for a roaming unit");
+            return;
+        }
     }
     else if (::strtolower(command) == RID_CMD_DYN_REGRP_LOCK) {
-        m_p25->control()->writeRF_TSDU_Ext_Func(ExtendedFunctions::DYN_REGRP_LOCK, 0U, dstId);
+        if (!m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::DYN_REGRP_LOCK, 0U, dstId)) {
+            errorPayload(reply, "command not supported for a roaming unit");
+            return;
+        }
     }
     else if (::strtolower(command) == RID_CMD_DYN_REGRP_UNLOCK) {
-        m_p25->control()->writeRF_TSDU_Ext_Func(ExtendedFunctions::DYN_REGRP_UNLOCK, 0U, dstId);
+        if (!m_p25->writeRF_OperatorExtFunc(ExtendedFunctions::DYN_REGRP_UNLOCK, 0U, dstId)) {
+            errorPayload(reply, "command not supported for a roaming unit");
+            return;
+        }
     }
     else if (::strtolower(command) == RID_CMD_GAQ) {
         m_p25->control()->writeRF_TSDU_Grp_Aff_Q(dstId);

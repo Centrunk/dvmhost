@@ -491,6 +491,20 @@ public:
      */
     static void p25SetInhibitUnauth(p25::Control& control, bool inhibit);
     /**
+     * @brief Runs the automatic inhibit of a source ID on a denial.
+     * @param control P25 controller.
+     * @param srcId Source Radio ID that was denied.
+     */
+    static void p25DenialInhibit(p25::Control& control, uint32_t srcId);
+    /**
+     * @brief Writes an acknowledgement sourced by the FNE, without a SUID, kept off the network.
+     * @param control P25 controller.
+     * @param dstId Target address at this site (an own Unit ID or a WUID).
+     * @param service Service being acknowledged.
+     * @param extended Flag indicating the caller asks for the extended addressing form.
+     */
+    static void p25WriteAckFNE(p25::Control& control, uint32_t dstId, uint32_t service, bool extended);
+    /**
      * @brief Sets the unit registration timeout applied to subsequent registrations.
      * @param control P25 controller.
      * @param seconds Unit registration timeout in seconds.

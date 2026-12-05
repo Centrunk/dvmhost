@@ -750,8 +750,12 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         world.hostB1.drainAir();
         std::vector<std::vector<uint8_t>> ack = world.hostA1.aired(TSBKO::IOSP_ACK_RSP);
         REQUIRE_FALSE(ack.empty());
-        CHECK(get24(ack.back(), 4U) == WUID_SYSTEM);
-        CHECK(get24(ack.back(), 7U) == wuid);
+        // the pending acknowledgement names the roamer alone, by its home WACN ID, System ID and Target ID (AIV 1, EX 1)
+        CHECK((ack.back()[2U] & 0xC0U) == 0xC0U);
+        const uint32_t system = (get24(ack.back(), 3U) << 8) | ack.back()[6U];
+        CHECK((system >> 12) == WACN);
+        CHECK((system & 0xFFFU) == SYS_B);
+        CHECK(get24(ack.back(), 7U) == ROAMER);
 
         const std::vector<std::vector<uint8_t>> alert = world.hostB1.aired(TSBKO::IOSP_CALL_ALRT);
         REQUIRE_FALSE(alert.empty());

@@ -309,7 +309,7 @@ protocols:
         #   SU dekey, or on a fixed 1 second delay. (This is useful for systems that require fast call termination after dekeying.)
         immediateCallTerm: true
         # Flag indicating that the host will attempt to automatically inhibit unauthorized RIDs (those not in the
-        # RID ACL list).
+        # RID ACL list). A roaming SU (any WUID of the roaming WUID pool) is never inhibited automatically.
         inhibitUnauthorized: false
         # Flag indicating the fallback legacy group grant for radios that do not support group affiliation to 
         # have group grants transmitted. (Useful for alerting the FNE to affiliations to TGIDs for radios that

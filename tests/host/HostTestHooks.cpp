@@ -695,6 +695,20 @@ void HostTestHooks::p25SetInhibitUnauth(p25::Control& control, bool inhibit)
     control.m_inhibitUnauth = inhibit;
 }
 
+/* Runs the automatic inhibit of a source ID on a denial. */
+
+void HostTestHooks::p25DenialInhibit(p25::Control& control, uint32_t srcId)
+{
+    control.m_control->denialInhibit(srcId);
+}
+
+/* Writes an acknowledgement sourced by the FNE, without a SUID. */
+
+void HostTestHooks::p25WriteAckFNE(p25::Control& control, uint32_t dstId, uint32_t service, bool extended)
+{
+    control.m_control->writeRF_TSDU_ACK_FNE(dstId, service, extended, true, false);
+}
+
 /* Sets the unit registration timeout applied to subsequent registrations. */
 
 void HostTestHooks::p25SetUnitRegTimeout(p25::Control& control, uint32_t seconds)
