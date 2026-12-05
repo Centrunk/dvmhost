@@ -37,13 +37,17 @@
 #include "common/network/FrameQueue.h"
 #include "common/network/NetRPC.h"
 #include "common/network/Network.h"
+#include "common/network/RawFrameQueue.h"
+#include "common/network/RPCHeader.h"
 #include "common/network/udp/Socket.h"
 #include "common/Utils.h"
+#include "common/p25/NID.h"
 #include "common/p25/P25Defines.h"
 #include "common/p25/P25Utils.h"
 #include "common/p25/data/Assembler.h"
 #include "common/p25/data/DataHeader.h"
 #include "common/p25/SiteData.h"
+#include "common/p25/lc/LC.h"
 #include "common/p25/lc/TDULC.h"
 #include "common/p25/lc/TSBK.h"
 #include "common/p25/lc/tsbk/TSBKFactory.h"
@@ -54,6 +58,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -78,6 +83,40 @@ namespace roamloop
     const uint32_t PDU_PACING_GUARD_MS = 750U;
     /** @brief Upper bound on pump passes before the harness reports a message storm. */
     const uint32_t MAX_PUMP_PASSES = 2000U;
+    /** @brief RPC port of the first voice channel host of a site (a site's control channel host has none of its own). */
+    const uint16_t RPC_PORT_BASE = 9900U;
+
+    /** @brief LDU1 of the 1011 Hz test pattern from the firmware calibration constants (without the leading tag). */
+    static const uint8_t CAL_LDU1[p25::defines::P25_LDU_FRAME_LENGTH_BYTES] = {
+        0x55U, 0x75U, 0xF5U, 0xFFU, 0x77U, 0xFFU, 0x29U, 0x35U, 0x54U, 0x7BU, 0xCBU, 0x19U, 0x4DU, 0x0DU, 0xCEU, 0x24U, 0xA1U, 0x24U,
+        0x0DU, 0x43U, 0x3CU, 0x0BU, 0xE1U, 0xB9U, 0x18U, 0x44U, 0xFCU, 0xC1U, 0x62U, 0x96U, 0x27U, 0x60U, 0xE4U, 0xE2U, 0x4AU, 0x10U,
+        0x90U, 0xD4U, 0x33U, 0xC0U, 0xBEU, 0x1BU, 0x91U, 0x84U, 0x4CU, 0xFCU, 0x16U, 0x29U, 0x62U, 0x76U, 0x0EU, 0xC0U, 0x00U, 0x00U,
+        0x00U, 0x00U, 0x03U, 0x89U, 0x28U, 0x49U, 0x0DU, 0x43U, 0x3CU, 0x02U, 0xF8U, 0x6EU, 0x46U, 0x11U, 0x3FU, 0xC1U, 0x62U, 0x94U,
+        0x89U, 0xD8U, 0x39U, 0x00U, 0x00U, 0x00U, 0x00U, 0x1CU, 0x38U, 0x24U, 0xA1U, 0x24U, 0x35U, 0x0CU, 0xF0U, 0x2FU, 0x86U, 0xE4U,
+        0x18U, 0x44U, 0xFFU, 0x05U, 0x8AU, 0x58U, 0x9DU, 0x83U, 0xB0U, 0x00U, 0x00U, 0x00U, 0x00U, 0x70U, 0xE2U, 0x4AU, 0x12U, 0x40U,
+        0xD4U, 0x33U, 0xC0U, 0xBEU, 0x1BU, 0x91U, 0x84U, 0x4FU, 0xF0U, 0x16U, 0x29U, 0x62U, 0x76U, 0x0EU, 0x6DU, 0xE5U, 0xD5U, 0x48U,
+        0xADU, 0xE3U, 0x89U, 0x28U, 0x49U, 0x0DU, 0x43U, 0x3CU, 0x08U, 0xF8U, 0x6EU, 0x46U, 0x11U, 0x3FU, 0xC1U, 0x62U, 0x96U, 0x24U,
+        0xD8U, 0x3BU, 0xA1U, 0x41U, 0xC2U, 0xD2U, 0xBAU, 0x38U, 0x90U, 0xA1U, 0x24U, 0x35U, 0x0CU, 0xF0U, 0x2FU, 0x86U, 0xE4U, 0x60U,
+        0x44U, 0xFFU, 0x05U, 0x8AU, 0x58U, 0x9DU, 0x83U, 0x94U, 0xC8U, 0xFBU, 0x02U, 0x35U, 0xA4U, 0xE2U, 0x4AU, 0x12U, 0x43U, 0x50U,
+        0x33U, 0xC0U, 0xBEU, 0x1BU, 0x91U, 0x84U, 0x4FU, 0xF0U, 0x58U, 0x29U, 0x62U, 0x76U, 0x0EU, 0xC0U, 0x00U, 0x00U, 0x00U, 0x0CU,
+        0x89U, 0x28U, 0x49U, 0x0DU, 0x43U, 0x3CU, 0x0BU, 0xE1U, 0xB8U, 0x46U, 0x11U, 0x3FU, 0xC1U, 0x62U, 0x96U, 0x27U, 0x60U, 0xE4U
+    };
+
+    /** @brief LDU2 of the 1011 Hz test pattern from the firmware calibration constants (without the leading tag). */
+    static const uint8_t CAL_LDU2[p25::defines::P25_LDU_FRAME_LENGTH_BYTES] = {
+        0x55U, 0x75U, 0xF5U, 0xFFU, 0x77U, 0xFFU, 0x29U, 0x3AU, 0xB8U, 0xA4U, 0xEFU, 0xB0U, 0x9AU, 0x8AU, 0xCEU, 0x24U, 0xA1U, 0x24U,
+        0x0DU, 0x43U, 0x3CU, 0x0BU, 0xE1U, 0xB9U, 0x18U, 0x44U, 0xFCU, 0xC1U, 0x62U, 0x96U, 0x27U, 0x60U, 0xECU, 0xE2U, 0x4AU, 0x10U,
+        0x90U, 0xD4U, 0x33U, 0xC0U, 0xBEU, 0x1BU, 0x91U, 0x84U, 0x4CU, 0xFCU, 0x16U, 0x29U, 0x62U, 0x76U, 0x0EU, 0x40U, 0x00U, 0x00U,
+        0x00U, 0x00U, 0x03U, 0x89U, 0x28U, 0x49U, 0x0DU, 0x43U, 0x3CU, 0x02U, 0xF8U, 0x6EU, 0x46U, 0x11U, 0x3FU, 0xC1U, 0x62U, 0x94U,
+        0x89U, 0xD8U, 0x3BU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x38U, 0x24U, 0xA1U, 0x24U, 0x35U, 0x0CU, 0xF0U, 0x2FU, 0x86U, 0xE4U,
+        0x18U, 0x44U, 0xFFU, 0x05U, 0x8AU, 0x58U, 0x9DU, 0x83U, 0x90U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xE2U, 0x4AU, 0x12U, 0x40U,
+        0xD4U, 0x33U, 0xC0U, 0xBEU, 0x1BU, 0x91U, 0x84U, 0x4FU, 0xF0U, 0x16U, 0x29U, 0x62U, 0x76U, 0x0EU, 0xE0U, 0xE0U, 0x00U, 0x00U,
+        0x00U, 0x03U, 0x89U, 0x28U, 0x49U, 0x0DU, 0x43U, 0x3CU, 0x08U, 0xF8U, 0x6EU, 0x46U, 0x11U, 0x3FU, 0xC1U, 0x62U, 0x96U, 0x24U,
+        0xD8U, 0x39U, 0xAEU, 0x8BU, 0x48U, 0xB6U, 0x49U, 0x38U, 0x90U, 0xA1U, 0x24U, 0x35U, 0x0CU, 0xF0U, 0x2FU, 0x86U, 0xE4U, 0x60U,
+        0x44U, 0xFFU, 0x05U, 0x8AU, 0x58U, 0x9DU, 0x83U, 0xB9U, 0xA8U, 0xF4U, 0xF1U, 0xFDU, 0x60U, 0xE2U, 0x4AU, 0x12U, 0x43U, 0x50U,
+        0x33U, 0xC0U, 0xBEU, 0x1BU, 0x91U, 0x84U, 0x4FU, 0xF0U, 0x58U, 0x29U, 0x62U, 0x76U, 0x0EU, 0x40U, 0x00U, 0x00U, 0x00U, 0x0CU,
+        0x89U, 0x28U, 0x49U, 0x0DU, 0x43U, 0x3CU, 0x0BU, 0xE1U, 0xB8U, 0x46U, 0x11U, 0x3FU, 0xC1U, 0x62U, 0x96U, 0x27U, 0x60U, 0xECU
+    };
 
     // ---------------------------------------------------------------------------
     //  Global Functions
@@ -97,6 +136,59 @@ namespace roamloop
         network::udp::Socket::lookup(ADDRESS, port, address, addrLen);
         return address;
     }
+
+    /**
+     * @brief Extracts the 9 link control octets and the 9 RS(24,12,13) parity octets an aired LDU1 carries (the six
+     *  groups of four codewords between its voice frames, as LC::decodeLDU1 reads them).
+     * @param[in] ldu1 LDU1 frame without the modem tag and length.
+     * @returns std::vector<uint8_t> Link control word (18 octets).
+     */
+    inline std::vector<uint8_t> ldu1LinkControlWord(const uint8_t* ldu1)
+    {
+        const uint32_t ranges[6U][2U] = { { 410U, 452U }, { 600U, 640U }, { 788U, 830U }, { 978U, 1020U },
+            { 1168U, 1208U }, { 1356U, 1398U } };
+
+        std::vector<uint8_t> word(18U, 0x00U);
+        uint32_t m = 0U;
+        for (uint32_t r = 0U; r < 6U; r++) {
+            uint8_t raw[6U];
+            ::memset(raw, 0x00U, sizeof(raw));
+            p25::P25Utils::decode(ldu1, raw, ranges[r][0U], ranges[r][1U]);
+            for (uint32_t cw = 0U; cw < 4U; cw++) {
+                for (uint32_t b = 0U; b < 6U; b++) {
+                    WRITE_BIT(word.data(), m, READ_BIT(raw, (cw * 10U) + b) != 0U);
+                    m++;
+                }
+            }
+        }
+
+        return word;
+    }
+
+    /**
+     * @brief Names the private members of NetRPC the loopback replaces (its UDP socket and frame queue), through the
+     *  explicit instantiation idiom, which the language permits to ignore access control.
+     * @ingroup host_p25
+     */
+    namespace rpcaccess
+    {
+        template<typename Tag, typename Tag::type Member>
+        struct Grant {
+            friend typename Tag::type grant(Tag) { return Member; }
+        };
+
+        struct SocketTag {
+            typedef network::udp::Socket* network::NetRPC::* type;
+            friend type grant(SocketTag);
+        };
+        struct QueueTag {
+            typedef network::RawFrameQueue* network::NetRPC::* type;
+            friend type grant(QueueTag);
+        };
+
+        template struct Grant<SocketTag, &network::NetRPC::m_socket>;
+        template struct Grant<QueueTag, &network::NetRPC::m_frameQueue>;
+    } // namespace rpcaccess
 
     // ---------------------------------------------------------------------------
     //  Class Declaration
@@ -232,6 +324,60 @@ namespace roamloop
     private:
         std::deque<Datagram> m_outbound;
         std::deque<Datagram> m_inbound;
+    };
+
+    // ---------------------------------------------------------------------------
+    //  Class Declaration
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Loopback socket of a host's RPC: every datagram written to it is handed to the route at once, on the
+     *  writing thread, so an RPC request is answered before the blocking request that sent it returns (in production
+     *  the target's RPC thread answers while the requester waits up to 200 ms).
+     * @ingroup host_p25
+     */
+    class LoopbackRpcSocket final : public LoopbackSocket {
+    public:
+        /**
+         * @brief Delivers a written datagram to its destination.
+         * @param datagram Written datagram (the address is the destination).
+         * @returns bool True if the destination took it; false if nothing listens at the destination.
+         */
+        typedef std::function<bool(const Datagram& datagram)> Route;
+
+        /**
+         * @brief Initializes a new instance of the LoopbackRpcSocket class.
+         * @param route Delivery function.
+         */
+        explicit LoopbackRpcSocket(const Route& route) : m_route(route) { /* stub */ }
+
+        using LoopbackSocket::write;
+
+        /**
+         * @brief Hands one written datagram to the route.
+         * @param[in] buffer Datagram bytes.
+         * @param length Datagram length in bytes.
+         * @param address Destination address.
+         * @param addrLen Destination address length.
+         * @param[out] lenWritten Bytes written.
+         * @returns bool True if the destination took the datagram.
+         */
+        bool write(const uint8_t* buffer, uint32_t length, const sockaddr_storage& address, uint32_t addrLen,
+            ssize_t* lenWritten = nullptr) noexcept override
+        {
+            Datagram datagram;
+            datagram.data.assign(buffer, buffer + length);
+            datagram.address = address;
+            datagram.addrLen = addrLen;
+            if (lenWritten != nullptr) {
+                *lenWritten = (ssize_t)length;
+            }
+
+            return m_route(datagram);
+        }
+
+    private:
+        Route m_route;
     };
 
     // ---------------------------------------------------------------------------
@@ -397,6 +543,7 @@ namespace roamloop
         bool pduComplete = false;                               //!< Flag indicating a PDU was disassembled completely.
         p25::data::DataHeader pduHeader;                        //!< Header of a complete PDU (an AMBT carries its opcode).
         std::vector<uint8_t> pduData;                           //!< User data of a complete PDU, without the packet CRC.
+        std::vector<uint8_t> ldu1Lc;                            //!< Link control word of an LDU1 (9 octets and 9 parity octets), else empty.
     };
 
     // ---------------------------------------------------------------------------
@@ -416,13 +563,18 @@ namespace roamloop
          * @param port Loopback port of this host.
          * @param fnePort Traffic port of the FNE.
          * @param site Site data (WACN ID, System ID, RFSS ID, Site ID).
+         * @param rpcPort Loopback RPC port of this host, or 0 for a host without RPC (a control channel host that has no
+         *  voice channel). A voice channel's port is the one the control channel's channel table names it by.
+         * @param voiceChannel Flag indicating the host is a non-authoritative voice channel of a trunked site (it
+         *  carries the voice the control channel permits it by RPC) rather than a grant authoritative host.
          */
-        LoopbackHost(const std::string& name, uint32_t peerId, uint16_t port, uint16_t fnePort, const p25::SiteData& site) :
+        LoopbackHost(const std::string& name, uint32_t peerId, uint16_t port, uint16_t fnePort, const p25::SiteData& site,
+            uint16_t rpcPort = 0U, bool voiceChannel = false) :
             name(name),
             peerId(peerId),
             port(port),
             site(site),
-            rpc(ADDRESS, 1U, 0U, "test", false),
+            rpc(ADDRESS, (rpcPort != 0U) ? rpcPort : 1U, 0U, "test", false),
             modem(new LoopbackModemPort(), false, false, false, false, false, false,
                 0U, 0U, 0U, 1024U, 4096U, 1024U, true, true, false, false, false, false),
             chLookup(),
@@ -433,13 +585,20 @@ namespace roamloop
             rssiMapper(),
             network(new LoopbackHostNetwork(fnePort, peerId)),
             control(nullptr),
-            air()
+            air(),
+            rpcPort(rpcPort),
+            voiceChannel(voiceChannel),
+            rpcSocket(nullptr)
         {
             g_RPC = &rpc;
             modem.setModeParams(false, true, false);
             ridAliasLookup.clear();
-            control = new p25::Control(true, 0x293U, 1U, 4096U, &modem, network, 5U, 2U, true, &chLookup, &ridLookup,
+            control = new p25::Control(!voiceChannel, 0x293U, 1U, 4096U, &modem, network, 5U, 2U, true, &chLookup, &ridLookup,
                 &ridAliasLookup, &tidLookup, &idenLookup, &rssiMapper, false, false, false, false, false);
+            if (rpcPort != 0U) {
+                installRpc();
+            }
+
             select();
         }
         /**
@@ -447,6 +606,10 @@ namespace roamloop
          */
         ~LoopbackHost()
         {
+            if (rpcPort != 0U && registry()[rpcPort] == this) {
+                registry().erase(rpcPort);
+            }
+
             delete control;
             delete network;
             if (g_RPC == &rpc) {
@@ -472,18 +635,122 @@ namespace roamloop
          * @param wuidStart First WUID of the host's roaming WUID pool (several hosts on one FNE may be given pools of
          *  their own).
          * @param wuidEnd Last WUID of the host's roaming WUID pool.
+         * @param localVoiceChannel Flag indicating the host carries voice itself on channel 1 (no RPC); false for a
+         *  dedicated control channel whose voice channels are added with addVoiceChannel().
          */
         void configureRoamingControl(const std::vector<uint32_t>& sysIds = {}, uint32_t wuidStart = WUID_START,
-            uint32_t wuidEnd = WUID_END)
+            uint32_t wuidEnd = WUID_END, bool localVoiceChannel = true)
         {
             select();
-            chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
-            chLookup.initializeRFCh(1U);
+            if (localVoiceChannel) {
+                chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+                chLookup.initializeRFCh(1U);
+            }
+
             HostTestHooks::p25ConfigureRoaming(*control, true, sysIds, wuidStart, wuidEnd);
             HostTestHooks::p25SetRoamingAllowUnverified(*control, false);
             HostTestHooks::p25InstallUnitDeregCallback(*control);
             HostTestHooks::p25ConfigureU2U(*control, true);
             HostTestHooks::p25SetRFPDUPacing(*control, 0U);
+        }
+
+        /**
+         * @brief Installs the grant release callback setOptions() installs, so a released grant clears its voice
+         *  channel host's permit over RPC. Left out by default to keep the control channel only harness unchanged.
+         */
+        void installGrantRelease()
+        {
+            select();
+            HostTestHooks::p25InstallGrantReleaseCallback(*control);
+        }
+
+        /**
+         * @brief Adds a voice channel of another host to the control channel's channel table, as the host configuration
+         *  and the voice channel's registration notice give it: the channel's RPC address and port, which the control
+         *  channel permits the call's parties on.
+         * @param chNo Channel number of the voice channel (not the control channel's own).
+         * @param voiceRpcPort Loopback RPC port of the voice channel host.
+         */
+        void addVoiceChannel(uint32_t chNo, uint16_t voiceRpcPort)
+        {
+            chLookup.setRFChData(chNo, lookups::VoiceChData(1U, chNo, ADDRESS, voiceRpcPort, ""));
+            chLookup.initializeRFCh(chNo);
+        }
+
+        /**
+         * @brief Configures the host as a voice channel of a trunked site, as a host with the control channel disabled,
+         *  allowRoaming and the site's roaming WUID pool runs: it reports to its control channel host over RPC and
+         *  learns each call (group, parties, roaming source and pool) from the control channel's permit.
+         * @param controlCh The control channel host's RPC address and port.
+         * @param sysIds Permitted home System IDs (empty permits any in the WACN).
+         * @param wuidStart First WUID of the site's roaming WUID pool.
+         * @param wuidEnd Last WUID of the site's roaming WUID pool.
+         */
+        void configureVoiceChannel(const lookups::VoiceChData& controlCh, const std::vector<uint32_t>& sysIds = {},
+            uint32_t wuidStart = WUID_START, uint32_t wuidEnd = WUID_END)
+        {
+            select();
+            HostTestHooks::p25ConfigureRoaming(*control, true, sysIds, wuidStart, wuidEnd, false);
+            HostTestHooks::p25SetControlChannel(*control, controlCh, true);
+        }
+
+        /**
+         * @brief Lets a received RF frame through the controller's RF path, as Host hands it the modem's frame.
+         * @param frame Frame with the modem tag and control byte, the LDU or TDU and no length.
+         * @param length Frame length in bytes.
+         * @returns bool True if the controller accepted the frame.
+         */
+        bool rfFrame(uint8_t* frame, uint32_t length)
+        {
+            select();
+            return control->processFrame(frame, length);
+        }
+
+        /**
+         * @brief Receives one RF LDU1 (the 1011 Hz test pattern) carrying a link control word.
+         * @param lc Link control the LDU1 carries.
+         * @returns bool True if the controller accepted the frame.
+         */
+        bool rfLDU1(p25::lc::LC& lc)
+        {
+            uint8_t frame[p25::defines::P25_LDU_FRAME_LENGTH_BYTES + 2U];
+            frame[0U] = modem::TAG_DATA;
+            frame[1U] = 0x01U;
+            ::memcpy(frame + 2U, CAL_LDU1, p25::defines::P25_LDU_FRAME_LENGTH_BYTES);
+            select();
+            lc.encodeLDU1(frame + 2U);
+            HostTestHooks::p25StampRFFrameNID(*control, frame, p25::defines::DUID::LDU1);
+            return control->processFrame(frame, sizeof(frame));
+        }
+
+        /**
+         * @brief Receives one RF LDU2 (the 1011 Hz test pattern).
+         * @returns bool True if the controller accepted the frame.
+         */
+        bool rfLDU2()
+        {
+            uint8_t frame[p25::defines::P25_LDU_FRAME_LENGTH_BYTES + 2U];
+            frame[0U] = modem::TAG_DATA;
+            frame[1U] = 0x01U;
+            ::memcpy(frame + 2U, CAL_LDU2, p25::defines::P25_LDU_FRAME_LENGTH_BYTES);
+            select();
+            HostTestHooks::p25StampRFFrameNID(*control, frame, p25::defines::DUID::LDU2);
+            return control->processFrame(frame, sizeof(frame));
+        }
+
+        /**
+         * @brief Receives one RF terminator without link control (TDU), which ends the talker's transmission.
+         * @returns bool True if the controller accepted the frame.
+         */
+        bool rfTDU()
+        {
+            uint8_t frame[p25::defines::P25_TDU_FRAME_LENGTH_BYTES + 2U];
+            ::memset(frame, 0x00U, sizeof(frame));
+            frame[0U] = modem::TAG_DATA;
+            frame[1U] = 0x01U;
+            select();
+            HostTestHooks::p25StampRFFrameNID(*control, frame, p25::defines::DUID::TDU);
+            return control->processFrame(frame, sizeof(frame));
         }
 
         /**
@@ -553,7 +820,12 @@ namespace roamloop
                     }
                 }
                 else if (len == p25::defines::P25_LDU_FRAME_LENGTH_BYTES + 2U) {
-                    air_.duid = p25::defines::DUID::LDU1;
+                    p25::NID nid(0x293U);
+                    air_.duid = (nid.decode(frame + 2U) && nid.getDUID() == p25::defines::DUID::LDU2) ?
+                        p25::defines::DUID::LDU2 : p25::defines::DUID::LDU1;
+                    if (air_.duid == p25::defines::DUID::LDU1) {
+                        air_.ldu1Lc = ldu1LinkControlWord(frame + 2U);
+                    }
                 }
                 else if (len == p25::defines::P25_TDU_FRAME_LENGTH_BYTES + 2U) {
                     air_.duid = p25::defines::DUID::TDU;
@@ -649,7 +921,39 @@ namespace roamloop
         {
             size_t count = 0U;
             for (const AirFrame& frame : air) {
+                if (frame.duid == p25::defines::DUID::LDU1 || frame.duid == p25::defines::DUID::LDU2) {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        /**
+         * @brief Gets the link control word of every aired LDU1, in air order.
+         * @returns std::vector<std::vector<uint8_t>> Link control words (9 octets and 9 parity octets).
+         */
+        std::vector<std::vector<uint8_t>> airedLDU1Words() const
+        {
+            std::vector<std::vector<uint8_t>> words;
+            for (const AirFrame& frame : air) {
                 if (frame.duid == p25::defines::DUID::LDU1) {
+                    words.push_back(frame.ldu1Lc);
+                }
+            }
+
+            return words;
+        }
+
+        /**
+         * @brief Counts the terminator data units (TDU or TDU with link control) on the air log.
+         * @returns size_t Terminator count.
+         */
+        size_t airedTerminators() const
+        {
+            size_t count = 0U;
+            for (const AirFrame& frame : air) {
+                if (frame.duid == p25::defines::DUID::TDU || frame.duid == p25::defines::DUID::TDULC) {
                     count++;
                 }
             }
@@ -677,6 +981,98 @@ namespace roamloop
         LoopbackHostNetwork* network;               //!< Real host network stack on a loopback socket.
         p25::Control* control;                      //!< Real P25 controller.
         std::vector<AirFrame> air;                  //!< Every frame put on air since the last clearAir().
+        uint16_t rpcPort;                           //!< Loopback RPC port, or 0 for a host without RPC.
+        bool voiceChannel;                          //!< Flag indicating a non-authoritative voice channel host.
+        LoopbackRpcSocket* rpcSocket;               //!< Loopback socket of the host's RPC (owned by it), or nullptr.
+
+        /**
+         * @brief One RPC request or reply that crossed between two hosts.
+         * @ingroup host_p25
+         */
+        struct RpcMessage {
+            uint16_t from = 0U;                     //!< RPC port of the writer.
+            uint16_t to = 0U;                       //!< RPC port of the receiver.
+            uint16_t function = 0U;                 //!< RPC function (with the reply flag for a reply).
+            int status = -1;                        //!< Status of a reply (network::NetRPC::OK on success), or -1 for a request.
+        };
+
+        /**
+         * @brief Gets the log of every RPC message routed between hosts.
+         * @returns std::vector<RpcMessage>& RPC log (shared by all hosts; cleared by the owner of a test).
+         */
+        static std::vector<RpcMessage>& rpcLog()
+        {
+            static std::vector<RpcMessage> log;
+            return log;
+        }
+
+    private:
+        /**
+         * @brief Gets the hosts that can be reached by RPC, by RPC port.
+         * @returns std::map<uint16_t, LoopbackHost*>& Registry.
+         */
+        static std::map<uint16_t, LoopbackHost*>& registry()
+        {
+            static std::map<uint16_t, LoopbackHost*> hosts;
+            return hosts;
+        }
+
+        /**
+         * @brief Replaces the host's RPC socket with a loopback socket and makes the host reachable at its RPC port.
+         */
+        void installRpc()
+        {
+            rpcSocket = new LoopbackRpcSocket([this](const LoopbackSocket::Datagram& datagram) { return routeRpc(datagram); });
+
+            network::udp::Socket*& socket = rpc.*grant(rpcaccess::SocketTag());
+            delete socket;
+            socket = rpcSocket;
+
+            network::RawFrameQueue*& queue = rpc.*grant(rpcaccess::QueueTag());
+            delete queue;
+            queue = new network::RawFrameQueue(rpcSocket, false);
+
+            registry()[rpcPort] = this;
+        }
+
+        /**
+         * @brief Delivers an RPC datagram this host wrote to the host at the destination RPC port and runs that host's
+         *  RPC receive path on it, as the target's RPC thread does in production (the target is selected while it
+         *  runs, and this host again afterwards).
+         * @param datagram Datagram written by this host (its address is the destination).
+         * @returns bool True if a host listens at the destination; false otherwise (the RPC write then fails).
+         */
+        bool routeRpc(const LoopbackSocket::Datagram& datagram)
+        {
+            const std::map<uint16_t, LoopbackHost*>::iterator target = registry().find(network::udp::Socket::port(datagram.address));
+            if (target == registry().end() || target->second == nullptr) {
+                return false;
+            }
+
+            RpcMessage message;
+            message.from = rpcPort;
+            message.to = target->first;
+            network::frame::RPCHeader header;
+            if (datagram.data.size() >= 8U && header.decode(datagram.data.data())) {
+                message.function = header.getFunction();
+                if ((message.function & RPC_REPLY_FUNC) != 0U) {
+                    const std::string body(reinterpret_cast<const char*>(datagram.data.data()) + 8U, datagram.data.size() - 8U);
+                    const size_t at = body.find("\"status\"");
+                    if (at != std::string::npos) {
+                        message.status = ::atoi(body.c_str() + body.find(':', at) + 1U);
+                    }
+                }
+            }
+            rpcLog().push_back(message);
+
+            LoopbackSocket::Datagram delivered = datagram;
+            delivered.address = endpointAddress(rpcPort, delivered.addrLen);
+            target->second->rpcSocket->deliver(delivered);
+            target->second->select();
+            target->second->rpc.clock(0U);
+            select();
+            return true;
+        }
     };
 
     // ---------------------------------------------------------------------------

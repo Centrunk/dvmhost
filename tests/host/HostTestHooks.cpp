@@ -31,6 +31,8 @@
 #include "host/p25/GroupCallControl.h"
 #include "host/p25/SuppDataControl.h"
 #include "host/p25/packet/Voice.h"
+#include "host/network/RPCDefines.h"
+#include "host/Host.h"
 
 #include <cstring>
 #include <memory>
@@ -514,6 +516,14 @@ void HostTestHooks::p25SetVoiceOnControl(p25::Control& control, bool enabled)
     control.m_voiceOnControl = enabled;
 }
 
+/* Gives a P25 voice channel host the control channel it reports to. */
+
+void HostTestHooks::p25SetControlChannel(p25::Control& control, const ::lookups::VoiceChData& controlCh, bool notifyCC)
+{
+    control.m_controlChData = controlCh;
+    control.m_notifyCC = notifyCC;
+}
+
 /* Runs P25 network-voice admission for a test call. */
 
 bool HostTestHooks::p25CheckNetworkVoiceAdmission(p25::Control& control, uint32_t srcId, uint32_t dstId)
@@ -629,12 +639,55 @@ void HostTestHooks::p25UnitDereg(p25::Control& control, uint32_t srcId, bool aut
     control.m_affiliations->unitDereg(srcId, automatic);
 }
 
+/* Gets the air addresses of the two parties of a permitted unit-to-unit call. */
+
+void HostTestHooks::p25PermittedUnitAddresses(const p25::Control& control, uint32_t& srcAddress, uint32_t& dstAddress)
+{
+    const p25::Control::PermitRecord permit = control.permitRecord();
+    srcAddress = permit.srcParty.address;
+    dstAddress = permit.dstParty.address;
+}
+
 /* Installs the unit de-registration callback normally installed by setOptions(). */
 
 void HostTestHooks::p25InstallUnitDeregCallback(p25::Control& control)
 {
     // the production callback is installed by setOptions(), which the harness does not call
     control.m_affiliations->setUnitDeregCallback([&control](uint32_t id, bool autoDereg) { control.processUnitDereg(id, autoDereg); });
+}
+
+/* Installs the grant release callback normally installed by setOptions(). */
+
+void HostTestHooks::p25InstallGrantReleaseCallback(p25::Control& control)
+{
+    // the production callback is installed by setOptions(), which the harness does not call; this is the same body
+    p25::Control* host = &control;
+    control.m_affiliations->setReleaseGrantCallback([host](uint32_t chNo, uint32_t srcId, uint32_t dstId, uint8_t slot) {
+        const bool networkGrant = host->m_affiliations->isNetGranted(dstId);
+        const bool unitToUnit = !host->m_affiliations->isGroup(dstId);
+
+        const bool foreignGroup = !unitToUnit && host->m_groupCall->grantReleased(dstId);
+        if (!host->m_authoritative && networkGrant && host->m_network != nullptr && !foreignGroup) {
+            host->writeNetworkGrantRelease(srcId, dstId, slot, unitToUnit);
+        }
+
+        host->m_control->m_telIntGrants.erase(dstId);
+
+        if (unitToUnit) {
+            host->m_unitCall->grantReleased(dstId);
+        }
+
+        // clear the TG permit on the selected remote voice channel
+        ::lookups::VoiceChData voiceChData = host->m_affiliations->rfCh()->getRFChData(chNo);
+        if (voiceChData.isValidCh() && !voiceChData.address().empty() && voiceChData.port() > 0 &&
+            chNo != host->m_siteData.channelNo()) {
+            json::object req = json::object();
+            uint32_t clearedDstId = 0U; // clear TG value
+            req["dstId"].set<uint32_t>(clearedDstId);
+
+            g_RPC->req(RPC_PERMIT_P25_TG, req, nullptr, voiceChData.address(), voiceChData.port());
+        }
+    });
 }
 
 /* Parses a roaming home System ID list as setOptions() does. */
