@@ -86,7 +86,8 @@ SuppDataControl::Delivery::Delivery() :
     answer(),
     elapsedMs(0U),
     repeatMs(0U),
-    local(false)
+    local(false),
+    directed(false)
 {
     /* stub */
 }
@@ -334,8 +335,8 @@ void SuppDataControl::clock(uint32_t ms)
 
                 // An uninhibit without a response stays pending until the unit next makes its presence known, and the
                 //  unit is a normal unit meanwhile (TIA-102.AABD-B 13.4, 13.4.1), as its home reports it; one aired again
-                //  here that is not answered stays pending as it was. An own unit's uninhibit belongs to its home, this
-                //  system's FNE.
+                //  here that is not answered stays pending as it was, and an operator's at this host is held pending
+                //  the same way. An own unit's uninhibit belongs to its home, this system's FNE.
                 //  An inhibit delivered after it replaces it.
                 const bool roamer = it->req.destUnit.netId != m_p25->m_siteData.netId() || it->req.destUnit.sysId != m_p25->m_siteData.sysId();
                 const SUID unit = it->req.destUnit;
@@ -343,10 +344,11 @@ void SuppDataControl::clock(uint32_t ms)
                 const bool inhibitedSince = std::any_of(m_deliveries.begin(), m_deliveries.end(), [&](const Delivery& other) {
                     return other.req.function == SuppDataFunction::RADIO_INHIBIT && other.req.destUnit == unit && other.elapsedMs < age;
                 });
-                if (it->req.function == SuppDataFunction::RADIO_UNINHIBIT && !it->local && roamer && !inhibitedSince) {
+                if (it->req.function == SuppDataFunction::RADIO_UNINHIBIT && (!it->local || it->directed) && roamer && !inhibitedSince) {
                     endPendingUninhibit(it->req.destUnit);
                     Delivery pending = *it;
                     pending.local = true;
+                    pending.directed = false;
                     pending.answered = false;
                     m_pendingUninhibits.push_back(pending);
 
@@ -387,7 +389,8 @@ void SuppDataControl::reset()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_requests.clear();
-    m_deliveries.clear();
+    m_deliveries.erase(std::remove_if(m_deliveries.begin(), m_deliveries.end(),
+        [](const Delivery& delivery) { return !delivery.local; }), m_deliveries.end());
     m_ownTags.clear();
 }
 
@@ -427,6 +430,71 @@ void SuppDataControl::restartUninhibit(const SUID& suid)
     delivery.elapsedMs = 0U;
     delivery.repeatMs = 0U;
     m_deliveries.push_back(delivery);
+}
+
+/* Starts an operator's Radio Inhibit or Radio Uninhibit of a roamer registered here. */
+
+bool SuppDataControl::startOperatorInhibit(uint8_t function, const UnitParty& target)
+{
+    if (function != SuppDataFunction::RADIO_INHIBIT && function != SuppDataFunction::RADIO_UNINHIBIT) {
+        return false;
+    }
+
+    const bool roamer = target.suid.netId != m_p25->m_siteData.netId() || target.suid.sysId != m_p25->m_siteData.sysId();
+    if (!m_p25->m_enableControl || !roamer || target.address == 0U || !m_p25->m_affiliations->isUnitReg(target.address)) {
+        return false;
+    }
+
+    ActionList actions;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        // one command of a kind on air for the unit at a time, whether from the FNE or from this host
+        const bool onAir = std::any_of(m_deliveries.begin(), m_deliveries.end(), [&](const Delivery& delivery) {
+            return !delivery.answered && delivery.req.function == function && delivery.req.destUnit == target.suid;
+        });
+        if (onAir) {
+            LogInfoEx(LOG_RF, "P25 ROAMING, operator %s already on air, dstId = %u", P25RoamingSuppData::functionName(function),
+                target.address);
+            return true;
+        }
+
+        // the system-directed command names the roamer by its home identity and the source as this system's FNE
+        //  (TIA-102.AABC-E 6.2.6.2)
+        Delivery delivery;
+        delivery.req.function = function;
+        delivery.req.source.netId = m_p25->m_siteData.netId();
+        delivery.req.source.sysId = m_p25->m_siteData.sysId();
+        delivery.req.source.unitId = WUID_FNE;
+        delivery.req.destUnit = target.suid;
+        delivery.srcAddress = WUID_FNE;
+        delivery.dstAddress = target.address;
+        delivery.extended = true;
+        delivery.srcIdentity = delivery.req.source;
+        delivery.dstIdentity = target.suid;
+        delivery.local = true;
+        delivery.directed = true;
+        m_deliveries.push_back(delivery);
+
+        LogInfoEx(LOG_RF, "P25 ROAMING, operator %s, suid = $%05X.$%03X.$%06X, dstId = %u", P25RoamingSuppData::functionName(function),
+            target.suid.netId, target.suid.sysId, target.suid.unitId, target.address);
+
+        const Delivery aired = delivery;
+        actions.push_back([this, aired]() { airDelivery(aired); });
+
+        // a roamer is considered radio inhibited from the command on, acknowledged or not (TIA-102.AABD-B 13.3.1);
+        //  the inhibit replaces an uninhibit still pending here
+        if (function == SuppDataFunction::RADIO_INHIBIT) {
+            endPendingUninhibit(target.suid);
+            if (m_p25->m_roamingClient != nullptr) {
+                const SUID roamer = target.suid;
+                actions.push_back([this, roamer]() { m_p25->m_roamingClient->setRoamerInhibited(roamer, true); });
+            }
+        }
+    }
+
+    runActions(actions);
+    return true;
 }
 
 /* Gets the number of requests waiting for the FNE's response. */
@@ -1203,10 +1271,11 @@ bool SuppDataControl::airDelivery(const Delivery& delivery)
 
 void SuppDataControl::answerDelivery(ActionList& actions, Delivery& delivery, uint8_t result, const uint8_t* params, uint8_t paramLen)
 {
-    // an uninhibit aired again on this host's own belongs to no transaction, so nothing is answered for it
+    // an uninhibit aired again on this host's own, or an operator's command here, belongs to no transaction, so nothing
+    //  is answered for it
     if (delivery.local) {
-        LogInfoEx(LOG_RF, "P25 ROAMING SD, pending %s ended, dstId = %u, result = $%02X", P25RoamingSuppData::functionName(delivery.req.function),
-            delivery.dstAddress, result);
+        LogInfoEx(LOG_RF, "P25 ROAMING SD, %s %s ended, dstId = %u, result = $%02X", delivery.directed ? "operator" : "pending",
+            P25RoamingSuppData::functionName(delivery.req.function), delivery.dstAddress, result);
         delivery.answered = true;
         delivery.elapsedMs = 0U;
         return;
@@ -1377,7 +1446,7 @@ void SuppDataControl::handleSecondary(const SuppDataMessage& msg)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = std::find_if(m_deliveries.begin(), m_deliveries.end(), [&](const Delivery& delivery) {
-        return delivery.req.txnId == msg.txnId && delivery.req.tagSeq == msg.tagSeq;
+        return !delivery.local && delivery.req.txnId == msg.txnId && delivery.req.tagSeq == msg.tagSeq;
     });
     if (it == m_deliveries.end()) {
         LogWarning(LOG_NET, "P25 ROAMING SD, secondary response matches no delivery, txnId = %08X, dropped", msg.txnId);

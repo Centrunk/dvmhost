@@ -1835,6 +1835,17 @@ bool Control::writeRF_OperatorExtFunc(uint32_t func, uint32_t arg, uint32_t dstI
         return false;
     }
 
+    // a radio inhibit or uninhibit from this system's FNE is repeated until the roamer acknowledges it, and an
+    //  unacknowledged uninhibit is held pending at this site (TIA-102.AABD-B 13.3.1, 13.4.1), as supplementary data
+    //  control does for one delivered from the FNE
+    if ((func == ExtendedFunctions::INHIBIT || func == ExtendedFunctions::UNINHIBIT) && arg == WUID_FNE) {
+        const uint8_t function = (func == ExtendedFunctions::INHIBIT) ? network::roaming::SuppDataFunction::RADIO_INHIBIT :
+            network::roaming::SuppDataFunction::RADIO_UNINHIBIT;
+        if (m_suppData->startOperatorInhibit(function, target)) {
+            return true;
+        }
+    }
+
     m_control->writeRF_TSDU_Ext_Func_Extended(func, arg, m_siteData.netId(), m_siteData.sysId(), dstId);
 
     // a roamer is considered radio inhibited from the command on, acknowledged or not (TIA-102.AABD-B 13.3.1)

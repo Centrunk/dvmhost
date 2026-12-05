@@ -107,7 +107,8 @@ namespace p25
         void clock(uint32_t ms);
         /**
          * @brief Forgets every request and delivery without signaling (the network link is gone). A pending Radio
-         *  Uninhibit is a condition of the radio and is kept.
+         *  Uninhibit is a condition of the radio and is kept, and so is a delivery this host airs on its own, which
+         *  needs no link.
          */
         void reset();
         /**
@@ -119,6 +120,20 @@ namespace p25
          * @param suid Home identity of the roamer.
          */
         void restartUninhibit(const network::roaming::SUID& suid);
+        /**
+         * @brief Starts an operator's Radio Inhibit or Radio Uninhibit of a roamer registered here, from this system's
+         *  FNE (TIA-102.AABD-B 13.3.1, 13.4.1): the extended EXT_FNCT_CMD is aired at once and again on the delivery
+         *  repeat schedule until the unit acknowledges it or the delivery time ends. An inhibit records the roamer
+         *  radio inhibited from the command on and replaces an uninhibit pending here; an acknowledged uninhibit
+         *  records it a normal unit, and one not acknowledged is held pending until its next affiliation or location
+         *  registration here, as an uninhibit delivered from the FNE is. Nothing is sent to the FNE. A command already
+         *  on air for the unit is not started a second time.
+         * @param function Radio Inhibit or Radio Uninhibit (network::roaming::SuppDataFunction::E).
+         * @param target The roamer, with its WUID here.
+         * @returns bool True if the command is on air; false if the function is not inhibit or uninhibit, or the
+         *  target is not a roamer registered here.
+         */
+        bool startOperatorInhibit(uint8_t function, const UnitParty& target);
 
         /**
          * @brief Gets the number of requests waiting for the FNE's response.
@@ -172,9 +187,12 @@ namespace p25
             uint32_t elapsedMs;                 //!< Time since the request arrived (or since the answer, once
                                                 //!<  answered), in milliseconds.
             uint32_t repeatMs;                  //!< Time since the OSP was last aired, in milliseconds.
-            bool local;                         //!< Flag indicating this host airs the delivery again on its own for a
-                                                //!<  pending Radio Uninhibit (TIA-102.AABD-B 13.4.1); no SD_RSP answers
-                                                //!<  it and no repeated request matches it.
+            bool local;                         //!< Flag indicating this host airs the delivery on its own, for a
+                                                //!<  pending Radio Uninhibit (TIA-102.AABD-B 13.4.1) or an operator
+                                                //!<  command; no SD_RSP answers it and no repeated request matches it.
+            bool directed;                      //!< Flag indicating an operator command at this host started the
+                                                //!<  delivery (local is also set); unacknowledged, its Radio Uninhibit
+                                                //!<  is held pending as one from the FNE is.
 
             /**
              * @brief Initializes a delivery record.

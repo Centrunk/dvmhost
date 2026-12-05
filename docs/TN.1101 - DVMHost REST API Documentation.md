@@ -1956,8 +1956,13 @@ Content-Type: application/json
   * `"dyn-regrp-unlock"`: Calls `writeRF_OperatorExtFunc(DYN_REGRP_UNLOCK, 0, dstId)`
   * A unit of this system gets the abbreviated TSBK as before. When `dstId` is the WUID of a P25
     roaming SU registered at the site, `page`, `check`, `inhibit` and `uninhibit` take the extended
-    format naming the SU by its home identity, `inhibit` records the roamer radio inhibited, and the
-    `dyn-regrp*` commands are refused (see "P25 Roaming Registration").
+    format naming the SU by its home identity, and the `dyn-regrp*` commands are refused. To such a
+    roamer, `inhibit` and `uninhibit` are aired again every second until the roamer acknowledges
+    them or the site's delivery time ends; `inhibit` records the roamer radio inhibited, an
+    acknowledged `uninhibit` records it a normal unit, and an unacknowledged `uninhibit` is held
+    pending at the site and aired again at the roamer's next affiliation or location registration
+    there. The reply is sent when the command is first aired, not when it is acknowledged; a command
+    already on air for the roamer is not started again (see "P25 Roaming Registration").
   * `"group-aff-req"`: Calls `writeRF_TSDU_Grp_Aff_Q(dstId)` - GAQ message
   * `"unit-reg"`: Calls `writeRF_TSDU_U_Reg_Cmd(dstId)` - U_REG message
   * `"emerg"`: Calls `writeRF_TSDU_Emerg_Alrm(srcId, dstId)`
