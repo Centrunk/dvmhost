@@ -281,6 +281,10 @@ namespace network
             bool secondaryRelayed = false;              //!< Flag indicating a secondary response has been relayed downstream.
             uint64_t lingerUntilMs = 0U;                //!< Time the answered transaction is discarded in milliseconds.
             std::vector<uint8_t> received;              //!< Request as received (keys the kept answer).
+            bool origin = false;                        //!< Flag indicating this FNE originated the request (a pending
+                                                        //!<  Radio Uninhibit started again); it has no upstream hop.
+            roaming::RetransmitTimer resend;            //!< Retransmission schedule of the legs of a request this FNE
+                                                        //!<  originated, which no upstream hop retransmits.
         };
 
         /**
@@ -385,6 +389,7 @@ namespace network
         std::map<TagKey, uint64_t> m_byTag;
         uint64_t m_nextRecordId;
         uint32_t m_nextTxnId;
+        uint32_t m_nextTagSeq;                          //!< Last SD tag sequence number of a request this FNE originated.
         uint64_t m_lastNowMs;
 
         std::map<uint64_t, InterestServing> m_interestServing;
@@ -571,6 +576,16 @@ namespace network
          * @param nowMs Current time in milliseconds.
          */
         void evaluate(ActionList& actions, Txn& txn, uint64_t nowMs);
+        /**
+         * @brief Starts a pending Radio Uninhibit of an own unit again toward the serving RFSS of its home registration
+         *  (TIA-102.AABD-B 13.4.1), as an r-uinh request this FNE originates as destination home from the system's
+         *  General FNE address (BACD 2.1.1 item 3; an administrator is a console with an SUID, BACD 2.1.1.12). Nothing is
+         *  sent while an uninhibit of the unit is open here, or when it is no longer pending or registered nowhere.
+         * @param actions Deferred sends.
+         * @param unit Unit of this system.
+         * @param nowMs Current time in milliseconds.
+         */
+        void originateUninhibit(ActionList& actions, const roaming::SUID& unit, uint64_t nowMs);
         /**
          * @brief Queues a hop-level rejection of a request back on its arrival link.
          * @param actions Deferred sends.

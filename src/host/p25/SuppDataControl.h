@@ -106,9 +106,19 @@ namespace p25
          */
         void clock(uint32_t ms);
         /**
-         * @brief Forgets every request and delivery without signaling (the network link is gone).
+         * @brief Forgets every request and delivery without signaling (the network link is gone). A pending Radio
+         *  Uninhibit is a condition of the radio and is kept.
          */
         void reset();
+        /**
+         * @brief Starts a pending Radio Uninhibit again when a roamer registered here makes its presence known by a
+         *  group affiliation or a location registration at this site (TIA-102.AABD-B 13.4.1): the uninhibit this host
+         *  aired before without an acknowledgement is aired again on the delivery repeat schedule, after the answer to
+         *  the request. Nothing is aired when nothing is pending or an uninhibit of the unit is already on air. Its
+         *  registration is not handled here: that reaches the unit's home, which starts the uninhibit again itself.
+         * @param suid Home identity of the roamer.
+         */
+        void restartUninhibit(const network::roaming::SUID& suid);
 
         /**
          * @brief Gets the number of requests waiting for the FNE's response.
@@ -162,6 +172,9 @@ namespace p25
             uint32_t elapsedMs;                 //!< Time since the request arrived (or since the answer, once
                                                 //!<  answered), in milliseconds.
             uint32_t repeatMs;                  //!< Time since the OSP was last aired, in milliseconds.
+            bool local;                         //!< Flag indicating this host airs the delivery again on its own for a
+                                                //!<  pending Radio Uninhibit (TIA-102.AABD-B 13.4.1); no SD_RSP answers
+                                                //!<  it and no repeated request matches it.
 
             /**
              * @brief Initializes a delivery record.
@@ -184,6 +197,9 @@ namespace p25
         std::vector<Request> m_requests;
         /** @brief Deliveries from the FNE aired, answered or lingering. */
         std::vector<Delivery> m_deliveries;
+        /** @brief Radio Uninhibit deliveries a roamer still registered here did not acknowledge, one per roamer, kept to
+         *  air again at its next affiliation or location registration here (TIA-102.AABD-B 13.4.1). */
+        std::vector<Delivery> m_pendingUninhibits;
         /** @brief Group request tag sequences this host sent, kept to recognize its own requests coming back. */
         std::vector<OwnTag> m_ownTags;
         /** @brief Last transaction ID allocated. */
@@ -326,6 +342,12 @@ namespace p25
          * @returns bool True if the TSBK acknowledged a delivery; otherwise, false.
          */
         bool processAcknowledgement(ActionList& actions, lc::TSBK* tsbk);
+        /**
+         * @brief Ends the pending Radio Uninhibit of a roamer, after its acknowledgement or a new Radio Inhibit (caller
+         *  holds m_mutex).
+         * @param suid Home identity of the roamer.
+         */
+        void endPendingUninhibit(const network::roaming::SUID& suid);
         /**
          * @brief Handles an SD_RSP for a request this host sent.
          * @param msg Decoded SD_RSP.

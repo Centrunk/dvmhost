@@ -907,21 +907,49 @@ Non-Roamed Home Deregistration (local policy, BACA 5.5.5(3)). When it is enabled
 the unit registers again on its own.
 
 **Radio inhibited.** A home records one of its units radio inhibited when a Radio Inhibit is sent to it
-(TIA-102.AABD-B 13.3, 13.3.1: on sending, whether or not the unit acknowledges), and clears the record only
-on an acknowledged Radio Uninhibit (13.4.1); an uninhibit the unit does not acknowledge leaves it. The
-sources are an inhibit trunking block from one of its own sites or its own command (REST, subscriber
-operation), cleared by the unit's uninhibit acknowledgement on the same path, and a roaming r-inh / r-uinh
-through the home as destination home. The record belongs to the home, not to a registration, so it
-survives moves between serving systems: the Serving Registration of a recorded unit, at any serving
-system, is accepted with the radio inhibit flag (u-radinhib, BACA-B-2 3.8.2.15), and the serving site
-inhibits it on air. Its calls are refused `VCE_CALLING_SU_INHIBITED` / `VCE_CALLED_SU_INHIBITED`, and its
-supplementary data `SDE_CALLING_INHIBITED` / `SDE_CALLED_INHIBITED` except radio uninhibit, radio check
-and radio detach, which still reach it. A change of the record sends nothing to the serving side: the
-serving site that airs the command records the condition in its own profile of the roamer (13.3.1,
-13.4.1). The record is held in memory only and is lost when the FNE restarts (the radio itself stays
-inhibited, 13.3.2); an FNE without a P25 roaming identity records nothing. An uninhibit that was not
-acknowledged is not sent again when the unit next appears (13.4.1 leaves that to the home); the unit's
-next registration still carries the flag, so the serving site inhibits it again on air.
+(TIA-102.AABD-B 13.3, 13.3.1: on sending, whether or not the unit acknowledges). A Radio Uninhibit sent to
+it replaces the record with a pending uninhibit, which only the unit's acknowledgement clears (13.4,
+13.4.1), and a later Radio Inhibit replaces the pending uninhibit. The sources are an inhibit or uninhibit
+trunking block from one of its own sites or its own command (REST, subscriber operation), cleared by the
+unit's uninhibit acknowledgement on the same path, and a roaming r-inh / r-uinh through the home as
+destination home. The record belongs to the home, not to a registration, so it survives moves between
+serving systems: the Serving Registration of a radio inhibited unit, at any serving system, is accepted
+with the radio inhibit flag (u-radinhib, BACA-B-2 3.8.2.15), and the serving site inhibits it on air. Its
+calls are refused `VCE_CALLING_SU_INHIBITED` / `VCE_CALLED_SU_INHIBITED`, and its supplementary data
+`SDE_CALLING_INHIBITED` / `SDE_CALLED_INHIBITED` except radio uninhibit, radio check and radio detach,
+which still reach it. A change of the record sends nothing to the serving side: the serving site that airs
+the command records the condition in its own profile of the roamer (13.3.1, 13.4.1). An FNE without a
+P25 roaming identity records nothing.
+
+**Pending radio uninhibit.** A unit with a pending uninhibit is a normal unit (13.4): its calls and
+supplementary data are not refused as inhibited, and its Serving Registration carries no radio inhibit
+flag, so no serving site inhibits it again. The uninhibit is started again when the unit next makes its
+presence known (13.4.1):
+
+- At the home, a Serving Registration with presence Confirmed from any serving system (a registration
+  timer refresh, presence Not Confirmed, does not count, nor does a repeated request). After the answer,
+  the home FNE sends an r-uinh toward the serving system it just recorded, as destination home, from the
+  system's General FNE address (`$WACN.$SYS.FFFFFC`, BACD 2.1.1), retransmitted unchanged until answered
+  within `SD_Called_Home_Timeout`. The serving site airs it as for any r-uinh; an acknowledgement clears
+  the record, and anything else leaves it pending until the next registration. One is open per unit at
+  a time; there is no retry between registrations.
+- At a serving site, a roamer still registered there whose r-uinh the site aired without an
+  acknowledgement is held pending by that site, which clears the radio inhibited condition in its
+  profile of the roamer. The roamer's next group affiliation or location registration at that site airs
+  the uninhibit again, on the delivery repeat schedule, after the answer to the request. Its
+  registration is not handled there: it reaches the home, which starts the uninhibit again itself. A
+  new r-inh for the roamer, its acknowledgement or its leaving the site ends the site's pending state.
+  No ISSI message carries the outcome of the site's own retry to the home, so the home learns of an
+  acknowledgement only at the unit's next Confirmed registration, when it sends one more uninhibit,
+  which the unit acknowledges.
+
+Own units at their own sites keep the existing air behavior: the home records the pending uninhibit, but
+no site airs it again on its own.
+
+**Limitation: records are held in memory only.** Radio inhibited and pending uninhibit records are lost
+when the FNE restarts. The radio itself stays inhibited (13.3.2), but the system treats it as not
+inhibited, so calls to it are attempted and go unanswered rather than refused as inhibited; a pending
+uninhibit is forgotten and is not started again. An operator uninhibit still works.
 
 A home that finds its party inhibited while the setup waits for its answer cancels the setup and fails it
 with the inhibited code; once the call has been answered, it releases the call (reason "policy"). The
@@ -1424,7 +1452,7 @@ these messages and of the interest messages, with the function, role and result 
 | --- | --- |
 | Calling serving | Holds the source's registration: an own unit registered at the sending host, or a roamer whose served-roamer record names the sending host and its RFSS (`SDE_CALLING_NR`). Fills the affiliated group. |
 | Calling home | Source in the RID ACL (`SDE_CALLING_UNKNOWN`); registered over the arriving link from the tagged RFSS (`SDE_CALLING_NR`); RID ACL entry not disabled (`SDE_CALLING_NOT_AUTH`); not recorded radio inhibited (`SDE_CALLING_INHIBITED`); destination home reachable (`SDE_HOME_RFSS_UNKNOWN`). |
-| Destination home (unit) | Unit in the RID ACL and not a General FNE address (`SDE_CALLED_UNKNOWN`); the radio inhibit policy below (`SDE_CALLED_NOT_AUTH`); registered (`SDE_CALLED_NR`); RID ACL entry not disabled (`SDE_CALLED_NOT_AUTH`); not recorded radio inhibited, except for radio uninhibit, radio check and radio detach (`SDE_CALLED_INHIBITED`). A radio inhibit that passes is recorded as it is sent on toward the unit, and an acknowledged radio uninhibit clears the record. |
+| Destination home (unit) | Unit in the RID ACL and not a General FNE address (`SDE_CALLED_UNKNOWN`); the radio inhibit policy below (`SDE_CALLED_NOT_AUTH`); registered (`SDE_CALLED_NR`); RID ACL entry not disabled (`SDE_CALLED_NOT_AUTH`); not recorded radio inhibited, except for radio uninhibit, radio check and radio detach (`SDE_CALLED_INHIBITED`). A radio inhibit that passes is recorded as it is sent on toward the unit, a radio uninhibit that passes is recorded pending the same way, and an acknowledged radio uninhibit clears the record. |
 | Destination home (group) | Group active here (`SDE_GROUP_UNKNOWN`); at least one interested serving or own site holding the group (`SDE_NULL_TARGET`). |
 | Destination serving (unit) | Holds the unit's registration (`SDE_SU_NR_AT_SERVING`). |
 | Destination serving (group) | Holds a registered Group SD interest for the group (`SDE_GROUP_UNKNOWN`). |
@@ -1479,7 +1507,9 @@ Each refusal logs one warning naming the link, the requester's system and SU, th
 function, rate limited per link with the FNE's other roaming ingress drops; an accepted request is
 logged as before. A requester's host airs `SDE_CALLED_NOT_AUTH` as `DENY_RSP` with
 `DENY_TGT_UNIT_NOT_AUTH`; DVM hosts do not originate r-inh or r-uinh as supplementary data, so the
-refusal reaches only another implementation's requester. Requests that start in this system
+refusal reaches only another implementation's requester. A DVM home FNE originates an r-uinh only for its
+own unit's pending uninhibit (see "Radio inhibited" under unit-to-unit calls), as destination home, so it
+passes no requester check; the serving FNE holds it to the link rule above. Requests that start in this system
 (consoles, sites, REST and `dvmfnemgmt`) do not pass these checks and are unchanged, and so are
 trunking blocks over links without negotiated roaming.
 

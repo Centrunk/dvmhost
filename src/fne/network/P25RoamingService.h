@@ -548,23 +548,47 @@ namespace network
         /**
          * @brief Records that a Radio Inhibit was sent to one of this system's units: from then on the home considers
          *  the unit radio inhibited, whether or not the unit acknowledges (TIA-102.AABD-B 13.3, 13.3.1), and reports
-         *  it so in the unit's profile wherever it registers (BACA 3.8.2.15). The record is kept in memory only. Nothing
-         *  is recorded while the service has no system identity.
+         *  it so in the unit's profile wherever it registers (BACA 3.8.2.15). It replaces a pending Radio Uninhibit. The
+         *  record is kept in memory only. Nothing is recorded while the service has no system identity.
          * @param unitId Unit ID of this system.
          */
         void recordRadioInhibit(uint32_t unitId);
         /**
          * @brief Records that one of this system's units acknowledged a Radio Uninhibit: the home considers it a normal
-         *  unit again (TIA-102.AABD-B 13.4.1). An unacknowledged uninhibit leaves the unit radio inhibited.
+         *  unit again, with nothing pending (TIA-102.AABD-B 13.4.1).
          * @param unitId Unit ID of this system.
          */
         void recordRadioUninhibit(uint32_t unitId);
+        /**
+         * @brief Records a pending Radio Uninhibit for one of this system's units: an uninhibit was sent, and it stays
+         *  pending until the unit acknowledges it (TIA-102.AABD-B 13.4, 13.4.1). It replaces a radio inhibited record, as
+         *  a later Radio Inhibit replaces it. The unit is no longer considered radio inhibited, its profile
+         *  carries no radio inhibit flag, and its next Serving Registration with presence Confirmed starts the uninhibit
+         *  again (takeUninhibitRestarts()). Kept in memory only; nothing is recorded while the service has no system
+         *  identity.
+         * @param unitId Unit ID of this system.
+         */
+        void recordRadioUninhibitPending(uint32_t unitId);
         /**
          * @brief Gets whether the home considers one of its units radio inhibited (recordRadioInhibit()).
          * @param unitId Unit ID of this system.
          * @returns bool True if the unit is recorded radio inhibited; otherwise, false.
          */
         bool isHomeUnitInhibited(uint32_t unitId) const;
+        /**
+         * @brief Gets whether the home holds a pending Radio Uninhibit for one of its units
+         *  (recordRadioUninhibitPending()).
+         * @param unitId Unit ID of this system.
+         * @returns bool True if an uninhibit of the unit is pending; otherwise, false.
+         */
+        bool isUninhibitPending(uint32_t unitId) const;
+        /**
+         * @brief Takes the units whose pending Radio Uninhibit is to be started again because they made their presence
+         *  known to the home (TIA-102.AABD-B 13.4.1); the supplementary data service originates each. A unit is listed
+         *  once however often it registered since the last call, and not at all once its record changed.
+         * @returns std::vector<roaming::SUID> Units of this system, each still pending.
+         */
+        std::vector<roaming::SUID> takeUninhibitRestarts();
         /**
          * @brief Handles a home SU registering on one of this system's own sites: the previous serving RFSS is
          *  deregistered (Roamed; BACA 5.1).
@@ -857,7 +881,19 @@ namespace network
             uint64_t retryAtMs = 0U;                    //!< Earliest time of the next attempt in milliseconds.
         };
         std::vector<DeregRetry> m_deregRetry;           //!< Home Deregistrations waiting for their next attempt.
-        std::set<uint32_t> m_inhibitedUnits;            //!< Units of this system recorded radio inhibited (in memory only).
+
+        /**
+         * @brief Radio inhibit condition the home records for one of its units; a unit with no record is a normal unit.
+         * @ingroup fne_network
+         */
+        enum class InhibitState : uint8_t {
+            INHIBITED,                                  //!< A Radio Inhibit was sent (TIA-102.AABD-B 13.3.1).
+            UNINHIBIT_PENDING                           //!< A Radio Uninhibit was sent and is not yet acknowledged (13.4.1).
+        };
+        std::map<uint32_t, InhibitState> m_inhibitedUnits;  //!< Radio inhibit records of this system's units, by Unit ID
+                                                            //!<  (in memory only).
+        std::vector<roaming::SUID> m_uninhibitRestarts; //!< Units with a pending Radio Uninhibit that made their presence
+                                                        //!<  known, for takeUninhibitRestarts().
 
         /**
          * @brief Kind of a registration sent again after a link came up.

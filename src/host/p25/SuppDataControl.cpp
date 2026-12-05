@@ -85,7 +85,8 @@ SuppDataControl::Delivery::Delivery() :
     answered(false),
     answer(),
     elapsedMs(0U),
-    repeatMs(0U)
+    repeatMs(0U),
+    local(false)
 {
     /* stub */
 }
@@ -96,6 +97,7 @@ SuppDataControl::SuppDataControl(Control* p25) :
     m_p25(p25),
     m_requests(),
     m_deliveries(),
+    m_pendingUninhibits(),
     m_ownTags(),
     m_nextTxnId(0U),
     m_nextTagSeq(0U),
@@ -274,9 +276,28 @@ void SuppDataControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
 
 void SuppDataControl::clock(uint32_t ms)
 {
+    // a pending uninhibit is kept only for a roamer still registered here; the registration lookups take other locks,
+    //  so they are made before the mutex is taken
+    std::vector<SUID> gone;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const Delivery& pending : m_pendingUninhibits) {
+            gone.push_back(pending.req.destUnit);
+        }
+    }
+
+    for (auto it = gone.begin(); it != gone.end(); ) {
+        UnitParty dest;
+        const bool here = m_p25->homeUnitParty(*it, dest) && dest.address != 0U && m_p25->m_affiliations->isUnitReg(dest.address);
+        it = here ? gone.erase(it) : std::next(it);
+    }
+
     ActionList actions;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        for (const SUID& suid : gone) {
+            endPendingUninhibit(suid);
+        }
 
         // the FNE answers every request; no answer means the link failed under it, or every copy was lost: the request
         //  is retransmitted unchanged until answered (the non-INVITE rule BACA invokes), within the request time
@@ -310,6 +331,33 @@ void SuppDataControl::clock(uint32_t ms)
                 LogWarning(LOG_RF, "P25 ROAMING SD, no acknowledgement from the destination unit, %s, dstId = %u",
                     P25RoamingSuppData::functionName(it->req.function), it->dstAddress);
                 answerDelivery(actions, *it, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+
+                // An uninhibit without a response stays pending until the unit next makes its presence known, and the
+                //  unit is a normal unit meanwhile (TIA-102.AABD-B 13.4, 13.4.1), as its home reports it; one aired again
+                //  here that is not answered stays pending as it was. An own unit's uninhibit belongs to its home, this
+                //  system's FNE.
+                //  An inhibit delivered after it replaces it.
+                const bool roamer = it->req.destUnit.netId != m_p25->m_siteData.netId() || it->req.destUnit.sysId != m_p25->m_siteData.sysId();
+                const SUID unit = it->req.destUnit;
+                const uint32_t age = it->elapsedMs;
+                const bool inhibitedSince = std::any_of(m_deliveries.begin(), m_deliveries.end(), [&](const Delivery& other) {
+                    return other.req.function == SuppDataFunction::RADIO_INHIBIT && other.req.destUnit == unit && other.elapsedMs < age;
+                });
+                if (it->req.function == SuppDataFunction::RADIO_UNINHIBIT && !it->local && roamer && !inhibitedSince) {
+                    endPendingUninhibit(it->req.destUnit);
+                    Delivery pending = *it;
+                    pending.local = true;
+                    pending.answered = false;
+                    m_pendingUninhibits.push_back(pending);
+
+                    LogInfoEx(LOG_RF, "P25 ROAMING SD, %s pending until the unit's next affiliation or location registration here, dstId = %u",
+                        P25RoamingSuppData::functionName(it->req.function), it->dstAddress);
+                    if (m_p25->m_roamingClient != nullptr) {
+                        const SUID roamer = it->req.destUnit;
+                        actions.push_back([this, roamer]() { m_p25->m_roamingClient->setRoamerInhibited(roamer, false); });
+                    }
+                }
+
                 ++it;
                 continue;
             }
@@ -341,6 +389,44 @@ void SuppDataControl::reset()
     m_requests.clear();
     m_deliveries.clear();
     m_ownTags.clear();
+}
+
+/* Starts a pending Radio Uninhibit again when a roamer registered here makes its presence known. */
+
+void SuppDataControl::restartUninhibit(const SUID& suid)
+{
+    // the roamer's address here is looked up before the mutex is taken; it may have moved to another WUID since
+    UnitParty dest;
+    if (!m_p25->homeUnitParty(suid, dest) || dest.address == 0U || !m_p25->m_affiliations->isUnitReg(dest.address)) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto pending = std::find_if(m_pendingUninhibits.begin(), m_pendingUninhibits.end(),
+        [&](const Delivery& delivery) { return delivery.req.destUnit == suid; });
+    if (pending == m_pendingUninhibits.end()) {
+        return;
+    }
+
+    // one uninhibit of the unit on air at a time, whether the home's or this host's
+    const bool onAir = std::any_of(m_deliveries.begin(), m_deliveries.end(), [&](const Delivery& delivery) {
+        return !delivery.answered && delivery.req.function == SuppDataFunction::RADIO_UNINHIBIT && delivery.req.destUnit == suid;
+    });
+    if (onAir) {
+        return;
+    }
+
+    LogInfoEx(LOG_RF, "P25 ROAMING SD, pending %s started again, unit present, suid = $%05X.$%03X.$%06X, dstId = %u",
+        P25RoamingSuppData::functionName(pending->req.function), suid.netId, suid.sysId, suid.unitId, dest.address);
+
+    // first aired at the next repeat, so that it follows the answer to the request that made the unit present
+    Delivery delivery = *pending;
+    delivery.dstAddress = dest.address;
+    delivery.dstIdentity = dest.suid;
+    delivery.answered = false;
+    delivery.elapsedMs = 0U;
+    delivery.repeatMs = 0U;
+    m_deliveries.push_back(delivery);
 }
 
 /* Gets the number of requests waiting for the FNE's response. */
@@ -921,7 +1007,8 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
 
         // a request repeated on the hop is answered again once answered, and otherwise ignored
         auto repeat = std::find_if(m_deliveries.begin(), m_deliveries.end(), [&](const Delivery& delivery) {
-            return delivery.req.txnId == msg.txnId && delivery.req.tagSeq == msg.tagSeq && delivery.req.tagRfss == msg.tagRfss;
+            return !delivery.local && delivery.req.txnId == msg.txnId && delivery.req.tagSeq == msg.tagSeq &&
+                delivery.req.tagRfss == msg.tagRfss;
         });
         if (repeat != m_deliveries.end()) {
             if (repeat->answered) {
@@ -988,10 +1075,14 @@ void SuppDataControl::handleDelivery(const SuppDataMessage& msg)
                 const Delivery aired = delivery;
                 actions.push_back([this, aired]() { airDelivery(aired); });
 
-                // a roamer is considered radio inhibited from the command on, acknowledged or not (TIA-102.AABD-B 13.3.1)
-                if (msg.function == SuppDataFunction::RADIO_INHIBIT && m_p25->m_roamingClient != nullptr) {
-                    const SUID roamer = msg.destUnit;
-                    actions.push_back([this, roamer]() { m_p25->m_roamingClient->setRoamerInhibited(roamer, true); });
+                // a roamer is considered radio inhibited from the command on, acknowledged or not (TIA-102.AABD-B 13.3.1);
+                //  the inhibit replaces an uninhibit still pending here
+                if (msg.function == SuppDataFunction::RADIO_INHIBIT) {
+                    endPendingUninhibit(msg.destUnit);
+                    if (m_p25->m_roamingClient != nullptr) {
+                        const SUID roamer = msg.destUnit;
+                        actions.push_back([this, roamer]() { m_p25->m_roamingClient->setRoamerInhibited(roamer, true); });
+                    }
                 }
             }
         }
@@ -1112,6 +1203,15 @@ bool SuppDataControl::airDelivery(const Delivery& delivery)
 
 void SuppDataControl::answerDelivery(ActionList& actions, Delivery& delivery, uint8_t result, const uint8_t* params, uint8_t paramLen)
 {
+    // an uninhibit aired again on this host's own belongs to no transaction, so nothing is answered for it
+    if (delivery.local) {
+        LogInfoEx(LOG_RF, "P25 ROAMING SD, pending %s ended, dstId = %u, result = $%02X", P25RoamingSuppData::functionName(delivery.req.function),
+            delivery.dstAddress, result);
+        delivery.answered = true;
+        delivery.elapsedMs = 0U;
+        return;
+    }
+
     SuppDataMessage rsp = delivery.req;
     rsp.subFunc = NET_SUBFUNC::ROAM_SD_RSP;
     rsp.hopCount = ROAM_DEFAULT_HOP_COUNT;
@@ -1219,10 +1319,13 @@ bool SuppDataControl::processAcknowledgement(ActionList& actions, lc::TSBK* tsbk
                 delivery.dstAddress);
             answerDelivery(actions, delivery, SuppDataResult::SUCCESS);
 
-            // only an acknowledged uninhibit makes a roamer a normal unit again (TIA-102.AABD-B 13.4.1)
-            if (delivery.req.function == SuppDataFunction::RADIO_UNINHIBIT && m_p25->m_roamingClient != nullptr) {
-                const SUID roamer = delivery.req.destUnit;
-                actions.push_back([this, roamer]() { m_p25->m_roamingClient->setRoamerInhibited(roamer, false); });
+            // an acknowledged uninhibit makes a roamer a normal unit again, with nothing pending (TIA-102.AABD-B 13.4.1)
+            if (delivery.req.function == SuppDataFunction::RADIO_UNINHIBIT) {
+                endPendingUninhibit(delivery.req.destUnit);
+                if (m_p25->m_roamingClient != nullptr) {
+                    const SUID roamer = delivery.req.destUnit;
+                    actions.push_back([this, roamer]() { m_p25->m_roamingClient->setRoamerInhibited(roamer, false); });
+                }
             }
             return true;
         }
@@ -1233,6 +1336,14 @@ bool SuppDataControl::processAcknowledgement(ActionList& actions, lc::TSBK* tsbk
     }
 
     return false;
+}
+
+/* Ends the pending Radio Uninhibit of a roamer. */
+
+void SuppDataControl::endPendingUninhibit(const SUID& suid)
+{
+    m_pendingUninhibits.erase(std::remove_if(m_pendingUninhibits.begin(), m_pendingUninhibits.end(),
+        [&](const Delivery& delivery) { return delivery.req.destUnit == suid; }), m_pendingUninhibits.end());
 }
 
 /* Handles an SD_RSP for a request this host sent. */

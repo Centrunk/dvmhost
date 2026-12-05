@@ -1013,7 +1013,13 @@ either: 0x21 and 0x22 mean that the answering system is not the home, so the ori
 (FAILED for a unit, unreachable for a group). A home answers a unit whose RID ACL entry is disabled with
 0x18 (not authorized) and flags 0, and a unit missing from its RID ACL with 0x22; it sets flags bit 7
 (radio inhibited) on a success only for a unit it recorded radio inhibited after a Radio Inhibit was sent to
-it, until an acknowledged Radio Uninhibit (held in memory, lost on restart). A Serving query is answered ROAM_QUERY_RSP
+it, until a Radio Uninhibit is sent (held in memory, lost on restart). An uninhibit stays pending until the
+unit acknowledges it, and the unit is then not flagged; a success to a Serving Registration with presence
+Confirmed for a unit with a pending uninhibit is followed by a ROAM_SD_REQ r-uinh from the home FNE as
+destination home (source: the home system's General FNE address, Unit ID 0xFFFFFC) toward the serving
+system, retransmitted unchanged until answered. A serving host that aired an r-uinh to a roamer without
+an acknowledgement airs it again on the roamer's next group affiliation or location registration there,
+with no ROAMING message. A Serving query is answered ROAM_QUERY_RSP
 with 0x1C. A Confirmed query for a unit the serving host holds is answered first with the provisional result 0x55
 (MME_PROCESSING_HOME_QUERY) while the host checks the unit on air, then with 0x00 or 0x22 under the same transaction ID
 (see ROAM_QUERY_RSP below); a unit it does not hold is answered 0x22 at once. A DVM home never sends a Confirmed query.
