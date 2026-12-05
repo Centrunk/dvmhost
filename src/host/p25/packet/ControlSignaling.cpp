@@ -4059,12 +4059,12 @@ void ControlSignaling::writeRF_TSDU_Queue(uint32_t srcId, uint32_t dstId, uint8_
 
 /* Helper to write a location registration response packet. */
 
-bool ControlSignaling::writeRF_TSDU_Loc_Reg_Rsp(uint32_t srcId, uint32_t dstId, bool grp)
+bool ControlSignaling::writeRF_TSDU_Loc_Reg_Rsp(uint32_t srcId, uint32_t dstId, bool grp, bool standardMFId)
 {
     bool ret = false;
 
     std::unique_ptr<OSP_LOC_REG_RSP> osp = std::make_unique<OSP_LOC_REG_RSP>();
-    osp->setMFId(transactionMFId(srcId, dstId, TSBKO::ISP_LOC_REG_REQ, m_lastMFID));
+    osp->setMFId(standardMFId ? MFG_STANDARD : transactionMFId(srcId, dstId, TSBKO::ISP_LOC_REG_REQ, m_lastMFID));
     osp->setResponse(ResponseCode::ACCEPT);
     osp->setDstId(dstId);
     osp->setSrcId(srcId);
@@ -4089,7 +4089,7 @@ bool ControlSignaling::writeRF_TSDU_Loc_Reg_Rsp(uint32_t srcId, uint32_t dstId, 
     if (!m_p25->m_affiliations->isUnitReg(srcId)) {
         LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, RID not registered, srcId = %u", osp->toString().c_str(), srcId);
         ::ActivityLogEx(LOG_P25, true, "location registration request from %u denied", srcId);
-        writeRF_TSDU_U_Reg_Cmd(srcId);
+        writeRF_TSDU_U_Reg_Cmd(srcId, standardMFId);
         return false;
     }
 

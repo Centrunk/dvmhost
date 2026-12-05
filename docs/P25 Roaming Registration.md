@@ -435,8 +435,13 @@ does not start. The keys are read only while P25 roaming is available on the FNE
   site is answered with the WUID it already holds, and the first site is deregistered as before.
 - The WUID is freed when the serving host deregisters the unit (the unit's deregistration or the host's
   WUID timer, which stays the one expiry authority), when the host answers a Home Deregistration, when
-  the home refuses a registration of the unit, and when the unit is next served by a site that assigns
-  its own WUIDs. A freed WUID is assigned again only after that.
+  the home refuses a registration of the unit, when the unit is next served by a site that assigns
+  its own WUIDs, and when the host it is held behind announces that it no longer registers the unit
+  (`ANNC_SUBFUNC_UNIT_DEREG_SUID`). A host denies a unit after a FAILED registration (home unreachable,
+  no `roamingAllowUnverified`) with that announcement even when it held nothing for the unit, so a WUID
+  still reserved for it behind that host (after the host restarted) is freed rather than left to name a
+  unit the system does not serve. An announcement from a host the unit has left frees nothing. A freed
+  WUID is assigned again only after that.
 - A pool with no free WUID is answered as a site's own exhausted pool was: REG_DENY ("roaming WUID pool
   exhausted"), and the home is told the unit is not served.
 - When a host link goes down or the host logs in again, the WUIDs of its units stay reserved for those
@@ -460,10 +465,42 @@ there, and is answered as an unknown unit. With `inhibitUnauthorized` on, that u
 inhibited if the WUID is outside the RID ACL; keep `inhibitUnauthorized` off until every control channel
 host takes system WUIDs, or keep every site's pool identical.
 
-**Remaining gap.** A radio arriving at a second site under its WUID is still answered with Unit
-Registration Command and registers again in full (it then receives the same WUID); answering its
-abbreviated Location Registration directly is not implemented. Two roamers can still be given one WUID
-in two cases: a site cut off from the FNE for longer than the 4 hour reservation while still serving its
+**Location registration at another site.** A radio that moves to another site of the system keeps its
+WUID, its WGID and its affiliation, sends the abbreviated Location Registration under that WUID, and does
+not affiliate again (TIA-102.AABD-B 6.5, 6.7). A site whose FNE assigns its WUIDs and that does not hold
+the WUID:
+
+1. answers the radio `ACK_RSP_FNE` (addressed to the WUID) and asks its FNE which unit the WUID names
+   (`ROAM_HOST_WUID_QUERY`, see TN.1000). The FNE answers only a site host of its own system whose WUIDs
+   it assigns, and only with a WUID assigned or reserved to a unit; it answers any other query, and a
+   WUID assigned to no unit, `MME_SU_UNKNOWN`, and changes nothing. With the unit it names the group
+   homed in another system the unit is affiliated to at the site serving it, from that site's group
+   report. The query is retransmitted unchanged until answered or `roamingHomeTimeout` passes;
+2. applies the unit registration's local checks to the unit named (this WACN, another System ID,
+   `roamingSysIds`, the WUID a pool WUID not held here by another unit) and, for a group homed elsewhere,
+   requires this site to serve it on the radio's WGID (`roamingGroupMap`, or the same number without
+   `roamingStrictGroups`);
+3. sends the unit's Serving Registration with presence confirmed, as for a full registration: the
+   serving RFSS changes, so the home is told (TIA-102.BACA-B 2.1.3.1). The success moves the FNE's
+   serving record and the WUID to this site, and the site the unit left is sent a Home Deregistration
+   (Roamed) and lets the unit go;
+4. on a success that grants access and returns the same WUID, admits the unit under it, runs the
+   inhibit procedure when the profile says so, and announces the unit by SUID. A group homed elsewhere is
+   reported to the FNE and waited for, as for an affiliation; then the site answers `LOC_REG_RSP`
+   `ACCEPT` echoing the group (standard MFID), which records the affiliation the unit keeps, and
+   announces it by SUID. The site's talkgroup rules still apply to the group.
+
+Anything else answers the radio Unit Registration Command (standard MFID), as before, and the radio
+registers in full: a WUID the FNE binds to no unit, a refusal, an FNE built before the query (it answers
+`GEN_PROC_UNSUPPORTED`), no answer, a failed check, a group not served on the radio's WGID, a Serving
+Registration that is held off, fails, is refused, grants no access or returns another WUID (the host
+then sends the home a Serving Deregistration as for any success it does not admit), and a group whose
+registration ends in any status but registered. A site that assigns its own WUIDs, and a site whose FNE
+has no system pool, never ask and answer as before. A site can learn only units that already hold a WUID
+in the FNE: guessing a WUID that is not assigned leads to Unit Registration Command. A full registration
+of the unit while its location registration waits supersedes it and is answered as a registration.
+
+**Remaining gap.** Two roamers can still be given one WUID in two cases: a site cut off from the FNE for longer than the 4 hour reservation while still serving its
 roamers, and, after an FNE restart, a new registration at one site that takes a WUID another site still
 holds before that site's resynchronisation reaches the FNE (the later site's unit is then moved to
 another WUID).
@@ -483,7 +520,12 @@ assigns the working talkgroup as follows (TIA-102.AABD-B 6.7), for any requestin
    the extended format (TIA-102.AABC-D 6.2.8.2): it names the group by its home identity and
    carries the local talkgroup as the Group Address.
 3. Any other group is refused (extended format, `AFF_REFUSED`) when `roamingStrictGroups` is
-   enabled. Otherwise it is served on the same-numbered local talkgroup.
+   enabled. Otherwise it is served on the same-numbered local talkgroup. The refused unit enters the
+   "Invalid ID" state with no group (TIA-102.AABD-B 6.7.2.1, 6.7.2.2 e), so the site removes the unit's
+   previous affiliation, as for every affiliation it does not accept: the removal is announced to the
+   FNE (a roamer registered through its home by SUID with talkgroup 0, so the FNE holds it registered
+   with no group), and an affiliation to a group homed elsewhere is withdrawn from the FNE
+   (`ROAM_HOST_GRP_UNAFFIL`), which deregisters the group at its home when no other unit holds it.
 
 Without `allowRoaming` none of this applies: an extended request is answered as it always was, in
 the abbreviated format on the same-numbered local talkgroup, and `roamingGroupMap` neither renames

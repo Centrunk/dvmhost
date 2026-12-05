@@ -11,6 +11,8 @@
 #include "common/p25/P25Defines.h"
 #include "common/Log.h"
 #include "p25/RoamingUnitControl.h"
+#include "p25/RoamingGroupClient.h"
+#include "p25/RoamingGroupControl.h"
 #include "p25/packet/ControlSignaling.h"
 #include "p25/lookups/P25AffiliationLookup.h"
 #include "p25/Control.h"
@@ -28,7 +30,9 @@ using namespace p25::defines;
 /* Initializes a new instance of the RoamingUnitControl class. */
 
 RoamingUnitControl::RoamingUnitControl(Control* p25) :
-    m_p25(p25)
+    m_p25(p25),
+    m_mutex(),
+    m_locations()
 {
     assert(p25 != nullptr);
 }
@@ -67,6 +71,13 @@ bool RoamingUnitControl::processUnit(lc::TSBK* tsbk, uint32_t srcId, uint32_t ds
     // an unassigned or expired WUID must re-register (TIA-102.AABD-B 6.6.1)
     lookups::P25WuidLookup::SUID suid;
     if (!m_p25->m_wuidLookup->findByWuid(srcId, suid) || !m_p25->m_affiliations->isUnitReg(srcId)) {
+        // a unit moving between sites of this system's registration area keeps its WUID and only registers its
+        //  location (TIA-102.AABD-B 6.5); when the FNE assigns the WUIDs of every site it knows the unit the WUID names
+        if (lco == TSBKO::ISP_LOC_REG_REQ && m_p25->roamingSystemWuid()) {
+            processLocationRegistration(srcId, dstId, tsbk->getGroup());
+            return false;
+        }
+
         LogWarning(LOG_RF, P25_TSDU_STR ", %s, unassigned roaming WUID, srcId = %u", tsbk->toString(true).c_str(), srcId);
         m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(srcId);
         return false;
@@ -187,6 +198,18 @@ void RoamingUnitControl::processRegistration(const lookups::P25WuidLookup::SUID&
     packet::ControlSignaling* control = m_p25->m_control;
     const uint32_t unitId = suid.unitId;
     const char* reason = nullptr;
+
+    // a full registration supersedes a location registration of the same SU still waiting here; its outcome is then
+    //  answered as the registration's
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto it = m_locations.begin(); it != m_locations.end();) {
+            const network::roaming::SUID& held = it->second.suid;
+            const bool same = it->second.stage != LocationStage::BINDING && held.netId == suid.netId && held.sysId == suid.sysId &&
+                held.unitId == suid.unitId;
+            it = same ? m_locations.erase(it) : std::next(it);
+        }
+    }
 
     if (suid.sysId == 0U) {
         // System ID $000 is not a valid home system
@@ -389,6 +412,13 @@ bool RoamingUnitControl::processOutcome(const network::roaming::SUID& roamSuid, 
     // only full and emergency-only access admit the SU; any other value is no access (fail closed)
     const bool granted = (profile.access == network::roaming::RoamAccess::FULL) ||
         (profile.access == network::roaming::RoamAccess::EMERGENCY_ONLY);
+
+    // the Serving Registration of a unit that only registered its location is answered as a location registration
+    bool admitted = false;
+    if (onAir && processLocationOutcome(roamSuid, outcome, profile, granted, admitted)) {
+        return admitted;
+    }
+
     if (outcome == RoamingClient::Outcome::SUCCESS && granted) {
         // a timer refresh changes nothing on air, unless the FNE now assigns the roamer another WUID
         if (!onAir) {
@@ -429,11 +459,12 @@ bool RoamingUnitControl::processOutcome(const network::roaming::SUID& roamSuid, 
                 return true;
             }
 
+            releaseDenied(suid, false);
             control->writeRF_TSDU_U_Reg_Rsp_Roaming(suid, ResponseCode::DENY, 0U, "roaming WUID pool exhausted", MFG_STANDARD);
             return false;
         }
 
-        release(suid);
+        releaseDenied(suid, true);
         control->writeRF_TSDU_U_Reg_Rsp_Roaming(suid, ResponseCode::DENY, 0U, "home system unreachable", MFG_STANDARD);
         return false;
     }
@@ -467,6 +498,117 @@ void RoamingUnitControl::release(const lookups::P25WuidLookup::SUID& suid)
     }
 }
 
+/* Applies the FNE's answer to the WUID binding query of a location registration waiting here. */
+
+void RoamingUnitControl::processWuidBinding(uint32_t wuid, bool bound, const network::roaming::SUID& suid, const network::roaming::SGID& sgid)
+{
+    LocationRegistration loc;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_locations.find(wuid);
+        if (it == m_locations.end() || it->second.stage != LocationStage::BINDING) {
+            return;
+        }
+
+        loc = it->second;
+    }
+
+    // the FNE binds the WUID to no SU (or cannot be asked): the unit holds no registration in this system
+    if (!bound) {
+        refuseLocation(wuid, "WUID not assigned by the FNE");
+        return;
+    }
+
+    // the local admission checks of a unit registration apply to the SU the WUID names
+    const char* reason = nullptr;
+    lookups::P25WuidLookup::SUID holder;
+    if (suid.netId != m_p25->m_siteData.netId() || suid.sysId == m_p25->m_siteData.sysId() || suid.sysId == 0U) {
+        reason = "WUID names no roaming SU of this WACN";
+    }
+    else if (!m_p25->m_roamingSysIds.empty() &&
+        std::find(m_p25->m_roamingSysIds.begin(), m_p25->m_roamingSysIds.end(), suid.sysId) == m_p25->m_roamingSysIds.end()) {
+        reason = "home System ID not permitted";
+    }
+    else if (!m_p25->m_wuidLookup->isPoolWuid(wuid) || (m_p25->m_wuidLookup->findByWuid(wuid, holder) &&
+        !(holder.netId == suid.netId && holder.sysId == suid.sysId && holder.unitId == suid.unitId))) {
+        reason = "WUID outside the pool or held here by another unit";
+    }
+    else if (sgid.groupId != 0U) {
+        // the unit keeps its WGID across the move (TIA-102.AABD-B 6.5); this site must serve its group homed elsewhere
+        //  on that same working group ID, else the unit registers and affiliates again
+        uint32_t wgid = 0U;
+        if (!m_p25->resolveRoamingGroup(sgid.netId, sgid.sysId, sgid.groupId, wgid)) {
+            wgid = m_p25->m_roamingStrictGroups ? 0U : sgid.groupId;
+        }
+
+        if (wgid == 0U || wgid != loc.wgid) {
+            reason = "group homed elsewhere not served here on the unit's WGID";
+        }
+    }
+
+    if (reason != nullptr) {
+        refuseLocation(wuid, reason);
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_locations.find(wuid);
+        if (it == m_locations.end() || it->second.stage != LocationStage::BINDING) {
+            return;
+        }
+
+        it->second.suid = suid;
+        it->second.sgid = sgid;
+        it->second.stage = LocationStage::HOME;
+    }
+
+    LogInfoEx(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), roaming SU moved here from another site, suid = $%05X.$%03X.$%06X, srcId = %u, dstId = %u",
+        suid.netId, suid.sysId, suid.unitId, wuid, loc.wgid);
+
+    // the serving RFSS of the SU changes, so its home is told (TIA-102.BACA-B 2.1.3.1); the success moves the SU's
+    //  record, and with it the system WUID, to this site and releases it at the site it left
+    switch (m_p25->m_roamingClient->requestRegistration(suid, true)) {
+    case RoamingClient::RequestResult::SENT:
+    case RoamingClient::RequestResult::PENDING:
+        break;
+    case RoamingClient::RequestResult::HELD_OFF:
+    case RoamingClient::RequestResult::NOT_CAPABLE:
+    default:
+        refuseLocation(wuid, "Serving Registration not sent");
+        break;
+    }
+}
+
+/* Completes a location registration waiting for the registration of its group homed in another system. */
+
+bool RoamingUnitControl::processLocationGroup(uint32_t wuid, uint32_t wgid, uint8_t status, bool& accepted)
+{
+    accepted = false;
+
+    LocationRegistration loc;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_locations.find(wuid);
+        if (it == m_locations.end() || it->second.stage != LocationStage::GROUP || it->second.wgid != wgid) {
+            return false;
+        }
+
+        loc = it->second;
+        m_locations.erase(it);
+    }
+
+    if (status != network::roaming::RoamGroupStatus::REGISTERED) {
+        LogWarning(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), group $%05X.$%03X.$%04X status %u, commanding registration, srcId = %u, dstId = %u",
+            loc.sgid.netId, loc.sgid.sysId, loc.sgid.groupId, (uint32_t)status, wuid, wgid);
+        m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(wuid, true);
+        return true;
+    }
+
+    accepted = finishLocation(loc);
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 //  Private Class Members
 // ---------------------------------------------------------------------------
@@ -481,7 +623,14 @@ uint32_t RoamingUnitControl::accept(const lookups::P25WuidLookup::SUID& suid, co
     }
 
     m_p25->m_control->writeRF_TSDU_U_Reg_Rsp_Roaming(suid, ResponseCode::ACCEPT, wuid, nullptr, MFG_STANDARD);
+    announceAdmission(suid, wuid, profile);
+    return wuid;
+}
 
+/* Applies the parts of an admission that follow the answer on air. */
+
+void RoamingUnitControl::announceAdmission(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid, const RoamingClient::Profile& profile)
+{
     // roamer services stay denied; emergency-only access is recorded by the client
     if (profile.access == network::roaming::RoamAccess::EMERGENCY_ONLY) {
         LogWarning(LOG_RF, P25_TSDU_STR ", roaming SU limited to emergency access by its home, netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u",
@@ -503,8 +652,6 @@ uint32_t RoamingUnitControl::accept(const lookups::P25WuidLookup::SUID& suid, co
         const network::roaming::SUID roamSuid = { suid.netId, suid.sysId, suid.unitId };
         m_p25->m_network->announceUnitRegistrationSUID(roamSuid);
     }
-
-    return wuid;
 }
 
 /* Assigns (or reuses) a roaming SU's WUID and records its unit registration. */
@@ -581,4 +728,198 @@ void RoamingUnitControl::refreshWuid(const lookups::P25WuidLookup::SUID& suid, u
     LogWarning(LOG_RF, P25_TSDU_STR ", FNE gave roaming SU no usable system WUID, suid = $%05X.$%03X.$%06X, wuid = %u, commanding re-registration",
         suid.netId, suid.sysId, suid.unitId, held);
     m_p25->m_affiliations->unitDereg(held, true);
+}
+
+/* Denies a roaming SU after a FAILED Serving Registration. */
+
+void RoamingUnitControl::releaseDenied(const lookups::P25WuidLookup::SUID& suid, bool releaseHeld)
+{
+    // a unit registered here is announced as deregistered by its release; any other is announced here
+    uint32_t wuid = 0U;
+    const bool registered = m_p25->m_wuidLookup->findBySuid(suid, wuid) && m_p25->m_affiliations->isUnitReg(wuid);
+    if (releaseHeld) {
+        release(suid);
+    }
+
+    if ((!registered || !releaseHeld) && m_p25->roamingSystemWuid() && m_p25->m_network != nullptr) {
+        const network::roaming::SUID roamSuid = { suid.netId, suid.sysId, suid.unitId };
+        m_p25->m_network->announceUnitDeregistrationSUID(roamSuid);
+    }
+}
+
+/* Starts a location registration from a WUID this site does not hold. */
+
+void RoamingUnitControl::processLocationRegistration(uint32_t wuid, uint32_t wgid, bool grp)
+{
+    bool home = false;
+    network::roaming::SUID suid;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_locations.find(wuid);
+        if (it != m_locations.end()) {
+            home = it->second.stage == LocationStage::HOME;
+            suid = it->second.suid;
+        }
+    }
+
+    // a Serving Registration that ended without an outcome (a Forced query expiry) leaves nothing to wait for
+    const bool lost = home && !m_p25->m_roamingClient->isPending(suid);
+
+    bool waiting = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_locations.find(wuid);
+        if (it != m_locations.end() && lost && it->second.stage == LocationStage::HOME) {
+            m_locations.erase(it);
+        }
+        else if (it != m_locations.end()) {
+            waiting = true;
+        }
+
+        if (!waiting) {
+            LocationRegistration loc;
+            loc.wuid = wuid;
+            loc.wgid = wgid;
+            loc.grp = grp;
+            m_locations[wuid] = loc;
+        }
+    }
+
+    // the unit waits for the FNE's answer (TIA-102.AABD-B 6.5.1.2 a); its retries are answered the same way
+    m_p25->m_control->writeRF_TSDU_ACK_FNE(wuid, TSBKO::ISP_LOC_REG_REQ, false, true, false);
+    if (waiting) {
+        LogInfoEx(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), WUID not held here, answer pending, srcId = %u, dstId = %u",
+            wuid, wgid);
+        return;
+    }
+
+    LogInfoEx(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), WUID not held here, asking the FNE, srcId = %u, dstId = %u",
+        wuid, wgid);
+    if (!m_p25->m_roamingClient->queryWuid(wuid)) {
+        refuseLocation(wuid, "FNE cannot be asked");
+    }
+}
+
+/* Applies a Serving Registration outcome to the location registration waiting for it. */
+
+bool RoamingUnitControl::processLocationOutcome(const network::roaming::SUID& roamSuid, RoamingClient::Outcome outcome,
+    const RoamingClient::Profile& profile, bool granted, bool& admitted)
+{
+    admitted = false;
+
+    LocationRegistration loc;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_locations.begin();
+        for (; it != m_locations.end(); ++it) {
+            const network::roaming::SUID& held = it->second.suid;
+            if (it->second.stage == LocationStage::HOME && held.netId == roamSuid.netId && held.sysId == roamSuid.sysId &&
+                held.unitId == roamSuid.unitId) {
+                break;
+            }
+        }
+
+        if (it == m_locations.end()) {
+            return false;
+        }
+
+        loc = it->second;
+        m_locations.erase(it);
+    }
+
+    // a location registration cannot give the unit another WUID, so only the one it came from is accepted; any
+    //  other outcome leaves the unit to register (TIA-102.AABD-B 6.5.1.2 d)
+    const lookups::P25WuidLookup::SUID suid = { roamSuid.netId, roamSuid.sysId, roamSuid.unitId };
+    if (outcome != RoamingClient::Outcome::SUCCESS || !granted || !profile.hasWuid || profile.wuid != loc.wuid) {
+        LogWarning(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), Serving Registration outcome %u, access = %u, WUID %u, commanding registration, suid = $%05X.$%03X.$%06X, srcId = %u",
+            (uint32_t)outcome, (uint32_t)profile.access, profile.hasWuid ? profile.wuid : 0U, suid.netId, suid.sysId, suid.unitId, loc.wuid);
+        m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(loc.wuid, true);
+        return true;
+    }
+
+    if (admit(suid, &profile) != loc.wuid) {
+        LogWarning(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), WUID not usable here, commanding registration, suid = $%05X.$%03X.$%06X, srcId = %u",
+            suid.netId, suid.sysId, suid.unitId, loc.wuid);
+        m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(loc.wuid, true);
+        return true;
+    }
+
+    admitted = true;
+    announceAdmission(suid, loc.wuid, profile);
+
+    // the unit does not affiliate again after a location registration (TIA-102.AABD-B 6.7), so this site takes over
+    //  the affiliation it holds; a group of this system is held by the answer alone
+    if (loc.sgid.groupId == 0U) {
+        finishLocation(loc);
+        return true;
+    }
+
+    // a group homed in another system is registered for this site before the answer, as for an affiliation
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        loc.stage = LocationStage::GROUP;
+        m_locations[loc.wuid] = loc;
+    }
+
+    RoamingGroupClient::AffResult result = RoamingGroupClient::AffResult::NOT_CAPABLE;
+    network::roaming::SUID identity;
+    if (m_p25->roamingGroupIdentity(loc.wuid, identity)) {
+        result = m_p25->m_roamingGroupClient->affiliate(loc.wuid, identity, loc.sgid, loc.wgid);
+    }
+
+    if (result == RoamingGroupClient::AffResult::PENDING) {
+        return true;
+    }
+
+    bool ended = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_locations.find(loc.wuid);
+        if (it != m_locations.end() && it->second.stage == LocationStage::GROUP) {
+            m_locations.erase(it);
+            ended = true;
+        }
+    }
+
+    if (!ended) {
+        return true;
+    }
+
+    if (result == RoamingGroupClient::AffResult::REGISTERED) {
+        if (!finishLocation(loc)) {
+            m_p25->m_roamingGroupClient->release(loc.wuid);
+        }
+        return true;
+    }
+
+    LogWarning(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), group $%05X.$%03X.$%04X cannot be registered here, commanding registration, srcId = %u, dstId = %u",
+        loc.sgid.netId, loc.sgid.sysId, loc.sgid.groupId, loc.wuid, loc.wgid);
+    m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(loc.wuid, true);
+    return true;
+}
+
+/* Answers a location registration whose unit is admitted here with its group held. */
+
+bool RoamingUnitControl::finishLocation(const LocationRegistration& loc)
+{
+    // the answer may be written long after the request, off the RF thread, so it carries the standard MFID
+    const bool accepted = m_p25->m_control->writeRF_TSDU_Loc_Reg_Rsp(loc.wuid, loc.wgid, loc.grp, true);
+    if (accepted) {
+        m_p25->m_roamingGroup->announceAffiliation(loc.wuid, loc.wgid);
+    }
+
+    return accepted;
+}
+
+/* Ends the location registration waiting for a WUID and commands the unit to register. */
+
+void RoamingUnitControl::refuseLocation(uint32_t wuid, const char* reason)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_locations.erase(wuid);
+    }
+
+    LogWarning(LOG_RF, P25_TSDU_STR ", ISP_LOC_REG_REQ (Location Registration Request), %s, commanding registration, srcId = %u", reason, wuid);
+    m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(wuid, true);
 }

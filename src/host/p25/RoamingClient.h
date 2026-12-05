@@ -51,7 +51,9 @@ namespace p25
     /**
      * @brief Implements the serving-side P25 roaming state of a dvmhost site: Serving Registration
      *  transactions toward the home system, the RetryTime hold-off, refresh at 80 % of expires, Forced-query
-     *  timers and link resynchronisation. It owns no sockets; Control supplies the callbacks.
+     *  timers, link resynchronisation, and the WUID binding queries a site whose FNE assigns its roaming WUIDs
+     *  sends for a location registration from a WUID it does not hold. It owns no sockets; Control supplies the
+     *  callbacks.
      * @ingroup host_p25
      */
     class HOST_SW_API RoamingClient {
@@ -162,6 +164,14 @@ namespace p25
          * @param callback Receives the SUID.
          */
         void setForcedExpiryCallback(std::function<void(const network::roaming::SUID&)>&& callback);
+        /**
+         * @brief Sets the callback that receives the answer to a WUID binding query.
+         * @param callback Receives the WUID, whether the FNE binds it to an SU, the SU it names and the group homed in
+         *  another system the SU is affiliated to at the site serving it (Group ID 0 for none). A refusal, a general
+         *  response from an FNE without the query, a timeout and the loss of the link are reported as not bound.
+         */
+        void setWuidBindingCallback(std::function<void(uint32_t, bool, const network::roaming::SUID&,
+            const network::roaming::SGID&)>&& callback);
 
         /**
          * @brief Requests Serving Registration for a roaming SU.
@@ -205,6 +215,15 @@ namespace p25
          * @returns std::vector<network::roaming::SUID> Roamer SUIDs.
          */
         std::vector<network::roaming::SUID> roamers() const;
+        /**
+         * @brief Asks the FNE which SU a system WUID is bound to (ROAM_HOST_WUID_QUERY), retransmitting the query
+         *  unchanged until it is answered or the home timeout passes. Only a site whose roaming WUIDs the FNE assigns
+         *  asks; the answer is delivered to the WUID binding callback.
+         * @param wuid System WUID (1 - network::roaming::ROAM_MAX_WUID).
+         * @returns bool True if a query for the WUID was sent or is already pending; false if the FNE link does not
+         *  carry roaming or the WUID is out of range (nothing was sent and no answer follows).
+         */
+        bool queryWuid(uint32_t wuid);
 
         /**
          * @brief Processes a ROAMING message from the FNE.
@@ -267,6 +286,18 @@ namespace p25
             bool deregistered = false;              //!< Armed by a deregistration (never holds off a new request).
         };
 
+        /**
+         * @brief WUID binding query waiting for its answer.
+         * @ingroup host_p25
+         */
+        struct WuidQuery {
+            uint32_t wuid = 0U;                     //!< System WUID asked about.
+            uint32_t txnId = 0U;                    //!< Transaction ID.
+            uint32_t elapsedMs = 0U;                //!< Time waited so far.
+            std::vector<uint8_t> bytes;             //!< Query as sent, retransmitted unchanged.
+            network::roaming::RetransmitTimer resend;   //!< Retransmission schedule.
+        };
+
         mutable std::mutex m_mutex;
         uint32_t m_homeTimeoutMs;
         bool m_linkDown;                            //!< The link was seen not roaming capable; resync when it returns.
@@ -274,6 +305,7 @@ namespace p25
         std::map<uint64_t, Roamer> m_roamers;
         std::map<uint64_t, HoldOff> m_holdOff;
         std::map<uint32_t, DeregPending> m_deregs;  //!< Serving Deregistrations waiting for an answer, by transaction ID.
+        std::map<uint32_t, WuidQuery> m_wuidQueries;    //!< WUID binding queries waiting for an answer, by WUID.
         uint64_t m_nowMs;                           //!< Time accumulated by clock() in milliseconds.
         network::roaming::P25RoamingAnswerCache m_answers;  //!< Answers kept for retransmitted Home Deregistrations and Queries.
         std::mt19937 m_random;
@@ -285,6 +317,7 @@ namespace p25
         std::function<bool(const network::roaming::SUID&, uint8_t)> m_homeDereg;
         std::function<bool(const network::roaming::SUID&)> m_regCmd;
         std::function<void(const network::roaming::SUID&)> m_forcedExpiry;
+        std::function<void(uint32_t, bool, const network::roaming::SUID&, const network::roaming::SGID&)> m_wuidBinding;
 
         /**
          * @brief Fills the serving identity and reports link capability.
@@ -381,6 +414,11 @@ namespace p25
          * @param request Request as received.
          */
         void handleQuery(const network::roaming::RoamingMessage& msg, const std::vector<uint8_t>& request);
+        /**
+         * @brief Handles ROAM_HOST_WUID_QUERY_RSP or a ROAM_GEN_RSP rejecting ROAM_HOST_WUID_QUERY.
+         * @param msg Decoded response.
+         */
+        void handleWuidResponse(const network::roaming::RoamingMessage& msg);
     };
 } // namespace p25
 

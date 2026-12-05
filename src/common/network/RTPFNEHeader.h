@@ -169,6 +169,8 @@ namespace network
             ROAM_HOST_GRP_AFFIL_RSP = 0x11U,        //!< P25 Roaming Host Group Affiliation Report Response (FNE to site host)
             ROAM_HOST_GRP_UNAFFIL = 0x12U,          //!< P25 Roaming Host Group Affiliation Removal Report (site host to its FNE; not answered)
             ROAM_HOST_GRP_STATUS = 0x13U,           //!< P25 Roaming Host Group Status (FNE to site host; unsolicited)
+            ROAM_HOST_WUID_QUERY = 0x14U,           //!< P25 Roaming Host WUID Binding Query (site host to its FNE; system WUID links only)
+            ROAM_HOST_WUID_QUERY_RSP = 0x15U,       //!< P25 Roaming Host WUID Binding Query Response (FNE to site host)
             ROAM_CALL_SETUP = 0x40U,                //!< P25 Roaming SU-to-SU Call Setup (toward the called side)
             ROAM_CALL_PROGRESS = 0x41U,             //!< P25 Roaming SU-to-SU Call Progress (toward the calling side)
             ROAM_CALL_RESULT = 0x43U,               //!< P25 Roaming SU-to-SU Call Result (toward the calling side)

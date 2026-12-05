@@ -32,6 +32,7 @@ RoamingClient::RoamingClient(uint32_t homeTimeoutMs) :
     m_roamers(),
     m_holdOff(),
     m_deregs(),
+    m_wuidQueries(),
     m_nowMs(0U),
     m_answers(ROAM_HOST_ANSWER_CACHE_MAX),
     m_random(),
@@ -42,7 +43,8 @@ RoamingClient::RoamingClient(uint32_t homeTimeoutMs) :
     m_outcome(nullptr),
     m_homeDereg(nullptr),
     m_regCmd(nullptr),
-    m_forcedExpiry(nullptr)
+    m_forcedExpiry(nullptr),
+    m_wuidBinding(nullptr)
 {
     std::random_device rd;
     m_random.seed(rd());
@@ -118,6 +120,13 @@ void RoamingClient::setRegCmdCallback(std::function<bool(const SUID&)>&& callbac
 void RoamingClient::setForcedExpiryCallback(std::function<void(const SUID&)>&& callback)
 {
     m_forcedExpiry = callback;
+}
+
+/* Sets the callback that receives the answer to a WUID binding query. */
+
+void RoamingClient::setWuidBindingCallback(std::function<void(uint32_t, bool, const SUID&, const SGID&)>&& callback)
+{
+    m_wuidBinding = callback;
 }
 
 /* Requests Serving Registration for a roaming SU. */
@@ -304,6 +313,50 @@ std::vector<SUID> RoamingClient::roamers() const
     return list;
 }
 
+/* Asks the FNE which SU a system WUID is bound to. */
+
+bool RoamingClient::queryWuid(uint32_t wuid)
+{
+    if (wuid == 0U || wuid > ROAM_MAX_WUID) {
+        return false;
+    }
+
+    RfssIdentity serving;
+    if (!context(serving)) {
+        return false;
+    }
+
+    ActionList actions;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        // an SU retry while the query is open is covered by the query already sent
+        if (m_wuidQueries.find(wuid) != m_wuidQueries.end()) {
+            return true;
+        }
+
+        WuidQuery entry;
+        entry.wuid = wuid;
+        entry.txnId = nextTxnId();
+
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY;
+        msg.txnId = entry.txnId;
+        msg.wuid = wuid;
+        if (!encode(msg, entry.bytes)) {
+            return false;
+        }
+
+        LogInfoEx(LOG_P25, "P25 ROAMING, WUID binding query to FNE, wuid = %u, txnId = %08X", wuid, entry.txnId);
+        entry.resend.start(m_nowMs);
+        queueBytes(actions, msg.subFunc, entry.bytes);
+        m_wuidQueries[wuid] = entry;
+    }
+
+    runActions(actions);
+    return true;
+}
+
 /* Processes a ROAMING message from the FNE. */
 
 void RoamingClient::processMessage(uint8_t subFunc, const uint8_t* data, uint32_t length)
@@ -368,6 +421,13 @@ void RoamingClient::processMessage(uint8_t subFunc, const uint8_t* data, uint32_
         if (msg.rejectedSubFunc == NET_SUBFUNC::ROAM_SERVING_REG) {
             handleRegResponse(msg, true);
         }
+        // an FNE built before the WUID binding query answers it as an unknown procedure
+        else if (msg.rejectedSubFunc == NET_SUBFUNC::ROAM_HOST_WUID_QUERY) {
+            handleWuidResponse(msg);
+        }
+        break;
+    case NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP:
+        handleWuidResponse(msg);
         break;
     case NET_SUBFUNC::ROAM_SERVING_DEREG_RSP:
         // any response completes a Serving Deregistration (BACA 5.5.4(3))
@@ -421,6 +481,7 @@ void RoamingClient::clock(uint32_t ms)
 
     std::vector<Pending> failed;
     std::vector<SUID> forcedExpired;
+    std::vector<uint32_t> unanswered;
     ActionList actions;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -462,6 +523,24 @@ void RoamingClient::clock(uint32_t ms)
 
             if (it->second.resend.due(m_nowMs)) {
                 queueBytes(actions, NET_SUBFUNC::ROAM_SERVING_DEREG, it->second.bytes);
+            }
+            ++it;
+        }
+
+        // a WUID binding query is retransmitted unchanged until answered; one that times out or loses the link is
+        //  reported as not bound, so the SU is commanded to register
+        for (auto it = m_wuidQueries.begin(); it != m_wuidQueries.end();) {
+            it->second.elapsedMs += ms;
+            if (!capable || it->second.elapsedMs >= m_homeTimeoutMs) {
+                LogWarning(LOG_P25, "P25 ROAMING, WUID binding query %s, wuid = %u, txnId = %08X, not bound", capable ? "timed out" : "lost with the FNE link",
+                    it->first, it->second.txnId);
+                unanswered.push_back(it->first);
+                it = m_wuidQueries.erase(it);
+                continue;
+            }
+
+            if (it->second.resend.due(m_nowMs)) {
+                queueBytes(actions, NET_SUBFUNC::ROAM_HOST_WUID_QUERY, it->second.bytes);
             }
             ++it;
         }
@@ -525,6 +604,12 @@ void RoamingClient::clock(uint32_t ms)
         LogWarning(LOG_P25, "P25 ROAMING, Serving Registration %s, suid = $%05X.$%03X.$%06X, txnId = %08X, FAILED",
             capable ? "timed out" : "lost with the FNE link", entry.suid.netId, entry.suid.sysId, entry.suid.unitId, entry.txnId);
         completeOutcome(entry.suid, entry.txnId, Outcome::FAILED, Profile(), entry.onAir);
+    }
+
+    for (uint32_t wuid : unanswered) {
+        if (m_wuidBinding != nullptr) {
+            m_wuidBinding(wuid, false, SUID(), SGID());
+        }
     }
 
     for (const SUID& suid : forcedExpired) {
@@ -923,4 +1008,36 @@ void RoamingClient::handleQuery(const RoamingMessage& msg, const std::vector<uin
     ActionList actions;
     queueAnswer(actions, request, msg.subFunc, rsp);
     runActions(actions);
+}
+
+/* Handles ROAM_HOST_WUID_QUERY_RSP or a ROAM_GEN_RSP rejecting ROAM_HOST_WUID_QUERY. */
+
+void RoamingClient::handleWuidResponse(const RoamingMessage& msg)
+{
+    uint32_t wuid = 0U;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        // a general response names no WUID; either answer must match the open query's transaction
+        for (auto it = m_wuidQueries.begin(); it != m_wuidQueries.end(); ++it) {
+            if (it->second.txnId == msg.txnId && (msg.subFunc == NET_SUBFUNC::ROAM_GEN_RSP || it->first == msg.wuid)) {
+                wuid = it->first;
+                m_wuidQueries.erase(it);
+                break;
+            }
+        }
+    }
+
+    if (wuid == 0U) {
+        LogWarning(LOG_P25, "P25 ROAMING, WUID binding answer matches no open query, subFunc = $%02X, txnId = %08X, dropped", msg.subFunc,
+            msg.txnId);
+        return;
+    }
+
+    const bool bound = msg.subFunc == NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP && msg.result == RoamResult::SUCCESS;
+    LogInfoEx(LOG_P25, "P25 ROAMING, WUID binding answer, wuid = %u, txnId = %08X, result = $%02X, %s", wuid, msg.txnId, msg.result,
+        bound ? "bound" : "not bound");
+    if (m_wuidBinding != nullptr) {
+        m_wuidBinding(wuid, bound, bound ? msg.suid : SUID(), bound ? msg.sgid : SGID());
+    }
 }

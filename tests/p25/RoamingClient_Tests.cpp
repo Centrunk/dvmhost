@@ -866,3 +866,147 @@ TEST_CASE("P25 roaming client encodes its messages in the version the link negot
         CHECK(sent[0U].data[0U] == ROAM_VERSION);
     }
 }
+
+namespace {
+    /**
+     * @brief One WUID binding callback invocation.
+     */
+    struct BindingCall {
+        uint32_t wuid = 0U;                     //!< WUID asked about.
+        bool bound = false;                     //!< Flag indicating the FNE binds the WUID.
+        SUID suid;                              //!< SU the WUID names.
+        SGID sgid;                              //!< Group homed elsewhere the SU holds.
+    };
+} // namespace
+
+TEST_CASE("RoamingClient asks the FNE which unit a WUID names", "[p25][roaming][wuid][locreg]")
+{
+    RoamingClient client(5000U);
+    bool capable = true;
+    std::vector<ClientSend> sends;
+    std::vector<BindingCall> calls;
+    client.setContextProvider([&capable](RfssIdentity& serving) {
+        serving = RfssIdentity{ 0xBB800U, 0x001U, 0x01U };
+        return capable;
+    });
+    client.setSender([&sends](uint8_t subFunc, const uint8_t* data, uint32_t length) {
+        ClientSend send;
+        send.subFunc = subFunc;
+        send.data.assign(data, data + length);
+        sends.push_back(send);
+        return true;
+    });
+    client.setWuidBindingCallback([&calls](uint32_t wuid, bool bound, const SUID& suid, const SGID& sgid) {
+        BindingCall call;
+        call.wuid = wuid;
+        call.bound = bound;
+        call.suid = suid;
+        call.sgid = sgid;
+        calls.push_back(call);
+    });
+
+    const uint32_t wuid = 9000000U;
+    REQUIRE(client.queryWuid(wuid));
+    REQUIRE(sends.size() == 1U);
+    REQUIRE(sends[0U].subFunc == NET_SUBFUNC::ROAM_HOST_WUID_QUERY);
+    RoamingMessage query;
+    REQUIRE(P25Roaming::decode(sends[0U].subFunc, sends[0U].data.data(), (uint32_t)sends[0U].data.size(), query) == RoamDecode::OK);
+    CHECK(query.wuid == wuid);
+
+    // a repeat while it is open sends nothing new; the open query is retransmitted unchanged
+    CHECK(client.queryWuid(wuid));
+    CHECK(sends.size() == 1U);
+    client.clock(1000U);
+    REQUIRE(sends.size() == 2U);
+    CHECK(sends[1U].data == sends[0U].data);
+
+    RoamingMessage rsp;
+    rsp.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP;
+    rsp.wuid = wuid;
+    rsp.result = RoamResult::SUCCESS;
+    rsp.suid = { 0xBB800U, 0x002U, 1001U };
+    rsp.sgid = { 0xBB800U, 0x002U, 0x0042U };
+    uint8_t buffer[MSG_ROAM_MAX_LEN];
+
+    SECTION("an answer to another transaction is dropped; the matching answer names the unit and its group") {
+        rsp.txnId = query.txnId + 1U;
+        uint32_t len = P25Roaming::encode(rsp, buffer, sizeof(buffer));
+        REQUIRE(len > 0U);
+        client.processMessage(rsp.subFunc, buffer, len);
+        CHECK(calls.empty());
+
+        rsp.txnId = query.txnId;
+        len = P25Roaming::encode(rsp, buffer, sizeof(buffer));
+        client.processMessage(rsp.subFunc, buffer, len);
+        REQUIRE(calls.size() == 1U);
+        CHECK(calls[0U].wuid == wuid);
+        CHECK(calls[0U].bound);
+        CHECK(calls[0U].suid == rsp.suid);
+        CHECK(calls[0U].sgid == rsp.sgid);
+
+        // a duplicate answer finds no open query
+        client.processMessage(rsp.subFunc, buffer, len);
+        CHECK(calls.size() == 1U);
+    }
+
+    SECTION("a refusal is not bound") {
+        rsp.txnId = query.txnId;
+        rsp.result = RoamResult::MME_SU_UNKNOWN;
+        const uint32_t len = P25Roaming::encode(rsp, buffer, sizeof(buffer));
+        client.processMessage(rsp.subFunc, buffer, len);
+        REQUIRE(calls.size() == 1U);
+        CHECK_FALSE(calls[0U].bound);
+        CHECK(calls[0U].suid.unitId == 0U);
+    }
+
+    SECTION("an FNE without the query answers it as an unknown procedure: not bound") {
+        RoamingMessage gen;
+        gen.subFunc = NET_SUBFUNC::ROAM_GEN_RSP;
+        gen.txnId = query.txnId;
+        gen.rejectedSubFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY;
+        gen.result = RoamResult::GEN_PROC_UNSUPPORTED;
+        const uint32_t len = P25Roaming::encode(gen, buffer, sizeof(buffer));
+        REQUIRE(len > 0U);
+        client.processMessage(gen.subFunc, buffer, len);
+        REQUIRE(calls.size() == 1U);
+        CHECK(calls[0U].wuid == wuid);
+        CHECK_FALSE(calls[0U].bound);
+    }
+
+    SECTION("no answer within the home timeout: not bound") {
+        client.clock(3999U);
+        CHECK(calls.empty());
+        client.clock(1U);
+        REQUIRE(calls.size() == 1U);
+        CHECK_FALSE(calls[0U].bound);
+    }
+
+    SECTION("the link lost: not bound") {
+        capable = false;
+        client.clock(10U);
+        REQUIRE(calls.size() == 1U);
+        CHECK_FALSE(calls[0U].bound);
+        CHECK_FALSE(client.queryWuid(wuid));
+    }
+}
+
+TEST_CASE("RoamingClient asks nothing for an out-of-range WUID or without a roaming link", "[p25][roaming][wuid][locreg]")
+{
+    RoamingClient client(5000U);
+    bool capable = true;
+    size_t sent = 0U;
+    client.setContextProvider([&capable](RfssIdentity& serving) {
+        serving = RfssIdentity{ 0xBB800U, 0x001U, 0x01U };
+        return capable;
+    });
+    client.setSender([&sent](uint8_t, const uint8_t*, uint32_t) {
+        ++sent;
+        return true;
+    });
+
+    CHECK_FALSE(client.queryWuid(0U));
+    CHECK_FALSE(client.queryWuid(ROAM_MAX_WUID + 1U));
+    capable = false;
+    CHECK_FALSE(client.queryWuid(9000000U));
+    CHECK(sent == 0U);
+}

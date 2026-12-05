@@ -22,6 +22,8 @@
 #include "p25/lookups/P25WuidLookup.h"
 
 #include <cstdint>
+#include <map>
+#include <mutex>
 
 namespace p25
 {
@@ -53,9 +55,11 @@ namespace p25
      *  the client's roaming message handling and clocking, after the client's mutex is released), and inline on
      *  the RF frame thread from processRegistration() when the client sends nothing. release() runs on the host
      *  main loop from the RoamingClient home deregistration and forced expiry callbacks, and on either thread
-     *  from processOutcome(). The class has no mutex and no state of its own beyond its owner; the WUID table, the
-     *  affiliation table and the roaming client it uses keep their own protection, and it takes no lock across
-     *  any call out.
+     *  from processOutcome(). processWuidBinding() runs on the host main loop as the RoamingClient WUID binding
+     *  callback and processLocationGroup() as the RoamingGroupClient outcome callback (through RoamingGroupControl).
+     *  The only state of its own is the table of location registrations waiting for the FNE, guarded by m_mutex,
+     *  which is never held across a call out; the WUID table, the affiliation table and the roaming clients it
+     *  uses keep their own protection.
      * @ingroup host_p25
      */
     class HOST_SW_API RoamingUnitControl {
@@ -201,10 +205,56 @@ namespace p25
          * @param suid Roaming SUID.
          */
         void release(const lookups::P25WuidLookup::SUID& suid);
+        /**
+         * @brief Applies the FNE's answer to the WUID binding query of a location registration waiting here: a WUID
+         *  the FNE binds to a roaming SU this site may serve leads to a Serving Registration of that SU with presence
+         *  confirmed; anything else commands the unit to register (U_REG_CMD).
+         * @param wuid System WUID the location registration came from.
+         * @param bound Flag indicating the FNE binds the WUID to an SU.
+         * @param suid SU the WUID names (with bound).
+         * @param sgid Group homed in another system the SU is affiliated to at the site serving it (Group ID 0 for none).
+         */
+        void processWuidBinding(uint32_t wuid, bool bound, const network::roaming::SUID& suid, const network::roaming::SGID& sgid);
+        /**
+         * @brief Completes a location registration waiting for the registration of its group homed in another system.
+         * @param wuid WUID of the unit.
+         * @param wgid Working group ID the unit holds.
+         * @param status Group status (network::roaming::RoamGroupStatus::E).
+         * @param[out] accepted Set to true when the location registration was accepted; otherwise, false.
+         * @returns bool True if the outcome belonged to a waiting location registration; otherwise, false.
+         */
+        bool processLocationGroup(uint32_t wuid, uint32_t wgid, uint8_t status, bool& accepted);
 
     private:
         /** @brief Owning P25 control instance. */
         Control* m_p25;
+
+        /**
+         * @brief Step a location registration from a WUID not held here is waiting for.
+         */
+        enum class LocationStage : uint8_t {
+            BINDING,                                //!< The FNE is asked which SU the WUID names.
+            HOME,                                   //!< The Serving Registration of that SU waits for its home.
+            GROUP                                   //!< The registration of the SU's group homed in another system waits.
+        };
+
+        /**
+         * @brief Location registration (abbreviated LOC_REG_REQ) from a WUID this site does not hold, waiting for the FNE.
+         * @ingroup host_p25
+         */
+        struct LocationRegistration {
+            uint32_t wuid = 0U;                     //!< System WUID the request came from.
+            uint32_t wgid = 0U;                     //!< Group address of the request (the unit's WGID).
+            bool grp = true;                        //!< Flag indicating the request's group address names a talkgroup.
+            network::roaming::SUID suid;            //!< SU the FNE binds the WUID to (from LocationStage::HOME).
+            network::roaming::SGID sgid;            //!< Group homed in another system the SU is affiliated to (Group ID
+                                                    //!<  0 for none).
+            LocationStage stage = LocationStage::BINDING;   //!< Step waited for.
+        };
+        /** @brief Guards m_locations. */
+        std::mutex m_mutex;
+        /** @brief Location registrations waiting for the FNE, by WUID. */
+        std::map<uint32_t, LocationRegistration> m_locations;
 
         /**
          * @brief Accepts a roaming SU the home authorized: answers REG_ACCEPT, runs the radio inhibit procedure when
@@ -231,6 +281,59 @@ namespace p25
          * @param wuid System WUID the FNE gave (0 for none).
          */
         void refreshWuid(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid);
+        /**
+         * @brief Applies the parts of an admission that follow the answer on air: the emergency-only notice, the radio
+         *  inhibit procedure when the profile is inhibited, and the SUID announcement (TIA-102.AABD-B 13.3).
+         * @param suid Roaming SUID.
+         * @param wuid WUID the SU was admitted under.
+         * @param profile Service profile from the home.
+         */
+        void announceAdmission(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid, const RoamingClient::Profile& profile);
+        /**
+         * @brief Denies a roaming SU after a FAILED Serving Registration: optionally releases what this site holds for it
+         *  and, when the FNE assigns this site's roaming WUIDs, makes sure the FNE is told the site no longer registers
+         *  the SU (ANNC_SUBFUNC_UNIT_DEREG_SUID), so a system WUID the FNE still holds for it behind this site, such as
+         *  one reserved while the site was away, is freed. A unit registered here is announced by its deregistration.
+         * @param suid Roaming SUID.
+         * @param releaseHeld Flag indicating the SU's WUID and registration here are released (release()).
+         */
+        void releaseDenied(const lookups::P25WuidLookup::SUID& suid, bool releaseHeld);
+        /**
+         * @brief Starts a location registration (abbreviated LOC_REG_REQ) from a WUID this site does not hold: the unit
+         *  is answered ACK_RSP_FNE and the FNE is asked which SU the WUID names; a repeated request while it waits is
+         *  answered ACK_RSP_FNE only.
+         * @param wuid WUID the request came from.
+         * @param wgid Group address of the request.
+         * @param grp Flag indicating the group address names a talkgroup.
+         */
+        void processLocationRegistration(uint32_t wuid, uint32_t wgid, bool grp);
+        /**
+         * @brief Applies a Serving Registration outcome to the location registration waiting for it: an SU the home
+         *  authorized with the WUID the location registration came from is admitted under it and keeps its group;
+         *  anything else commands the unit to register.
+         * @param suid Roaming SUID.
+         * @param outcome Outcome.
+         * @param profile Service profile from the home.
+         * @param granted Flag indicating the home granted access.
+         * @param[out] admitted Set to true when the SU was admitted; otherwise, false.
+         * @returns bool True if the outcome belonged to a waiting location registration; otherwise, false.
+         */
+        bool processLocationOutcome(const network::roaming::SUID& suid, RoamingClient::Outcome outcome, const RoamingClient::Profile& profile,
+            bool granted, bool& admitted);
+        /**
+         * @brief Answers a location registration whose unit is admitted here with its group held (LOC_REG_RSP, standard
+         *  MFID) and announces the affiliation by the unit's SUID.
+         * @param loc Location registration.
+         * @returns bool True if the response accepted the location registration; otherwise, false.
+         */
+        bool finishLocation(const LocationRegistration& loc);
+        /**
+         * @brief Ends the location registration waiting for a WUID, if any, and commands the unit to register (U_REG_CMD,
+         *  standard MFID).
+         * @param wuid WUID the location registration came from.
+         * @param reason Reason logged.
+         */
+        void refuseLocation(uint32_t wuid, const char* reason);
     };
 } // namespace p25
 

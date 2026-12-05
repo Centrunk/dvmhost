@@ -371,3 +371,191 @@ TEST_CASE("P25 roaming system WUIDs: a site takes the WUID the FNE assigned", "[
     CHECK(found.unitId == 1U);
     CHECK(lookup.count() == 1U);
 }
+
+TEST_CASE("P25 roaming WUID binding query: known-answer encodings", "[p25][roaming][wuid][codec]")
+{
+    SECTION("ROAM_HOST_WUID_QUERY, 9 octets") {
+        // octets 0-5 header, 6-8 WUID asked about
+        const uint8_t expected[9U] = {
+            0x01U, 0x05U, 0x11U, 0x22U, 0x33U, 0x44U,                               // version 1, hop 5, txn
+            0x89U, 0x54U, 0x42U                                                     // WUID 9000002
+        };
+
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY;
+        msg.version = 1U;
+        msg.hopCount = 5U;
+        msg.txnId = 0x11223344U;
+        msg.wuid = 9000002U;
+
+        uint8_t buffer[MSG_ROAM_MAX_LEN];
+        REQUIRE(P25Roaming::encode(msg, buffer, sizeof(buffer)) == MSG_ROAM_HOST_WUID_QUERY_LEN);
+        CHECK(std::vector<uint8_t>(buffer, buffer + 9U) == std::vector<uint8_t>(expected, expected + 9U));
+
+        RoamingMessage decoded;
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY, expected, 9U, decoded) == RoamDecode::OK);
+        CHECK(decoded.txnId == 0x11223344U);
+        CHECK(decoded.wuid == 9000002U);
+        CHECK_FALSE(decoded.hasWuid);
+        CHECK(P25Roaming::isHostWuid(NET_SUBFUNC::ROAM_HOST_WUID_QUERY));
+        CHECK(P25Roaming::isRequest(NET_SUBFUNC::ROAM_HOST_WUID_QUERY));
+        CHECK_FALSE(P25Roaming::isHostGroup(NET_SUBFUNC::ROAM_HOST_WUID_QUERY));
+    }
+
+    SECTION("ROAM_HOST_WUID_QUERY_RSP bound, with the group homed elsewhere, 25 octets") {
+        // octets 6-8 WUID, 9 result, 10-17 SUID, 18-24 SGID
+        const uint8_t expected[25U] = {
+            0x01U, 0x04U, 0x00U, 0x00U, 0x00U, 0x2AU,
+            0x89U, 0x54U, 0x40U,                                                    // WUID 9000000
+            0x00U,                                                                  // success
+            0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x00U, 0x12U, 0x34U,                 // SUID DEE00.911.001234
+            0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U                         // SGID DEE00.911.0FA1
+        };
+
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP;
+        msg.version = 1U;
+        msg.hopCount = 4U;
+        msg.txnId = 0x2AU;
+        msg.wuid = 9000000U;
+        msg.result = RoamResult::SUCCESS;
+        msg.suid = { 0xDEE00U, 0x911U, 0x001234U };
+        msg.sgid = { 0xDEE00U, 0x911U, 0x0FA1U };
+
+        uint8_t buffer[MSG_ROAM_MAX_LEN];
+        REQUIRE(P25Roaming::encode(msg, buffer, sizeof(buffer)) == MSG_ROAM_HOST_WUID_QUERY_RSP_LEN);
+        CHECK(std::vector<uint8_t>(buffer, buffer + 25U) == std::vector<uint8_t>(expected, expected + 25U));
+
+        RoamingMessage decoded;
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP, expected, 25U, decoded) == RoamDecode::OK);
+        CHECK(decoded.wuid == 9000000U);
+        CHECK(decoded.result == RoamResult::SUCCESS);
+        CHECK(decoded.suid == msg.suid);
+        CHECK(decoded.sgid == msg.sgid);
+    }
+
+    SECTION("ROAM_HOST_WUID_QUERY_RSP bound, no group homed elsewhere: zero SGID octets") {
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP;
+        msg.txnId = 0x2BU;
+        msg.wuid = 9000001U;
+        msg.result = RoamResult::SUCCESS;
+        msg.suid = { 0xDEE00U, 0x911U, 0x001235U };
+
+        uint8_t buffer[MSG_ROAM_MAX_LEN];
+        REQUIRE(P25Roaming::encode(msg, buffer, sizeof(buffer)) == 25U);
+        CHECK(std::vector<uint8_t>(buffer + 18U, buffer + 25U) == std::vector<uint8_t>(7U, 0x00U));
+
+        RoamingMessage decoded;
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP, buffer, 25U, decoded) == RoamDecode::OK);
+        CHECK(decoded.sgid.groupId == 0U);
+        CHECK(decoded.suid == msg.suid);
+    }
+
+    SECTION("ROAM_HOST_WUID_QUERY_RSP not bound: result only") {
+        const uint8_t expected[25U] = {
+            0x01U, 0x05U, 0x00U, 0x00U, 0x00U, 0x07U,
+            0x89U, 0x54U, 0x4AU,                                                    // WUID 9000010
+            0x22U,                                                                  // MME_SU_UNKNOWN
+            0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+            0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U
+        };
+
+        RoamingMessage msg;
+        msg.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP;
+        msg.version = 1U;
+        msg.hopCount = 5U;
+        msg.txnId = 7U;
+        msg.wuid = 9000010U;
+        msg.result = RoamResult::MME_SU_UNKNOWN;
+        msg.suid = { 0xDEE00U, 0x911U, 0x001234U };                                 // never written without success
+
+        uint8_t buffer[MSG_ROAM_MAX_LEN];
+        REQUIRE(P25Roaming::encode(msg, buffer, sizeof(buffer)) == 25U);
+        CHECK(std::vector<uint8_t>(buffer, buffer + 25U) == std::vector<uint8_t>(expected, expected + 25U));
+
+        RoamingMessage decoded;
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP, expected, 25U, decoded) == RoamDecode::OK);
+        CHECK(decoded.result == RoamResult::MME_SU_UNKNOWN);
+        CHECK(decoded.suid.unitId == 0U);
+    }
+}
+
+TEST_CASE("P25 roaming WUID binding query: boundaries", "[p25][roaming][wuid][codec]")
+{
+    uint8_t buffer[MSG_ROAM_MAX_LEN];
+    RoamingMessage decoded;
+
+    RoamingMessage query;
+    query.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY;
+    query.txnId = 1U;
+
+    // $000000 and the reserved addresses name no system WUID
+    query.wuid = 0U;
+    CHECK(P25Roaming::encode(query, buffer, sizeof(buffer)) == 0U);
+    query.wuid = ROAM_MAX_WUID + 1U;
+    CHECK(P25Roaming::encode(query, buffer, sizeof(buffer)) == 0U);
+    query.wuid = 1U;
+    REQUIRE(P25Roaming::encode(query, buffer, sizeof(buffer)) == 9U);
+    query.wuid = ROAM_MAX_WUID;
+    REQUIRE(P25Roaming::encode(query, buffer, sizeof(buffer)) == 9U);
+    CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY, buffer, 9U, decoded) == RoamDecode::OK);
+    buffer[8U] = 0xFCU;
+    CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY, buffer, 9U, decoded) == RoamDecode::OUT_OF_RANGE);
+    buffer[6U] = 0x00U;
+    buffer[7U] = 0x00U;
+    buffer[8U] = 0x00U;
+    CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY, buffer, 9U, decoded) == RoamDecode::OUT_OF_RANGE);
+
+    // one octet short or long is malformed; a short buffer encodes nothing
+    CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY, buffer, 8U, decoded) == RoamDecode::MALFORMED_LENGTH);
+    CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY, buffer, 10U, decoded) == RoamDecode::MALFORMED_LENGTH);
+    query.wuid = 1U;
+    CHECK(P25Roaming::encode(query, buffer, 8U) == 0U);
+
+    // the query never carries the Serving Registration WUID flag
+    query.hasWuid = true;
+    CHECK(P25Roaming::encode(query, buffer, sizeof(buffer)) == 0U);
+
+    RoamingMessage rsp;
+    rsp.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP;
+    rsp.txnId = 2U;
+    rsp.wuid = 9000000U;
+    rsp.result = RoamResult::SUCCESS;
+
+    // a success names a unit of an assigned system
+    CHECK(P25Roaming::encode(rsp, buffer, sizeof(buffer)) == 0U);
+    rsp.suid = { 0xDEE00U, 0x911U, 0x001234U };
+    REQUIRE(P25Roaming::encode(rsp, buffer, sizeof(buffer)) == 25U);
+    CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP, buffer, 24U, decoded) == RoamDecode::MALFORMED_LENGTH);
+    CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP, buffer, 26U, decoded) == RoamDecode::MALFORMED_LENGTH);
+    std::vector<uint8_t> unitZero(buffer, buffer + 25U);
+    unitZero[15U] = 0x00U;
+    unitZero[16U] = 0x00U;
+    unitZero[17U] = 0x00U;
+    CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP, unitZero.data(), 25U, decoded) == RoamDecode::OUT_OF_RANGE);
+
+    // a group, when named, has a nonzero Group ID in an assigned system
+    std::vector<uint8_t> groupZero(buffer, buffer + 25U);
+    groupZero[18U] = 0x0DU;
+    groupZero[19U] = 0xEEU;
+    groupZero[21U] = 0x09U;
+    groupZero[22U] = 0x11U;
+    CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP, groupZero.data(), 25U, decoded) == RoamDecode::OUT_OF_RANGE);
+    rsp.sgid = { 0xDEE00U, 0x911U, 0x0000U };
+    REQUIRE(P25Roaming::encode(rsp, buffer, sizeof(buffer)) == 25U);
+    CHECK(std::vector<uint8_t>(buffer + 18U, buffer + 25U) == std::vector<uint8_t>(7U, 0x00U));
+    rsp.sgid = { 0x00000U, 0x000U, 0x0FA1U };
+    CHECK(P25Roaming::encode(rsp, buffer, sizeof(buffer)) == 0U);
+
+    // any other result is not read past the result octet
+    std::vector<uint8_t> refused(25U, 0xFFU);
+    refused[0U] = 0x01U;
+    refused[6U] = 0x00U;
+    refused[7U] = 0x00U;
+    refused[8U] = 0x01U;
+    refused[9U] = RoamResult::MME_SU_UNKNOWN;
+    REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP, refused.data(), 25U, decoded) == RoamDecode::OK);
+    CHECK(decoded.wuid == 1U);
+    CHECK(decoded.suid.unitId == 0U);
+}
