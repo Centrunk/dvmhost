@@ -120,3 +120,40 @@ TEST_CASE("P25 WUID lookup reports free pool space without allocating", "[p25][r
     CHECK(lookup.canAllocate(a));
     CHECK_FALSE(lookup.canAllocate(b));
 }
+
+TEST_CASE("P25 WUID lookup knows the configured range independently of the pool", "[p25][roaming][wuid]") {
+    P25WuidLookup lookup;
+
+    // no range configured
+    CHECK_FALSE(lookup.isKnownRangeWuid(0U));
+    CHECK_FALSE(lookup.isKnownRangeWuid(100U));
+
+    // an invalid range is refused and keeps none
+    CHECK_FALSE(lookup.setKnownRange(0U, 10U));
+    CHECK_FALSE(lookup.setKnownRange(20U, 10U));
+    CHECK_FALSE(lookup.setKnownRange(100U, p25::defines::WUID_FNE));
+    CHECK_FALSE(lookup.isKnownRangeWuid(5U));
+
+    // both ends are inside, the addresses beside them are not
+    REQUIRE(lookup.setKnownRange(100U, 110U));
+    CHECK_FALSE(lookup.isKnownRangeWuid(99U));
+    CHECK(lookup.isKnownRangeWuid(100U));
+    CHECK(lookup.isKnownRangeWuid(105U));
+    CHECK(lookup.isKnownRangeWuid(110U));
+    CHECK_FALSE(lookup.isKnownRangeWuid(111U));
+
+    // the range is not a pool: nothing is allocated from it, and it is not a pool address
+    CHECK_FALSE(lookup.isPoolWuid(105U));
+    CHECK(lookup.allocate(suid(0x002U, 1U)) == 0U);
+
+    // the pool and its assignments come and go without touching the range
+    REQUIRE(lookup.setPool(200U, 210U));
+    CHECK(lookup.isKnownRangeWuid(105U));
+    CHECK_FALSE(lookup.isKnownRangeWuid(205U));
+    lookup.clear();
+    CHECK(lookup.isKnownRangeWuid(105U));
+
+    // a later invalid range drops it
+    CHECK_FALSE(lookup.setKnownRange(0U, 0U));
+    CHECK_FALSE(lookup.isKnownRangeWuid(105U));
+}

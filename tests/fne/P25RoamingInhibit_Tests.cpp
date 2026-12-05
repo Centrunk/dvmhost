@@ -1412,6 +1412,63 @@ TEST_CASE("P25 roaming inhibit: an inhibit block for an own unit is recorded at 
     }
 }
 
+TEST_CASE("P25 roaming inhibit: an inhibit block from another system naming an own unit by its full identity is recorded at the home",
+    "[p25][fne][roaming][traffic][inhibit]")
+{
+    using namespace p25::defines;
+
+    uint32_t stream = 0x3500U;
+
+    // a unit of $911 (named by its home identity once the link names it) or its console inhibits our unit, named by its
+    //  full identity: the destination is flagged with this system's identity
+    const uint8_t flags = network::NET_CTRL_DST_SUID;
+    const std::vector<uint8_t> inhibit = extFunction(ExtendedFunctions::INHIBIT, TSDU_FOREIGN, TSDU_OWN, WACN, 0x13BU, flags);
+    const std::vector<uint8_t> console = extFunction(ExtendedFunctions::INHIBIT, WUID_FNE, TSDU_OWN, WACN, 0x13BU, flags);
+    const std::vector<uint8_t> uninhibit = extFunction(ExtendedFunctions::UNINHIBIT, TSDU_FOREIGN, TSDU_OWN, WACN, 0x13BU, flags);
+    const std::vector<uint8_t> uninhibitConsole = extFunction(ExtendedFunctions::UNINHIBIT, WUID_FNE, TSDU_OWN, WACN, 0x13BU, flags);
+    const std::vector<uint8_t> uninhibitAck = extFunction(ExtendedFunctions::UNINHIBIT_ACK, TSDU_FOREIGN, TSDU_OWN, WACN, 0x13BU, flags);
+
+    {
+        // the command is recorded as it is sent (TIA-102.AABD-B 13.3.1), whether a unit or a console sends it, and the
+        //  uninhibit leaves the unit a normal unit with the uninhibit pending (13.4.1)
+        TsduFne fne({ inhibitSystem(WACN, 0x911U) });
+        CHECK_FALSE(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+        CHECK(fne.run(inhibit, TSDU_LINK_911, ++stream).count(TSDU_SITE_B) == 1U);
+        CHECK(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+
+        CHECK(fne.run(uninhibit, TSDU_LINK_911, ++stream).count(TSDU_SITE_B) == 1U);
+        CHECK_FALSE(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+        CHECK(fne.traffic.roaming()->isUninhibitPending(TSDU_OWN));
+
+        // a new inhibit replaces the pending uninhibit
+        CHECK(fne.run(console, TSDU_LINK_911, ++stream).count(TSDU_SITE_B) == 1U);
+        CHECK(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+        CHECK_FALSE(fne.traffic.roaming()->isUninhibitPending(TSDU_OWN));
+
+        // the unit's acknowledgement of the uninhibit clears the record, whoever sent the command
+        CHECK(fne.run(uninhibitConsole, TSDU_LINK_911, ++stream).count(TSDU_SITE_B) == 1U);
+        CHECK(fne.traffic.roaming()->isUninhibitPending(TSDU_OWN));
+        fne.run(uninhibitAck, TSDU_LINK_911, ++stream);
+        CHECK_FALSE(fne.traffic.roaming()->isUninhibitPending(TSDU_OWN));
+        CHECK_FALSE(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+    }
+
+    {
+        // a command the link policy refuses is neither repeated nor recorded
+        TsduFne fne({});
+        CHECK(fne.run(inhibit, TSDU_LINK_911, ++stream).empty());
+        CHECK_FALSE(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+    }
+
+    {
+        // a unit of the sending system as the destination belongs to its own home: nothing is recorded here
+        TsduFne fne({ inhibitSystem(WACN, 0x911U) });
+        const std::vector<uint8_t> foreignDst = extFunction(ExtendedFunctions::INHIBIT, WUID_FNE, TSDU_FOREIGN, WACN, 0x911U, network::NET_CTRL_DST_SUID);
+        fne.run(foreignDst, TSDU_LINK_911, ++stream);
+        CHECK_FALSE(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_FOREIGN));
+    }
+}
+
 TEST_CASE("P25 roaming inhibit: a unit its home RID ACL disables is not authorized at its calling home, never radio inhibited",
     "[p25][fne][roaming][sd][inhibit]")
 {

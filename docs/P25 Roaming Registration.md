@@ -457,7 +457,13 @@ Roaming SUs are not checked against this site's RID ACL, are never automatically
 site's ACL, and are not LLA-authenticated even when `requireLLAForReg` is enabled. With
 `inhibitUnauthorized` on, a denial never inhibits a pool WUID, held or lapsed (a roamer keying up
 under a WUID the site no longer holds is denied only), nor an address the site knows as a roaming
-SU's: a radio inhibit is sent only when directed (TIA-102.AABD-B 13.3). The local checks
+SU's: a radio inhibit is sent only when directed (TIA-102.AABD-B 13.3). A site that has the
+roaming WUID range configured (`roamingWuidStart`/`roamingWuidEnd`) keeps it for this purpose even
+where roaming is off or its setup fails, so an address inside it is never inhibited automatically.
+A control channel host learns no other range from the FNE (the login answer carries none), so an
+address in another site's pool, or in a system pool the host's own pool does not cover, is not known
+as a roaming unit's until the host holds its registration or can resolve it; keep
+`inhibitUnauthorized` off at a site whose pool is narrower than the system pool. The local checks
 rely only on the WACN ID and `roamingSysIds`; the home system's RID ACL decides whether the unit is
 allowed.
 
@@ -856,6 +862,20 @@ home identity:
   one of this system's own units roaming there, and is unflagged and treated as a home unit
   (the RID ACL applies).
 
+A voice frame (LDU1, LDU2, TDU or TDULC) over such a link that names a unit of this system as its
+talker, flagged with this system's identity, is the other system's claim that the unit roams there. The
+FNE believes it only when this system's home record says the unit is served through that very link
+(the link a Serving Registration of the unit was accepted on). It is checked before any call control,
+stream or talk spurt state is touched; a claim that is not backed is dropped with one rate limited
+warning per link (the same one used for the other refused roaming claims). A talker of the link's own
+system (unflagged, or flagged with the link's identity) and a talker of a third system need no home
+record here. A unit that moves between two serving systems mid-call stays admitted over its previous
+link for as long as the Home Deregistration the home sent that link is unanswered, so the tail of
+its call there (including the terminator) is still carried; once the previous serving system has
+answered, its frames for the unit are dropped. Transit chains are covered, as the home record names
+the link toward the first FNE of the chain, which is the link its voice arrives on. The talker SUID
+field is not involved: it is read only from a host and never from a link.
+
 Trunking signaling (TSDU) is not translated. A group that has no serving registration from
 another system is carried by the talkgroup rules on each FNE. Once a group is registered by
 another system, its calls are set up through its group home (see "Group call control between
@@ -1019,7 +1039,12 @@ calls are refused `VCE_CALLING_SU_INHIBITED` / `VCE_CALLED_SU_INHIBITED`, and it
 `SDE_CALLING_INHIBITED` / `SDE_CALLED_INHIBITED` except radio uninhibit, radio check and radio detach,
 which still reach it. A change of the record sends nothing to the serving side: the serving site that airs
 the command records the condition in its own profile of the roamer (13.3.1, 13.4.1). An FNE without a
-P25 roaming identity records nothing.
+P25 roaming identity records nothing. A command from another system that names an own unit by its
+full identity (the unit flagged `NET_CTRL_DST_SUID` with this system's WACN ID and System ID,
+from a unit or from a console, over a link the inhibit systems list permits) is carried out as before
+and is now recorded in the same way: an inhibit makes the unit radio inhibited, an uninhibit makes
+its uninhibit pending, and an acknowledgement from a unit of another system clears it. The
+subscriber operation record is kept for commands in this system's own form only.
 
 **Pending radio uninhibit.** A unit with a pending uninhibit is a normal unit (13.4): its calls and
 supplementary data are not refused as inhibited, and its Serving Registration carries no radio inhibit
@@ -1043,8 +1068,18 @@ presence known (13.4.1):
   acknowledgement only at the unit's next Confirmed registration, when it sends one more uninhibit,
   which the unit acknowledges.
 
-Own units at their own sites keep the existing air behavior: the home records the pending uninhibit, but
-no site airs it again on its own.
+An own unit of this system is held pending the same way by the control channel host that aired its
+uninhibit, whether the command came from the REST interface, an operator, or the FNE (the home's
+retry, or a command from another system), and it is started again at the unit's next presence
+(13.4.1). The host holds the unit's address only: when it airs an uninhibit for a unit registered
+at the site (or its FNE command arrives for one) and no acknowledgement follows, the host airs the
+same abbreviated `EXT_FNCT_CMD` uninhibit again (function `$007E`, argument the FNE address
+`$FFFFFC`, target the unit) after its answer to the unit's next unit registration, group
+affiliation or location registration, once per such event, until the unit acknowledges it. A new
+inhibit for the unit (REST, the FNE, or the site's automatic inhibit) replaces the pending
+uninhibit. This is the one air behavior added with roaming disabled: the uninhibit repeats, with the
+usual two copies, at those events and at no other time. The pending state is held in the host's
+memory, only by the host that aired the command, and is lost when it restarts.
 
 **Limitation: records are held in memory only.** Radio inhibited and pending uninhibit records are lost
 when the FNE restarts. The radio itself stays inhibited (13.3.2), but the system treats it as not
@@ -1243,8 +1278,9 @@ carries no voice to that peer.
 
 Host limitations:
 
-- Half duplex only: full duplex is never requested and a full duplex result is cleared, because
-  the trunking blocks carry no duplex option.
+- Half duplex only: full duplex is never requested and a full duplex result is cleared, because the
+  host's voice path runs half duplex calls only. The service options of the trunking blocks do carry a
+  duplex bit (TIA-102.AABC-E service options, bit 5); the host airs it clear.
 - An own unit roaming in another system is not reachable from the local path; calls between two
   own units never use call control.
 - In-call roaming brings the SU onto the call by an ordinary unit-to-unit grant after the confirm;
@@ -1638,7 +1674,7 @@ Limitations:
 | Vocoder modes | 7.7 | Not negotiated. |
 | Election time | 7.9.1 | Telection is 0; the first request is granted. |
 | TEndLoss, TFirstPacketTime | 7.9.7 | A granted talk spurt with no voice for 5 s, or 1 s after its last voice, ends. |
-| g-eprempt | 7.9.1 | Emergency always takes over a non-emergency talker. |
+| g-eprempt | BACA-B-2 3.8.1.5 | The attribute (ruthless or non-ruthless pre-emption of RF resources for an emergency call) is carried in the group service profile but not acted on: an emergency call gets the next available resource, never one taken from another call. It does not decide the floor: an emergency talker taking the floor from a non-emergency talker is the group call control precedence rule (7.9.1), not this attribute. |
 | RequestTimeout | 7.10.1 | A request unanswered after 1 s is denied, not granted. |
 
 ## Supplementary data between systems

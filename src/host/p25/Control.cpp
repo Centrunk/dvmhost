@@ -1837,6 +1837,12 @@ bool Control::writeRF_OperatorExtFunc(uint32_t func, uint32_t arg, uint32_t dstI
     UnitParty target;
     if (!airUnitParty(dstId, target) || target.isPlain()) {
         m_control->writeRF_TSDU_Ext_Func(func, arg, dstId);
+
+        // an own unit's inhibit or uninhibit is kept until the unit acknowledges it (TIA-102.AABD-B 13.3.1, 13.4.1)
+        if (func == ExtendedFunctions::INHIBIT || func == ExtendedFunctions::UNINHIBIT) {
+            m_suppData->ownInhibitAired(func == ExtendedFunctions::UNINHIBIT, dstId);
+        }
+
         return true;
     }
 
@@ -3450,6 +3456,9 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
     m_allowRoaming = false;
     m_roamingSysIds.clear();
     m_wuidLookup->clear();
+
+    // the configured range names roaming units' addresses even where roaming is off or the setup below fails
+    m_wuidLookup->setKnownRange(wuidStart, wuidEnd);
     if (m_network != nullptr) {
         // a control channel broadcasts this site's WACN ID and System ID, so it always offers its identity for the
         //  FNE's login identity check, without roaming; conventional, DVRS and voice channel hosts sharing the FNE

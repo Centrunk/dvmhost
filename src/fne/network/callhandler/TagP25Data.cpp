@@ -126,6 +126,20 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         return m_packetData->processFrame(data, len, peerId, pktSeq, streamId, fromUpstream);
     }
 
+    // voice naming a unit of this system as its talker over another system's FNE link is that system's claim that the unit
+    //  roams there: it is believed only when this home has accepted the unit's registration through that link, before
+    //  any call control or stream state sees the frame
+    if (m_network->m_roamingConfig.enabled() &&
+        (duid == DUID::LDU1 || duid == DUID::LDU2 || duid == DUID::TDU || duid == DUID::TDULC) &&
+        !isOwnTalkerServedViaLink(data, peerId, fromUpstream)) {
+        uint32_t suppressed = 0U;
+        if (duid == DUID::LDU1 && m_network->roamingIngressDropWarn(peerId, suppressed)) {
+            LogWarning(LOG_P25, "PEER %u talker %u of this system is not registered as served through this link, dropped, dstId = %u, suppressed = %u",
+                peerId, srcId, dstId, suppressed);
+        }
+        return false;
+    }
+
     // unit-to-unit voice with a party away from home belongs to roaming call control, which maps it by the link it
     //  arrived on before any party naming; voice between this system's units at home keeps the path below
     if (m_network->m_roamingConfig.enabled() &&
@@ -1890,6 +1904,10 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
         //  identity is repeated but never recorded there
         const bool homeIdentityParty = (buffer[14U] & (NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID)) != 0U;
 
+        // a unit destination the party naming left unflagged is a unit of this system, whatever the source is: its home
+        //  records its radio inhibit state even when the command comes from a unit of another system
+        const bool homeIdentityDst = (buffer[14U] & NET_CTRL_DST_SUID) != 0U;
+
         std::unique_ptr<lc::TSBK> tsbk = lc::tsbk::TSBKFactory::createTSBK(data);
         if (tsbk != nullptr) {
             // report tsbk event to metrics
@@ -1951,42 +1969,55 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
                 break;
             case TSBKO::IOSP_EXT_FNCT:
                 {
-                    if (homeIdentityParty)
+                    // a unit of another system as the destination belongs to its own home
+                    if (homeIdentityDst)
                         break;
 
                     lc::tsbk::IOSP_EXT_FNCT* iosp = static_cast<lc::tsbk::IOSP_EXT_FNCT*>(tsbk.get());
                     switch (iosp->getExtendedFunction()) {
                     // Standard
                     case ExtendedFunctions::CHECK:
-                        m_network->subscriberOperations().start(SubscriberOperationStore::Protocol::P25,
-                            SubscriberOperationStore::Kind::RADIO_CHECK, iosp->getDstId(), peerId);
+                        if (!homeIdentityParty) {
+                            m_network->subscriberOperations().start(SubscriberOperationStore::Protocol::P25,
+                                SubscriberOperationStore::Kind::RADIO_CHECK, iosp->getDstId(), peerId);
+                        }
                         break;
                     case ExtendedFunctions::INHIBIT:
-                        m_network->subscriberOperations().start(SubscriberOperationStore::Protocol::P25,
-                            SubscriberOperationStore::Kind::INHIBIT, iosp->getDstId(), peerId);
+                        if (!homeIdentityParty) {
+                            m_network->subscriberOperations().start(SubscriberOperationStore::Protocol::P25,
+                                SubscriberOperationStore::Kind::INHIBIT, iosp->getDstId(), peerId);
+                        }
 
                         // the P25 roaming home reports the unit radio inhibited from the command on (no-op without roaming)
                         m_network->m_roaming->recordRadioInhibit(iosp->getDstId());
                         break;
                     case ExtendedFunctions::UNINHIBIT:
-                        m_network->subscriberOperations().start(SubscriberOperationStore::Protocol::P25,
-                            SubscriberOperationStore::Kind::UNINHIBIT, iosp->getDstId(), peerId);
+                        if (!homeIdentityParty) {
+                            m_network->subscriberOperations().start(SubscriberOperationStore::Protocol::P25,
+                                SubscriberOperationStore::Kind::UNINHIBIT, iosp->getDstId(), peerId);
+                        }
 
                         // the FNE does not see the end of the unit's retries, so the P25 roaming home holds the uninhibit
                         //  pending until the unit acknowledges it (no-op without roaming)
                         m_network->m_roaming->recordRadioUninhibitPending(iosp->getDstId());
                         break;
                     case ExtendedFunctions::CHECK_ACK:
-                        m_network->subscriberOperations().complete(SubscriberOperationStore::Protocol::P25,
-                            SubscriberOperationStore::Kind::RADIO_CHECK, iosp->getDstId(), peerId);
+                        if (!homeIdentityParty) {
+                            m_network->subscriberOperations().complete(SubscriberOperationStore::Protocol::P25,
+                                SubscriberOperationStore::Kind::RADIO_CHECK, iosp->getDstId(), peerId);
+                        }
                         break;
                     case ExtendedFunctions::INHIBIT_ACK:
-                        m_network->subscriberOperations().complete(SubscriberOperationStore::Protocol::P25,
-                            SubscriberOperationStore::Kind::INHIBIT, iosp->getDstId(), peerId);
+                        if (!homeIdentityParty) {
+                            m_network->subscriberOperations().complete(SubscriberOperationStore::Protocol::P25,
+                                SubscriberOperationStore::Kind::INHIBIT, iosp->getDstId(), peerId);
+                        }
                         break;
                     case ExtendedFunctions::UNINHIBIT_ACK:
-                        m_network->subscriberOperations().complete(SubscriberOperationStore::Protocol::P25,
-                            SubscriberOperationStore::Kind::UNINHIBIT, iosp->getDstId(), peerId);
+                        if (!homeIdentityParty) {
+                            m_network->subscriberOperations().complete(SubscriberOperationStore::Protocol::P25,
+                                SubscriberOperationStore::Kind::UNINHIBIT, iosp->getDstId(), peerId);
+                        }
 
                         // only an acknowledged uninhibit makes the unit a normal unit again (no-op without roaming)
                         m_network->m_roaming->recordRadioUninhibit(iosp->getDstId());
@@ -2350,6 +2381,36 @@ bool TagP25Data::isRoamerRegisteredBehind(uint32_t peerId, uint32_t netId, uint3
 
     P25RoamingService::ServingRecord record;
     return m_network->m_roaming->servingRecord(suid, record) && !record.link.upstream && record.link.peerId == sitePeerId;
+}
+
+/* Helper to determine if a talker of this system named by its home identity is served through the link a message arrived on. */
+
+bool TagP25Data::isOwnTalkerServedViaLink(const uint8_t* buffer, uint32_t peerId, bool fromUpstream) const
+{
+    uint32_t linkNetId = 0U, linkSysId = 0U;
+    if (!isForeignSystemLink(peerId, fromUpstream, linkNetId, linkSysId)) {
+        return true;
+    }
+
+    // only a talker flagged with this system's identity is a claim about one of our units; an unflagged talker is a unit
+    //  of the link's system and a talker flagged with another system's identity is checked where it is admitted
+    const uint32_t srcId = GET_UINT24(buffer, 5U);
+    if ((buffer[14U] & NET_CTRL_SRC_SUID) != NET_CTRL_SRC_SUID || srcId == 0U) {
+        return true;
+    }
+
+    roaming::SUID talker;
+    talker.netId = GET_UINT24(buffer, 16U);
+    talker.sysId = GET_UINT16(buffer, 11U);
+    talker.unitId = srcId;
+    if (talker.netId != m_network->m_roamingConfig.netId() || talker.sysId != m_network->m_roamingConfig.sysId()) {
+        return true;
+    }
+
+    P25RoamingLink link;
+    link.peerId = peerId;
+    link.upstream = fromUpstream;
+    return m_network->m_roaming->homeUnitServedVia(talker, link);
 }
 
 /* Helper to determine if a link reaches another P25 system over an FNE link that negotiated P25 roaming. */

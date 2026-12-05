@@ -70,6 +70,30 @@ namespace {
     const uint32_t WGID_A = 600U;                                                   // talkgroup serving GROUP_B at A
 
     // ---------------------------------------------------------------------------
+    //  Global Functions
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @brief Builds an independently encoded abbreviated CAN_SRV_REQ ISP trunking block (TIA-102.AABC-D 6.1.2): octet 2
+     *  the service type with the AIV flag clear, octet 3 the reason, octets 4 - 6 the additional information and octets
+     *  7 - 9 the cancelling unit's address.
+     * @param srcId Cancelling unit (source address).
+     * @param service Opcode of the service cancelled.
+     * @param[out] raw Trunking block (12 bytes).
+     */
+    void cancelServiceRequest(uint32_t srcId, uint8_t service, uint8_t* raw)
+    {
+        ::memset(raw, 0x00U, p25::defines::P25_TSBK_LENGTH_BYTES);
+        raw[0U] = 0x80U | p25::defines::TSBKO::ISP_CAN_SRV_REQ;
+        raw[1U] = p25::defines::MFG_STANDARD;
+        raw[2U] = service & 0x3FU;
+        raw[7U] = (srcId >> 16) & 0xFFU;
+        raw[8U] = (srcId >> 8) & 0xFFU;
+        raw[9U] = srcId & 0xFFU;
+        edac::CRC::addCCITT162(raw, p25::defines::P25_TSBK_LENGTH_BYTES);
+    }
+
+    // ---------------------------------------------------------------------------
     //  Class Declaration
     // ---------------------------------------------------------------------------
 
@@ -997,6 +1021,82 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's call to a unit of its home i
     }
     CHECK(extensions.empty());
     CHECK(others == 0U);
+}
+
+TEST_CASE("P25 trunked roaming loopback: the called unit cancelling a roamer's unit call queued for a voice channel refuses it and leaves no grant or permit",
+    "[p25][roaming][roamloop][voicech][u2u][cancel]")
+{
+    using namespace p25::defines;
+
+    TrunkedSystems world;
+    const uint32_t wuid = world.registerRoamerAtA();
+    REQUIRE(wuid == WUID_START);
+    REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
+
+    // the home site's only voice channel is in use by another call
+    REQUIRE(HostTestHooks::p25SeedGrant(*world.hostB1.control, 1003U, 2001U, false));
+    world.clearAll();
+
+    // the roamer calls the home unit, which is asked to answer and proceeds, but no voice channel is free there
+    world.hostA1.select();
+    REQUIRE(HostTestHooks::p25ProcessAMBT(*world.hostA1.control,
+        extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, WACN, SYS_B, HOME_UNIT_B)));
+    REQUIRE(world.fabric.pump());
+    world.drainAll();
+    REQUIRE_FALSE(world.hostB1.aired(TSBKO::IOSP_UU_ANS).empty());
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    uuAnswerResponse(HOME_UNIT_B, ROAMER, ResponseCode::ANS_PROCEED, raw);
+    REQUIRE(world.hostB1.rf(raw));
+    REQUIRE(world.fabric.pump());
+    world.drainAll();
+
+    // the call waits at the called site: nothing is granted at either site, and a unit call record is held at each
+    REQUIRE_FALSE(HostTestHooks::p25IsU2UGranted(*world.hostA1.control, wuid, 0U));
+    REQUIRE_FALSE(HostTestHooks::p25IsU2UGranted(*world.hostB1.control, ROAMER, HOME_UNIT_B));
+    REQUIRE(HostTestHooks::p25UnitCallCount(*world.hostA1.control) == 1U);
+    REQUIRE(HostTestHooks::p25UnitCallCount(*world.hostB1.control) == 1U);
+    world.clearAll();
+
+    // the home unit's user gives up and cancels the call
+    cancelServiceRequest(HOME_UNIT_B, TSBKO::IOSP_UU_VCH, raw);
+    REQUIRE(world.hostB1.rf(raw));
+    REQUIRE(world.fabric.pump());
+    world.drainAll();
+
+    // the cancelling radio hears its cancel acknowledged, and no grant
+    CHECK_FALSE(world.hostB1.aired(TSBKO::IOSP_ACK_RSP).empty());
+    CHECK(world.hostB1.aired(TSBKO::IOSP_UU_VCH).empty());
+    CHECK(world.hostB1.aired(TSBKO::OSP_DENY_RSP).empty());
+
+    // the roamer's radio hears the called unit's refusal: a deny to its WUID with the target unit refused reason
+    const std::vector<std::vector<uint8_t>> denies = world.hostA1.aired(TSBKO::OSP_DENY_RSP);
+    REQUIRE_FALSE(denies.empty());
+    for (const std::vector<uint8_t>& deny : denies) {
+        CHECK(deny[3U] == ReasonCode::DENY_TGT_UNIT_REFUSED);
+        CHECK(get24(deny, 7U) == wuid);
+    }
+    CHECK(world.hostA1.aired(TSBKO::IOSP_UU_VCH).empty());
+    CHECK(world.hostA1.aired(TSBKO::IOSP_UU_ANS).empty());
+
+    // no call record, grant or permit is left behind at either site
+    CHECK(HostTestHooks::p25UnitCallCount(*world.hostA1.control) == 0U);
+    CHECK(HostTestHooks::p25UnitCallCount(*world.hostB1.control) == 0U);
+    CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*world.hostA1.control, wuid, 0U));
+    CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*world.hostB1.control, ROAMER, HOME_UNIT_B));
+    CHECK(HostTestHooks::p25PermittedDstId(*world.hostA2.control) == 0U);
+    CHECK(HostTestHooks::p25PermittedDstId(*world.hostB2.control) == 0U);
+
+    // the voice channel at the called site freeing afterward finds nothing to grant, however long it is clocked
+    REQUIRE(HostTestHooks::p25ReleaseGrant(*world.hostB1.control, HOST_B1_ID));
+    world.clearAll();
+    REQUIRE(world.fabric.advance(20000U));
+    world.drainAll();
+    CHECK(world.hostA1.aired(TSBKO::IOSP_UU_VCH).empty());
+    CHECK(world.hostB1.aired(TSBKO::IOSP_UU_VCH).empty());
+    CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*world.hostA1.control, wuid, 0U));
+    CHECK_FALSE(HostTestHooks::p25IsU2UGranted(*world.hostB1.control, ROAMER, HOME_UNIT_B));
+    CHECK(HostTestHooks::p25PermittedDstId(*world.hostA2.control) == 0U);
+    CHECK(HostTestHooks::p25PermittedDstId(*world.hostB2.control) == 0U);
 }
 
 TEST_CASE("P25 trunked roaming loopback: the calling voice channel of a roamer's unit call keeps its control channel grant alive",

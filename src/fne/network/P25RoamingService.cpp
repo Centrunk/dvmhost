@@ -368,6 +368,28 @@ bool P25RoamingService::homeRecord(const SUID& suid, HomeRecord& record) const
     return true;
 }
 
+/* Determines whether this FNE, as home, records a home SU as served through a link. */
+
+bool P25RoamingService::homeUnitServedVia(const SUID& suid, const P25RoamingLink& link) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const uint64_t key = suid.pack();
+    auto it = m_home.find(key);
+    if (it != m_home.end() && it->second.link == link) {
+        return true;
+    }
+
+    // the previous serving RFSS of a unit that moved is released only once it answers the Home Deregistration
+    for (const auto& entry : m_pending) {
+        const Pending& pending = entry.second;
+        if (!pending.ingress.valid() && pending.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG && pending.suid == key && pending.egress == link) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /* Gets the served-roamer record of a roamer registered behind this FNE. */
 
 bool P25RoamingService::servingRecord(const SUID& suid, ServingRecord& record) const

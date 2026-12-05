@@ -99,6 +99,7 @@ SuppDataControl::SuppDataControl(Control* p25) :
     m_requests(),
     m_deliveries(),
     m_pendingUninhibits(),
+    m_pendingOwnUninhibits(),
     m_ownTags(),
     m_nextTxnId(0U),
     m_nextTagSeq(0U),
@@ -335,8 +336,7 @@ void SuppDataControl::clock(uint32_t ms)
 
                 // An uninhibit without a response stays pending until the unit next makes its presence known, and the
                 //  unit is a normal unit meanwhile (TIA-102.AABD-B 13.4, 13.4.1), as its home reports it; one aired again
-                //  here that is not answered stays pending as it was. An own unit's uninhibit belongs to its home, this
-                //  system's FNE.
+                //  here that is not answered stays pending as it was. An own unit's uninhibit is held by its address.
                 //  An inhibit delivered after it replaces it.
                 const bool roamer = it->req.destUnit.netId != m_p25->m_siteData.netId() || it->req.destUnit.sysId != m_p25->m_siteData.sysId();
                 const SUID unit = it->req.destUnit;
@@ -344,7 +344,12 @@ void SuppDataControl::clock(uint32_t ms)
                 const bool inhibitedSince = std::any_of(m_deliveries.begin(), m_deliveries.end(), [&](const Delivery& other) {
                     return other.req.function == SuppDataFunction::RADIO_INHIBIT && other.req.destUnit == unit && other.elapsedMs < age;
                 });
-                if (it->req.function == SuppDataFunction::RADIO_UNINHIBIT && !it->local && roamer && !inhibitedSince) {
+                if (it->req.function == SuppDataFunction::RADIO_UNINHIBIT && !it->local && !roamer && !inhibitedSince) {
+                    // an own unit's uninhibit is held pending by its address, and aired again at its next registration
+                    //  or affiliation
+                    holdOwnUninhibit(it->dstAddress);
+                }
+                else if (it->req.function == SuppDataFunction::RADIO_UNINHIBIT && !it->local && roamer && !inhibitedSince) {
                     endPendingUninhibit(it->req.destUnit);
                     Delivery pending = *it;
                     pending.local = true;
@@ -430,6 +435,62 @@ void SuppDataControl::restartUninhibit(const SUID& suid)
     delivery.elapsedMs = 0U;
     delivery.repeatMs = 0U;
     m_deliveries.push_back(delivery);
+}
+
+/* Records a Radio Inhibit or Radio Uninhibit this host aired to one of its own units. */
+
+void SuppDataControl::ownInhibitAired(bool uninhibit, uint32_t address)
+{
+    // only a control channel host sees its units make their presence known; a roamer's WUID is a roamer's, whose inhibit
+    //  belongs to its home
+    if (!m_p25->m_enableControl || address == 0U || address >= WUID_FNE || m_p25->isRoamingWuid(address)) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (uninhibit) {
+        holdOwnUninhibit(address);
+        return;
+    }
+
+    // an inhibit replaces the uninhibit still pending (TIA-102.AABD-B 13.3.1)
+    const SUID unit = { m_p25->m_siteData.netId(), m_p25->m_siteData.sysId(), address };
+    endPendingUninhibit(unit);
+}
+
+/* Ends the pending Radio Uninhibit of an own unit because the unit acknowledged it. */
+
+void SuppDataControl::ownUninhibitAcknowledged(uint32_t address)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_pendingOwnUninhibits.empty()) {
+        return;
+    }
+
+    const SUID unit = { m_p25->m_siteData.netId(), m_p25->m_siteData.sysId(), address };
+    endPendingUninhibit(unit);
+}
+
+/* Airs a pending Radio Uninhibit of an own unit again when the unit makes its presence known. */
+
+void SuppDataControl::restartOwnUninhibit(uint32_t address)
+{
+    // the registration lookup takes another lock, so it is made before the mutex is taken
+    if (!m_p25->m_enableControl || !m_p25->m_affiliations->isUnitReg(address)) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (std::find(m_pendingOwnUninhibits.begin(), m_pendingOwnUninhibits.end(), address) == m_pendingOwnUninhibits.end()) {
+            return;
+        }
+    }
+
+    LogInfoEx(LOG_RF, "P25 SD, pending Radio Uninhibit started again, unit present, dstId = %u", address);
+
+    // aired as the first uninhibit was, from the FNE address; the unit's acknowledgement ends the pending state
+    m_p25->m_control->writeRF_TSDU_Ext_Func(ExtendedFunctions::UNINHIBIT, WUID_FNE, address, true);
 }
 
 /* Sends an operator's Radio Inhibit or Radio Uninhibit of a roamer registered here through the roamer's home. */
@@ -1410,6 +1471,21 @@ void SuppDataControl::endPendingUninhibit(const SUID& suid)
 {
     m_pendingUninhibits.erase(std::remove_if(m_pendingUninhibits.begin(), m_pendingUninhibits.end(),
         [&](const Delivery& delivery) { return delivery.req.destUnit == suid; }), m_pendingUninhibits.end());
+
+    // an own unit is named by this system's identity and its Unit ID is its address
+    if (suid.netId == m_p25->m_siteData.netId() && suid.sysId == m_p25->m_siteData.sysId()) {
+        m_pendingOwnUninhibits.erase(std::remove(m_pendingOwnUninhibits.begin(), m_pendingOwnUninhibits.end(), suid.unitId),
+            m_pendingOwnUninhibits.end());
+    }
+}
+
+/* Holds the Radio Uninhibit of an own unit pending. */
+
+void SuppDataControl::holdOwnUninhibit(uint32_t address)
+{
+    if (std::find(m_pendingOwnUninhibits.begin(), m_pendingOwnUninhibits.end(), address) == m_pendingOwnUninhibits.end()) {
+        m_pendingOwnUninhibits.push_back(address);
+    }
 }
 
 /* Handles an SD_RSP for a request this host sent. */

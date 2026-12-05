@@ -452,6 +452,16 @@ namespace network
              */
             bool isRoamerRegisteredBehind(uint32_t peerId, uint32_t netId, uint32_t sysId, uint32_t unitId) const;
             /**
+             * @brief Helper to determine if a talker of this system named by its home identity on a message from another
+             *  system's FNE link is a unit the home record says is served through that link. A talker of the link's own
+             *  system, a talker of a third system and a message that names no talker by home identity need no check.
+             * @param buffer P25 network message, as received.
+             * @param peerId Peer ID the message arrived from.
+             * @param fromUpstream Flag indicating the message arrived from an upstream master.
+             * @returns bool True, if the message may continue, otherwise false.
+             */
+            bool isOwnTalkerServedViaLink(const uint8_t* buffer, uint32_t peerId, bool fromUpstream) const;
+            /**
              * @brief Helper to determine if a link reaches another P25 system over an FNE link that negotiated P25 roaming.
              * @param peerId Peer ID of the link.
              * @param upstream Flag indicating the link is an upstream master.
