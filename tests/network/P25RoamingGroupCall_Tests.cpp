@@ -134,6 +134,34 @@ TEST_CASE("Group call codec encodes known-answer vectors", "[p25][network][roami
     }
 }
 
+TEST_CASE("Group call release acknowledgement repeats the release octets", "[p25][network][roaming][grpcall][retransmit]")
+{
+    // sub-function $59, the odd value after GRP_CALL_RELEASE $58: a response, never answered
+    CHECK(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK == 0x59U);
+    CHECK(P25RoamingGroupCall::isGroupCallSubFunc(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK));
+    CHECK_FALSE(P25Roaming::isRequest(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK));
+    CHECK(P25RoamingGroupCall::messageLength(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK) == 25U);
+
+    // scope CALL, reason HANG_TIME
+    GroupCallMessage msg = base(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK);
+    msg.scope = GroupReleaseScope::CALL;
+    msg.reason = GroupReleaseReason::HANG_TIME;
+    const std::vector<uint8_t> ack = expected({ 0x01U, 0x01U });
+    CHECK(encode(msg) == ack);
+
+    GroupCallMessage out;
+    REQUIRE(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, ack.data(), (uint32_t)ack.size(), out) == RoamDecode::OK);
+    CHECK(out.segmentId == 0x01020304U);
+    CHECK(out.scope == GroupReleaseScope::CALL);
+    CHECK(out.reason == GroupReleaseReason::HANG_TIME);
+
+    // the same checks as a release: exact length, a strict scope
+    CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, ack.data(), 24U, out) == RoamDecode::MALFORMED_LENGTH);
+    std::vector<uint8_t> bad = ack;
+    bad[23U] = 0x02U;
+    CHECK(P25RoamingGroupCall::decode(NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, bad.data(), (uint32_t)bad.size(), out) == RoamDecode::OUT_OF_RANGE);
+}
+
 TEST_CASE("Group call codec decodes known-answer vectors", "[p25][network][roaming][grpcall]")
 {
     const std::vector<uint8_t> request = expected({ 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x00U, 0x12U, 0x34U, 0x0AU, 0x0BU, 0x0CU, 0x0DU, 0x83U });

@@ -946,6 +946,7 @@ is exact.
 | 0x43 | ROAM_CALL_RESULT | toward the calling side | unit call result | 35 |
 | 0x44 | ROAM_CALL_CONFIRM | toward the called side | unit call confirm | 33 |
 | 0x46 | ROAM_CALL_RELEASE | either direction | unit call release | 34 |
+| 0x47 | ROAM_CALL_RELEASE_ACK | answers 0x46, one hop | unit call release acknowledgement | 34 |
 | 0x50 | ROAM_GRP_CALL_SETUP | serving to group home, or group home to serving | group call segment setup | 31 |
 | 0x51 | ROAM_GRP_CALL_RESULT | answers 0x50 | segment setup result | 31 |
 | 0x52 | ROAM_GRP_PTT_REQUEST | serving to group home | floor request | 36 |
@@ -954,6 +955,7 @@ is exact.
 | 0x55 | ROAM_GRP_PTT_DENY | group home to serving | floor denial with reason | 36 |
 | 0x56 | ROAM_GRP_PTT_END | either direction | talk spurt end | 35 |
 | 0x58 | ROAM_GRP_CALL_RELEASE | either direction | segment or call release | 25 |
+| 0x59 | ROAM_GRP_CALL_RELEASE_ACK | answers 0x58, one hop | group call release acknowledgement | 25 |
 | 0x60 | ROAM_SD_REQ | toward the destination | supplementary data request | 49 + 0-11 |
 | 0x61 | ROAM_SD_RSP | toward the source | supplementary data response | 49 + 0-11 |
 | 0x63 | ROAM_SD_SRSP | destination home to destination servings | secondary response | 49 + 0-11 |
@@ -965,8 +967,8 @@ is exact.
 
 **Sub-function numbering.** An even sub-function is a request or an unsolicited message that may be
 answered with ROAM_GEN_RSP; an odd one is a response or an indication, which is never answered. A new
-sub-function must follow that rule. Unassigned values inside the assigned ranges: 0x42, 0x45, 0x47-0x4F,
-0x57, 0x59-0x5F, 0x62 and 0x68-0x6F. Free ranges: 0x16-0x3F and 0x70-0x7E (0x7F is ROAM_GEN_RSP), and
+sub-function must follow that rule. Unassigned values inside the assigned ranges: 0x42, 0x45, 0x48-0x4F,
+0x57, 0x5A-0x5F, 0x62 and 0x68-0x6F. Free ranges: 0x16-0x3F and 0x70-0x7E (0x7F is ROAM_GEN_RSP), and
 0x80-0xFF. Sub-functions 0x40-0x4F, 0x50-0x5F and 0x60-0x6F are handled by
 unit call control, group call control and supplementary data respectively. Unit and group call control
 are used only on a link that also negotiated call control (`unitCall`), and group call control only on a
@@ -1041,8 +1043,8 @@ would reject, except where a table below says otherwise.
 | 0x08-0x0F | group mobility | P25 roaming; a peer that predates group mobility answers 0x7F with 0x1C | FNE links only (a group message from a host link is dropped) | exact |
 | 0x10-0x13 | host group reports | P25 roaming | host links only: 0x10 and 0x12 toward the FNE, 0x11 and 0x13 toward the host | exact |
 | 0x14-0x15 | WUID binding query | P25 roaming and system WUIDs (RPTC ACK bit 4); sent only by a host whose FNE assigns its WUIDs, and an FNE that predates it answers 0x7F with 0x1C | host links only: 0x14 toward the FNE, 0x15 toward the host | exact |
-| 0x40-0x46 | unit call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | host links and FNE links that negotiated both | exact |
-| 0x50-0x58 | group call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | FNE links only | exact |
+| 0x40-0x47 | unit call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | host links and FNE links that negotiated both | exact |
+| 0x50-0x59 | group call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | FNE links only | exact |
 | 0x60-0x67 | supplementary data and Group SD interest | P25 roaming | host links and FNE links | 0x60, 0x61, 0x63: 49 plus the parameter count in octet 48 (at most 60); 0x64-0x67: exact |
 
 A ROAM_GEN_RSP (0x7F) is handled by the family of the sub-function it rejects (octet 6). Decoders accept
@@ -1059,7 +1061,7 @@ supplementary data transaction messages.
 | 1 | 1 | Hop Count | the originator writes 8 (`ROAM_DEFAULT_HOP_COUNT`), each forwarding FNE decrements it and drops the message at 0; the codec does not check it |
 | 2-5 | 4 | Transaction ID | chosen by the originator of a request and echoed in its response; a retransmitted mobility, call control or supplementary data message repeats the whole message unchanged (in call control messages these octets carry the segment ID) (see "Delivery" in P25 Roaming Registration); no range check |
 
-Call control (0x40-0x46) and group call control (0x50-0x58) messages replace octets 2-5 with a Segment ID
+Call control (0x40-0x47) and group call control (0x50-0x59) messages replace octets 2-5 with a Segment ID
 (the hop segment, chosen by the sender of that segment's setup) and add a Call ID at octets 6-9. The
 supplementary data transaction messages (0x60, 0x61, 0x63) carry a hop transaction ID at octets 2-5 and an
 SD tag sequence at octets 6-9. Their layouts follow.
@@ -1357,7 +1359,7 @@ Group status (octet 13 of 0x11 and 0x13):
 Presence, qualifier, query type, access and interested are listed with their octets above; the values are
 also given in the paragraph on presence at the head of this section.
 
-**Unit call control, 0x40-0x46.** Every message starts with the same 32 octets. A call is named by its Call
+**Unit call control, 0x40-0x47.** Every message starts with the same 32 octets. A call is named by its Call
 ID together with the originating RFSS. A decoder requires an assigned originating RFSS (the RFSS ID has no
 range check) and assigned calling and called units with nonzero Unit IDs; unlike group call control it does
 not require a nonzero Segment ID or Call ID.
@@ -1416,6 +1418,15 @@ ROAM_CALL_RELEASE (0x46), 34 octets, either direction:
 | 0-31 | 32 | Call identity | as above |
 | 32 | 1 | Direction | 0 from the calling side toward the called side, 1 from the called side toward the calling side; any other value is rejected |
 | 33 | 1 | Reason | release reason 0-6 (below); an undefined value above 6 is read as 0 (informational) and the encoder refuses it |
+
+ROAM_CALL_RELEASE_ACK (0x47), 34 octets, answers 0x46 at one hop: the octets of the release as received,
+with the same checks. It is sent back on the link the release came in on, for every copy, and for a
+release that names no call held. The sender of the release stops retransmitting when octets 2-33 match
+on that link; octets 0-1 are not compared.
+
+A failed ROAM_CALL_RESULT is acknowledged at one hop with a ROAM_CALL_CONFIRM whose call identity names
+the same segment and whose flags are 0. The sender of the failure stops retransmitting when octets 2-31
+match on that link.
 
 | Bit Mask | Name | Description |
 |----------|------|-------------|
@@ -1503,7 +1514,7 @@ Call Result (CALL_RESULT octet 32); only these are valid in a result:
 | 0x2C | VCE_CANNOT_UNPROTECT_AUDIO | called unit cannot take clear audio |
 | 0x50 | VCE_NO_RF_AT_CALLED_SERV | provisional: sent as CALL_PROGRESS 2, never as a result; a CALL_RESULT carrying it is rejected |
 
-**Group call control, 0x50-0x58.** Every message starts with the same 23 octets. A decoder requires a
+**Group call control, 0x50-0x59.** Every message starts with the same 23 octets. A decoder requires a
 nonzero Segment ID and Call ID, an assigned SGID with a nonzero Group ID, and an assigned serving RFSS
 (RFSS ID not range checked). The serving RFSS is the one at the far end of the segment from the group home.
 
@@ -1552,6 +1563,11 @@ ROAM_GRP_CALL_RELEASE (0x58), 25 octets, either direction:
 | 0-22 | 23 | Group call identity | as above |
 | 23 | 1 | Scope | 0 only the named segment ends, 1 the group home releases the whole call; any other value is rejected |
 | 24 | 1 | Reason | group call release reason 0-5 (below); an undefined value above 5 is read as 0 (informational) and the encoder refuses it |
+
+ROAM_GRP_CALL_RELEASE_ACK (0x59), 25 octets, answers 0x58 at one hop: the octets of the release as
+received, with the same checks. It is sent back on the link the release came in on, for every copy, and
+for a release that names no segment held. The sender of the release stops retransmitting when octets
+2-24 match on that link; octets 0-1 are not compared.
 
 | Bit Mask | Name | Description |
 |----------|------|-------------|

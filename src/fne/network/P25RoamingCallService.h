@@ -317,9 +317,10 @@ namespace network
         std::map<SegmentKey, uint64_t> m_voiceWarned;
         uint64_t m_lastWatchMs;
         roaming::P25RoamingAnswerCache m_answers;       //!< Answers to CALL_SETUPs whose record is gone (empty when the
-                                                        //!<  call ended without one), and CALL_RELEASEs handled (empty).
-        roaming::P25RoamingRepeatList m_repeats;        //!< CALL_RELEASEs, and failures sent after a provisional answer,
-                                                        //!<  repeated on their hop.
+                                                        //!<  call ended without one), and the CALL_RELEASE_ACKs of
+                                                        //!<  CALL_RELEASEs handled.
+        roaming::P25RoamingAckList m_acks;              //!< CALL_RELEASEs, and failures sent after a provisional answer,
+                                                        //!<  retransmitted on their hop until acknowledged.
         std::vector<uint8_t> m_request;                 //!< CALL_SETUP being handled, as received (empty otherwise).
         P25RoamingLink m_requestLink;                   //!< Link m_request arrived on.
         uint32_t m_requestSegment;                      //!< Segment ID of m_request.
@@ -507,7 +508,8 @@ namespace network
             uint8_t result);
         /**
          * @brief Sends a failed CALL_RESULT back on the hop a CALL_SETUP arrived on, keeps it for a retransmission of that
-         *  setup, and repeats it when a provisional answer went back first (caller holds m_mutex).
+         *  setup, and retransmits it until a CALL_CONFIRM acknowledges it when a provisional answer went back first
+         *  (caller holds m_mutex).
          * @param actions Deferred action list.
          * @param in Hop the setup arrived on.
          * @param rsp Failure.
@@ -522,8 +524,8 @@ namespace network
          */
         void answerHop(ActionList& actions, Hop& in, const roaming::CallMessage& msg);
         /**
-         * @brief Queues a CALL_RELEASE on a hop of a call and repeats it, since no answer acknowledges it (caller holds
-         *  m_mutex).
+         * @brief Queues a CALL_RELEASE on a hop of a call and retransmits it until its CALL_RELEASE_ACK arrives (caller
+         *  holds m_mutex).
          * @param actions Deferred action list.
          * @param call Call record.
          * @param hop Hop to release.

@@ -146,18 +146,18 @@ void P25RoamingAnswerCache::eraseLink(uint64_t linkKey)
     }
 }
 
-/* Initializes a new instance of the P25RoamingRepeatList class. */
+/* Initializes a new instance of the P25RoamingAckList class. */
 
-P25RoamingRepeatList::P25RoamingRepeatList(uint32_t maxEntries) :
+P25RoamingAckList::P25RoamingAckList(uint32_t maxEntries) :
     m_maxEntries((maxEntries > 0U) ? maxEntries : 1U),
     m_entries()
 {
     /* stub */
 }
 
-/* Adds a message sent now to be repeated. */
+/* Adds a message sent now to be retransmitted until acknowledged. */
 
-void P25RoamingRepeatList::add(uint64_t linkKey, uint8_t subFunc, const uint8_t* bytes, uint32_t length, uint64_t nowMs, uint32_t windowMs)
+void P25RoamingAckList::add(uint64_t linkKey, uint8_t subFunc, const uint8_t* bytes, uint32_t length, uint64_t nowMs, uint32_t windowMs)
 {
     if (bytes == nullptr || length == 0U) {
         return;
@@ -176,9 +176,9 @@ void P25RoamingRepeatList::add(uint64_t linkKey, uint8_t subFunc, const uint8_t*
     m_entries.push_back(entry);
 }
 
-/* Collects the repeats due now and drops the messages whose window has ended. */
+/* Collects the retransmissions due now and drops the messages whose window has ended. */
 
-std::vector<P25RoamingRepeatList::Repeat> P25RoamingRepeatList::due(uint64_t nowMs)
+std::vector<P25RoamingAckList::Repeat> P25RoamingAckList::due(uint64_t nowMs)
 {
     std::vector<Repeat> out;
     for (auto it = m_entries.begin(); it != m_entries.end();) {
@@ -196,9 +196,33 @@ std::vector<P25RoamingRepeatList::Repeat> P25RoamingRepeatList::due(uint64_t now
     return out;
 }
 
-/* Drops every message repeated on a link. */
+/* Stops the retransmission of the messages an acknowledgement answers. */
 
-void P25RoamingRepeatList::eraseLink(uint64_t linkKey)
+bool P25RoamingAckList::acknowledge(uint64_t linkKey, uint8_t subFunc, const uint8_t* ack, uint32_t length, uint32_t first, uint32_t last)
+{
+    if (ack == nullptr || first >= last || length < last) {
+        return false;
+    }
+
+    // an acknowledgement counts only from the link the message was sent on
+    bool found = false;
+    for (auto it = m_entries.begin(); it != m_entries.end();) {
+        const Repeat& repeat = it->repeat;
+        if (repeat.linkKey == linkKey && repeat.subFunc == subFunc && repeat.bytes.size() >= last &&
+            std::equal(repeat.bytes.begin() + first, repeat.bytes.begin() + last, ack + first)) {
+            it = m_entries.erase(it);
+            found = true;
+            continue;
+        }
+        ++it;
+    }
+
+    return found;
+}
+
+/* Drops every message retransmitted on a link. */
+
+void P25RoamingAckList::eraseLink(uint64_t linkKey)
 {
     for (auto it = m_entries.begin(); it != m_entries.end();) {
         it = (it->repeat.linkKey == linkKey) ? m_entries.erase(it) : std::next(it);

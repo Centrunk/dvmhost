@@ -7340,7 +7340,9 @@ TEST_CASE("P25 control channel host takes in-call roaming segments of unit call 
         CHECK(header.getLLId() == roamerA);                                         // source address
         CHECK(getUint24(userData, 4U) == 1002U);                                    // source ID (home Unit ID)
         CHECK(getUint24(userData, 17U) == 3000U);                                   // target ID
-        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_CONFIRM).empty());
+        const std::vector<CallMessage> confirms = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        REQUIRE(confirms.size() == 1U);                                             // only the stray failure's acknowledgement
+        CHECK(confirms[0U].flags == 0U);
 
         // afterwards it is the calling side: the voice channel releasing ends the call toward the called side
         HostTestHooks::p25UnitCallGrantReleased(*harness.m_control, roamerA);
@@ -11315,7 +11317,7 @@ static void clockRoamingSteps(P25HostHarness& harness, uint32_t ms)
     }
 }
 
-TEST_CASE("P25 host retransmits unit call control messages until they are answered", "[p25][host][roaming][u2u][unitcall][retransmit]")
+TEST_CASE("P25 host retransmits unit call control messages until they are answered or acknowledged", "[p25][host][roaming][u2u][unitcall][retransmit]")
 {
     using namespace network::roaming;
 
@@ -11391,36 +11393,165 @@ TEST_CASE("P25 host retransmits unit call control messages until they are answer
         CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size() == 3U);
     }
 
-    SECTION("Release_Repeats_Within_The_Host_Window_And_A_Copy_Changes_Nothing") {
+    SECTION("Release_Is_Acknowledged_Every_Copy_And_A_Copy_Changes_Nothing") {
         const CallMessage setup = calledServingSetup(far, own, true);
         injectCall(harness, setup);
 
-        // the FNE's release, and a copy of it, end the call once
+        // the FNE's release, and a copy of it, end the call once; each copy gets the same acknowledgement, its own octets
         CallMessage release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
         release.direction = CallReleaseDir::TOWARD_CALLED;
         release.reason = CallReleaseReason::NORMAL;
+        uint8_t encoded[MSG_ROAM_CALL_MAX_LEN];
+        const uint32_t len = P25RoamingCall::encode(release, encoded, sizeof(encoded));
+        REQUIRE(len == MSG_ROAM_CALL_RELEASE_LEN);
+        const std::vector<uint8_t> releaseBytes(encoded, encoded + len);
+
         injectCall(harness, release);
         CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        std::vector<std::vector<uint8_t>> acks = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE_ACK);
+        REQUIRE(acks.size() == 1U);
+        CHECK(acks[0U] == releaseBytes);
         const size_t writes = harness.network()->roamingWrites().size();
         injectCall(harness, release);
-        CHECK(harness.network()->roamingWrites().size() == writes);
+        acks = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE_ACK);
+        REQUIRE(acks.size() == 2U);
+        CHECK(acks[1U] == releaseBytes);
+        CHECK(harness.network()->roamingWrites().size() == writes + 1U);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
 
         // a retransmission of the setup of the ended call is not a new call
         injectCall(harness, setup);
         CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
-        CHECK(harness.network()->roamingWrites().size() == writes);
+        CHECK(harness.network()->roamingWrites().size() == writes + 1U);
+    }
 
-        // this host's own release is repeated at 0.5, 1.5 and 3.5 s, then no more
+    SECTION("Release_For_A_Call_Not_Held_Is_Acknowledged") {
+        CallMessage release = onSegment(calledServingSetup(far, own, true, 0x00000077U), network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        release.direction = CallReleaseDir::TOWARD_CALLING;
+        release.reason = CallReleaseReason::NO_RESPONSE;
+        const size_t before = harness.network()->roamingWrites().size();
+        injectCall(harness, release);
+        const CallMessage ack = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE_ACK);
+        CHECK(ack.segmentId == release.segmentId);
+        CHECK(ack.callId == release.callId);
+        CHECK(ack.direction == release.direction);
+        CHECK(ack.reason == release.reason);
+        CHECK(harness.network()->roamingWrites().size() == before + 1U);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Own_Release_Retransmitted_Until_Acknowledged") {
         buildUUVchRequest(roamer, 1001U, raw);
         HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
         REQUIRE(HostTestHooks::p25UnitCall(*harness.m_control)->processCancel(roamer));
         REQUIRE(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).size() == 1U);
+
+        // the first copy is lost: the same bytes after T1
+        HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_RETRANSMIT_T1_MS);
+        std::vector<std::vector<uint8_t>> releases = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        REQUIRE(releases.size() == 2U);
+        CHECK(releases[1U] == releases[0U]);
+
+        // an acknowledgement of another release changes nothing
+        CallMessage ack = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        ack.subFunc = network::NET_SUBFUNC::ROAM_CALL_RELEASE_ACK;
+        CallMessage other = ack;
+        other.reason = CallReleaseReason::POLICY;
+        injectCall(harness, other);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 2U * ROAM_RETRANSMIT_T1_MS);
+        REQUIRE(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).size() == 3U);
+
+        // the acknowledgement of this release stops it; a copy of the acknowledgement changes nothing
+        injectCall(harness, ack);
+        injectCall(harness, ack);
+        clockRoamingSteps(harness, 2U * ROAM_DEFAULT_HOME_TIMEOUT_MS);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).size() == 3U);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Own_Release_Never_Acknowledged_Ends_As_Before") {
+        // an FNE of the previous revision never acknowledges: copies at 0.5, 1.5 and 3.5 s, then no more
+        buildUUVchRequest(roamer, 1001U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        REQUIRE(HostTestHooks::p25UnitCall(*harness.m_control)->processCancel(roamer));
+        REQUIRE(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).size() == 1U);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
         clockRoamingSteps(harness, 2U * ROAM_DEFAULT_HOME_TIMEOUT_MS);
         const std::vector<std::vector<uint8_t>> releases = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
         CHECK(releases.size() == 4U);
         for (const std::vector<uint8_t>& copy : releases) {
             CHECK(copy == releases[0U]);
         }
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Failure_After_A_Provisional_Answer_Retransmitted_Until_Confirmed") {
+        const CallMessage setup = calledServingSetup(far, own, false);
+        injectCall(harness, setup);
+        buildUUAnswerResponse(1001U, 0U, p25::defines::ResponseCode::ANS_WAIT, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        REQUIRE(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_PROGRESS).size() == 1U);
+        buildUUAnswerResponse(1001U, 0U, p25::defines::ResponseCode::ANS_DENY, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        REQUIRE(lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::VCE_CALLED_SU_REFUSE_CALL);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+
+        // the failure is lost: the same bytes after T1
+        HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_RETRANSMIT_T1_MS);
+        std::vector<std::vector<uint8_t>> results = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        REQUIRE(results.size() == 2U);
+        CHECK(results[1U] == results[0U]);
+
+        // a confirm of another segment changes nothing; the FNE's confirm of this failure stops it
+        CallMessage confirm = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        CallMessage other = confirm;
+        other.segmentId = setup.segmentId + 1U;
+        injectCall(harness, other);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 2U * ROAM_RETRANSMIT_T1_MS);
+        REQUIRE(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size() == 3U);
+        injectCall(harness, confirm);
+        clockRoamingSteps(harness, 2U * ROAM_DEFAULT_HOME_TIMEOUT_MS);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size() == 3U);
+        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+    }
+
+    SECTION("Failure_After_A_Provisional_Answer_Never_Confirmed_Ends_As_Before") {
+        const CallMessage setup = calledServingSetup(far, own, false);
+        injectCall(harness, setup);
+        buildUUAnswerResponse(1001U, 0U, p25::defines::ResponseCode::ANS_WAIT, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        buildUUAnswerResponse(1001U, 0U, p25::defines::ResponseCode::ANS_DENY, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        clockRoamingSteps(harness, 2U * ROAM_DEFAULT_HOME_TIMEOUT_MS);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size() == 4U);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Calling_Serving_Confirms_Every_Copy_Of_A_Failure_The_Same") {
+        buildUUVchRequest(roamer, 1001U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        const CallMessage setup = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP);
+        CallMessage progress = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_PROGRESS);
+        progress.progress = CallProgress::RINGING;
+        injectCall(harness, progress);
+        CallMessage failed = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        failed.result = CallResult::VCE_CALLED_SU_REFUSE_CALL;
+        injectCall(harness, failed);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+
+        // the confirm names the segment and the call with no flags; the copy gets the same confirm and nothing else
+        std::vector<std::vector<uint8_t>> confirms = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        REQUIRE(confirms.size() == 1U);
+        const CallMessage ack = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        CHECK(ack.segmentId == setup.segmentId);
+        CHECK(ack.callId == setup.callId);
+        CHECK(ack.flags == 0U);
+        const size_t writes = harness.network()->roamingWrites().size();
+        injectCall(harness, failed);
+        confirms = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        REQUIRE(confirms.size() == 2U);
+        CHECK(confirms[1U] == confirms[0U]);
+        CHECK(harness.network()->roamingWrites().size() == writes + 1U);
     }
 }
 

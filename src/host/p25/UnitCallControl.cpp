@@ -88,7 +88,7 @@ UnitCallControl::UnitCallControl(Control* p25) :
     m_mutex(),
     m_nowMs(0U),
     m_answers(ROAM_HOST_ANSWER_CACHE_MAX),
-    m_repeats(ROAM_HOST_ANSWER_CACHE_MAX),
+    m_acks(ROAM_HOST_ANSWER_CACHE_MAX),
     m_request(),
     m_u2uAvailabilityTransactions()
 {
@@ -455,14 +455,27 @@ void UnitCallControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
     {
         std::lock_guard<std::mutex> lock(m_mutex);
 
-        // a retransmitted CALL_SETUP whose record is gone gets the answer the first copy got, or nothing when the call
-        //  has ended since, and a retransmitted CALL_RELEASE is dropped: neither changes anything a second time
+        // An acknowledgement stops the retransmission it answers: a CALL_RELEASE_ACK repeats the release it
+        //  acknowledges, and a CALL_CONFIRM naming the segment and call of a failure this host retransmits acknowledges
+        //  that failure (BACA 6.4.4.1.2, and the ACK of a final failure response under the INVITE rule BACA invokes).
+        //  Any other CALL_CONFIRM confirms a success.
         uint8_t rspSubFunc = 0U;
         std::vector<uint8_t> rsp;
-        if ((subFunc == NET_SUBFUNC::ROAM_CALL_SETUP || subFunc == NET_SUBFUNC::ROAM_CALL_RELEASE) &&
+        if (subFunc == NET_SUBFUNC::ROAM_CALL_RELEASE_ACK) {
+            m_acks.acknowledge(0U, NET_SUBFUNC::ROAM_CALL_RELEASE, data, length, ROAM_ACK_MATCH_FIRST, length);
+        }
+        else if (subFunc == NET_SUBFUNC::ROAM_CALL_CONFIRM &&
+            m_acks.acknowledge(0U, NET_SUBFUNC::ROAM_CALL_RESULT, data, length, ROAM_ACK_MATCH_FIRST, MSG_ROAM_CALL_IDENTITY_LEN)) {
+            LogInfoEx(LOG_NET, "P25 ROAMING CALL, failure acknowledged, callId = %08X", msg.callId);
+        }
+        // a retransmitted CALL_SETUP whose record is gone gets the answer the first copy got, or nothing when the call
+        //  has ended since, and a retransmitted CALL_RELEASE gets its acknowledgement again: neither changes anything a
+        //  second time
+        else if ((subFunc == NET_SUBFUNC::ROAM_CALL_SETUP || subFunc == NET_SUBFUNC::ROAM_CALL_RELEASE) &&
             m_answers.find(0U, subFunc, data, length, m_nowMs, rspSubFunc, rsp)) {
             if (!rsp.empty()) {
-                LogInfoEx(LOG_NET, "P25 ROAMING CALL, retransmitted setup, callId = %08X, answered again", msg.callId);
+                LogInfoEx(LOG_NET, "P25 ROAMING CALL, retransmitted %s, callId = %08X, answered again",
+                    (subFunc == NET_SUBFUNC::ROAM_CALL_SETUP) ? "setup" : "release", msg.callId);
                 queueBytes(actions, rspSubFunc, rsp);
             }
         }
@@ -478,14 +491,30 @@ void UnitCallControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
                 break;
             case NET_SUBFUNC::ROAM_CALL_RESULT:
                 handleResult(actions, msg);
+
+                // every copy of a failure is acknowledged with the same CALL_CONFIRM, whether or not it still names a
+                //  call here; a success is confirmed once this host holds RF instead
+                if (msg.result != CallResult::SUCCESS) {
+                    CallMessage ack = msg;
+                    ack.subFunc = NET_SUBFUNC::ROAM_CALL_CONFIRM;
+                    ack.hopCount = ROAM_DEFAULT_HOP_COUNT;
+                    ack.flags = 0U;
+                    queueSend(actions, ack);
+                }
                 break;
             case NET_SUBFUNC::ROAM_CALL_CONFIRM:
                 handleConfirm(actions, msg);
                 break;
             case NET_SUBFUNC::ROAM_CALL_RELEASE:
+            {
+                // a release is acknowledged with its own octets, also one that names no call here (as the 481 answer
+                //  to a BYE outside any dialog, BACA Annex A); a copy gets the same acknowledgement from the cache
+                const std::vector<uint8_t> ack(data, data + length);
+                queueBytes(actions, NET_SUBFUNC::ROAM_CALL_RELEASE_ACK, ack);
                 handleRelease(actions, msg);
-                m_answers.store(0U, subFunc, std::vector<uint8_t>(data, data + length), 0U, nullptr, 0U, m_nowMs);
-                break;
+                m_answers.store(0U, subFunc, ack, NET_SUBFUNC::ROAM_CALL_RELEASE_ACK, ack.data(), (uint32_t)ack.size(), m_nowMs);
+            }
+            break;
             default:
                 break;
             }
@@ -533,7 +562,7 @@ void UnitCallControl::clock(uint32_t ms)
 
         // A setup is retransmitted unchanged until answered, and a success until it is confirmed (the INVITE and 2xx
         //  rules BACA invokes), within the call's own setup and confirm timers; a release, and a failure that followed
-        //  a provisional answer, are repeated within the host transaction time, since nothing answers them.
+        //  a provisional answer, are retransmitted until acknowledged, within the host transaction time.
         if (negotiated()) {
             for (Call& call : m_calls) {
                 if (call.resend.due(m_nowMs)) {
@@ -550,7 +579,7 @@ void UnitCallControl::clock(uint32_t ms)
                 }
             }
 
-            for (const P25RoamingRepeatList::Repeat& repeat : m_repeats.due(m_nowMs)) {
+            for (const P25RoamingAckList::Repeat& repeat : m_acks.due(m_nowMs)) {
                 queueBytes(actions, repeat.subFunc, repeat.bytes);
             }
         }
@@ -618,7 +647,7 @@ void UnitCallControl::reset()
     std::lock_guard<std::mutex> lock(m_mutex);
     m_calls.clear();
     m_answers.eraseLink(0U);
-    m_repeats.eraseLink(0U);
+    m_acks.eraseLink(0U);
 }
 
 /* Gets the number of calls held. */
@@ -1016,12 +1045,12 @@ void UnitCallControl::sendResult(ActionList& actions, Call& call, uint8_t result
     }
 
     // A retransmission of the setup gets this failure again. After a provisional answer the calling side no longer
-    //  retransmits its setup, and nothing acknowledges a failure, so the failure itself is repeated.
+    //  retransmits its setup, so the failure itself is retransmitted until a CALL_CONFIRM acknowledges it.
     if (!call.setup.empty()) {
         m_answers.store(0U, NET_SUBFUNC::ROAM_CALL_SETUP, call.setup, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs);
     }
     if (call.answerSubFunc == NET_SUBFUNC::ROAM_CALL_PROGRESS) {
-        m_repeats.add(0U, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_DEFAULT_HOME_TIMEOUT_MS);
+        m_acks.add(0U, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_DEFAULT_HOME_TIMEOUT_MS);
     }
 
     call.answerSubFunc = msg.subFunc;
@@ -1043,8 +1072,8 @@ void UnitCallControl::sendRelease(ActionList& actions, const Call& call, uint8_t
         return;
     }
 
-    // nothing answers a release, so it is repeated within the host transaction time; the FNE drops a copy
-    m_repeats.add(0U, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_DEFAULT_HOME_TIMEOUT_MS);
+    // a release is retransmitted until its CALL_RELEASE_ACK arrives, within the host transaction time (BACA 6.4.4.1.1)
+    m_acks.add(0U, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_DEFAULT_HOME_TIMEOUT_MS);
     queueBytes(actions, msg.subFunc, bytes);
 }
 

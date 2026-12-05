@@ -49,6 +49,11 @@ namespace network
         const uint32_t MSG_ROAM_CALL_CONFIRM_LEN = 33U;
         /** @brief Total ROAM_CALL_RELEASE length in bytes. */
         const uint32_t MSG_ROAM_CALL_RELEASE_LEN = 34U;
+        /** @brief Total ROAM_CALL_RELEASE_ACK length in bytes (the octets of the CALL_RELEASE it acknowledges). */
+        const uint32_t MSG_ROAM_CALL_RELEASE_ACK_LEN = 34U;
+        /** @brief Length in bytes of the call identity every call control message starts with (version, hop count,
+         *  segment ID, call ID, originating RFSS and both parties). */
+        const uint32_t MSG_ROAM_CALL_IDENTITY_LEN = 32U;
         /** @brief Largest call control message in bytes. */
         const uint32_t MSG_ROAM_CALL_MAX_LEN = 37U;
         static_assert(MSG_ROAM_CALL_MAX_LEN <= MSG_ROAM_ANY_MAX_LEN, "MSG_ROAM_ANY_MAX_LEN must cover call control messages");

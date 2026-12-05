@@ -380,9 +380,11 @@ TEST_CASE("FNE forwards a repeated CALL_SETUP on an open segment unchanged and k
     cancel.direction = CallReleaseDir::TOWARD_CALLED;
     cancel.reason = CallReleaseReason::CANCEL;
     out = deliverCall(harness, siteB, cancel);
-    REQUIRE(out.size() == 1U);
-    CHECK(out[0U].peerId == LINK_911);
-    CHECK(out[0U].subFunction == NET_SUBFUNC::ROAM_CALL_RELEASE);
+    REQUIRE(out.size() == 2U);
+    CHECK(out[0U].peerId == siteB.peerId);
+    CHECK(out[0U].subFunction == NET_SUBFUNC::ROAM_CALL_RELEASE_ACK);
+    CHECK(out[1U].peerId == LINK_911);
+    CHECK(out[1U].subFunction == NET_SUBFUNC::ROAM_CALL_RELEASE);
     CHECK(harness.traffic.roamingCall()->callCount() == 0U);
 }
 

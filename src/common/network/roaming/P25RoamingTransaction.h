@@ -51,6 +51,9 @@ namespace network
         /** @brief Number of transactions a Home Deregistration is attempted in: each is retransmitted until answered or
          *  timed out, and the next starts no sooner than RetryTime after the timeout (BACA-B-2 5.5 Gen Req 11). */
         const uint32_t ROAM_HOME_DEREG_ATTEMPTS = 3U;
+        /** @brief First octet compared when matching an acknowledgement to the message it answers: the Segment ID
+         *  (common header transaction ID field); the version and the hop count are not compared. */
+        const uint32_t ROAM_ACK_MATCH_FIRST = 2U;
 
         /** @} */
 
@@ -189,48 +192,62 @@ namespace network
         // ---------------------------------------------------------------------------
 
         /**
-         * @brief Repeats ROAMING messages that no answer acknowledges (a call release, or a failed call setup result
-         *  sent after a provisional answer) on the RetransmitTimer schedule until a fixed window ends, as a request is
-         *  retransmitted while no final response arrives. The receiver ignores a copy of a message it has handled. Not
-         *  thread safe; the owner serializes access.
+         * @brief Retransmits ROAMING messages that only an acknowledgement answers (a call release, answered by its
+         *  release acknowledgement, or a failed call setup result sent after a provisional answer, answered by a call
+         *  confirm) on the RetransmitTimer schedule until the acknowledgement arrives on the link the message was sent
+         *  on or a fixed window ends, as a request is retransmitted until its final response arrives. Not thread safe;
+         *  the owner serializes access.
          * @ingroup network_core
          */
-        class DVM_COMMON_API P25RoamingRepeatList {
+        class DVM_COMMON_API P25RoamingAckList {
         public:
             /**
-             * @brief One repeat that is due.
+             * @brief One retransmission that is due.
              * @ingroup network_core
              */
             struct Repeat {
                 uint64_t linkKey = 0U;                  //!< Key of the link the message is sent on (0 where there is one link).
                 uint8_t subFunc = 0U;                   //!< Sub-function.
-                std::vector<uint8_t> bytes;             //!< Encoded message, repeated unchanged.
+                std::vector<uint8_t> bytes;             //!< Encoded message, retransmitted unchanged.
             };
 
             /**
-             * @brief Initializes a new instance of the P25RoamingRepeatList class.
+             * @brief Initializes a new instance of the P25RoamingAckList class.
              * @param maxEntries Most messages held; the oldest is dropped to make room for a new one.
              */
-            explicit P25RoamingRepeatList(uint32_t maxEntries);
+            explicit P25RoamingAckList(uint32_t maxEntries);
 
             /**
-             * @brief Adds a message sent now to be repeated.
+             * @brief Adds a message sent now to be retransmitted until acknowledged.
              * @param linkKey Key of the link the message was sent on (0 where there is one link).
              * @param subFunc Sub-function.
              * @param[in] bytes Encoded message.
              * @param length Message length in bytes.
              * @param nowMs Current time in milliseconds.
-             * @param windowMs Time the message is repeated for, in milliseconds.
+             * @param windowMs Time the message is retransmitted for at most, in milliseconds.
              */
             void add(uint64_t linkKey, uint8_t subFunc, const uint8_t* bytes, uint32_t length, uint64_t nowMs, uint32_t windowMs);
             /**
-             * @brief Collects the repeats due now and drops the messages whose window has ended.
+             * @brief Collects the retransmissions due now and drops the messages whose window has ended.
              * @param nowMs Current time in milliseconds.
-             * @returns std::vector<Repeat> Repeats to send now, in the order the messages were added.
+             * @returns std::vector<Repeat> Retransmissions to send now, in the order the messages were added.
              */
             std::vector<Repeat> due(uint64_t nowMs);
             /**
-             * @brief Drops every message repeated on a link.
+             * @brief Stops the retransmission of the messages an acknowledgement answers: those sent on the link it
+             *  arrived on, with the sub-function it acknowledges, whose octets first to last - 1 equal its own.
+             * @param linkKey Key of the link the acknowledgement arrived on (0 where there is one link).
+             * @param subFunc Sub-function of the message acknowledged.
+             * @param[in] ack Acknowledgement bytes as received.
+             * @param length Acknowledgement length in bytes.
+             * @param first First octet compared.
+             * @param last Octet after the last one compared; both the message and the acknowledgement must be at least
+             *  this long.
+             * @returns bool True if a message was acknowledged; otherwise, false.
+             */
+            bool acknowledge(uint64_t linkKey, uint8_t subFunc, const uint8_t* ack, uint32_t length, uint32_t first, uint32_t last);
+            /**
+             * @brief Drops every message retransmitted on a link.
              * @param linkKey Link key.
              */
             void eraseLink(uint64_t linkKey);
@@ -242,12 +259,12 @@ namespace network
 
         private:
             /**
-             * @brief One message being repeated.
+             * @brief One message awaiting its acknowledgement.
              * @ingroup network_core
              */
             struct Entry {
                 Repeat repeat;                          //!< Message and link.
-                RetransmitTimer resend;                 //!< Repeat schedule.
+                RetransmitTimer resend;                 //!< Retransmission schedule.
                 uint64_t untilMs = 0U;                  //!< End of the window in milliseconds.
             };
 

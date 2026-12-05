@@ -55,6 +55,8 @@ namespace network
         const uint32_t MSG_ROAM_GRP_PTT_END_LEN = 35U;
         /** @brief Total ROAM_GRP_CALL_RELEASE length in bytes. */
         const uint32_t MSG_ROAM_GRP_CALL_RELEASE_LEN = 25U;
+        /** @brief Total ROAM_GRP_CALL_RELEASE_ACK length in bytes (the octets of the GRP_CALL_RELEASE it acknowledges). */
+        const uint32_t MSG_ROAM_GRP_CALL_RELEASE_ACK_LEN = 25U;
         /** @brief Largest group call message in bytes. */
         const uint32_t MSG_ROAM_GRP_CALL_MAX_LEN = 36U;
         static_assert(MSG_ROAM_GRP_CALL_MAX_LEN <= MSG_ROAM_ANY_MAX_LEN, "MSG_ROAM_ANY_MAX_LEN must cover group call messages");

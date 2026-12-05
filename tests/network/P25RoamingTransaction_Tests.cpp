@@ -123,16 +123,16 @@ TEST_CASE("Roaming answer cache keeps answers and handled-without-answer marks, 
     }
 }
 
-TEST_CASE("Roaming repeat list repeats unanswered messages within their window, bounded", "[p25][network][roaming][retransmit]")
+TEST_CASE("Roaming acknowledgement list retransmits until acknowledged on its link or its window ends, bounded", "[p25][network][roaming][retransmit]")
 {
     const std::vector<uint8_t> release = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x51U, 0x02U };
 
-    SECTION("Repeats_On_The_Schedule_Until_The_Window_Ends") {
-        P25RoamingRepeatList list(8U);
+    SECTION("Retransmits_On_The_Schedule_Until_The_Window_Ends_When_Never_Acknowledged") {
+        P25RoamingAckList list(8U);
         list.add(3U, 0x46U, release.data(), (uint32_t)release.size(), 0U, 5000U);
         std::vector<uint64_t> times;
         for (uint64_t now = 100U; now <= 12000U; now += 100U) {
-            for (const P25RoamingRepeatList::Repeat& repeat : list.due(now)) {
+            for (const P25RoamingAckList::Repeat& repeat : list.due(now)) {
                 CHECK(repeat.linkKey == 3U);
                 CHECK(repeat.subFunc == 0x46U);
                 CHECK(repeat.bytes == release);
@@ -144,7 +144,7 @@ TEST_CASE("Roaming repeat list repeats unanswered messages within their window, 
     }
 
     SECTION("Ten_Second_Window") {
-        P25RoamingRepeatList list(8U);
+        P25RoamingAckList list(8U);
         list.add(3U, 0x46U, release.data(), (uint32_t)release.size(), 0U, 10000U);
         size_t count = 0U;
         for (uint64_t now = 100U; now <= 20000U; now += 100U) {
@@ -153,13 +153,50 @@ TEST_CASE("Roaming repeat list repeats unanswered messages within their window, 
         CHECK(count == 4U);
     }
 
+    SECTION("Acknowledgement_Stops_The_Retransmission") {
+        P25RoamingAckList list(8U);
+        list.add(3U, 0x46U, release.data(), (uint32_t)release.size(), 0U, 10000U);
+        REQUIRE(list.due(500U).size() == 1U);
+
+        // the version and hop count are not compared; the octets from the segment ID on are
+        std::vector<uint8_t> ack = release;
+        ack[1U] = 0x05U;
+        CHECK(list.acknowledge(3U, 0x46U, ack.data(), (uint32_t)ack.size(), ROAM_ACK_MATCH_FIRST, (uint32_t)ack.size()));
+        CHECK(list.size() == 0U);
+        size_t count = 0U;
+        for (uint64_t now = 600U; now <= 20000U; now += 100U) {
+            count += list.due(now).size();
+        }
+        CHECK(count == 0U);
+
+        // a second copy of the acknowledgement finds nothing left
+        CHECK_FALSE(list.acknowledge(3U, 0x46U, ack.data(), (uint32_t)ack.size(), ROAM_ACK_MATCH_FIRST, (uint32_t)ack.size()));
+    }
+
+    SECTION("Acknowledgement_From_Another_Link_Or_For_Another_Message_Is_Ignored") {
+        P25RoamingAckList list(8U);
+        list.add(3U, 0x46U, release.data(), (uint32_t)release.size(), 0U, 10000U);
+        std::vector<uint8_t> other = release;
+        other[6U] = 0x03U;
+        CHECK_FALSE(list.acknowledge(4U, 0x46U, release.data(), (uint32_t)release.size(), ROAM_ACK_MATCH_FIRST, (uint32_t)release.size()));
+        CHECK_FALSE(list.acknowledge(3U, 0x43U, release.data(), (uint32_t)release.size(), ROAM_ACK_MATCH_FIRST, (uint32_t)release.size()));
+        CHECK_FALSE(list.acknowledge(3U, 0x46U, other.data(), (uint32_t)other.size(), ROAM_ACK_MATCH_FIRST, (uint32_t)other.size()));
+        CHECK_FALSE(list.acknowledge(3U, 0x46U, release.data(), 5U, ROAM_ACK_MATCH_FIRST, 7U));
+        CHECK_FALSE(list.acknowledge(3U, 0x46U, nullptr, 0U, ROAM_ACK_MATCH_FIRST, 7U));
+        CHECK(list.size() == 1U);
+
+        // a prefix match acknowledges a message whose last octets differ (a failure acknowledged by a confirm)
+        CHECK(list.acknowledge(3U, 0x46U, other.data(), (uint32_t)other.size(), ROAM_ACK_MATCH_FIRST, 6U));
+        CHECK(list.size() == 0U);
+    }
+
     SECTION("Bounded_And_Erased_With_Its_Link") {
-        P25RoamingRepeatList list(2U);
+        P25RoamingAckList list(2U);
         list.add(1U, 0x46U, release.data(), (uint32_t)release.size(), 0U, 5000U);
         list.add(2U, 0x46U, release.data(), (uint32_t)release.size(), 0U, 5000U);
         list.add(2U, 0x58U, release.data(), (uint32_t)release.size(), 0U, 5000U);
         CHECK(list.size() == 2U);
-        const std::vector<P25RoamingRepeatList::Repeat> due = list.due(500U);
+        const std::vector<P25RoamingAckList::Repeat> due = list.due(500U);
         REQUIRE(due.size() == 2U);
         CHECK(due[0U].linkKey == 2U);
         list.eraseLink(2U);

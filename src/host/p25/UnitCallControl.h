@@ -351,10 +351,11 @@ namespace p25
         /** @brief Time accumulated by clock() in milliseconds (retransmission schedules). */
         uint64_t m_nowMs;
         /** @brief Answers to CALL_SETUPs whose record is gone (empty when the call ended without one), and the
-         *  CALL_RELEASEs handled (empty). */
+         *  CALL_RELEASE_ACKs of CALL_RELEASEs handled. */
         network::roaming::P25RoamingAnswerCache m_answers;
-        /** @brief CALL_RELEASEs, and failures sent after a provisional answer, repeated to the FNE. */
-        network::roaming::P25RoamingRepeatList m_repeats;
+        /** @brief CALL_RELEASEs, and failures sent after a provisional answer, retransmitted to the FNE until
+         *  acknowledged. */
+        network::roaming::P25RoamingAckList m_acks;
         /** @brief CALL_SETUP being handled from the FNE, as received (empty otherwise). */
         std::vector<uint8_t> m_request;
 
@@ -501,15 +502,16 @@ namespace p25
         void answerSetup(ActionList& actions, Call& call, const network::roaming::CallMessage& msg);
         /**
          * @brief Queues CALL_RESULT for a record that answers a setup (called serving or in-call roaming); a failure is
-         *  kept for a retransmitted setup and repeated when a provisional answer went first.
+         *  kept for a retransmitted setup and, when a provisional answer went first, retransmitted until a CALL_CONFIRM
+         *  acknowledges it.
          * @param[in,out] actions Deferred actions.
          * @param[in,out] call Call record.
          * @param result Result code (CallResult::E).
          */
         void sendResult(ActionList& actions, Call& call, uint8_t result);
         /**
-         * @brief Queues CALL_RELEASE for a record in the direction its role releases toward, and repeats it, since no
-         *  answer acknowledges it.
+         * @brief Queues CALL_RELEASE for a record in the direction its role releases toward, and retransmits it until
+         *  its CALL_RELEASE_ACK arrives.
          * @param[in,out] actions Deferred actions.
          * @param call Call record.
          * @param reason Release reason (CallReleaseReason::E).

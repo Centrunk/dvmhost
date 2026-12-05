@@ -343,18 +343,28 @@ unchanged; only the copies are new.
   serving host of an in-call roaming segment) retransmits it on the T1/T2 schedule until
   `CALL_CONFIRM` arrives, inside the 32 s confirmation timer. An FNE that has sent the confirmation
   sends it again; one still waiting for it relays the success again.
-- Unit call end. A `CALL_RELEASE`, and a failed `CALL_RESULT` sent after a `CALL_PROGRESS`, have no
-  answer, so the host or FNE that sends one repeats it on the T1/T2 schedule within its transaction
-  time (host 5 s, FNE 10 s), hop by hop. A receiver drops a copy of a release it has handled, and once
-  a call record is gone answers a copy of its setup with the failure it sent or drops it when the call
-  ended otherwise. No copy causes a second ring, grant, call record or release on air.
+- Unit call end. A `CALL_RELEASE` is acknowledged hop by hop with `CALL_RELEASE_ACK` (`0x47`), which
+  repeats the release octets as received, as a BYE is answered at each hop (BACA-B 6.4.4.1.1,
+  6.4.4.1.2). A failed `CALL_RESULT` is acknowledged with a `CALL_CONFIRM` that names the same segment
+  and carries no flags, as a final failure is acknowledged at each hop. The host or FNE that sends a
+  release, or a failure after a `CALL_PROGRESS`, retransmits it on the T1/T2 schedule within its
+  transaction time (host 5 s, FNE 10 s) until the next hop acknowledges it on the link it was sent on,
+  then stops; the same bytes from any other link do not stop it. The call ends at the sender when it
+  sends, as before, so an unacknowledged release ends in the same state. A receiver acknowledges every
+  copy with the same bytes and acts once. A release that names no call it holds (already released,
+  crossing a release from the far end, or never set up) is acknowledged the same way, with nothing
+  else done; the "transaction does not exist" answer is not carried, because the sender stops either
+  way. Once a call record is gone a copy of its setup is answered with the failure sent or dropped
+  when the call ended otherwise. No copy causes a second ring, grant, call record or release on air.
 - Group call. The serving FNE retransmits its `GRP_CALL_SETUP`, and the group home its invitation, on
   the call setup schedule until `GRP_CALL_RESULT` arrives, inside the 5 s setup timer (copies at 0.5,
   1.5 and 3.5 s). The group home and the serving FNE answer a copy of a setup with the answer they
-  gave. The FNE that originates a `GRP_CALL_RELEASE` repeats it within the FNE transaction time. A
-  transit FNE relays a copy of a release it relayed along the same route with the same bytes for 32 s
-  after the segment ended, drops one from the far end (which released too), refuses one from any
-  other link, and answers a copy of a setup it relayed a failure for with that failure. PTT messages
+  gave. A `GRP_CALL_RELEASE` is acknowledged hop by hop with `GRP_CALL_RELEASE_ACK` (`0x59`), which
+  repeats the release octets as received; the FNE that sends a release retransmits it within the FNE
+  transaction time until the next hop acknowledges it on that link. A transit FNE acknowledges a
+  release, relays it once along the segment and retransmits its relay until acknowledged; a copy, or a
+  release for a segment it no longer holds (from either end or any other link), is acknowledged and
+  not relayed. A transit FNE answers a copy of a setup it relayed a failure for with that failure. PTT messages
   are unchanged: a PTT request already repeats every 500 ms (Trequest) until answered or 1 s passes.
 - Supplementary data. The requesting host retransmits its `SD_REQ` on the T1/T2 schedule within its
   5 s request time until the `SD_RSP` arrives. An FNE with the transaction open sends each leg still
@@ -365,13 +375,17 @@ unchanged; only the copies are new.
 
 A copy is recognized by its bytes and the link it arrives on. The same bytes from another link are a
 new message and get every check a new message gets (a transit FNE's link rule included). The kept
-answers and repeats are bounded (32768 entries at an FNE, 1024 at a host), expire after 32 s and the
-transaction time, and are discarded when their link goes down. When every copy is lost the timers
+answers and messages awaiting acknowledgement are bounded (32768 entries at an FNE, 1024 at a host),
+expire after 32 s and the transaction time, and are discarded when their link goes down. When every copy is lost the timers
 end the call or answer the requester exactly as before: call setup 32 s, group call setup 5 s, the
 supplementary data end-to-end timers, and the call idle timer of 40 s for a call whose every release
 copy was lost. Host group affiliation reports repeat every 60 s.
 
-**Older peers.** Nothing changes on the wire, so a peer without this change interoperates. Toward
+**Older peers.** Mobility and supplementary data add nothing on the wire, so a peer without this
+change interoperates. Call control adds the two release acknowledgements (`0x47`, `0x59`) and the
+flagless `CALL_CONFIRM` after a failure; a roaming peer of the previous revision drops the
+acknowledgements as unknown sub-functions and the confirm because the call record is gone, so a
+sender facing it retransmits until its window ends and reaches the same end state. Toward
 it: a home answers a retransmitted Serving Registration the same as before (it already did), and
 answers a retransmitted deregistration that arrives after the first was processed as not registered,
 which the sender ignores; a transit FNE without this change drops a retransmission while the first
@@ -387,8 +401,8 @@ roaming peer built before this change takes a copy without acting twice while it
 or transaction: it ignores a repeated unit call setup on an open segment, answers a repeated group
 call setup again and answers or ignores a repeated supplementary data request. It does not keep
 answers after a call or transaction ends, so a copy that reaches it later is taken as a new request,
-and it does not repeat its own releases. Hosts and FNEs that exchange call control should therefore
-run the same revision.
+and it does not acknowledge releases or repeat its own. Hosts and FNEs that exchange call control
+should therefore run the same revision.
 
 **Confirmed query answers.** The provisional answer to a Confirmed query is the existing 16-byte
 `ROAM_QUERY_RSP` with result `$55`, which every roaming decoder accepts. A serving or transit FNE built
@@ -882,6 +896,7 @@ the extended response or a call message; a call that would need such a link fail
 | `ROAM_CALL_RESULT` | `0x43` | Success or a `VCE_*` failure, back toward the calling serving. |
 | `ROAM_CALL_CONFIRM` | `0x44` | The calling serving holds RF; the called serving may grant. |
 | `ROAM_CALL_RELEASE` | `0x46` | Ends or cancels the call in one direction. |
+| `ROAM_CALL_RELEASE_ACK` | `0x47` | Acknowledges a release at one hop; repeats its octets. |
 
 Each message names its hop segment, the call ID, the originating RFSS, and both parties by full
 SUID. Each FNE allocates its own segment ID toward the next hop. The octet layouts and the flag, role,
@@ -1168,6 +1183,7 @@ serving registration from another system is routed exactly as before.
 | `ROAM_GRP_PTT_DENY` | `0x55` | The home refuses or takes back the floor. |
 | `ROAM_GRP_PTT_END` | `0x56` | A talk spurt ended. |
 | `ROAM_GRP_CALL_RELEASE` | `0x58` | Ends one segment or the whole call. |
+| `ROAM_GRP_CALL_RELEASE_ACK` | `0x59` | Acknowledges a release at one hop; repeats its octets. |
 
 `0x57` is unassigned: the group home never holds a floor request back; it grants or denies it.
 

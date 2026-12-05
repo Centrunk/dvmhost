@@ -175,6 +175,53 @@ TEST_CASE("P25 roaming call control codec known-answer bytes", "[p25][network][r
     }
 }
 
+TEST_CASE("P25 roaming call control acknowledgements: known-answer bytes", "[p25][network][roaming][call][codec][retransmit]")
+{
+    SECTION("Release_Acknowledgement_Repeats_The_Release_Octets") {
+        // sub-function $47, the odd value after CALL_RELEASE $46: a response, never answered
+        CHECK(NET_SUBFUNC::ROAM_CALL_RELEASE_ACK == 0x47U);
+        CHECK(P25RoamingCall::isCallSubFunc(NET_SUBFUNC::ROAM_CALL_RELEASE_ACK));
+        CHECK_FALSE(P25Roaming::isRequest(NET_SUBFUNC::ROAM_CALL_RELEASE_ACK));
+        CHECK(P25RoamingCall::messageLength(NET_SUBFUNC::ROAM_CALL_RELEASE_ACK) == 34U);
+
+        // direction 1 (toward the calling side), reason 2 (Tu2uhangtime), as in the release it acknowledges
+        CallMessage msg = commonMessage(NET_SUBFUNC::ROAM_CALL_RELEASE_ACK);
+        msg.direction = CallReleaseDir::TOWARD_CALLING;
+        msg.reason = CallReleaseReason::HANG_TIME;
+        const std::vector<uint8_t> ack = withBody({ 0x01U, 0x02U });
+        CHECK(encoded(msg) == ack);
+
+        CallMessage out;
+        REQUIRE(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_RELEASE_ACK, ack.data(), (uint32_t)ack.size(), out) == RoamDecode::OK);
+        CHECK(out.subFunc == NET_SUBFUNC::ROAM_CALL_RELEASE_ACK);
+        CHECK(out.segmentId == 0x12345678U);
+        CHECK(out.callId == 0xCA110001U);
+        CHECK(out.direction == CallReleaseDir::TOWARD_CALLING);
+        CHECK(out.reason == CallReleaseReason::HANG_TIME);
+
+        // the same checks as a release: exact length, a strict direction
+        CallMessage untouched;
+        untouched.callId = 0xDEADBEEFU;
+        CHECK(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_RELEASE_ACK, ack.data(), 33U, untouched) == RoamDecode::MALFORMED_LENGTH);
+        std::vector<uint8_t> bad = ack;
+        bad[32U] = 0x02U;
+        CHECK(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_RELEASE_ACK, bad.data(), (uint32_t)bad.size(), untouched) == RoamDecode::OUT_OF_RANGE);
+        CHECK(untouched.callId == 0xDEADBEEFU);
+    }
+
+    SECTION("Failure_Confirm_Is_A_Confirm_Without_Flags") {
+        CallMessage msg = commonMessage(NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        msg.flags = 0U;
+        const std::vector<uint8_t> confirm = withBody({ 0x00U });
+        CHECK(encoded(msg) == confirm);
+        CHECK(confirm.size() == MSG_ROAM_CALL_IDENTITY_LEN + 1U);
+
+        CallMessage out;
+        REQUIRE(P25RoamingCall::decode(NET_SUBFUNC::ROAM_CALL_CONFIRM, confirm.data(), (uint32_t)confirm.size(), out) == RoamDecode::OK);
+        CHECK(out.flags == 0U);
+    }
+}
+
 TEST_CASE("P25 roaming call control decoder rejects truncation and out-of-range fields", "[p25][network][roaming][call][codec]")
 {
     CallMessage untouched;
