@@ -19,6 +19,7 @@
 #include "fne/Defines.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingGroupCall.h"
+#include "common/network/roaming/P25RoamingTransaction.h"
 #include "fne/network/P25RoamingService.h"
 
 #include <cstdint>
@@ -273,6 +274,8 @@ namespace network
             bool invited = false;                       //!< Flag indicating the group home sent the setup.
             uint8_t setupServiceOptions = 0U;           //!< Service options of the setup (collision precedence).
             uint64_t deadlineMs = 0U;                   //!< Setup timeout (SETTING_UP) in milliseconds.
+            std::vector<uint8_t> setup;                 //!< Invitation as encoded (invited segments).
+            roaming::RetransmitTimer resend;            //!< Retransmission of the invitation until it is answered.
         };
 
         /**
@@ -330,6 +333,8 @@ namespace network
             uint8_t setupServiceOptions = 0U;           //!< Service options of the setup this FNE sent (collision precedence).
             uint64_t deadlineMs = 0U;                   //!< Setup timeout (SETTING_UP) in milliseconds.
             uint64_t lastActivityMs = 0U;               //!< Time of the last voice or call control in milliseconds.
+            std::vector<uint8_t> setup;                 //!< Setup this FNE sent, as encoded (empty for an invitation).
+            roaming::RetransmitTimer resend;            //!< Retransmission of the setup until it is answered.
             LocalRequest request;                       //!< Local talker's request.
             bool remoteActive = false;                  //!< Flag indicating the group home announced a talk spurt.
             Spurt remote;                               //!< Announced talk spurt.
@@ -351,10 +356,24 @@ namespace network
             uint32_t upStream = 0U;                     //!< Stream ID of a granted talk spurt toward the group home, or 0.
             uint32_t downStream = 0U;                   //!< Stream ID of an announced talk spurt toward the serving RFSS, or 0.
             uint64_t lastActivityMs = 0U;               //!< Time of the last voice or call control in milliseconds.
+            std::vector<uint8_t> setup;                 //!< Relayed setup as received.
         };
 
         /** @brief Transit segment key: (packed SGID, packed serving RFSS identity, segment ID). */
         typedef std::tuple<uint64_t, uint64_t, uint32_t> TransitKey;
+
+        /**
+         * @brief Release relayed by a transit FNE, kept for ROAM_ANSWER_HOLD_MS so that a retransmission of it from the
+         *  same link goes on along the same route after the relayed segment is gone.
+         * @ingroup fne_network
+         */
+        struct TransitEnded {
+            P25RoamingLink ingress;                     //!< Link the release arrived on.
+            P25RoamingLink egress;                      //!< Link it was relayed on.
+            std::vector<uint8_t> received;              //!< Release as received.
+            std::vector<uint8_t> relayed;               //!< Release as relayed.
+            uint64_t endedMs = 0U;                      //!< Time the release was relayed in milliseconds.
+        };
 
         P25RoamingService* m_roaming;                      //!< Mobility service (not owned).
         P25RoamingServiceHost* m_host;                     //!< Network and lookup adapter (not owned).
@@ -369,6 +388,13 @@ namespace network
                                                                             //!<  warning.
         std::map<std::pair<uint64_t, uint32_t>, uint64_t> m_denied;        //!< (host peer ID, RTP stream ID) -> time the
                                                                             //!<  host was denied.
+        std::map<TransitKey, TransitEnded> m_transitEnded;  //!< Releases relayed as transit FNE.
+        roaming::P25RoamingAnswerCache m_answers;       //!< Answers to setups (also failures relayed as transit FNE),
+                                                        //!<  and releases handled as group home or serving FNE (empty).
+        roaming::P25RoamingRepeatList m_repeats;        //!< Releases this FNE originated, repeated on their link.
+        std::vector<uint8_t> m_received;                //!< Message being handled, as received (empty otherwise).
+        uint8_t m_receivedSubFunc;                      //!< Sub-function of m_received.
+        uint64_t m_nowMs;                               //!< Time of the message or clock being handled, in milliseconds.
 
         /**
          * @brief Compares the precedence of two talk spurts or setups: emergency above any priority, then the priority
@@ -424,7 +450,44 @@ namespace network
          */
         void queueSend(ActionList& actions, const P25RoamingLink& link, const roaming::GroupCallMessage& msg) const;
         /**
-         * @brief Queues a GRP_CALL_RESULT answering a setup.
+         * @brief Encodes a group call message in the version negotiated on a link.
+         * @param link Destination link.
+         * @param msg Message.
+         * @param[out] bytes Encoded message.
+         * @returns bool True if encoded; otherwise, false.
+         */
+        bool encodeGroup(const P25RoamingLink& link, const roaming::GroupCallMessage& msg, std::vector<uint8_t>& bytes) const;
+        /**
+         * @brief Queues a setup this FNE originates and starts its retransmission until it is answered (caller holds
+         *  m_mutex).
+         * @param actions Deferred actions.
+         * @param link Destination link.
+         * @param msg Setup.
+         * @param[out] bytes Setup as encoded, kept by the segment.
+         * @param[out] resend Retransmission schedule of the segment.
+         */
+        void queueSetup(ActionList& actions, const P25RoamingLink& link, const roaming::GroupCallMessage& msg, std::vector<uint8_t>& bytes,
+            roaming::RetransmitTimer& resend);
+        /**
+         * @brief Queues a GRP_CALL_RELEASE this FNE originates and repeats it, since no answer acknowledges it (caller
+         *  holds m_mutex).
+         * @param actions Deferred actions.
+         * @param link Destination link.
+         * @param msg Release.
+         */
+        void queueRelease(ActionList& actions, const P25RoamingLink& link, const roaming::GroupCallMessage& msg);
+        /**
+         * @brief Answers a retransmitted setup with the answer the first copy got, and drops a retransmitted release
+         *  already handled (caller holds m_mutex).
+         * @param actions Deferred actions.
+         * @param ingress Link the message arrived on.
+         * @param subFunc ROAMING sub-function.
+         * @returns bool True if the message was a retransmission and is handled; otherwise, false.
+         */
+        bool answeredBefore(ActionList& actions, const P25RoamingLink& ingress, uint8_t subFunc);
+        /**
+         * @brief Queues a GRP_CALL_RESULT answering a setup, and keeps it for a retransmission of the setup being handled
+         *  (caller holds m_mutex).
          * @param actions Deferred actions.
          * @param link Destination link.
          * @param setup Setup being answered.
@@ -432,7 +495,7 @@ namespace network
          * @param flags Result flags (ROAM_GRP_CALL_FLAG_*; success only).
          */
         void queueResult(ActionList& actions, const P25RoamingLink& link, const roaming::GroupCallMessage& setup, uint8_t result,
-            uint8_t flags) const;
+            uint8_t flags);
         /**
          * @brief Queues a host floor denial.
          * @param actions Deferred actions.

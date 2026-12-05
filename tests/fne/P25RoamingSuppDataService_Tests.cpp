@@ -20,6 +20,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -90,7 +91,8 @@ namespace {
             localAff(),
             links(),
             shown(),
-            inAuthorize()
+            inAuthorize(),
+            drop()
         {
             mobility.setIdentity(net, sys, ROAM_DEFAULT_EXPIRES);
         }
@@ -110,6 +112,11 @@ namespace {
             auto it = links.find(link.key());
             if (it == links.end()) {
                 return false;
+            }
+
+            // a datagram lost on the way
+            if (drop && drop(link, subFunc)) {
+                return true;
             }
 
             it->second(subFunc, data, length);
@@ -240,6 +247,8 @@ namespace {
         std::vector<std::pair<SuppDataMessage, std::vector<uint32_t>>> shown;
         //! Called with the Unit ID from isHomeUnitAuthorized(), which supplementary data calls without its lock.
         std::function<void(uint32_t)> inAuthorize;
+        //! Returns true for a send to be lost (link, sub-function).
+        std::function<bool(const P25RoamingLink&, uint8_t)> drop;
     };
 
     // ---------------------------------------------------------------------------
@@ -377,6 +386,20 @@ namespace {
                 SuppDataMessage msg;
                 if (r.subFunc == subFunc && P25RoamingSuppData::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), msg) == RoamDecode::OK)
                     out.push_back(msg);
+            }
+            return out;
+        }
+        /**
+         * @brief Gets the messages of one sub-function received so far, as received.
+         * @param subFunc Sub-function.
+         * @returns std::vector<Received> Messages.
+         */
+        std::vector<Received> raw(uint8_t subFunc) const
+        {
+            std::vector<Received> out;
+            for (const Received& r : rx) {
+                if (r.subFunc == subFunc)
+                    out.push_back(r);
             }
             return out;
         }
@@ -786,13 +809,19 @@ TEST_CASE("Roaming supplementary data answers a repeated request once and drops 
     const SuppDataMessage req = chain.hostS1.request(SuppDataFunction::STATUS_QUERY, X, Y);
     chain.hostS1.send(req);
     chain.hostS1.send(req);
-    const SuppDataMessage delivered = chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ);
+
+    // a retransmission while the request is open goes on, unchanged, along the same legs; the destination host answers
+    //  a copy of a delivery it holds without delivering it again
+    const std::vector<Received> deliveries = chain.hostS2.raw(NET_SUBFUNC::ROAM_SD_REQ);
+    REQUIRE(deliveries.size() == 2U);
+    CHECK(deliveries[1U].data == deliveries[0U].data);
+    const SuppDataMessage delivered = chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ)[0U];
 
     // the same tag on a new transaction ID is the same request, not a new one
     SuppDataMessage copy = req;
     copy.txnId = req.txnId + 0x100U;
     chain.hostS1.send(copy);
-    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 2U);
 
     chain.hostS2.answer(delivered, SuppDataResult::SUCCESS, { 0x01U, 0x02U });
     REQUIRE(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_RSP).size() == 1U);
@@ -803,7 +832,7 @@ TEST_CASE("Roaming supplementary data answers a repeated request once and drops 
     REQUIRE(rsps.size() == 2U);
     CHECK(rsps[1U].result == SuppDataResult::SUCCESS);
     CHECK(paramsOf(rsps[1U]) == std::vector<uint8_t>({ 0x01U, 0x02U }));
-    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 2U);
 }
 
 TEST_CASE("Roaming Group SD interest registration follows the group Serving Registration", "[p25][fne][roaming][sd][harness]")
@@ -1057,4 +1086,141 @@ TEST_CASE("Roaming supplementary data creates no transaction for a link that wen
     REQUIRE(dropped);
     CHECK(FNETestHooks::sdTransactionCount(chain.h1.sd) == 0U);
     CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+}
+
+// ---------------------------------------------------------------------------
+//  Retransmission
+// ---------------------------------------------------------------------------
+
+namespace {
+    /**
+     * @brief Makes a loss rule that drops the first sends of one sub-function on one link.
+     * @param link Link.
+     * @param subFunc Sub-function.
+     * @param count Number of sends lost (UINT32_MAX for every send).
+     * @returns std::function Loss rule.
+     */
+    std::function<bool(const P25RoamingLink&, uint8_t)> sdDropFirst(const P25RoamingLink& link, uint8_t subFunc, uint32_t count)
+    {
+        std::shared_ptr<uint32_t> left = std::make_shared<uint32_t>(count);
+        const uint64_t key = link.key();
+        return [left, key, subFunc](const P25RoamingLink& l, uint8_t s) {
+            if (l.key() != key || s != subFunc || *left == 0U)
+                return false;
+            if (*left != UINT32_MAX)
+                (*left)--;
+            return true;
+        };
+    }
+} // namespace
+
+TEST_CASE("Roaming supplementary data: an SD_REQ lost at any hop is retransmitted and delivered once", "[p25][fne][roaming][sd][retransmit]")
+{
+    // the hops of the request: S1 to H1, H1 to H2, H2 to S2, S2 to the destination host
+    for (uint32_t hop = 0U; hop < 4U; hop++) {
+        INFO("hop " << hop);
+        Chain chain;
+        chain.registerRoamers();
+        SdFne* fnes[4U] = { &chain.s1, &chain.h1, &chain.h2, &chain.s2 };
+        const P25RoamingLink links[4U] = { { 5001U, true }, { 5002U, false }, { 5003U, false }, chain.hostS2.link };
+        fnes[hop]->drop = sdDropFirst(links[hop], NET_SUBFUNC::ROAM_SD_REQ, 1U);
+
+        const SuppDataMessage req = chain.hostS1.request(SuppDataFunction::STATUS_QUERY, X, Y);
+        chain.hostS1.send(req);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+
+        // the requesting host retransmits the same bytes; each FNE with the transaction open sends its leg on again
+        chain.advance(ROAM_RETRANSMIT_T1_MS);
+        chain.hostS1.send(req);
+        const SuppDataMessage delivered = chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ);
+
+        chain.hostS2.answer(delivered, SuppDataResult::SUCCESS, { 0x01U, 0x02U });
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
+    }
+}
+
+TEST_CASE("Roaming supplementary data: an SD_RSP lost at any hop is answered again for the retransmitted request", "[p25][fne][roaming][sd][retransmit]")
+{
+    // the hops of the response: S2 to H2, H2 to H1, H1 to S1, S1 to the requesting host
+    for (uint32_t hop = 0U; hop < 4U; hop++) {
+        INFO("hop " << hop);
+        Chain chain;
+        chain.registerRoamers();
+        SdFne* fnes[4U] = { &chain.s2, &chain.h2, &chain.h1, &chain.s1 };
+        const P25RoamingLink links[4U] = { { 5003U, true }, { 5002U, true }, { 5001U, false }, chain.hostS1.link };
+        fnes[hop]->drop = sdDropFirst(links[hop], NET_SUBFUNC::ROAM_SD_RSP, 1U);
+
+        const SuppDataMessage req = chain.hostS1.request(SuppDataFunction::STATUS_QUERY, X, Y);
+        chain.hostS1.send(req);
+        chain.hostS2.answer(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ), SuppDataResult::SUCCESS, { 0x03U, 0x04U });
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_RSP).empty());
+
+        chain.advance(ROAM_RETRANSMIT_T1_MS);
+        chain.hostS1.send(req);
+        const SuppDataMessage rsp = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(rsp.result == SuppDataResult::SUCCESS);
+        CHECK(rsp.txnId == req.txnId);
+
+        // the destination host was not asked a second time, unless its own answer was the one lost
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
+    }
+}
+
+TEST_CASE("Roaming supplementary data answers a late retransmission from the kept answer, after the transaction is gone",
+    "[p25][fne][roaming][sd][retransmit]")
+{
+    Chain chain;
+    chain.registerRoamers();
+    const SuppDataMessage req = chain.hostS1.request(SuppDataFunction::STATUS_QUERY, X, Y);
+    chain.hostS1.send(req);
+    chain.hostS2.answer(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ), SuppDataResult::SUCCESS, { 0x05U, 0x06U });
+    REQUIRE(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_RSP).size() == 1U);
+
+    // past the linger time every transaction is gone; the answer is still kept at the first FNE
+    chain.advance(ROAM_SD_GUARD_MS + 100U);
+    CHECK(chain.transactions() == 0U);
+    chain.hostS1.send(req);
+    const std::vector<SuppDataMessage> rsps = chain.hostS1.received(NET_SUBFUNC::ROAM_SD_RSP);
+    REQUIRE(rsps.size() == 2U);
+    CHECK(rsps[1U].result == SuppDataResult::SUCCESS);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
+    CHECK(chain.transactions() == 0U);
+
+    // once the kept answer expires the same bytes are a new request
+    chain.advance(ROAM_ANSWER_HOLD_MS);
+    chain.hostS1.send(req);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 2U);
+}
+
+TEST_CASE("Roaming supplementary data times out as before when every copy of an SD_REQ is lost", "[p25][fne][roaming][sd][retransmit]")
+{
+    Chain chain;
+    chain.registerRoamers();
+    chain.h1.drop = sdDropFirst({ 5002U, false }, NET_SUBFUNC::ROAM_SD_REQ, UINT32_MAX);
+
+    const SuppDataMessage req = chain.hostS1.request(SuppDataFunction::STATUS_QUERY, X, Y);
+    chain.hostS1.send(req);
+    for (uint64_t step : { 500U, 1000U, 2000U }) {
+        chain.advance(step);
+        chain.hostS1.send(req);
+    }
+    CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_RSP).empty());
+
+    chain.advance(ROAM_SD_END2END_TIMEOUT_MS - 3500U);
+    CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_DOWNSTREAM_TIMEOUT);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+}
+
+TEST_CASE("Roaming supplementary data does not take a copy of an SD_REQ from another link as a retransmission", "[p25][fne][roaming][sd][retransmit]")
+{
+    Chain chain;
+    chain.registerRoamers();
+    const SuppDataMessage req = chain.hostS1.request(SuppDataFunction::STATUS_QUERY, X, Y);
+    chain.hostS1.send(req);
+    REQUIRE(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
+
+    // the same bytes from H1's own host are a new request there, held to the checks of any new request
+    chain.hostH1.send(req);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
 }

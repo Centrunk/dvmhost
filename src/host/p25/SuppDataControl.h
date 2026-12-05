@@ -18,6 +18,7 @@
 
 #include "Defines.h"
 #include "common/network/roaming/P25RoamingSuppData.h"
+#include "common/network/roaming/P25RoamingTransaction.h"
 #include "common/p25/lc/TSBK.h"
 #include "p25/DeferredActions.h"
 #include "p25/UnitParty.h"
@@ -132,6 +133,8 @@ namespace p25
             UnitParty source;                   //!< Requesting SU, with its address here.
             UnitParty dest;                     //!< Destination SU (unit requests), with its address here or 0.
             uint32_t elapsedMs;                 //!< Time since the request was sent, in milliseconds.
+            std::vector<uint8_t> bytes;         //!< SD_REQ as encoded, retransmitted unchanged until answered.
+            network::roaming::RetransmitTimer resend;   //!< Retransmission schedule, on the elapsedMs time base.
 
             /**
              * @brief Initializes a request record.
@@ -208,6 +211,20 @@ namespace p25
          * @returns bool True if the message was handed to the network; otherwise, false.
          */
         bool send(const network::roaming::SuppDataMessage& msg);
+        /**
+         * @brief Encodes an SD_REQ or SD_RSP in the version negotiated on the link.
+         * @param msg Message.
+         * @param[out] bytes Encoded message.
+         * @returns bool True if encoded; otherwise, false.
+         */
+        bool encode(const network::roaming::SuppDataMessage& msg, std::vector<uint8_t>& bytes) const;
+        /**
+         * @brief Sends an encoded message to the FNE (caller holds no mutex).
+         * @param subFunc ROAMING sub-function.
+         * @param bytes Encoded message.
+         * @returns bool True if the message was handed to the network; otherwise, false.
+         */
+        bool sendBytes(uint8_t subFunc, const std::vector<uint8_t>& bytes);
         /**
          * @brief Queues an SD_REQ or SD_RSP to be sent once the mutex is released (caller holds m_mutex).
          * @param[in,out] actions Deferred actions.

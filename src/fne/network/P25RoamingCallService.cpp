@@ -42,7 +42,13 @@ P25RoamingCallService::P25RoamingCallService(P25RoamingService* roaming, P25Roam
     m_nextRecordId(0U),
     m_nextSegmentId(0U),
     m_voiceWarned(),
-    m_lastWatchMs(0U)
+    m_lastWatchMs(0U),
+    m_answers(ROAM_FNE_ANSWER_CACHE_MAX),
+    m_repeats(ROAM_FNE_ANSWER_CACHE_MAX),
+    m_request(),
+    m_requestLink(),
+    m_requestSegment(0U),
+    m_nowMs(0U)
 {
     assert(roaming != nullptr);
     assert(host != nullptr);
@@ -154,24 +160,48 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
             return;
         }
 
-        switch (subFunc) {
-        case NET_SUBFUNC::ROAM_CALL_SETUP:
-            handleSetup(actions, ingress, ingressFne, msg, calling, called, nowMs);
-            break;
-        case NET_SUBFUNC::ROAM_CALL_PROGRESS:
-            handleProgress(actions, ingress, msg, nowMs);
-            break;
-        case NET_SUBFUNC::ROAM_CALL_RESULT:
-            handleResult(actions, ingress, msg, nowMs);
-            break;
-        case NET_SUBFUNC::ROAM_CALL_CONFIRM:
-            handleConfirm(actions, ingress, msg, nowMs);
-            break;
-        case NET_SUBFUNC::ROAM_CALL_RELEASE:
-            handleRelease(actions, ingress, msg, calling, called, nowMs);
-            break;
-        default:
-            break;
+        m_nowMs = nowMs;
+
+        // A retransmitted CALL_SETUP whose record is gone gets the answer the first copy got, or nothing when the call
+        //  has ended since, and a retransmitted CALL_RELEASE is dropped: neither changes anything a second time. The
+        //  key is the arrival link, so a copy from another link is handled, and checked, as a new message.
+        uint8_t rspSubFunc = 0U;
+        std::vector<uint8_t> rsp;
+        if ((subFunc == NET_SUBFUNC::ROAM_CALL_SETUP || subFunc == NET_SUBFUNC::ROAM_CALL_RELEASE) &&
+            m_answers.find(ingress.key(), subFunc, data, length, nowMs, rspSubFunc, rsp)) {
+            if (!rsp.empty()) {
+                LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u retransmitted setup, segmentId = %08X, callId = %08X, answered again",
+                    linkName(ingress), ingress.peerId, msg.segmentId, msg.callId);
+                queueRoamingSend(actions, m_host, ingress, rspSubFunc, rsp.data(), (uint32_t)rsp.size());
+            }
+        }
+        else {
+            switch (subFunc) {
+            case NET_SUBFUNC::ROAM_CALL_SETUP:
+                m_request.assign(data, data + length);
+                m_requestLink = ingress;
+                m_requestSegment = msg.segmentId;
+                handleSetup(actions, ingress, ingressFne, msg, calling, called, nowMs);
+                m_request.clear();
+                m_requestLink = P25RoamingLink();
+                m_requestSegment = 0U;
+                break;
+            case NET_SUBFUNC::ROAM_CALL_PROGRESS:
+                handleProgress(actions, ingress, msg, nowMs);
+                break;
+            case NET_SUBFUNC::ROAM_CALL_RESULT:
+                handleResult(actions, ingress, msg, nowMs);
+                break;
+            case NET_SUBFUNC::ROAM_CALL_CONFIRM:
+                handleConfirm(actions, ingress, msg, nowMs);
+                break;
+            case NET_SUBFUNC::ROAM_CALL_RELEASE:
+                handleRelease(actions, ingress, msg, calling, called, nowMs);
+                m_answers.store(ingress.key(), subFunc, std::vector<uint8_t>(data, data + length), 0U, nullptr, 0U, nowMs);
+                break;
+            default:
+                break;
+            }
         }
     }
 
@@ -212,6 +242,9 @@ void P25RoamingCallService::linkDown(const P25RoamingLink& link)
             }
             releaseBoth(actions, id, CallReleaseReason::LINK_DOWN);
         }
+
+        m_answers.eraseLink(link.key());
+        m_repeats.eraseLink(link.key());
     }
 
     runActions(actions);
@@ -235,6 +268,7 @@ void P25RoamingCallService::clock(uint64_t nowMs)
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_nowMs = nowMs;
 
         // an in-call roaming segment the new serving RFSS never answered is a failed one, which ends the call (BACA
         //  6.3.1.2.4(2), timeout)
@@ -276,6 +310,26 @@ void P25RoamingCallService::clock(uint64_t nowMs)
 
             releaseBoth(actions, id, hang ? CallReleaseReason::HANG_TIME : CallReleaseReason::NO_RESPONSE);
         }
+
+        // an in-call roaming setup this FNE originated is retransmitted unchanged until answered or timed out (the
+        //  INVITE rule BACA invokes); a release, and a failure that followed a provisional answer, are repeated within
+        //  the FNE transaction time, since nothing answers them
+        for (auto& entry : m_calls) {
+            Hop& roam = entry.second.roam;
+            if (roam.link.valid() && !roam.setup.empty() && roam.resend.due(nowMs)) {
+                queueRoamingSend(actions, m_host, roam.link, NET_SUBFUNC::ROAM_CALL_SETUP, roam.setup.data(), (uint32_t)roam.setup.size());
+            }
+        }
+
+        for (const P25RoamingRepeatList::Repeat& repeat : m_repeats.due(nowMs)) {
+            const P25RoamingLink link = linkOfKey(repeat.linkKey);
+            bool fne = false;
+            if (m_roaming->linkCallControl(link, fne)) {
+                queueRoamingSend(actions, m_host, link, repeat.subFunc, repeat.bytes.data(), (uint32_t)repeat.bytes.size());
+            }
+        }
+
+        m_answers.expire(nowMs);
 
         for (auto it = m_voiceWarned.begin(); it != m_voiceWarned.end();) {
             if (nowMs - it->second >= VOICE_WARN_LIFETIME_MS) {
@@ -667,6 +721,17 @@ void P25RoamingCallService::eraseCall(uint64_t id)
         return;
     }
 
+    // a retransmission of the setup that made the record changes nothing once the record is gone: it gets the failure
+    //  already sent back (kept by answerFailure()), or nothing when the call ended otherwise
+    const Hop& in = inHop(it->second);
+    if (in.link.valid() && !in.setup.empty()) {
+        uint8_t rspSubFunc = 0U;
+        std::vector<uint8_t> rsp;
+        if (!m_answers.find(in.link.key(), NET_SUBFUNC::ROAM_CALL_SETUP, in.setup.data(), (uint32_t)in.setup.size(), m_nowMs, rspSubFunc, rsp)) {
+            m_answers.store(in.link.key(), NET_SUBFUNC::ROAM_CALL_SETUP, in.setup, 0U, nullptr, 0U, m_nowMs);
+        }
+    }
+
     unindexHop(id, it->second.prev);
     unindexHop(id, it->second.next);
     unindexHop(id, it->second.roam);
@@ -801,7 +866,12 @@ void P25RoamingCallService::partyMoved(ActionList& actions, uint64_t id, bool ca
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s SU $%05X.$%03X.$%06X moved, in-call roaming setup to %s %u, segmentId = %08X, callId = %08X",
         side, suid.netId, suid.sysId, suid.unitId, linkName(egress), egress.peerId, call.roam.segmentId, call.callId);
-    queueSend(actions, egress, msg);
+
+    // the home originates this setup, so it retransmits it until answered (see clock())
+    if (encodeCall(egress, msg, call.roam.setup)) {
+        call.roam.resend.start(nowMs, false);
+        queueRoamingSend(actions, m_host, egress, msg.subFunc, call.roam.setup.data(), (uint32_t)call.roam.setup.size());
+    }
 }
 
 /* Handles the new serving RFSS's CALL_RESULT on the home's in-call roaming segment. */
@@ -809,6 +879,7 @@ void P25RoamingCallService::partyMoved(ActionList& actions, uint64_t id, bool ca
 void P25RoamingCallService::handleRoamResult(ActionList& actions, uint64_t id, const CallMessage& msg)
 {
     Call& call = m_calls[id];
+    call.roam.resend.stop();
 
     // a failed segment ends the call: the home tears down its other segments (BACA 6.5.3.2(2), 6.3.1.2.4(2)); a
     //  success without RF available is no success (BACA 6.5.3.1(3))
@@ -836,10 +907,14 @@ void P25RoamingCallService::roamComplete(ActionList& actions, uint64_t id)
     Hop& side = calling ? call.prev : call.next;
 
     // the home completes the setup with the new serving RFSS (BACA 6.3.1.3.1(3))
+    // kept to answer a retransmission of the new serving RFSS's result
     CallMessage confirm = messageFor(call, NET_SUBFUNC::ROAM_CALL_CONFIRM);
     confirm.segmentId = call.roam.segmentId;
     confirm.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
-    queueSend(actions, call.roam.link, confirm);
+    if (encodeCall(call.roam.link, confirm, call.roam.answer)) {
+        call.roam.answerSubFunc = confirm.subFunc;
+        queueRoamingSend(actions, m_host, call.roam.link, confirm.subFunc, call.roam.answer.data(), (uint32_t)call.roam.answer.size());
+    }
 
     // then bridges the new segment in and tears down the one toward the previous serving RFSS (BACA 6.5.3.2)
     if (side.link.valid()) {
@@ -865,23 +940,34 @@ void P25RoamingCallService::roamComplete(ActionList& actions, uint64_t id)
 
 void P25RoamingCallService::queueSend(ActionList& actions, const P25RoamingLink& link, const CallMessage& msg) const
 {
+    std::vector<uint8_t> bytes;
+    if (encodeCall(link, msg, bytes)) {
+        queueRoamingSend(actions, m_host, link, msg.subFunc, bytes.data(), (uint32_t)bytes.size());
+    }
+}
+
+/* Encodes a call control message in the version negotiated on a link. */
+
+bool P25RoamingCallService::encodeCall(const P25RoamingLink& link, const CallMessage& msg, std::vector<uint8_t>& bytes) const
+{
     uint8_t buffer[MSG_ROAM_CALL_MAX_LEN];
-    // encoded in the version negotiated on the link
     CallMessage out = msg;
     out.version = m_roaming->linkVersion(link);
     const uint32_t len = P25RoamingCall::encode(out, buffer, MSG_ROAM_CALL_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING CALL, failed to encode subFunc = $%02X, callId = %08X", msg.subFunc, msg.callId);
-        return;
+        bytes.clear();
+        return false;
     }
 
-    queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, len);
+    bytes.assign(buffer, buffer + len);
+    return true;
 }
 
 /* Queues a CALL_RESULT failure toward the calling side of a segment. */
 
 void P25RoamingCallService::queueFailure(ActionList& actions, const P25RoamingLink& link, uint32_t segmentId, const CallMessage& request,
-    uint8_t result) const
+    uint8_t result)
 {
     LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u call failed, result = $%02X, callId = %08X, calling = $%05X.$%03X.$%06X, called = $%05X.$%03X.$%06X",
         linkName(link), link.peerId, result, request.callId, request.calling.netId, request.calling.sysId, request.calling.unitId,
@@ -896,18 +982,80 @@ void P25RoamingCallService::queueFailure(ActionList& actions, const P25RoamingLi
     rsp.calling = request.calling;
     rsp.called = request.called;
     rsp.result = result;
-    queueSend(actions, link, rsp);
+
+    // the hop of a record, or the setup being handled, which has no record
+    auto held = m_byIn.find(SegmentKey(link.key(), segmentId));
+    auto call = (held != m_byIn.end()) ? m_calls.find(held->second) : m_calls.end();
+    if (call != m_calls.end() && isHop(inHop(call->second), link, segmentId)) {
+        answerFailure(actions, inHop(call->second), rsp);
+        return;
+    }
+
+    Hop in;
+    in.link = link;
+    in.segmentId = segmentId;
+    if (link == m_requestLink && segmentId == m_requestSegment) {
+        in.setup = m_request;
+    }
+    answerFailure(actions, in, rsp);
+}
+
+/* Sends a failed CALL_RESULT back on the hop a CALL_SETUP arrived on. */
+
+void P25RoamingCallService::answerFailure(ActionList& actions, const Hop& in, const CallMessage& rsp)
+{
+    std::vector<uint8_t> bytes;
+    if (!encodeCall(in.link, rsp, bytes)) {
+        return;
+    }
+
+    // A retransmission of the setup gets this failure again. After a provisional answer the calling side no longer
+    //  retransmits its setup, and nothing acknowledges a failure, so the failure itself is repeated.
+    if (!in.setup.empty()) {
+        m_answers.store(in.link.key(), NET_SUBFUNC::ROAM_CALL_SETUP, in.setup, rsp.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs);
+    }
+    if (in.answerSubFunc == NET_SUBFUNC::ROAM_CALL_PROGRESS) {
+        m_repeats.add(in.link.key(), rsp.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_FNE_PENDING_TIMEOUT_MS);
+    }
+
+    queueRoamingSend(actions, m_host, in.link, rsp.subFunc, bytes.data(), (uint32_t)bytes.size());
+}
+
+/* Sends an answer back on the hop a CALL_SETUP arrived on and keeps it there. */
+
+void P25RoamingCallService::answerHop(ActionList& actions, Hop& in, const CallMessage& msg)
+{
+    std::vector<uint8_t> bytes;
+    if (!encodeCall(in.link, msg, bytes)) {
+        return;
+    }
+
+    // a provisional answer never replaces the final one
+    if (msg.subFunc == NET_SUBFUNC::ROAM_CALL_RESULT || in.answerSubFunc != NET_SUBFUNC::ROAM_CALL_RESULT) {
+        in.answerSubFunc = msg.subFunc;
+        in.answer = bytes;
+    }
+
+    queueRoamingSend(actions, m_host, in.link, msg.subFunc, bytes.data(), (uint32_t)bytes.size());
 }
 
 /* Queues a CALL_RELEASE on a hop of a call. */
 
-void P25RoamingCallService::queueRelease(ActionList& actions, const Call& call, const Hop& hop, uint8_t direction, uint8_t reason) const
+void P25RoamingCallService::queueRelease(ActionList& actions, const Call& call, const Hop& hop, uint8_t direction, uint8_t reason)
 {
     CallMessage msg = messageFor(call, NET_SUBFUNC::ROAM_CALL_RELEASE);
     msg.segmentId = hop.segmentId;
     msg.direction = direction;
     msg.reason = reason;
-    queueSend(actions, hop.link, msg);
+
+    std::vector<uint8_t> bytes;
+    if (!encodeCall(hop.link, msg, bytes)) {
+        return;
+    }
+
+    // nothing answers a release, so it is repeated within the FNE transaction time; the receiver drops a copy
+    m_repeats.add(hop.link.key(), msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_FNE_PENDING_TIMEOUT_MS);
+    queueRoamingSend(actions, m_host, hop.link, msg.subFunc, bytes.data(), (uint32_t)bytes.size());
 }
 
 /* Releases a call record toward both of its hops and removes it. */
@@ -961,10 +1109,10 @@ void P25RoamingCallService::failCall(ActionList& actions, uint64_t id, uint8_t r
 void P25RoamingCallService::handleSetup(ActionList& actions, const P25RoamingLink& ingress, bool ingressFne, const CallMessage& msg,
     const PartyView& calling, const PartyView& called, uint64_t nowMs)
 {
-    // a repeated setup on a segment already open is ignored
-    if (m_byIn.find(SegmentKey(ingress.key(), msg.segmentId)) != m_byIn.end()) {
-        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u repeated setup, segmentId = %08X, callId = %08X, ignored", linkName(ingress),
-            ingress.peerId, msg.segmentId, msg.callId);
+    // a setup on a segment already open is a retransmission, answered without changing anything
+    auto open = m_byIn.find(SegmentKey(ingress.key(), msg.segmentId));
+    if (open != m_byIn.end()) {
+        repeatedSetup(actions, ingress, open->second, msg);
         return;
     }
 
@@ -1041,6 +1189,7 @@ void P25RoamingCallService::handleSetup(ActionList& actions, const P25RoamingLin
     call.called = msg.called;
     call.prev.link = ingress;
     call.prev.segmentId = msg.segmentId;
+    call.prev.setup = m_request;
     call.flags = msg.flags;
     call.priority = msg.priority;
     call.serviceOptions = msg.serviceOptions;
@@ -1348,6 +1497,7 @@ void P25RoamingCallService::handleRoamingCallingSetup(ActionList& actions, const
     call.called = msg.called;
     call.next.link = ingress;
     call.next.segmentId = msg.segmentId;
+    call.next.setup = m_request;
     call.flags = msg.flags;
     call.priority = msg.priority;
     call.serviceOptions = msg.serviceOptions;
@@ -1394,8 +1544,41 @@ void P25RoamingCallService::forwardSetup(ActionList& actions, Call& call, const 
         call.roles, linkName(in.link), in.link.peerId, linkName(egress), egress.peerId, targetRole, call.callId,
         call.calling.netId, call.calling.sysId, call.calling.unitId, call.called.netId, call.called.sysId, call.called.unitId);
 
+    // kept to forward a retransmission of the setup that arrives before the answer
+    const bool encoded = encodeCall(egress, msg, out.setup);
     storeCall(call);
-    queueSend(actions, egress, msg);
+    if (encoded) {
+        queueRoamingSend(actions, m_host, egress, msg.subFunc, out.setup.data(), (uint32_t)out.setup.size());
+    }
+}
+
+/* Answers a retransmitted CALL_SETUP on a segment this FNE holds. */
+
+void P25RoamingCallService::repeatedSetup(ActionList& actions, const P25RoamingLink& ingress, uint64_t id, const CallMessage& msg)
+{
+    Call& call = m_calls[id];
+    const Hop& in = inHop(call);
+    const Hop& out = outHop(call);
+
+    // another setup reusing the segment is not a retransmission
+    if (!isHop(in, ingress, msg.segmentId) || in.setup != m_request) {
+        LogWarning(LOG_MASTER, "P25 ROAMING CALL, %s %u repeated setup, segmentId = %08X, callId = %08X, ignored", linkName(ingress),
+            ingress.peerId, msg.segmentId, msg.callId);
+        return;
+    }
+
+    // the answer last sent back is sent again (the most recent provisional one, or the success); while none has come
+    //  the setup goes on along the route it took, unchanged
+    if (!in.answer.empty()) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u retransmitted setup, segmentId = %08X, callId = %08X, answered again", linkName(ingress),
+            ingress.peerId, msg.segmentId, msg.callId);
+        queueRoamingSend(actions, m_host, ingress, in.answerSubFunc, in.answer.data(), (uint32_t)in.answer.size());
+    }
+    else if (call.state == SETUP && out.link.valid() && !out.setup.empty()) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u retransmitted setup, segmentId = %08X, callId = %08X, sent again to %s %u", linkName(ingress),
+            ingress.peerId, msg.segmentId, msg.callId, linkName(out.link), out.link.peerId);
+        queueRoamingSend(actions, m_host, out.link, NET_SUBFUNC::ROAM_CALL_SETUP, out.setup.data(), (uint32_t)out.setup.size());
+    }
 }
 
 /* Handles a CALL_PROGRESS. */
@@ -1407,20 +1590,26 @@ void P25RoamingCallService::handleProgress(ActionList& actions, const P25Roaming
         return;
     }
 
-    // a home ignores progress on an in-call roaming segment (BACA 6.3.1.2.1(2), 6.3.1.2.2(2))
+    // a home ignores progress on an in-call roaming segment (BACA 6.3.1.2.1(2), 6.3.1.2.2(2)), though as an answer it
+    //  ends the retransmission of the setup
     Call& call = m_calls[id];
-    if (isHop(call.roam, ingress, msg.segmentId) || call.state != SETUP) {
+    if (isHop(call.roam, ingress, msg.segmentId)) {
+        call.roam.resend.stop();
+        return;
+    }
+
+    if (call.state != SETUP) {
         return;
     }
 
     // each provisional answer restarts the setup timer
     call.deadlineMs = nowMs + ROAM_CALL_SETUP_TIMEOUT_MS;
 
-    const Hop& in = inHop(call);
+    Hop& in = call.prev.sent ? call.next : call.prev;
     CallMessage fwd = msg;
     fwd.hopCount = ROAM_DEFAULT_HOP_COUNT;
     fwd.segmentId = in.segmentId;
-    queueSend(actions, in.link, fwd);
+    answerHop(actions, in, fwd);
 }
 
 /* Handles a CALL_RESULT. */
@@ -1439,6 +1628,7 @@ void P25RoamingCallService::handleResult(ActionList& actions, const P25RoamingLi
     }
 
     if (call.state != SETUP) {
+        repeatedResult(actions, ingress, id, msg);
         return;
     }
 
@@ -1454,7 +1644,7 @@ void P25RoamingCallService::handleResult(ActionList& actions, const P25RoamingLi
         fwd.segmentId = in.segmentId;
         LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u result = $%02X relayed, callId = %08X", linkName(ingress), ingress.peerId, msg.result,
             msg.callId);
-        queueSend(actions, in.link, fwd);
+        answerFailure(actions, in, fwd);
         eraseCall(id);
         return;
     }
@@ -1487,7 +1677,36 @@ void P25RoamingCallService::handleResult(ActionList& actions, const P25RoamingLi
 
     fwd.hopCount = ROAM_DEFAULT_HOP_COUNT;
     fwd.segmentId = in.segmentId;
-    queueSend(actions, in.link, fwd);
+    answerHop(actions, call.prev.sent ? call.next : call.prev, fwd);
+}
+
+/* Answers a retransmitted successful CALL_RESULT on a segment this FNE sent the setup on. */
+
+void P25RoamingCallService::repeatedResult(ActionList& actions, const P25RoamingLink& ingress, uint64_t id, const CallMessage& msg)
+{
+    // the called side retransmits a success until it is confirmed: the confirmation already sent there is sent again,
+    //  and while none has come the success goes on toward the calling side unchanged
+    const Call& call = m_calls[id];
+    if (msg.result != CallResult::SUCCESS) {
+        return;
+    }
+
+    const Hop& hop = (call.prev.sent && isHop(call.prev, ingress, msg.segmentId)) ? call.prev : call.next;
+    const Hop& in = inHop(call);
+    if (!hop.sent || !isHop(hop, ingress, msg.segmentId)) {
+        return;
+    }
+
+    if (!hop.answer.empty()) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u retransmitted result, callId = %08X, confirmed again", linkName(ingress), ingress.peerId,
+            msg.callId);
+        queueRoamingSend(actions, m_host, ingress, hop.answerSubFunc, hop.answer.data(), (uint32_t)hop.answer.size());
+    }
+    else if (call.state == AWAIT_CONFIRM && &hop == &outHop(call) && in.answerSubFunc == NET_SUBFUNC::ROAM_CALL_RESULT) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u retransmitted result, callId = %08X, relayed again", linkName(ingress), ingress.peerId,
+            msg.callId);
+        queueRoamingSend(actions, m_host, in.link, in.answerSubFunc, in.answer.data(), (uint32_t)in.answer.size());
+    }
 }
 
 /* Handles a CALL_CONFIRM. */
@@ -1517,11 +1736,15 @@ void P25RoamingCallService::handleConfirm(ActionList& actions, const P25RoamingL
         call.roles, call.callId, call.calling.netId, call.calling.sysId, call.calling.unitId, call.called.netId, call.called.sysId,
         call.called.unitId);
 
-    const Hop& out = outHop(call);
+    // kept to answer a retransmission of the success from the called side
+    Hop& out = call.prev.sent ? call.prev : call.next;
     CallMessage fwd = msg;
     fwd.hopCount = ROAM_DEFAULT_HOP_COUNT;
     fwd.segmentId = out.segmentId;
-    queueSend(actions, out.link, fwd);
+    if (encodeCall(out.link, fwd, out.answer)) {
+        out.answerSubFunc = fwd.subFunc;
+        queueRoamingSend(actions, m_host, out.link, fwd.subFunc, out.answer.data(), (uint32_t)out.answer.size());
+    }
 }
 
 /* Handles a CALL_RELEASE. */

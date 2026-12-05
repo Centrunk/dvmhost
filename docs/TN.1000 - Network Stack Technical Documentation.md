@@ -1048,7 +1048,7 @@ supplementary data transaction messages.
 |--------|--------|-------|-------------|
 | 0 | 1 | Version | ROAMING message version, 1 (`ROAM_VERSION`); any other value is rejected (BAD_VERSION) |
 | 1 | 1 | Hop Count | the originator writes 8 (`ROAM_DEFAULT_HOP_COUNT`), each forwarding FNE decrements it and drops the message at 0; the codec does not check it |
-| 2-5 | 4 | Transaction ID | chosen by the originator of a request and echoed in its response; a retransmitted mobility request repeats the whole message unchanged (see "Delivery" in P25 Roaming Registration); no range check |
+| 2-5 | 4 | Transaction ID | chosen by the originator of a request and echoed in its response; a retransmitted mobility, call control or supplementary data message repeats the whole message unchanged (in call control messages these octets carry the segment ID) (see "Delivery" in P25 Roaming Registration); no range check |
 
 Call control (0x40-0x46) and group call control (0x50-0x58) messages replace octets 2-5 with a Segment ID
 (the hop segment, chosen by the sender of that segment's setup) and add a Call ID at octets 6-9. The

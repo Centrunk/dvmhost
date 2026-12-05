@@ -51,6 +51,8 @@ P25RoamingSuppDataService::P25RoamingSuppDataService(P25RoamingService* roaming,
     m_interestRelay(),
     m_interestDeregs(),
     m_interestAnswers(ROAM_FNE_ANSWER_CACHE_MAX),
+    m_requestAnswers(ROAM_FNE_ANSWER_CACHE_MAX),
+    m_received(),
     m_inhibitSystems()
 {
     assert(roaming != nullptr);
@@ -209,18 +211,30 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
             return;
         }
 
-        switch (subFunc) {
-        case NET_SUBFUNC::ROAM_SD_REQ:
-            handleRequest(actions, ingress, ingressFne, msg, view, nowMs);
-            break;
-        case NET_SUBFUNC::ROAM_SD_RSP:
-            handleResponse(actions, ingress, msg, nowMs);
-            break;
-        case NET_SUBFUNC::ROAM_SD_SRSP:
-            handleSecondary(actions, ingress, msg);
-            break;
-        default:
-            break;
+        // a retransmission of a request whose transaction is discarded gets the answer the first copy got
+        uint8_t rspSubFunc = 0U;
+        std::vector<uint8_t> rsp;
+        if (subFunc == NET_SUBFUNC::ROAM_SD_REQ && m_requestAnswers.find(ingress.key(), subFunc, data, length, nowMs, rspSubFunc, rsp)) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u retransmitted request, txnId = %08X, answered again", linkName(ingress), ingress.peerId,
+                msg.txnId);
+            queueRoamingSend(actions, m_host, ingress, rspSubFunc, rsp.data(), (uint32_t)rsp.size());
+        }
+        else {
+            switch (subFunc) {
+            case NET_SUBFUNC::ROAM_SD_REQ:
+                m_received.assign(data, data + length);
+                handleRequest(actions, ingress, ingressFne, msg, view, nowMs);
+                m_received.clear();
+                break;
+            case NET_SUBFUNC::ROAM_SD_RSP:
+                handleResponse(actions, ingress, msg, nowMs);
+                break;
+            case NET_SUBFUNC::ROAM_SD_SRSP:
+                handleSecondary(actions, ingress, msg);
+                break;
+            default:
+                break;
+            }
         }
     }
 
@@ -299,6 +313,7 @@ void P25RoamingSuppDataService::linkDown(const P25RoamingLink& link)
         }
 
         m_interestAnswers.eraseLink(link.key());
+        m_requestAnswers.eraseLink(link.key());
 
         // this FNE's own registrations try again at once, along whatever link now leads to the group home
         for (auto& entry : m_interestServing) {
@@ -377,6 +392,7 @@ void P25RoamingSuppDataService::clock(uint64_t nowMs)
             eraseTxn(id);
         }
 
+        m_requestAnswers.expire(nowMs);
         interestClock(actions, nowMs);
     }
 
@@ -512,6 +528,16 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
             LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u repeated request, txnId = %08X, answered again, result = $%02X", linkName(ingress),
                 ingress.peerId, msg.txnId, txn.answer.result);
             queueSend(actions, ingress, txn.answer);
+        }
+        else if (txn.received == m_received) {
+            // a retransmission while the transaction is open goes on, unchanged, on every leg still waiting
+            LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u retransmitted request, txnId = %08X, in progress, sent again", linkName(ingress),
+                ingress.peerId, msg.txnId);
+            for (const Leg& leg : txn.legs) {
+                if (leg.state == LEG_PENDING && !leg.bytes.empty()) {
+                    queueRoamingSend(actions, m_host, leg.link, NET_SUBFUNC::ROAM_SD_REQ, leg.bytes.data(), (uint32_t)leg.bytes.size());
+                }
+            }
         }
         else {
             LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u repeated request, txnId = %08X, in progress, ignored", linkName(ingress),
@@ -916,6 +942,7 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
     txn.prev = ingress;
     txn.prevTxnId = msg.txnId;
     txn.roles = roles;
+    txn.received = m_received;
     if ((roles & ROLE_DEST_HOME) != 0U) {
         txn.timer = TIMER_CALLED_HOME;
         txn.deadlineMs = nowMs + ROAM_SD_CALLED_HOME_TIMEOUT_MS;
@@ -1390,7 +1417,6 @@ void P25RoamingSuppDataService::addLeg(ActionList& actions, uint64_t id, const P
     leg.txnId = allocateTxnId(link);
     leg.host = host;
     leg.deadlineMs = host ? (nowMs + ROAM_SD_LOCAL_TIMEOUT_MS) : 0U;
-    txn.legs.push_back(leg);
     m_byNext[HopKey(link.key(), leg.txnId)] = id;
 
     SuppDataMessage req = txn.req;
@@ -1400,7 +1426,13 @@ void P25RoamingSuppDataService::addLeg(ActionList& actions, uint64_t id, const P
     req.targetRole = targetRole;
     req.serving = serving;
     req.result = 0U;
-    queueSend(actions, link, req);
+
+    // kept so that a retransmission to this FNE goes on along the same leg with the same bytes
+    encodeMessage(link, req, leg.bytes);
+    txn.legs.push_back(leg);
+    if (!txn.legs.back().bytes.empty()) {
+        queueRoamingSend(actions, m_host, link, req.subFunc, txn.legs.back().bytes.data(), (uint32_t)txn.legs.back().bytes.size());
+    }
 }
 
 /* Sends the final response of a transaction upstream and starts its linger time. */
@@ -1424,7 +1456,15 @@ void P25RoamingSuppDataService::answer(ActionList& actions, Txn& txn, uint8_t re
         txn.prev.peerId, P25RoamingSuppData::functionName(txn.req.function), txn.req.tagRfss.netId, txn.req.tagRfss.sysId,
         txn.req.tagRfss.rfssId, txn.req.tagSeq, result);
 
-    queueSend(actions, txn.prev, rsp);
+    // kept beyond the linger time so that a late retransmission of the request is answered again, not delivered again
+    std::vector<uint8_t> bytes;
+    if (encodeMessage(txn.prev, rsp, bytes)) {
+        if (!txn.received.empty()) {
+            m_requestAnswers.store(txn.prev.key(), NET_SUBFUNC::ROAM_SD_REQ, txn.received, rsp.subFunc, bytes.data(), (uint32_t)bytes.size(), nowMs);
+        }
+        queueRoamingSend(actions, m_host, txn.prev, rsp.subFunc, bytes.data(), (uint32_t)bytes.size());
+    }
+
     txn.answered = true;
     txn.answer = rsp;
     txn.lingerUntilMs = nowMs + ROAM_SD_LINGER_MS;
@@ -1530,17 +1570,28 @@ void P25RoamingSuppDataService::queueReject(ActionList& actions, const P25Roamin
 
 void P25RoamingSuppDataService::queueSend(ActionList& actions, const P25RoamingLink& link, const SuppDataMessage& msg) const
 {
+    std::vector<uint8_t> bytes;
+    if (encodeMessage(link, msg, bytes)) {
+        queueRoamingSend(actions, m_host, link, msg.subFunc, bytes.data(), (uint32_t)bytes.size());
+    }
+}
+
+/* Encodes an SD_REQ, SD_RSP or SD_SRSP in the version negotiated on a link. */
+
+bool P25RoamingSuppDataService::encodeMessage(const P25RoamingLink& link, const SuppDataMessage& msg, std::vector<uint8_t>& bytes) const
+{
     uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
-    // encoded in the version negotiated on the link
     SuppDataMessage out = msg;
     out.version = m_roaming->linkVersion(link);
     const uint32_t len = P25RoamingSuppData::encode(out, buffer, MSG_ROAM_SD_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING SD, failed to encode subFunc = $%02X, txnId = %08X", msg.subFunc, msg.txnId);
-        return;
+        bytes.clear();
+        return false;
     }
 
-    queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, len);
+    bytes.assign(buffer, buffer + len);
+    return true;
 }
 
 /* Queues an encoded Group SD interest registration message for sending after the lock is released. */

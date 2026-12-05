@@ -18,6 +18,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -79,7 +80,8 @@ namespace {
             profile(),
             profiles(),
             links(),
-            inAuthorize()
+            inAuthorize(),
+            drop()
         {
             mobility.setIdentity(net, sys, ROAM_DEFAULT_EXPIRES);
             profile.unitCall = RoamUnitCall::BOTH;
@@ -100,6 +102,11 @@ namespace {
             auto it = links.find(link.key());
             if (it == links.end()) {
                 return false;
+            }
+
+            // a datagram lost on the way
+            if (drop && drop(link, subFunc)) {
+                return true;
             }
 
             it->second(subFunc, data, length);
@@ -202,6 +209,8 @@ namespace {
         std::map<uint64_t, Delivery> links;
         //! Called with the Unit ID from isHomeUnitAuthorized(), which call control calls without its lock.
         std::function<void(uint32_t)> inAuthorize;
+        //! Returns true for a send to be lost (link, sub-function).
+        std::function<bool(const P25RoamingLink&, uint8_t)> drop;
     };
 
     // ---------------------------------------------------------------------------
@@ -307,6 +316,20 @@ namespace {
                 CallMessage msg;
                 if (r.subFunc == subFunc && P25RoamingCall::decode(r.subFunc, r.data.data(), (uint32_t)r.data.size(), msg) == RoamDecode::OK)
                     out.push_back(msg);
+            }
+            return out;
+        }
+        /**
+         * @brief Gets the messages of one sub-function received so far, as received.
+         * @param subFunc Sub-function.
+         * @returns std::vector<std::vector<uint8_t>> Message bytes.
+         */
+        std::vector<std::vector<uint8_t>> raw(uint8_t subFunc) const
+        {
+            std::vector<std::vector<uint8_t>> out;
+            for (const Received& r : rx) {
+                if (r.subFunc == subFunc)
+                    out.push_back(r.data);
             }
             return out;
         }
@@ -553,6 +576,43 @@ namespace {
     CallVoiceRoute::E voice(CallFne& fne, const P25RoamingLink& ingress, const SUID& src, const SUID& dst, CallVoiceHop& hop)
     {
         return fne.calls.routeVoice(ingress, src.unitId, dst.unitId, true, true, src.netId, src.sysId, 0x77U, g_now, hop);
+    }
+
+    /**
+     * @brief Makes a loss rule that drops the first sends of one sub-function on one link.
+     * @param link Link.
+     * @param subFunc Sub-function.
+     * @param count Number of sends lost (UINT32_MAX for every send).
+     * @param[out] lost Optional counter of sends lost.
+     * @returns std::function Loss rule.
+     */
+    std::function<bool(const P25RoamingLink&, uint8_t)> dropFirst(const P25RoamingLink& link, uint8_t subFunc, uint32_t count,
+        std::shared_ptr<uint32_t> lost = nullptr)
+    {
+        std::shared_ptr<uint32_t> left = std::make_shared<uint32_t>(count);
+        const uint64_t key = link.key();
+        return [left, key, subFunc, lost](const P25RoamingLink& l, uint8_t s) {
+            if (l.key() != key || s != subFunc || *left == 0U)
+                return false;
+            if (*left != UINT32_MAX)
+                (*left)--;
+            if (lost != nullptr)
+                (*lost)++;
+            return true;
+        };
+    }
+
+    /**
+     * @brief Advances the harness clock in 100 ms steps, running every FNE clock.
+     * @param chain Chain.
+     * @param untilMs Time to stop at in milliseconds.
+     */
+    void runUntil(Chain& chain, uint64_t untilMs)
+    {
+        while (g_now < untilMs) {
+            g_now += 100U;
+            chain.clock();
+        }
     }
 } // namespace
 
@@ -1778,4 +1838,282 @@ TEST_CASE("Roaming call control answers a request of an unknown version and drop
     sent.clear();
     chain.s2.receive(probe, NET_SUBFUNC::ROAM_CALL_RESULT, request.data(), (uint32_t)request.size());
     CHECK(sent.empty());
+}
+
+// ---------------------------------------------------------------------------
+//  Retransmission
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Roaming call control: a CALL_SETUP lost at any hop is retransmitted and reaches the called host once", "[p25][fne][roaming][call][retransmit]")
+{
+    // the hops of the setup: S1 to H1, H1 to H2, H2 to S2, S2 to the called host
+    for (uint32_t hop = 0U; hop < 4U; hop++) {
+        INFO("hop " << hop);
+        Chain chain;
+        REQUIRE(chain.hostS1.registerRoamer(X));
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        CallFne* fnes[4U] = { &chain.s1, &chain.h1, &chain.h2, &chain.s2 };
+        const P25RoamingLink links[4U] = { { 5001U, true }, { 5002U, false }, { 5003U, false }, chain.hostS2.link };
+        fnes[hop]->drop = dropFirst(links[hop], NET_SUBFUNC::ROAM_CALL_SETUP, 1U);
+
+        const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+        chain.hostS1.send(setup);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+        CHECK(chain.records() == hop + 1U);
+
+        // the calling host retransmits the same bytes; each FNE with the segment open sends its own setup on again
+        g_now = ROAM_RETRANSMIT_T1_MS;
+        chain.hostS1.send(setup);
+        const CallMessage atCalled = chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_SETUP);
+        CHECK(chain.records() == 4U);
+
+        chain.hostS2.send(success(atCalled));
+        chain.hostS1.send(confirm(setup));
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::SUCCESS);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_CONFIRM).size() == 1U);
+        CHECK(chain.s1.calls.connectedCount() == 1U);
+        CHECK(chain.h1.calls.connectedCount() == 1U);
+        CHECK(chain.h2.calls.connectedCount() == 1U);
+        CHECK(chain.s2.calls.connectedCount() == 1U);
+    }
+}
+
+TEST_CASE("Roaming call control: a CALL_RESULT lost at any hop is retransmitted by the called host and reaches the calling host once",
+    "[p25][fne][roaming][call][retransmit]")
+{
+    // the hops of the result: S2 to H2, H2 to H1, H1 to S1, S1 to the calling host
+    for (uint32_t hop = 0U; hop < 4U; hop++) {
+        INFO("hop " << hop);
+        Chain chain;
+        const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+        const CallMessage atCalled = reachCalled(chain, setup);
+        CallFne* fnes[4U] = { &chain.s2, &chain.h2, &chain.h1, &chain.s1 };
+        const P25RoamingLink links[4U] = { { 5003U, true }, { 5002U, true }, { 5001U, false }, chain.hostS1.link };
+        fnes[hop]->drop = dropFirst(links[hop], NET_SUBFUNC::ROAM_CALL_RESULT, 1U);
+
+        chain.hostS2.send(success(atCalled));
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_CALL_RESULT).empty());
+
+        // a success is retransmitted by its sender until confirmed; each FNE waiting for the confirmation relays it again
+        g_now = ROAM_RETRANSMIT_T1_MS;
+        chain.hostS2.send(success(atCalled));
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::SUCCESS);
+
+        chain.hostS1.send(confirm(setup));
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_CONFIRM).size() == 1U);
+        CHECK(chain.s2.calls.connectedCount() == 1U);
+        CHECK(chain.s1.calls.connectedCount() == 1U);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_SETUP).size() == 1U);
+    }
+}
+
+TEST_CASE("Roaming call control: a CALL_CONFIRM lost at any hop is sent again for the retransmitted success", "[p25][fne][roaming][call][retransmit]")
+{
+    // the hops of the confirmation: S1 to H1, H1 to H2, H2 to S2, S2 to the called host
+    for (uint32_t hop = 0U; hop < 4U; hop++) {
+        INFO("hop " << hop);
+        Chain chain;
+        const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+        const CallMessage atCalled = reachCalled(chain, setup);
+        chain.hostS2.send(success(atCalled));
+        CallFne* fnes[4U] = { &chain.s1, &chain.h1, &chain.h2, &chain.s2 };
+        const P25RoamingLink links[4U] = { { 5001U, true }, { 5002U, false }, { 5003U, false }, chain.hostS2.link };
+        fnes[hop]->drop = dropFirst(links[hop], NET_SUBFUNC::ROAM_CALL_CONFIRM, 1U);
+
+        chain.hostS1.send(confirm(setup));
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_CONFIRM).empty());
+
+        // the called host, still unconfirmed, retransmits its success; the FNE that sent the lost confirmation sends it
+        //  again, and the calling host sees no second result
+        g_now = ROAM_RETRANSMIT_T1_MS;
+        chain.hostS2.send(success(atCalled));
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_CONFIRM).size() == 1U);
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_CALL_RESULT).size() == 1U);
+        CHECK(chain.s1.calls.connectedCount() == 1U);
+        CHECK(chain.h1.calls.connectedCount() == 1U);
+        CHECK(chain.h2.calls.connectedCount() == 1U);
+        CHECK(chain.s2.calls.connectedCount() == 1U);
+
+        // once confirmed, a further copy of the success is confirmed again and changes nothing
+        chain.hostS2.send(success(atCalled));
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_CONFIRM).size() == 2U);
+        CHECK(chain.records() == 4U);
+    }
+}
+
+TEST_CASE("Roaming call control answers a retransmitted CALL_SETUP with the last answer and no second ring", "[p25][fne][roaming][call][retransmit]")
+{
+    Chain chain;
+    const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+    const CallMessage atCalled = reachCalled(chain, setup);
+
+    CallMessage ringing = answer(atCalled, NET_SUBFUNC::ROAM_CALL_PROGRESS);
+    ringing.progress = CallProgress::RINGING;
+    chain.hostS2.send(ringing);
+    REQUIRE(chain.hostS1.raw(NET_SUBFUNC::ROAM_CALL_PROGRESS).size() == 1U);
+
+    // a copy after the provisional answer gets that answer again
+    chain.hostS1.send(setup);
+    std::vector<std::vector<uint8_t>> progress = chain.hostS1.raw(NET_SUBFUNC::ROAM_CALL_PROGRESS);
+    REQUIRE(progress.size() == 2U);
+    CHECK(progress[1U] == progress[0U]);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_SETUP).size() == 1U);
+
+    // a copy after the success gets the success
+    chain.hostS2.send(success(atCalled));
+    chain.hostS1.send(setup);
+    std::vector<std::vector<uint8_t>> results = chain.hostS1.raw(NET_SUBFUNC::ROAM_CALL_RESULT);
+    REQUIRE(results.size() == 2U);
+    CHECK(results[1U] == results[0U]);
+    CHECK(chain.hostS1.raw(NET_SUBFUNC::ROAM_CALL_PROGRESS).size() == 2U);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_SETUP).size() == 1U);
+    CHECK(chain.records() == 4U);
+}
+
+TEST_CASE("Roaming call control answers a retransmitted CALL_SETUP of a failed call with the same failure until the answer expires",
+    "[p25][fne][roaming][call][retransmit]")
+{
+    Chain chain;
+    REQUIRE(chain.hostS1.registerRoamer(X));
+    std::shared_ptr<uint32_t> towardH2 = std::make_shared<uint32_t>(0U);
+    chain.h1.drop = [towardH2](const P25RoamingLink& l, uint8_t s) {
+        if (l.key() == P25RoamingLink{ 5002U, false }.key() && s == NET_SUBFUNC::ROAM_CALL_SETUP)
+            (*towardH2)++;
+        return false;
+    };
+
+    // Y is registered nowhere: the called home refuses the call
+    const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+    chain.hostS1.send(setup);
+    REQUIRE(chain.hostS1.raw(NET_SUBFUNC::ROAM_CALL_RESULT).size() == 1U);
+    CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RESULT).result != CallResult::SUCCESS);
+    CHECK(chain.records() == 0U);
+    CHECK(*towardH2 == 1U);
+
+    // the answer to the lost failure is sent again by the first FNE, and nothing is attempted a second time
+    g_now = ROAM_RETRANSMIT_T1_MS;
+    chain.hostS1.send(setup);
+    std::vector<std::vector<uint8_t>> results = chain.hostS1.raw(NET_SUBFUNC::ROAM_CALL_RESULT);
+    REQUIRE(results.size() == 2U);
+    CHECK(results[1U] == results[0U]);
+    CHECK(chain.records() == 0U);
+    CHECK(*towardH2 == 1U);
+
+    // the kept answer expires, after which the same bytes are a new request
+    runUntil(chain, ROAM_ANSWER_HOLD_MS + 1000U);
+    chain.hostS1.send(setup);
+    CHECK(*towardH2 == 2U);
+}
+
+TEST_CASE("Roaming call control repeats a lost CALL_RELEASE hop by hop and a copy changes nothing", "[p25][fne][roaming][call][retransmit]")
+{
+    Chain chain;
+    const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+    establish(chain, setup);
+    chain.h1.drop = dropFirst({ 5002U, false }, NET_SUBFUNC::ROAM_CALL_RELEASE, 1U);
+
+    chain.hostS1.send(release(setup, CallReleaseDir::TOWARD_CALLED, CallReleaseReason::NORMAL));
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+    CHECK(chain.h2.calls.callCount() == 1U);
+
+    // H1 repeats its release on the first retransmission interval; H2 and S2 release once
+    runUntil(chain, ROAM_RETRANSMIT_T1_MS);
+    CHECK(chain.records() == 0U);
+    REQUIRE_FALSE(chain.hostS2.raw(NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+
+    // every later copy is the same message, the calling host is told nothing, and the repeating ends with the window
+    runUntil(chain, ROAM_FNE_PENDING_TIMEOUT_MS + 1000U);
+    const std::vector<std::vector<uint8_t>> copies = chain.hostS2.raw(NET_SUBFUNC::ROAM_CALL_RELEASE);
+    for (const std::vector<uint8_t>& copy : copies) {
+        CHECK(copy == copies[0U]);
+    }
+    CHECK(copies.size() <= 5U);
+    CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_CALL_RELEASE).empty());
+    runUntil(chain, 3U * ROAM_FNE_PENDING_TIMEOUT_MS);
+    CHECK(chain.hostS2.raw(NET_SUBFUNC::ROAM_CALL_RELEASE).size() == copies.size());
+    CHECK(chain.records() == 0U);
+}
+
+TEST_CASE("Roaming call control times out as before when every copy of a CALL_SETUP is lost", "[p25][fne][roaming][call][retransmit]")
+{
+    Chain chain;
+    REQUIRE(chain.hostS1.registerRoamer(X));
+    REQUIRE(chain.hostS2.registerRoamer(Y));
+    std::shared_ptr<uint32_t> lost = std::make_shared<uint32_t>(0U);
+    chain.h1.drop = dropFirst({ 5002U, false }, NET_SUBFUNC::ROAM_CALL_SETUP, UINT32_MAX, lost);
+
+    // the calling host retransmits on the call setup schedule: 0.5, 1.5, 3.5, 7.5, 15.5 and 31.5 s
+    const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+    chain.hostS1.send(setup);
+    for (uint64_t at : { 500U, 1500U, 3500U, 7500U, 15500U, 31500U }) {
+        runUntil(chain, at);
+        chain.hostS1.send(setup);
+    }
+    CHECK(*lost == 7U);
+    CHECK(chain.records() == 2U);
+
+    runUntil(chain, ROAM_CALL_SETUP_TIMEOUT_MS);
+    CHECK(chain.records() == 0U);
+    const std::vector<CallMessage> releases = chain.hostS1.received(NET_SUBFUNC::ROAM_CALL_RELEASE);
+    REQUIRE_FALSE(releases.empty());
+    CHECK(releases[0U].reason == CallReleaseReason::NO_RESPONSE);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+}
+
+TEST_CASE("Roaming call control does not take a copy of a CALL_SETUP from another link as a retransmission", "[p25][fne][roaming][call][retransmit]")
+{
+    Chain chain;
+    const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+    reachCalled(chain, setup);
+
+    // the same bytes from H1's own host are a new request there, refused by the checks every new setup gets
+    chain.hostH1.send(setup);
+    const std::vector<CallMessage> refused = chain.hostH1.received(NET_SUBFUNC::ROAM_CALL_RESULT);
+    REQUIRE(refused.size() == 1U);
+    CHECK(refused[0U].result != CallResult::SUCCESS);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_SETUP).size() == 1U);
+    CHECK(chain.records() == 4U);
+}
+
+TEST_CASE("Roaming in-call roaming retransmits the home's lost CALL_SETUP and confirms a retransmitted success again",
+    "[p25][fne][roaming][call][retransmit]")
+{
+    Chain chain;
+    CallFne s3(WACN, 0x444U);
+    FakeHost hostS3(s3, 7001U, 1U);
+    connect(s3, chain.h2, 5005U);
+    const P25RoamingLink h2ToS3 = { 5005U, true };
+
+    const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+    establish(chain, setup);
+    REQUIRE(hostS3.registerRoamer(Y));
+    chain.h2.drop = dropFirst(h2ToS3, NET_SUBFUNC::ROAM_CALL_SETUP, 1U);
+
+    // the home finds Y at S3; its setup there is lost and sent again, unchanged, on the call setup schedule
+    g_now = 1000U;
+    chain.h2.clock();
+    CHECK(hostS3.received(NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+    g_now = 1000U + ROAM_RETRANSMIT_T1_MS;
+    chain.h2.clock();
+    const CallMessage atS3 = hostS3.only(NET_SUBFUNC::ROAM_CALL_SETUP);
+    CHECK((atS3.flags & ROAM_CALL_FLAG_IN_CALL_ROAMING) != 0U);
+
+    // the answer ends the retransmission
+    hostS3.rx.clear();
+    chain.h2.drop = dropFirst(h2ToS3, NET_SUBFUNC::ROAM_CALL_CONFIRM, 1U);
+    hostS3.send(success(atS3));
+    CHECK(hostS3.received(NET_SUBFUNC::ROAM_CALL_CONFIRM).empty());
+    CHECK(chain.h2.calls.connectedCount() == 1U);
+    const uint64_t until = g_now + 20000U;
+    while (g_now < until) {
+        g_now += 100U;
+        chain.h2.clock();
+    }
+    CHECK(hostS3.received(NET_SUBFUNC::ROAM_CALL_SETUP).empty());
+
+    // the confirmation was lost: the new serving host retransmits its success and is confirmed once
+    hostS3.send(success(atS3));
+    CHECK(hostS3.received(NET_SUBFUNC::ROAM_CALL_CONFIRM).size() == 1U);
+    CHECK(s3.calls.connectedCount() == 1U);
+    CHECK(chain.s1.calls.connectedCount() == 1U);
 }

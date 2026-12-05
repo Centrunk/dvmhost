@@ -61,18 +61,23 @@ namespace network
         /**
          * @brief Retransmission schedule of one unanswered ROAMING request: first after ROAM_RETRANSMIT_T1_MS, then at
          *  intervals doubling up to ROAM_RETRANSMIT_T2_MS, until the request is answered or its transaction times out.
-         *  A retransmission repeats the encoded request exactly, transaction ID included.
+         *  A call setup's schedule doubles without the ROAM_RETRANSMIT_T2_MS limit, as the INVITE rule (timer A) BACA
+         *  invokes for call control does. A retransmission repeats the encoded request exactly, transaction or segment
+         *  ID included.
          * @ingroup network_core
          */
         struct DVM_COMMON_API RetransmitTimer {
             uint64_t nextMs = 0U;                       //!< Time of the next retransmission in milliseconds (0 when stopped).
             uint32_t intervalMs = 0U;                   //!< Interval that led to nextMs, in milliseconds.
+            bool capped = true;                         //!< Flag indicating the interval stops doubling at
+                                                        //!<  ROAM_RETRANSMIT_T2_MS (false for a call setup).
 
             /**
              * @brief Starts the schedule for a request sent now.
              * @param nowMs Current time in milliseconds.
+             * @param capT2 Flag indicating the interval stops doubling at ROAM_RETRANSMIT_T2_MS; false for a call setup.
              */
-            void start(uint64_t nowMs);
+            void start(uint64_t nowMs, bool capT2 = true);
             /**
              * @brief Stops the schedule.
              */
@@ -117,7 +122,8 @@ namespace network
              * @param nowMs Current time in milliseconds.
              * @param[out] rspSubFunc Sub-function of the answer; written only on success.
              * @param[out] rsp Encoded answer; written only on success.
-             * @returns bool True if the same request was answered within ROAM_ANSWER_HOLD_MS; otherwise, false.
+             * @returns bool True if the same request was answered within ROAM_ANSWER_HOLD_MS; otherwise, false. An empty
+             *  rsp means the request was handled without an answer, and its retransmission is dropped.
              */
             bool find(uint64_t linkKey, uint8_t subFunc, const uint8_t* request, uint32_t length, uint64_t nowMs, uint8_t& rspSubFunc,
                 std::vector<uint8_t>& rsp) const;
@@ -127,7 +133,7 @@ namespace network
              * @param subFunc Request sub-function.
              * @param request Request bytes as received (at least the common header).
              * @param rspSubFunc Sub-function of the answer.
-             * @param[in] rsp Encoded answer.
+             * @param[in] rsp Encoded answer; nullptr with rspLength 0 records a request handled without an answer.
              * @param rspLength Answer length in bytes.
              * @param nowMs Current time in milliseconds.
              */
@@ -176,6 +182,77 @@ namespace network
              * @returns bool True if the header is present; otherwise, false.
              */
             static bool readTxnId(const uint8_t* request, uint32_t length, uint32_t& txnId);
+        };
+
+        // ---------------------------------------------------------------------------
+        //  Class Declaration
+        // ---------------------------------------------------------------------------
+
+        /**
+         * @brief Repeats ROAMING messages that no answer acknowledges (a call release, or a failed call setup result
+         *  sent after a provisional answer) on the RetransmitTimer schedule until a fixed window ends, as a request is
+         *  retransmitted while no final response arrives. The receiver ignores a copy of a message it has handled. Not
+         *  thread safe; the owner serializes access.
+         * @ingroup network_core
+         */
+        class DVM_COMMON_API P25RoamingRepeatList {
+        public:
+            /**
+             * @brief One repeat that is due.
+             * @ingroup network_core
+             */
+            struct Repeat {
+                uint64_t linkKey = 0U;                  //!< Key of the link the message is sent on (0 where there is one link).
+                uint8_t subFunc = 0U;                   //!< Sub-function.
+                std::vector<uint8_t> bytes;             //!< Encoded message, repeated unchanged.
+            };
+
+            /**
+             * @brief Initializes a new instance of the P25RoamingRepeatList class.
+             * @param maxEntries Most messages held; the oldest is dropped to make room for a new one.
+             */
+            explicit P25RoamingRepeatList(uint32_t maxEntries);
+
+            /**
+             * @brief Adds a message sent now to be repeated.
+             * @param linkKey Key of the link the message was sent on (0 where there is one link).
+             * @param subFunc Sub-function.
+             * @param[in] bytes Encoded message.
+             * @param length Message length in bytes.
+             * @param nowMs Current time in milliseconds.
+             * @param windowMs Time the message is repeated for, in milliseconds.
+             */
+            void add(uint64_t linkKey, uint8_t subFunc, const uint8_t* bytes, uint32_t length, uint64_t nowMs, uint32_t windowMs);
+            /**
+             * @brief Collects the repeats due now and drops the messages whose window has ended.
+             * @param nowMs Current time in milliseconds.
+             * @returns std::vector<Repeat> Repeats to send now, in the order the messages were added.
+             */
+            std::vector<Repeat> due(uint64_t nowMs);
+            /**
+             * @brief Drops every message repeated on a link.
+             * @param linkKey Link key.
+             */
+            void eraseLink(uint64_t linkKey);
+            /**
+             * @brief Gets the number of messages held.
+             * @returns size_t Message count.
+             */
+            size_t size() const { return m_entries.size(); }
+
+        private:
+            /**
+             * @brief One message being repeated.
+             * @ingroup network_core
+             */
+            struct Entry {
+                Repeat repeat;                          //!< Message and link.
+                RetransmitTimer resend;                 //!< Repeat schedule.
+                uint64_t untilMs = 0U;                  //!< End of the window in milliseconds.
+            };
+
+            uint32_t m_maxEntries;                      //!< Most messages held.
+            std::deque<Entry> m_entries;                //!< Messages in the order they were added.
         };
     } // namespace roaming
 } // namespace network

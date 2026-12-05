@@ -345,7 +345,7 @@ TEST_CASE("FNE with privateCallRouting off sets up a roaming unit-to-unit call b
     CHECK(frames[0U].peerId == SITE_B);
 }
 
-TEST_CASE("FNE ignores a repeated CALL_SETUP on an open segment and keeps one call record", "[p25][fne][roaming][u2u][call][uncovered]")
+TEST_CASE("FNE forwards a repeated CALL_SETUP on an open segment unchanged and keeps one call record", "[p25][fne][roaming][u2u][call][uncovered]")
 {
     UncoveredFNEHarness harness;
     setUpCallControl(harness, true);
@@ -365,9 +365,13 @@ TEST_CASE("FNE ignores a repeated CALL_SETUP on an open segment and keeps one ca
     CHECK(out[0U].peerId == LINK_911);
     CHECK(harness.traffic.roamingCall()->callCount() == 1U);
 
-    // the same setup again (a host retry on the same segment) is ignored: nothing is sent and no record is added
+    // the same setup again (a host retransmission on the same segment) before any answer goes on along the same route
+    //  unchanged, and no record is added
+    const std::vector<uint8_t> first = out[0U].data;
     out = deliverCall(harness, siteB, setup);
-    CHECK(out.empty());
+    REQUIRE(out.size() == 1U);
+    CHECK(out[0U].peerId == LINK_911);
+    CHECK(out[0U].data == first);
     CHECK(harness.traffic.roamingCall()->callCount() == 1U);
 
     // a cancel from the calling site releases that one record toward the called serving system

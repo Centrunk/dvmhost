@@ -244,7 +244,7 @@ TIA-102.BACA-B-2 5.5 (general requirements 1 and 11, Table 58 defaults).
 | Timer | Value | Use |
 | --- | --- | --- |
 | T1 | 500 ms | First retransmission of an unanswered request |
-| T2 | 4 s | Longest interval between retransmissions; the interval doubles from T1 up to T2 |
+| T2 | 4 s | Longest interval between retransmissions; the interval doubles from T1 up to T2 (not for a call setup, below) |
 | Host transaction | 5 s (`roamingHomeTimeout`) | Host gives up; retransmissions at 0.5, 1.5 and 3.5 s |
 | FNE transaction | 10 s | FNE gives up; retransmissions at 0.5, 1.5, 3.5 and 7.5 s |
 | Answer hold | 32 s | A receiver answers a retransmission from its kept answer for this long |
@@ -292,11 +292,47 @@ serving RFSS, or on one of its own sites, answers a Not Confirmed registration
 releases the roamer behind it with a Roamed Home Deregistration, as a host does whose own refresh
 draws that answer. The home side sends nothing on link up.
 
-**Not retransmitted.** Unit call setup and release, group call setup and supplementary data requests
-are not retransmitted by this mechanism: their own timers answer a lost message (call setup 32 s and
-group call setup 5 s deny the call, the call idle timer of 40 s clears a call whose release was lost,
-and the supplementary data end-to-end timers answer the caller). A PTT request already repeats every
-500 ms (Trequest) until answered or 1 s passes. Host group affiliation reports repeat every 60 s.
+**Call control and supplementary data.** The same delivery applies to unit call control, group call
+control and supplementary data, with the bytes, segment ID or transaction ID, and every timer
+unchanged; only the copies are new.
+
+- Unit call setup. The calling serving host retransmits its `CALL_SETUP`, and a home its in-call
+  roaming `CALL_SETUP`, until a `CALL_PROGRESS` or `CALL_RESULT` arrives. The interval doubles from T1
+  without the T2 limit, as the call setup (INVITE) rule BACA invokes does: copies at 0.5, 1.5, 3.5,
+  7.5, 15.5 and 31.5 s inside the 32 s setup timer. Each FNE holding the segment answers a copy with
+  the last `CALL_PROGRESS` or the successful `CALL_RESULT` it sent back, or, while none has come,
+  sends its own setup on again along the same route.
+- Unit call success. The sender of a successful `CALL_RESULT` (the called serving host, or the new
+  serving host of an in-call roaming segment) retransmits it on the T1/T2 schedule until
+  `CALL_CONFIRM` arrives, inside the 32 s confirmation timer. An FNE that has sent the confirmation
+  sends it again; one still waiting for it relays the success again.
+- Unit call end. A `CALL_RELEASE`, and a failed `CALL_RESULT` sent after a `CALL_PROGRESS`, have no
+  answer, so the host or FNE that sends one repeats it on the T1/T2 schedule within its transaction
+  time (host 5 s, FNE 10 s), hop by hop. A receiver drops a copy of a release it has handled, and once
+  a call record is gone answers a copy of its setup with the failure it sent or drops it when the call
+  ended otherwise. No copy causes a second ring, grant, call record or release on air.
+- Group call. The serving FNE retransmits its `GRP_CALL_SETUP`, and the group home its invitation, on
+  the call setup schedule until `GRP_CALL_RESULT` arrives, inside the 5 s setup timer (copies at 0.5,
+  1.5 and 3.5 s). The group home and the serving FNE answer a copy of a setup with the answer they
+  gave. The FNE that originates a `GRP_CALL_RELEASE` repeats it within the FNE transaction time. A
+  transit FNE relays a copy of a release it relayed along the same route with the same bytes for 32 s
+  after the segment ended, drops one from the far end (which released too), refuses one from any
+  other link, and answers a copy of a setup it relayed a failure for with that failure. PTT messages
+  are unchanged: a PTT request already repeats every 500 ms (Trequest) until answered or 1 s passes.
+- Supplementary data. The requesting host retransmits its `SD_REQ` on the T1/T2 schedule within its
+  5 s request time until the `SD_RSP` arrives. An FNE with the transaction open sends each leg still
+  waiting its own request again, unchanged; one that has answered answers again, from the
+  transaction while it lingers (3.8 s) and from its kept answer for 32 s after. A destination host
+  answers a copy of a delivery it holds without delivering it again. `SD_SRSP` has no answer and is
+  sent once, as before.
+
+A copy is recognized by its bytes and the link it arrives on. The same bytes from another link are a
+new message and get every check a new message gets (a transit FNE's link rule included). The kept
+answers and repeats are bounded (32768 entries at an FNE, 1024 at a host), expire after 32 s and the
+transaction time, and are discarded when their link goes down. When every copy is lost the timers
+end the call or answer the requester exactly as before: call setup 32 s, group call setup 5 s, the
+supplementary data end-to-end timers, and the call idle timer of 40 s for a call whose every release
+copy was lost. Host group affiliation reports repeat every 60 s.
 
 **Older peers.** Nothing changes on the wire, so a peer without this change interoperates. Toward
 it: a home answers a retransmitted Serving Registration the same as before (it already did), and
@@ -307,6 +343,15 @@ change processes a retransmitted Forced Query again (a second U_REG_CMD) and a r
 Deregistration again (a roamer that re-registered in the meantime would be released; the serving FNE
 stops retransmitting as soon as it relays a new registration of that SU). An older FNE does not
 resynchronize when a link comes up.
+
+Call control and supplementary data copies go only over links that negotiated roaming (and, for call
+control, call control between FNEs or with the host), so a peer without roaming receives none. A
+roaming peer built before this change takes a copy without acting twice while it still holds the call
+or transaction: it ignores a repeated unit call setup on an open segment, answers a repeated group
+call setup again and answers or ignores a repeated supplementary data request. It does not keep
+answers after a call or transaction ends, so a copy that reaches it later is taken as a new request,
+and it does not repeat its own releases. Hosts and FNEs that exchange call control should therefore
+run the same revision.
 
 ## Admission order
 
@@ -880,7 +925,8 @@ set up by call control goes to the network either, even where both units have ad
 roamer of this system called at a site of its home system): a request between the two units of
 such a call is answered by the call (granted on its voice channel once it is established,
 acknowledged again when it repeats this host's own setup, otherwise denied `DENY_SVC_IN_USE`) and
-never starts a local availability check.
+never starts a local availability check. The host retransmits its own call control messages and
+answers copies from the FNE as described under Delivery: retransmission and resynchronization.
 
 Calling serving (a Unit-to-Unit Voice Service Request with a roaming or foreign party):
 
@@ -1340,14 +1386,15 @@ last unsuccessful response, and when none answered at all (every one refused or 
 | --- | --- | --- | --- |
 | SD_End2End_Timeout | 3.8 s | Calling serving FNE | `SDE_DOWNSTREAM_TIMEOUT` to the host. |
 | SD_CalledHome_Timeout | 3.5 s | Destination home | `SDE_RESPONSE_TIMEOUT` back, and as a secondary to the servings. |
-| SD_CalledServing_Timeout | 3.8 s | Every FNE after answering | A secondary response is relayed only within it; repeats of the request are answered again within it. |
+| SD_CalledServing_Timeout | 3.8 s | Every FNE after answering | A secondary response is relayed only within it; repeats of the request are answered again within it, and from the kept answer for 32 s after. |
 | Local timeout | 3.0 s | Destination serving FNE | A host that has not answered counts as `SDE_UNSUCCESSFUL_FWD`. |
 | Relay guard | 10 s | Calling home, transit | `SDE_DOWNSTREAM_TIMEOUT` back. |
 
 A link that goes down fails every leg on it (`SDE_DOWNSTREAM_TIMEOUT` toward the source) and
 drops transactions that arrived on it. A request repeated on the same hop is answered again once
-answered and ignored while open; the same tag arriving on another hop for the same role is dropped
-with a warning. There are no application-level retries.
+answered and sent again, unchanged, on every leg still waiting while open; the same tag arriving on
+another hop for the same role is dropped with a warning. The requesting host retransmits its request
+until answered (see Delivery: retransmission and resynchronization); nothing else retries.
 
 ### Radio inhibit and uninhibit between systems
 

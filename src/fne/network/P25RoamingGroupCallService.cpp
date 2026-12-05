@@ -43,7 +43,13 @@ P25RoamingGroupCallService::P25RoamingGroupCallService(P25RoamingService* roamin
     m_transit(),
     m_nextId(0U),
     m_voiceWarned(),
-    m_denied()
+    m_denied(),
+    m_transitEnded(),
+    m_answers(ROAM_FNE_ANSWER_CACHE_MAX),
+    m_repeats(ROAM_FNE_ANSWER_CACHE_MAX),
+    m_received(),
+    m_receivedSubFunc(0U),
+    m_nowMs(0U)
 {
     assert(roaming != nullptr);
     assert(host != nullptr);
@@ -154,7 +160,16 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
             return;
         }
 
-        handleHome(actions, ingress, msg, known, profile, registered, nowMs);
+        m_nowMs = nowMs;
+        m_received.assign(data, data + length);
+        m_receivedSubFunc = subFunc;
+        if (!answeredBefore(actions, ingress, subFunc)) {
+            handleHome(actions, ingress, msg, known, profile, registered, nowMs);
+            if (subFunc == NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) {
+                m_answers.store(ingress.key(), subFunc, m_received, 0U, nullptr, 0U, nowMs);
+            }
+        }
+        m_received.clear();
     }
     else if (msg.serving == own) {
         // the group home invites on the link its successful answer to this FNE's registration came back on; an
@@ -167,7 +182,16 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
             return;
         }
 
-        handleServing(actions, ingress, msg, interest, nowMs);
+        m_nowMs = nowMs;
+        m_received.assign(data, data + length);
+        m_receivedSubFunc = subFunc;
+        if (!answeredBefore(actions, ingress, subFunc)) {
+            handleServing(actions, ingress, msg, interest, nowMs);
+            if (subFunc == NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) {
+                m_answers.store(ingress.key(), subFunc, m_received, 0U, nullptr, 0U, nowMs);
+            }
+        }
+        m_received.clear();
     }
     else {
         P25RoamingLink homeLink, servingLink;
@@ -186,7 +210,13 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
             return;
         }
 
-        handleTransit(actions, ingress, msg, homeLink, hasHome, servingLink, hasServing, nowMs);
+        m_nowMs = nowMs;
+        m_received.assign(data, data + length);
+        m_receivedSubFunc = subFunc;
+        if (!answeredBefore(actions, ingress, subFunc)) {
+            handleTransit(actions, ingress, msg, homeLink, hasHome, servingLink, hasServing, nowMs);
+        }
+        m_received.clear();
     }
 
     runActions(actions);
@@ -256,12 +286,18 @@ void P25RoamingGroupCallService::linkDown(const P25RoamingLink& link)
                 rel.serving = seg.serving;
                 rel.scope = GroupReleaseScope::SEGMENT;
                 rel.reason = GroupReleaseReason::LINK_DOWN;
-                queueSend(actions, (seg.towardHome == link) ? seg.towardServing : seg.towardHome, rel);
+                queueRelease(actions, (seg.towardHome == link) ? seg.towardServing : seg.towardHome, rel);
                 it = m_transit.erase(it);
                 continue;
             }
             ++it;
         }
+
+        for (auto it = m_transitEnded.begin(); it != m_transitEnded.end();) {
+            it = (it->second.ingress == link || it->second.egress == link) ? m_transitEnded.erase(it) : std::next(it);
+        }
+        m_answers.eraseLink(link.key());
+        m_repeats.eraseLink(link.key());
     }
 
     runActions(actions);
@@ -309,6 +345,7 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
     ActionList actions;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_nowMs = nowMs;
 
         // group home: hang time, talk spurt loss, invitation timeout, deregistered servings and late entry
         std::vector<uint64_t> hungUp;
@@ -397,7 +434,7 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
                     GroupCallMessage rel = buildServing(seg, own, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE);
                     rel.scope = GroupReleaseScope::SEGMENT;
                     rel.reason = releaseReason;
-                    queueSend(actions, seg.link, rel);
+                    queueRelease(actions, seg.link, rel);
                 }
                 servingEndRequest(actions, seg, true, nowMs);
                 it = m_serving.erase(it);
@@ -451,6 +488,38 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
             }
             ++it;
         }
+
+        // A setup this FNE originated is retransmitted unchanged until answered or timed out (the INVITE rule BACA
+        //  invokes), within the setup timer. A release is repeated within the FNE transaction time, since nothing
+        //  answers it.
+        for (auto& entry : m_homeCalls) {
+            for (auto& seg : entry.second.segments) {
+                HomeSegment& hs = seg.second;
+                if (hs.invited && hs.state == SETTING_UP && !hs.setup.empty() && hs.resend.due(nowMs)) {
+                    queueRoamingSend(actions, m_host, hs.link, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, hs.setup.data(), (uint32_t)hs.setup.size());
+                }
+            }
+        }
+        for (auto& entry : m_serving) {
+            ServingSegment& seg = entry.second;
+            if (seg.state == SETTING_UP && seg.segmentId != 0U && !seg.setup.empty() && seg.resend.due(nowMs)) {
+                queueRoamingSend(actions, m_host, seg.link, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, seg.setup.data(), (uint32_t)seg.setup.size());
+            }
+        }
+        for (const P25RoamingRepeatList::Repeat& repeat : m_repeats.due(nowMs)) {
+            P25RoamingLink link;
+            link.peerId = (uint32_t)(repeat.linkKey & 0xFFFFFFFFULL);
+            link.upstream = (repeat.linkKey >> 32) != 0U;
+            bool fne = false;
+            if (m_roaming->linkCallControl(link, fne) && fne) {
+                queueRoamingSend(actions, m_host, link, repeat.subFunc, repeat.bytes.data(), (uint32_t)repeat.bytes.size());
+            }
+        }
+
+        for (auto it = m_transitEnded.begin(); it != m_transitEnded.end();) {
+            it = (nowMs - it->second.endedMs >= ROAM_ANSWER_HOLD_MS) ? m_transitEnded.erase(it) : std::next(it);
+        }
+        m_answers.expire(nowMs);
 
         for (auto it = m_voiceWarned.begin(); it != m_voiceWarned.end();) {
             it = (nowMs - it->second >= GRP_VOICE_NOTE_LIFETIME_MS) ? m_voiceWarned.erase(it) : std::next(it);
@@ -734,23 +803,81 @@ void P25RoamingGroupCallService::warnVoice(const GroupVoiceFrame& frame, uint64_
 
 void P25RoamingGroupCallService::queueSend(ActionList& actions, const P25RoamingLink& link, const GroupCallMessage& msg) const
 {
+    std::vector<uint8_t> bytes;
+    if (encodeGroup(link, msg, bytes)) {
+        queueRoamingSend(actions, m_host, link, msg.subFunc, bytes.data(), (uint32_t)bytes.size());
+    }
+}
+
+/* Encodes a group call message in the version negotiated on a link. */
+
+bool P25RoamingGroupCallService::encodeGroup(const P25RoamingLink& link, const GroupCallMessage& msg, std::vector<uint8_t>& bytes) const
+{
     uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
-    // encoded in the version negotiated on the link
     GroupCallMessage out = msg;
     out.version = m_roaming->linkVersion(link);
     const uint32_t len = P25RoamingGroupCall::encode(out, buffer, MSG_ROAM_GRP_CALL_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING GROUP CALL, failed to encode subFunc = $%02X, callId = %08X", msg.subFunc, msg.callId);
+        bytes.clear();
+        return false;
+    }
+
+    bytes.assign(buffer, buffer + len);
+    return true;
+}
+
+/* Queues a setup this FNE originates and starts its retransmission. */
+
+void P25RoamingGroupCallService::queueSetup(ActionList& actions, const P25RoamingLink& link, const GroupCallMessage& msg, std::vector<uint8_t>& bytes,
+    RetransmitTimer& resend)
+{
+    if (!encodeGroup(link, msg, bytes)) {
         return;
     }
 
-    queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, len);
+    resend.start(m_nowMs, false);
+    queueRoamingSend(actions, m_host, link, msg.subFunc, bytes.data(), (uint32_t)bytes.size());
+}
+
+/* Queues a GRP_CALL_RELEASE this FNE originates and repeats it. */
+
+void P25RoamingGroupCallService::queueRelease(ActionList& actions, const P25RoamingLink& link, const GroupCallMessage& msg)
+{
+    std::vector<uint8_t> bytes;
+    if (!encodeGroup(link, msg, bytes)) {
+        return;
+    }
+
+    m_repeats.add(link.key(), msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_FNE_PENDING_TIMEOUT_MS);
+    queueRoamingSend(actions, m_host, link, msg.subFunc, bytes.data(), (uint32_t)bytes.size());
+}
+
+/* Answers a retransmitted setup, and drops a retransmitted release already handled. */
+
+bool P25RoamingGroupCallService::answeredBefore(ActionList& actions, const P25RoamingLink& ingress, uint8_t subFunc)
+{
+    if (subFunc != NET_SUBFUNC::ROAM_GRP_CALL_SETUP && subFunc != NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) {
+        return false;
+    }
+
+    uint8_t rspSubFunc = 0U;
+    std::vector<uint8_t> rsp;
+    if (!m_answers.find(ingress.key(), subFunc, m_received.data(), (uint32_t)m_received.size(), m_nowMs, rspSubFunc, rsp)) {
+        return false;
+    }
+
+    if (!rsp.empty()) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u retransmitted setup answered again", linkName(ingress), ingress.peerId);
+        queueRoamingSend(actions, m_host, ingress, rspSubFunc, rsp.data(), (uint32_t)rsp.size());
+    }
+    return true;
 }
 
 /* Queues a GRP_CALL_RESULT answering a setup. */
 
 void P25RoamingGroupCallService::queueResult(ActionList& actions, const P25RoamingLink& link, const GroupCallMessage& setup, uint8_t result,
-    uint8_t flags) const
+    uint8_t flags)
 {
     GroupCallMessage rsp = setup;
     rsp.subFunc = NET_SUBFUNC::ROAM_GRP_CALL_RESULT;
@@ -762,7 +889,16 @@ void P25RoamingGroupCallService::queueResult(ActionList& actions, const P25Roami
             linkName(link), link.peerId, result, setup.sgid.netId, setup.sgid.sysId, setup.sgid.groupId, setup.serving.netId,
             setup.serving.sysId, setup.serving.rfssId);
     }
-    queueSend(actions, link, rsp);
+
+    // a retransmission of the setup gets the same answer without being handled again
+    std::vector<uint8_t> bytes;
+    if (!encodeGroup(link, rsp, bytes)) {
+        return;
+    }
+    if (m_receivedSubFunc == NET_SUBFUNC::ROAM_GRP_CALL_SETUP && !m_received.empty()) {
+        m_answers.store(link.key(), m_receivedSubFunc, m_received, rsp.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs);
+    }
+    queueRoamingSend(actions, m_host, link, rsp.subFunc, bytes.data(), (uint32_t)bytes.size());
 }
 
 /* Queues a host floor denial. */
@@ -850,6 +986,8 @@ void P25RoamingGroupCallService::handleHome(ActionList& actions, const P25Roamin
         if (!seg->invited || seg->state != SETTING_UP) {
             return;
         }
+
+        seg->resend.stop();
 
         if (msg.result == GroupCallResult::SUCCESS) {
             seg->state = ESTABLISHED;
@@ -1063,7 +1201,8 @@ void P25RoamingGroupCallService::homeInvite(ActionList& actions, HomeCall& call,
         LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, inviting serving RFSS $%05X.$%03X RFSS $%02X over %s %u, sgid = $%05X.$%03X.$%04X, segmentId = %08X",
             rec.serving.netId, rec.serving.sysId, rec.serving.rfssId, linkName(rec.link), rec.link.peerId, call.sgid.netId, call.sgid.sysId,
             call.sgid.groupId, seg.segmentId);
-        queueSend(actions, rec.link, setup);
+        HomeSegment& held = call.segments[key];
+        queueSetup(actions, rec.link, setup, held.setup, held.resend);
     }
 }
 
@@ -1194,7 +1333,7 @@ void P25RoamingGroupCallService::homeDropSegment(ActionList& actions, HomeCall& 
         GroupCallMessage rel = buildHome(call, it->second, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE);
         rel.scope = GroupReleaseScope::SEGMENT;
         rel.reason = reason;
-        queueSend(actions, it->second.link, rel);
+        queueRelease(actions, it->second.link, rel);
     }
 
     if (call.floorBusy && !call.floorLocal && call.floorServing == servingKey) {
@@ -1220,7 +1359,7 @@ void P25RoamingGroupCallService::homeRelease(ActionList& actions, uint64_t key, 
         GroupCallMessage rel = buildHome(call, seg.second, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE);
         rel.scope = GroupReleaseScope::CALL;
         rel.reason = reason;
-        queueSend(actions, seg.second.link, rel);
+        queueRelease(actions, seg.second.link, rel);
     }
 
     m_homeCalls.erase(it);
@@ -1297,6 +1436,7 @@ void P25RoamingGroupCallService::handleServing(ActionList& actions, const P25Roa
     switch (msg.subFunc) {
     case NET_SUBFUNC::ROAM_GRP_CALL_RESULT:
     {
+        seg.resend.stop();
         if (seg.state != SETTING_UP) {
             return;
         }
@@ -1471,7 +1611,8 @@ bool P25RoamingGroupCallService::servingStart(ActionList& actions, const SGID& s
         setup.serviceOptions = request.serviceOptions;
         LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, segment setup to %s %u, sgid = $%05X.$%03X.$%04X, segmentId = %08X, srcId = %u",
             linkName(homeLink), homeLink.peerId, sgid.netId, sgid.sysId, sgid.groupId, seg.segmentId, request.talker.unitId);
-        queueSend(actions, homeLink, setup);
+        m_nowMs = nowMs;
+        queueSetup(actions, homeLink, setup, seg.setup, seg.resend);
         m_serving[key] = seg;
         return true;
     }
@@ -1502,6 +1643,25 @@ void P25RoamingGroupCallService::handleTransit(ActionList& actions, const P25Roa
     auto it = m_transit.find(tk);
     P25RoamingLink egress;
     if (it == m_transit.end()) {
+        // A retransmitted release goes on along the route the first copy took, once the relayed segment is gone. A
+        //  release from the far end, which released too, has nothing left to end; one from any other link is refused.
+        auto ended = m_transitEnded.find(tk);
+        if (ended != m_transitEnded.end() && msg.subFunc == NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) {
+            const TransitEnded& rel = ended->second;
+            if (ingress == rel.egress) {
+                return;
+            }
+
+            if (ingress != rel.ingress || m_received != rel.received) {
+                LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u release for a relayed segment it did not end, dropped, segmentId = %08X",
+                    linkName(ingress), ingress.peerId, msg.segmentId);
+                return;
+            }
+
+            queueRoamingSend(actions, m_host, rel.egress, msg.subFunc, rel.relayed.data(), (uint32_t)rel.relayed.size());
+            return;
+        }
+
         if (msg.subFunc != NET_SUBFUNC::ROAM_GRP_CALL_SETUP) {
             LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, %s %u subFunc = $%02X for no relayed segment, sgid = $%05X.$%03X.$%04X, segmentId = %08X",
                 linkName(ingress), ingress.peerId, msg.subFunc, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.segmentId);
@@ -1515,6 +1675,7 @@ void P25RoamingGroupCallService::handleTransit(ActionList& actions, const P25Roa
         seg.callId = msg.callId;
         seg.origin = msg.origin;
         seg.lastActivityMs = nowMs;
+        seg.setup = m_received;
         if (hasHomeLink && ingress == homeLink) {
             // an invitation toward a serving RFSS whose group registration this FNE relayed
             if (!hasServingLink || servingLink == ingress) {
@@ -1602,7 +1763,40 @@ void P25RoamingGroupCallService::handleTransit(ActionList& actions, const P25Roa
         const bool ended = msg.subFunc == NET_SUBFUNC::ROAM_GRP_CALL_RELEASE ||
             (msg.subFunc == NET_SUBFUNC::ROAM_GRP_CALL_RESULT && msg.result != GroupCallResult::SUCCESS);
         if (ended) {
+            GroupCallMessage fwd = msg;
+            fwd.hopCount = msg.hopCount - 1U;
+            std::vector<uint8_t> relayed;
+            if (!encodeGroup(egress, fwd, relayed)) {
+                m_transit.erase(it);
+                return;
+            }
+
+            // kept so that a retransmission is relayed again (a release) or answered again (a setup that failed)
+            if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) {
+                if (m_transitEnded.size() >= ROAM_FNE_ANSWER_CACHE_MAX) {
+                    auto oldest = m_transitEnded.begin();
+                    for (auto e = m_transitEnded.begin(); e != m_transitEnded.end(); ++e) {
+                        if (e->second.endedMs < oldest->second.endedMs) {
+                            oldest = e;
+                        }
+                    }
+                    m_transitEnded.erase(oldest);
+                }
+
+                TransitEnded& rel = m_transitEnded[tk];
+                rel.ingress = ingress;
+                rel.egress = egress;
+                rel.received = m_received;
+                rel.relayed = relayed;
+                rel.endedMs = nowMs;
+            }
+            else if (!seg.setup.empty()) {
+                m_answers.store(egress.key(), NET_SUBFUNC::ROAM_GRP_CALL_SETUP, seg.setup, msg.subFunc, relayed.data(), (uint32_t)relayed.size(), nowMs);
+            }
+
             m_transit.erase(it);
+            queueRoamingSend(actions, m_host, egress, msg.subFunc, relayed.data(), (uint32_t)relayed.size());
+            return;
         }
     }
 

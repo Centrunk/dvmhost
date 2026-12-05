@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <tuple>
 #include <vector>
 
 using namespace network;
@@ -238,6 +239,13 @@ namespace {
                 return false;
             }
 
+            // a datagram lost on the way
+            auto lost = lose.find(std::make_tuple(from, link.key(), subFunc));
+            if (lost != lose.end() && lost->second > 0U) {
+                lost->second--;
+                return true;
+            }
+
             Queued q;
             q.to = it->second.first;
             q.ingress = it->second.second;
@@ -304,6 +312,8 @@ namespace {
         std::vector<std::unique_ptr<Node>> nodes;
         std::map<std::pair<Node*, uint64_t>, std::pair<Node*, P25RoamingLink>> wires;
         std::set<std::pair<Node*, uint64_t>> cut;
+        //! (sending node, egress link key, sub-function) -> number of further sends lost.
+        std::map<std::tuple<Node*, uint64_t, uint8_t>, uint32_t> lose;
         std::deque<Queued> queue;
     };
 
@@ -337,6 +347,36 @@ namespace {
             }
         }
         return n;
+    }
+
+    /**
+     * @brief Gets a node's sends of a sub-function on a link, as encoded.
+     * @param node Node.
+     * @param subFunc Sub-function.
+     * @param link Link.
+     * @returns std::vector<std::vector<uint8_t>> Message bytes.
+     */
+    std::vector<std::vector<uint8_t>> sends(const Node& node, uint8_t subFunc, const P25RoamingLink& link)
+    {
+        std::vector<std::vector<uint8_t>> out;
+        for (const Sent& s : node.sent) {
+            if (s.subFunc == subFunc && s.link == link) {
+                out.push_back(s.data);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * @brief Runs the network clock in 100 ms steps.
+     * @param net Network.
+     * @param ms Milliseconds to advance.
+     */
+    void advance(Net& net, uint64_t ms)
+    {
+        for (uint64_t t = 0U; t < ms; t += 100U) {
+            net.clock(100U);
+        }
     }
 
     /**
@@ -1117,4 +1157,164 @@ TEST_CASE("Group home creates no call for a link that went down while the group 
     CHECK(star.home.calls.homeCallCount() == 0U);
     CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 0U);
     CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.homeToS1) == 0U);
+}
+
+// ---------------------------------------------------------------------------
+//  Retransmission
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Group call setup lost toward the group home is retransmitted and makes one segment", "[p25][fne][roaming][grpcall][retransmit]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+    star.net.lose[std::make_tuple(&star.s1, star.s1Up.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_SETUP)] = 1U;
+
+    star.s1Talks();
+    CHECK(star.home.calls.homeSegmentCount(SG) == 0U);
+
+    // the serving FNE retransmits the same bytes after the first interval
+    star.net.clock(ROAM_RETRANSMIT_T1_MS);
+    const std::vector<std::vector<uint8_t>> setups = sends(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up);
+    REQUIRE(setups.size() == 2U);
+    CHECK(setups[1U] == setups[0U]);
+    CHECK(star.home.calls.homeSegmentCount(SG) == 2U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+
+    // answered: nothing more is sent
+    advance(star.net, ROAM_GRP_CALL_SETUP_TIMEOUT_MS);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up) == 2U);
+}
+
+TEST_CASE("Group call result lost toward the serving FNE: the retransmitted setup gets the same answer", "[p25][fne][roaming][grpcall][retransmit]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+    star.net.lose[std::make_tuple(&star.home, star.homeToS1.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_RESULT)] = 1U;
+
+    star.s1Talks();
+    CHECK(star.home.calls.homeSegmentCount(SG) == 2U);
+    CHECK(star.s1.calls.servingSegmentCount() == 1U);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_REQUEST, star.s1Up) == 0U);
+
+    star.net.clock(ROAM_RETRANSMIT_T1_MS);
+    const std::vector<std::vector<uint8_t>> results = sends(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.homeToS1);
+    REQUIRE(results.size() == 2U);
+    CHECK(results[1U] == results[0U]);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+}
+
+TEST_CASE("Group home retransmits a lost invitation, and gives up as before when every copy is lost", "[p25][fne][roaming][grpcall][retransmit]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+
+    SECTION("First_Copy_Lost") {
+        star.net.lose[std::make_tuple(&star.home, star.homeToS2.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_SETUP)] = 1U;
+        star.s1Talks();
+        CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s2Up) == 0U);
+
+        star.net.clock(ROAM_RETRANSMIT_T1_MS);
+        const std::vector<std::vector<uint8_t>> invites = sends(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2);
+        REQUIRE(invites.size() == 2U);
+        CHECK(invites[1U] == invites[0U]);
+        CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s2Up) == 1U);
+        CHECK(star.s2.calls.servingSegmentCount() == 1U);
+
+        advance(star.net, ROAM_GRP_CALL_SETUP_TIMEOUT_MS);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2) == 2U);
+        CHECK(star.home.calls.homeSegmentCount(SG) == 2U);
+    }
+
+    SECTION("Every_Copy_Lost") {
+        star.net.lose[std::make_tuple(&star.home, star.homeToS2.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_SETUP)] = 100U;
+        star.s1Talks();
+        advance(star.net, ROAM_GRP_CALL_SETUP_TIMEOUT_MS - 100U);
+
+        // the copies at 0.5, 1.5 and 3.5 s, then the same timeout as without retransmission
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2) == 4U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS2) == 0U);
+        advance(star.net, 200U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2) == 4U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS2) == 1U);
+        CHECK(star.home.calls.homeSegmentCount(SG) == 1U);
+        CHECK(star.s2.calls.servingSegmentCount() == 0U);
+    }
+}
+
+TEST_CASE("Group call release lost behind a transit FNE is repeated along the same route; a copy from another link is refused",
+    "[p25][fne][roaming][grpcall][transit][retransmit]")
+{
+    Net net;
+    Node& home = net.add(SYS_HOME);
+    Node& transit = net.add(SYS_TRANSIT);
+    Node& s1 = net.add(SYS_S1);
+    home.groups[SG.groupId] = profileOf();
+    P25RoamingGroupSystem allowed;
+    allowed.netId = WACN;
+    allowed.sysId = SYS_S1;
+    allowed.talkgroups = { SG.groupId };
+    home.mobility.setGroupSystems({ allowed });
+    P25RoamingPeerSystem relay;
+    relay.peerId = 2005U;
+    relay.netId = WACN;
+    relay.sysId = SYS_TRANSIT;
+    relay.behind = { RfssIdentity{ WACN, SYS_S1, 0x00U } };
+    home.mobility.setPinnedSystems({ relay });
+    net.connect(home, 2005U, transit);
+    net.connect(transit, 2101U, s1);
+    const P25RoamingLink homeToTransit = { 2005U, false };
+    const P25RoamingLink transitUp = { 2005U, true };
+    const P25RoamingLink transitToS1 = { 2101U, false };
+
+    REQUIRE(s1.mobility.groupAffiliation(SG, TALKER_PEER, 0x0007D1U, net.now));
+    net.pump();
+
+    // a setup lost beyond the transit FNE is retransmitted through it along the same route
+    net.lose[std::make_tuple(&transit, transitUp.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_SETUP)] = 1U;
+    voice(net, s1, P25RoamingLink{ TALKER_PEER, false }, false, 0x8100U, s1.unit(0x7D1U));
+    CHECK(home.calls.homeSegmentCount(SG) == 0U);
+    net.clock(ROAM_RETRANSMIT_T1_MS);
+    CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, transitUp) == 2U);
+    CHECK(home.calls.homeSegmentCount(SG) == 1U);
+    CHECK(FNETestHooks::groupCallTransitSegmentCount(transit.calls) == 1U);
+    voice(net, s1, P25RoamingLink{ TALKER_PEER, false }, false, 0x8100U, s1.unit(0x7D1U), 0U, true);
+
+    // the call hangs up at the group home; the transit FNE's relay of the release is lost
+    net.lose[std::make_tuple(&transit, transitToS1.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_RELEASE)] = 1U;
+    for (uint32_t i = 0U; i < 400U && home.calls.homeSegmentCount(SG) != 0U; i++) {
+        net.clock(100U);
+    }
+    REQUIRE(home.calls.homeSegmentCount(SG) == 0U);
+    CHECK(FNETestHooks::groupCallTransitSegmentCount(transit.calls) == 0U);
+    CHECK(s1.calls.servingSegmentCount() == 1U);
+
+    // the group home's repeat is relayed again with the bytes of the first relay, and the serving FNE ends its segment
+    advance(net, ROAM_RETRANSMIT_T1_MS);
+    CHECK(s1.calls.servingSegmentCount() == 0U);
+    const std::vector<std::vector<uint8_t>> relayed = sends(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, transitToS1);
+    REQUIRE(relayed.size() == 2U);
+    CHECK(relayed[1U] == relayed[0U]);
+
+    // the same release arriving at the transit FNE on a third link is not relayed
+    const P25RoamingLink other = { 2999U, false };
+    transit.mobility.linkUp(other, true, true, WACN, 0x777U, true);
+    const std::vector<std::vector<uint8_t>> fromHome = sends(home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, homeToTransit);
+    REQUIRE_FALSE(fromHome.empty());
+    const size_t before = count(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE);
+    transit.calls.process(other, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, fromHome[0U].data(), (uint32_t)fromHome[0U].size(), net.now);
+    net.pump();
+    CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) == before);
+
+    // the repeats end with the window, every one relayed unchanged and none of them acted on twice
+    advance(net, 2U * ROAM_FNE_PENDING_TIMEOUT_MS);
+    const size_t settled = count(home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, homeToTransit);
+    CHECK(settled <= 5U);
+    CHECK(sends(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, transitToS1).size() == settled);
+    advance(net, ROAM_FNE_PENDING_TIMEOUT_MS);
+    CHECK(count(home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, homeToTransit) == settled);
 }

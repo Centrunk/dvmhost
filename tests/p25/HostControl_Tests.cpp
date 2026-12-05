@@ -50,6 +50,7 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -7202,9 +7203,13 @@ TEST_CASE("P25 control channel host takes in-call roaming segments of unit call 
         CHECK(result.initialTx == CallInitialTx::CALLED);
         CHECK(HostTestHooks::p25IsU2UGranted(*harness.m_control, 0U, 1001U));
 
-        // a repeated setup is not answered again
+        // a repeated setup is answered again with the same result, and nothing else changes
         injectCall(harness, setup);
-        CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size() == 1U);
+        const std::vector<CallMessage> results = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        REQUIRE(results.size() == 2U);
+        CHECK(results[1U].segmentId == results[0U].segmentId);
+        CHECK(results[1U].result == CallResult::SUCCESS);
+        checkNothingAired();
 
         // the confirm grants with the called unit, which the home chose to talk first, as source
         confirmOn(setup);
@@ -7588,7 +7593,16 @@ TEST_CASE("P25 unit call control keeps its calls consistent while the RF thread 
     CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
     CHECK_FALSE(HostTestHooks::p25IsGranted(*harness.m_control, 1003U));
     CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() - setupsBefore == ITERATIONS);
-    CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).size() - releasesBefore == ITERATIONS);
+    // a release is repeated unchanged while its window runs, so each is counted once by its bytes (the number of
+    //  repeats depends on how the two threads interleave)
+    std::set<std::vector<uint8_t>> distinct;
+    size_t releaseIndex = 0U;
+    for (const auto& write : harness.network()->roamingWrites()) {
+        if (write.subFunc == network::NET_SUBFUNC::ROAM_CALL_RELEASE && releaseIndex++ >= releasesBefore) {
+            distinct.insert(write.data);
+        }
+    }
+    CHECK(distinct.size() == ITERATIONS);
     const std::vector<CallMessage> results = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
     REQUIRE(results.size() - resultsBefore == ITERATIONS);
     CHECK(std::all_of(results.begin() + resultsBefore, results.end(), [](const CallMessage& msg) { return msg.result == CallResult::SUCCESS; }));
@@ -10940,5 +10954,186 @@ TEST_CASE("P25 host encodes its ROAMING messages in the version the FNE link neg
             INFO("subFunc $" << std::hex << (uint32_t)write.subFunc);
             CHECK(write.data[0U] == 1U);
         }
+    }
+}
+
+/**
+ * @brief Gets every captured ROAMING write of a sub-function, as encoded.
+ * @param harness Harness.
+ * @param subFunc ROAMING sub-function.
+ * @returns std::vector<std::vector<uint8_t>> Message bytes, in write order.
+ */
+static std::vector<std::vector<uint8_t>> roamingWritesOf(P25HostHarness& harness, uint8_t subFunc)
+{
+    std::vector<std::vector<uint8_t>> out;
+    for (const auto& write : harness.network()->roamingWrites()) {
+        if (write.subFunc == subFunc) {
+            out.push_back(write.data);
+        }
+    }
+
+    return out;
+}
+
+/**
+ * @brief Runs the host's roaming clocks in 100 ms steps.
+ * @param harness Harness.
+ * @param ms Milliseconds to advance.
+ */
+static void clockRoamingSteps(P25HostHarness& harness, uint32_t ms)
+{
+    for (uint32_t t = 0U; t < ms; t += 100U) {
+        HostTestHooks::p25ClockU2U(*harness.m_control, 100U);
+    }
+}
+
+TEST_CASE("P25 host retransmits unit call control messages until they are answered", "[p25][host][roaming][u2u][unitcall][retransmit]")
+{
+    using namespace network::roaming;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareUnitCall(harness);
+    const uint32_t roamer = registerRoamerOf(harness, 0x002U, 1002U);
+    drainTSBKs(*harness.m_control);
+    const SUID own = { 0xBB800U, 0x001U, 1001U };
+    const SUID far = { 0xBB800U, 0x003U, 3000U };
+    uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
+
+    SECTION("Calling_Setup_Until_A_Provisional_Answer") {
+        buildUUVchRequest(roamer, 1001U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        drainTSBKs(*harness.m_control);
+        REQUIRE(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() == 1U);
+        const CallMessage setup = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP);
+
+        // the same bytes after T1, then at doubling intervals
+        HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_RETRANSMIT_T1_MS - 1U);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() == 1U);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 1U);
+        std::vector<std::vector<uint8_t>> setups = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP);
+        REQUIRE(setups.size() == 2U);
+        CHECK(setups[1U] == setups[0U]);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 2U * ROAM_RETRANSMIT_T1_MS);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() == 3U);
+
+        // a provisional answer ends the retransmission
+        CallMessage progress = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_PROGRESS);
+        progress.progress = CallProgress::RINGING;
+        injectCall(harness, progress);
+        clockRoamingSteps(harness, 20000U);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() == 3U);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+    }
+
+    SECTION("Calling_Setup_Every_Copy_Lost_Times_Out_As_Before") {
+        buildUUVchRequest(roamer, 1001U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        drainTSBKs(*harness.m_control);
+
+        // copies at 0.5, 1.5, 3.5, 7.5, 15.5 and 31.5 s inside the unchanged call setup timer
+        clockRoamingSteps(harness, ROAM_CALL_SETUP_TIMEOUT_MS - 100U);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() == 7U);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+        clockRoamingSteps(harness, 1100U);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() == 7U);
+    }
+
+    SECTION("Called_Serving_Success_Until_Confirmed_And_A_Repeated_Setup_Is_Answered_Again") {
+        const CallMessage setup = calledServingSetup(far, own, true);
+        injectCall(harness, setup);
+        REQUIRE(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size() == 1U);
+
+        HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_RETRANSMIT_T1_MS);
+        std::vector<std::vector<uint8_t>> results = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        REQUIRE(results.size() == 2U);
+        CHECK(results[1U] == results[0U]);
+
+        // the FNE's copy of the setup gets the success again and makes no second call
+        injectCall(harness, setup);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size() == 3U);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 1U);
+
+        CallMessage confirm = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        confirm.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        injectCall(harness, confirm);
+        drainTSBKs(*harness.m_control);
+        clockRoamingSteps(harness, 10000U);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT).size() == 3U);
+    }
+
+    SECTION("Release_Repeats_Within_The_Host_Window_And_A_Copy_Changes_Nothing") {
+        const CallMessage setup = calledServingSetup(far, own, true);
+        injectCall(harness, setup);
+
+        // the FNE's release, and a copy of it, end the call once
+        CallMessage release = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        release.direction = CallReleaseDir::TOWARD_CALLED;
+        release.reason = CallReleaseReason::NORMAL;
+        injectCall(harness, release);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        const size_t writes = harness.network()->roamingWrites().size();
+        injectCall(harness, release);
+        CHECK(harness.network()->roamingWrites().size() == writes);
+
+        // a retransmission of the setup of the ended call is not a new call
+        injectCall(harness, setup);
+        CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
+        CHECK(harness.network()->roamingWrites().size() == writes);
+
+        // this host's own release is repeated at 0.5, 1.5 and 3.5 s, then no more
+        buildUUVchRequest(roamer, 1001U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        REQUIRE(HostTestHooks::p25UnitCall(*harness.m_control)->processCancel(roamer));
+        REQUIRE(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE).size() == 1U);
+        clockRoamingSteps(harness, 2U * ROAM_DEFAULT_HOME_TIMEOUT_MS);
+        const std::vector<std::vector<uint8_t>> releases = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_CALL_RELEASE);
+        CHECK(releases.size() == 4U);
+        for (const std::vector<uint8_t>& copy : releases) {
+            CHECK(copy == releases[0U]);
+        }
+    }
+}
+
+TEST_CASE("P25 host retransmits a supplementary data request until it is answered", "[p25][host][roaming][sd][retransmit]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    buildCallAlertRequest(9000000U, 1001U, raw);
+    REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+    const SuppDataMessage req = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+    drainTSBKs(*harness.m_control);
+
+    SECTION("Answered_After_A_Copy") {
+        HostTestHooks::p25ClockU2U(*harness.m_control, ROAM_RETRANSMIT_T1_MS);
+        const std::vector<std::vector<uint8_t>> copies = roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_SD_REQ);
+        REQUIRE(copies.size() == 2U);
+        CHECK(copies[1U] == copies[0U]);
+
+        // the answer ends the retransmission, and a second copy of the answer is not acted on
+        answerSd(harness, req, SuppDataResult::SUCCESS);
+        // the destination is a unit of another system, so the acknowledge is aired in its extended format
+        CHECK(airedAMBT(*harness.m_control, TSBKO::IOSP_ACK_RSP));
+        answerSd(harness, req, SuppDataResult::SUCCESS);
+        CHECK_FALSE(airedAMBT(*harness.m_control, TSBKO::IOSP_ACK_RSP));
+        clockRoamingSteps(harness, 5000U);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_SD_REQ).size() == 2U);
+    }
+
+    SECTION("Every_Copy_Lost_Times_Out_As_Before") {
+        clockRoamingSteps(harness, ROAM_SD_END2END_TIMEOUT_MS + 1500U);
+        CHECK(roamingWritesOf(harness, network::NET_SUBFUNC::ROAM_SD_REQ).size() == 4U);
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        CHECK((*deny)[3U] == ReasonCode::DENY_NO_NET_RSRC_AVAIL);
+        CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 0U);
     }
 }

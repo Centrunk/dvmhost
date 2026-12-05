@@ -18,6 +18,7 @@
 
 #include "Defines.h"
 #include "common/network/roaming/P25RoamingCall.h"
+#include "common/network/roaming/P25RoamingTransaction.h"
 #include "common/p25/lc/TSBK.h"
 #include "common/Timer.h"
 #include "p25/DeferredActions.h"
@@ -319,6 +320,16 @@ namespace p25
             Timer timer;                        //!< State timer.
             uint32_t serial;                    //!< Serial number naming the record while the mutex is released
                                                 //!<  (never on the network).
+            std::vector<uint8_t> setup;         //!< CALL_SETUP this host sent (calling serving of its own setup) or
+                                                //!<  received (a record that answers a setup), as encoded.
+            uint8_t answerSubFunc;              //!< Sub-function of answer (0 when none was sent).
+            std::vector<uint8_t> answer;        //!< A record that answers a setup: the last CALL_PROGRESS or the
+                                                //!<  successful CALL_RESULT sent; the calling serving record of this
+                                                //!<  host's own setup: the CALL_CONFIRM sent. Sent again for a
+                                                //!<  retransmitted CALL_SETUP or CALL_RESULT.
+            network::roaming::RetransmitTimer resend;   //!< Retransmission of the setup until it is answered (calling
+                                                //!<  serving), or of the success until it is confirmed (a record that
+                                                //!<  answers a setup).
 
             /**
              * @brief Initializes a call record.
@@ -337,6 +348,15 @@ namespace p25
         /** @brief Guards m_calls and the counters; never held across an RF or network write, a grant on air or a
          *  grant release. */
         mutable std::mutex m_mutex;
+        /** @brief Time accumulated by clock() in milliseconds (retransmission schedules). */
+        uint64_t m_nowMs;
+        /** @brief Answers to CALL_SETUPs whose record is gone (empty when the call ended without one), and the
+         *  CALL_RELEASEs handled (empty). */
+        network::roaming::P25RoamingAnswerCache m_answers;
+        /** @brief CALL_RELEASEs, and failures sent after a provisional answer, repeated to the FNE. */
+        network::roaming::P25RoamingRepeatList m_repeats;
+        /** @brief CALL_SETUP being handled from the FNE, as received (empty otherwise). */
+        std::vector<uint8_t> m_request;
 
         /**
          * @brief State of a pending unit-to-unit availability transaction.
@@ -451,19 +471,57 @@ namespace p25
          */
         void queueSend(ActionList& actions, const network::roaming::CallMessage& msg);
         /**
-         * @brief Queues CALL_RESULT for a record that answers a setup (called serving or in-call roaming).
+         * @brief Encodes a call control message in the version negotiated on the link.
+         * @param msg Message.
+         * @param[out] bytes Encoded message.
+         * @returns bool True if encoded; otherwise, false.
+         */
+        bool encode(const network::roaming::CallMessage& msg, std::vector<uint8_t>& bytes) const;
+        /**
+         * @brief Sends an encoded call control message to the FNE (caller holds no mutex).
+         * @param subFunc ROAMING sub-function.
+         * @param bytes Encoded message.
+         * @returns bool True if the message was handed to the network; otherwise, false.
+         */
+        bool sendBytes(uint8_t subFunc, const std::vector<uint8_t>& bytes);
+        /**
+         * @brief Queues an encoded call control message to be sent once the mutex is released.
          * @param[in,out] actions Deferred actions.
-         * @param call Call record.
+         * @param subFunc ROAMING sub-function.
+         * @param bytes Encoded message (copied).
+         */
+        void queueBytes(ActionList& actions, uint8_t subFunc, const std::vector<uint8_t>& bytes);
+        /**
+         * @brief Queues the answer of a record that answers a setup and keeps the last provisional or the successful
+         *  answer for a retransmitted setup; a success is retransmitted until it is confirmed.
+         * @param[in,out] actions Deferred actions.
+         * @param[in,out] call Call record.
+         * @param msg CALL_PROGRESS or CALL_RESULT.
+         */
+        void answerSetup(ActionList& actions, Call& call, const network::roaming::CallMessage& msg);
+        /**
+         * @brief Queues CALL_RESULT for a record that answers a setup (called serving or in-call roaming); a failure is
+         *  kept for a retransmitted setup and repeated when a provisional answer went first.
+         * @param[in,out] actions Deferred actions.
+         * @param[in,out] call Call record.
          * @param result Result code (CallResult::E).
          */
-        void sendResult(ActionList& actions, const Call& call, uint8_t result);
+        void sendResult(ActionList& actions, Call& call, uint8_t result);
         /**
-         * @brief Queues CALL_RELEASE for a record in the direction its role releases toward.
+         * @brief Queues CALL_RELEASE for a record in the direction its role releases toward, and repeats it, since no
+         *  answer acknowledges it.
          * @param[in,out] actions Deferred actions.
          * @param call Call record.
          * @param reason Release reason (CallReleaseReason::E).
          */
         void sendRelease(ActionList& actions, const Call& call, uint8_t reason);
+        /**
+         * @brief Answers a retransmitted CALL_SETUP for a record already held with the answer last sent, and otherwise
+         *  ignores it.
+         * @param[in,out] actions Deferred actions.
+         * @param it Record.
+         */
+        void repeatedSetup(ActionList& actions, std::vector<Call>::iterator it);
         /**
          * @brief Queues a deny response to the calling unit of a calling serving record.
          * @param[in,out] actions Deferred actions.
