@@ -49,6 +49,8 @@ P25RoamingSuppDataService::P25RoamingSuppDataService(P25RoamingService* roaming,
     m_interestHome(),
     m_interestTransit(),
     m_interestRelay(),
+    m_interestDeregs(),
+    m_interestAnswers(ROAM_FNE_ANSWER_CACHE_MAX),
     m_inhibitSystems()
 {
     assert(roaming != nullptr);
@@ -137,7 +139,17 @@ void P25RoamingSuppDataService::process(const P25RoamingLink& ingress, uint8_t s
                 return;
             }
 
-            handleInterest(actions, ingress, ingressFne, msg, groupHomed, nowMs);
+            // a retransmission of a request already answered gets the same answer and changes nothing
+            uint8_t rspSubFunc = 0U;
+            std::vector<uint8_t> rsp;
+            if (P25Roaming::isRequest(subFunc) && m_interestAnswers.find(ingress.key(), subFunc, data, length, nowMs, rspSubFunc, rsp)) {
+                LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u retransmitted interest subFunc = $%02X, txnId = %08X, answered again",
+                    linkName(ingress), ingress.peerId, subFunc, msg.txnId);
+                queueRoamingSend(actions, m_host, ingress, rspSubFunc, rsp.data(), (uint32_t)rsp.size());
+            }
+            else {
+                handleInterest(actions, ingress, ingressFne, msg, groupHomed, std::vector<uint8_t>(data, data + length), nowMs);
+            }
         }
 
         runActions(actions);
@@ -281,6 +293,12 @@ void P25RoamingSuppDataService::linkDown(const P25RoamingLink& link)
             const bool gone = it->second.ingress == link || it->first.first == link.key();
             it = gone ? m_interestRelay.erase(it) : std::next(it);
         }
+
+        for (auto it = m_interestDeregs.begin(); it != m_interestDeregs.end();) {
+            it = (it->second.link == link) ? m_interestDeregs.erase(it) : std::next(it);
+        }
+
+        m_interestAnswers.eraseLink(link.key());
 
         // this FNE's own registrations try again at once, along whatever link now leads to the group home
         for (auto& entry : m_interestServing) {
@@ -1047,7 +1065,7 @@ void P25RoamingSuppDataService::handleRejected(ActionList& actions, const P25Roa
 /* Handles a Group SD interest registration message. */
 
 void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25RoamingLink& ingress, bool ingressFne,
-    const SuppDataInterestMessage& msg, bool groupHomed, uint64_t nowMs)
+    const SuppDataInterestMessage& msg, bool groupHomed, const std::vector<uint8_t>& request, uint64_t nowMs)
 {
     uint32_t netId = 0U, sysId = 0U;
     m_roaming->identity(netId, sysId);
@@ -1091,6 +1109,20 @@ void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25Roa
                 return;
             }
 
+            // a retransmission of a request still being relayed is sent on again unchanged, under the transaction ID it
+            //  was relayed with; anything else reusing the sender's transaction is dropped
+            for (const auto& entry : m_interestRelay) {
+                const InterestRelay& open = entry.second;
+                if (open.ingress == ingress && open.ingressTxnId == msg.txnId && open.subFunc == msg.subFunc) {
+                    if (open.received == request && !open.bytes.empty() && open.egress.valid()) {
+                        LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u retransmitted interest subFunc = $%02X, txnId = %08X, relayed again to %s %u",
+                            linkName(ingress), ingress.peerId, msg.subFunc, msg.txnId, linkName(open.egress), open.egress.peerId);
+                        queueRoamingSend(actions, m_host, open.egress, msg.subFunc, open.bytes.data(), (uint32_t)open.bytes.size());
+                    }
+                    return;
+                }
+            }
+
             if (!reg) {
                 m_interestTransit.erase(key);
             }
@@ -1099,6 +1131,10 @@ void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25Roa
                 m_nextTxnId++;
             } while (m_nextTxnId == 0U);
 
+            SuppDataInterestMessage fwd = msg;
+            fwd.txnId = m_nextTxnId;
+            fwd.hopCount = hops;
+
             InterestRelay relay;
             relay.ingress = ingress;
             relay.ingressTxnId = msg.txnId;
@@ -1106,12 +1142,14 @@ void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25Roa
             relay.sgid = msg.sgid;
             relay.serving = msg.serving;
             relay.sentMs = nowMs;
-            m_interestRelay[HopKey(egress.key(), m_nextTxnId)] = relay;
+            relay.received = request;
+            relay.egress = egress;
+            if (!encodeInterest(egress, fwd, relay.bytes)) {
+                return;
+            }
 
-            SuppDataInterestMessage fwd = msg;
-            fwd.txnId = m_nextTxnId;
-            fwd.hopCount = hops;
-            queueInterest(actions, egress, fwd);
+            m_interestRelay[HopKey(egress.key(), m_nextTxnId)] = relay;
+            queueRoamingSend(actions, m_host, egress, fwd.subFunc, relay.bytes.data(), (uint32_t)relay.bytes.size());
             return;
         }
 
@@ -1128,7 +1166,7 @@ void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25Roa
             LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u group SD interest deregistration, group $%05X.$%03X.$%04X, serving = $%05X.$%03X.%u, result = $%02X",
                 linkName(ingress), ingress.peerId, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.serving.netId, msg.serving.sysId,
                 msg.serving.rfssId, rsp.result);
-            queueInterest(actions, ingress, rsp);
+            answerInterest(actions, ingress, request, msg.subFunc, rsp, nowMs);
             return;
         }
 
@@ -1164,7 +1202,7 @@ void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25Roa
         LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u group SD interest registration, group $%05X.$%03X.$%04X, serving = $%05X.$%03X.%u, result = $%02X",
             linkName(ingress), ingress.peerId, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.serving.netId, msg.serving.sysId,
             msg.serving.rfssId, rsp.result);
-        queueInterest(actions, ingress, rsp);
+        answerInterest(actions, ingress, request, msg.subFunc, rsp, nowMs);
         return;
     }
 
@@ -1174,24 +1212,45 @@ void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25Roa
         // the answer to a relayed request goes back to its sender
         auto relay = m_interestRelay.find(HopKey(ingress.key(), msg.txnId));
         if (relay != m_interestRelay.end()) {
+            // a registration sent again on behalf of a serving RFSS behind another link renews the transit record only
+            if (!relay->second.ingress.valid()) {
+                auto held = m_interestTransit.find(key);
+                if (held != m_interestTransit.end() && msg.subFunc == NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP &&
+                    msg.result == SuppDataInterestResult::SUCCESS) {
+                    held->second.expiresAtMs = nowMs + ((uint64_t)msg.expires * 1000U);
+                }
+
+                LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u group SD interest sent again for serving = $%05X.$%03X.%u, group $%05X.$%03X.$%04X, result = $%02X",
+                    linkName(ingress), ingress.peerId, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.sgid.netId, msg.sgid.sysId,
+                    msg.sgid.groupId, msg.result);
+                m_interestRelay.erase(relay);
+                return;
+            }
+
             if (msg.subFunc == NET_SUBFUNC::ROAM_SD_INTEREST_REG_RSP && msg.result == SuppDataInterestResult::SUCCESS) {
                 InterestRecord rec;
                 rec.sgid = msg.sgid;
                 rec.serving = msg.serving;
                 rec.link = relay->second.ingress;
                 rec.expiresAtMs = nowMs + ((uint64_t)msg.expires * 1000U);
+                rec.resyncsSeen = m_roaming->groupResyncs(msg.sgid, msg.serving);
                 m_interestTransit[key] = rec;
             }
 
             SuppDataInterestMessage rsp = msg;
             rsp.txnId = relay->second.ingressTxnId;
             rsp.hopCount = ROAM_DEFAULT_HOP_COUNT;
-            queueInterest(actions, relay->second.ingress, rsp);
+            answerInterest(actions, relay->second.ingress, relay->second.received, relay->second.subFunc, rsp, nowMs);
             m_interestRelay.erase(relay);
             return;
         }
 
         if (msg.subFunc == NET_SUBFUNC::ROAM_SD_INTEREST_DEREG_RSP) {
+            // any answer completes this FNE's own deregistration
+            auto dereg = m_interestDeregs.find(msg.txnId);
+            if (dereg != m_interestDeregs.end() && dereg->second.link == ingress) {
+                m_interestDeregs.erase(dereg);
+            }
             return;
         }
 
@@ -1204,6 +1263,7 @@ void P25RoamingSuppDataService::handleInterest(ActionList& actions, const P25Roa
 
         InterestServing& rec = it->second;
         rec.txnId = 0U;
+        rec.resend.stop();
         switch (msg.result) {
         case SuppDataInterestResult::SUCCESS:
         {
@@ -1447,17 +1507,45 @@ void P25RoamingSuppDataService::queueSend(ActionList& actions, const P25RoamingL
 
 void P25RoamingSuppDataService::queueInterest(ActionList& actions, const P25RoamingLink& link, const SuppDataInterestMessage& msg) const
 {
+    std::vector<uint8_t> bytes;
+    if (encodeInterest(link, msg, bytes)) {
+        queueRoamingSend(actions, m_host, link, msg.subFunc, bytes.data(), (uint32_t)bytes.size());
+    }
+}
+
+/* Encodes a Group SD interest registration message in the version negotiated on a link. */
+
+bool P25RoamingSuppDataService::encodeInterest(const P25RoamingLink& link, const SuppDataInterestMessage& msg, std::vector<uint8_t>& bytes) const
+{
     uint8_t buffer[MSG_ROAM_SD_INTEREST_REG_RSP_LEN];
-    // encoded in the version negotiated on the link
     SuppDataInterestMessage out = msg;
     out.version = m_roaming->linkVersion(link);
     const uint32_t len = P25RoamingSuppData::encodeInterest(out, buffer, MSG_ROAM_SD_INTEREST_REG_RSP_LEN);
     if (len == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING SD, failed to encode subFunc = $%02X, txnId = %08X", msg.subFunc, msg.txnId);
+        bytes.clear();
+        return false;
+    }
+
+    bytes.assign(buffer, buffer + len);
+    return true;
+}
+
+/* Sends a Group SD interest answer, keeping it for a retransmission of the request. */
+
+void P25RoamingSuppDataService::answerInterest(ActionList& actions, const P25RoamingLink& ingress, const std::vector<uint8_t>& request,
+    uint8_t requestSubFunc, const SuppDataInterestMessage& rsp, uint64_t nowMs)
+{
+    std::vector<uint8_t> bytes;
+    if (!encodeInterest(ingress, rsp, bytes)) {
         return;
     }
 
-    queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, len);
+    if (!request.empty()) {
+        m_interestAnswers.store(ingress.key(), requestSubFunc, request, rsp.subFunc, bytes.data(), (uint32_t)bytes.size(), nowMs);
+    }
+
+    queueRoamingSend(actions, m_host, ingress, rsp.subFunc, bytes.data(), (uint32_t)bytes.size());
 }
 
 /* Queues showing an emergency alarm or its cancellation that another system raised to this FNE's own peers. */
@@ -1564,7 +1652,16 @@ void P25RoamingSuppDataService::interestClock(ActionList& actions, uint64_t nowM
             dereg.txnId = m_nextTxnId;
             dereg.sgid = rec.sgid;
             dereg.serving = serving;
-            queueInterest(actions, rec.link, dereg);
+
+            // retransmitted unchanged until answered or timed out (BACA-B-2 5.5 Gen Req 1)
+            InterestDereg open;
+            open.link = rec.link;
+            open.sentMs = nowMs;
+            if (encodeInterest(rec.link, dereg, open.bytes)) {
+                open.resend.start(nowMs);
+                queueRoamingSend(actions, m_host, rec.link, dereg.subFunc, open.bytes.data(), (uint32_t)open.bytes.size());
+                m_interestDeregs[dereg.txnId] = open;
+            }
         }
 
         it = m_interestServing.erase(it);
@@ -1574,10 +1671,42 @@ void P25RoamingSuppDataService::interestClock(ActionList& actions, uint64_t nowM
         if (m_interestServing.find(trigger.first) == m_interestServing.end()) {
             InterestServing rec;
             rec.sgid = trigger.second;
+            rec.resyncsSeen = m_roaming->groupResyncs(trigger.second, serving);
             m_interestServing[trigger.first] = rec;
             interestSend(actions, m_interestServing[trigger.first], serving, nowMs);
         }
     }
+
+    // open requests are retransmitted unchanged until answered or timed out (BACA-B-2 5.5 Gen Req 1, Table 58)
+    for (auto& entry : m_interestServing) {
+        InterestServing& rec = entry.second;
+        if (rec.txnId != 0U && !rec.bytes.empty() && rec.resend.due(nowMs) && m_roaming->isLinkCapable(rec.link)) {
+            queueRoamingSend(actions, m_host, rec.link, NET_SUBFUNC::ROAM_SD_INTEREST_REG, rec.bytes.data(), (uint32_t)rec.bytes.size());
+        }
+    }
+
+    for (auto it = m_interestDeregs.begin(); it != m_interestDeregs.end();) {
+        if (nowMs >= it->second.sentMs + ROAM_DEFAULT_HOME_TIMEOUT_MS) {
+            it = m_interestDeregs.erase(it);
+            continue;
+        }
+
+        if (it->second.resend.due(nowMs) && m_roaming->isLinkCapable(it->second.link)) {
+            queueRoamingSend(actions, m_host, it->second.link, NET_SUBFUNC::ROAM_SD_INTEREST_DEREG, it->second.bytes.data(),
+                (uint32_t)it->second.bytes.size());
+        }
+        ++it;
+    }
+
+    for (auto& entry : m_interestRelay) {
+        InterestRelay& relay = entry.second;
+        if (!relay.ingress.valid() && relay.resend.due(nowMs) && m_roaming->isLinkCapable(relay.egress)) {
+            queueRoamingSend(actions, m_host, relay.egress, relay.subFunc, relay.bytes.data(), (uint32_t)relay.bytes.size());
+        }
+    }
+
+    interestResync(actions, serving, nowMs);
+    m_interestAnswers.expire(nowMs);
 
     for (auto& entry : m_interestServing) {
         InterestServing& rec = entry.second;
@@ -1668,7 +1797,84 @@ void P25RoamingSuppDataService::interestSend(ActionList& actions, InterestServin
     reg.txnId = rec.txnId;
     reg.sgid = rec.sgid;
     reg.serving = serving;
-    queueInterest(actions, link, reg);
+    if (encodeInterest(link, reg, rec.bytes)) {
+        rec.resend.start(nowMs);
+        queueRoamingSend(actions, m_host, link, reg.subFunc, rec.bytes.data(), (uint32_t)rec.bytes.size());
+    }
+}
+
+/* Sends again the Group SD interest registrations whose group Serving Registration was sent again after a link came up. */
+
+void P25RoamingSuppDataService::interestResync(ActionList& actions, const RfssIdentity& serving, uint64_t nowMs)
+{
+    // The group home holds an interest registration only while it holds the group Serving Registration it depends on
+    //  (see handleInterest), so the interest is sent again only after the group's registration was sent again after a
+    //  link came up and accepted: never before it, and at most once per such acceptance, however often the link flaps.
+    uint32_t sent = 0U;
+    for (auto& entry : m_interestServing) {
+        InterestServing& rec = entry.second;
+        if (sent >= ROAM_RESYNC_PER_TICK) {
+            return;
+        }
+
+        const uint32_t resyncs = m_roaming->groupResyncs(rec.sgid, serving);
+        if (resyncs == rec.resyncsSeen || rec.state != SdInterestState::REGISTERED || rec.txnId != 0U) {
+            continue;
+        }
+
+        rec.resyncsSeen = resyncs;
+        LogInfoEx(LOG_MASTER, "P25 ROAMING SD, group SD interest for group $%05X.$%03X.$%04X sent again after its group Serving Registration was renewed after link up",
+            rec.sgid.netId, rec.sgid.sysId, rec.sgid.groupId);
+        interestSend(actions, rec, serving, nowMs);
+        ++sent;
+    }
+
+    for (auto& entry : m_interestTransit) {
+        InterestRecord& rec = entry.second;
+        if (sent >= ROAM_RESYNC_PER_TICK) {
+            return;
+        }
+
+        const uint32_t resyncs = m_roaming->groupResyncs(rec.sgid, rec.serving);
+        if (resyncs == rec.resyncsSeen) {
+            continue;
+        }
+
+        rec.resyncsSeen = resyncs;
+        P25RoamingLink egress;
+        if (!m_roaming->systemLink(rec.sgid.netId, rec.sgid.sysId, egress) || egress == rec.link) {
+            continue;
+        }
+
+        // sent in the name of the serving RFSS behind the other link, which the group home accepted from this link
+        do {
+            m_nextTxnId++;
+        } while (m_nextTxnId == 0U);
+
+        SuppDataInterestMessage reg;
+        reg.subFunc = NET_SUBFUNC::ROAM_SD_INTEREST_REG;
+        reg.txnId = m_nextTxnId;
+        reg.sgid = rec.sgid;
+        reg.serving = rec.serving;
+
+        InterestRelay relay;
+        relay.subFunc = reg.subFunc;
+        relay.sgid = rec.sgid;
+        relay.serving = rec.serving;
+        relay.sentMs = nowMs;
+        relay.egress = egress;
+        if (!encodeInterest(egress, reg, relay.bytes)) {
+            continue;
+        }
+
+        relay.resend.start(nowMs);
+        m_interestRelay[HopKey(egress.key(), reg.txnId)] = relay;
+        LogInfoEx(LOG_MASTER, "P25 ROAMING SD, group SD interest of serving = $%05X.$%03X.%u for group $%05X.$%03X.$%04X sent again to %s %u",
+            rec.serving.netId, rec.serving.sysId, rec.serving.rfssId, rec.sgid.netId, rec.sgid.sysId, rec.sgid.groupId, linkName(egress),
+            egress.peerId);
+        queueRoamingSend(actions, m_host, egress, reg.subFunc, relay.bytes.data(), (uint32_t)relay.bytes.size());
+        ++sent;
+    }
 }
 
 /* Gets this FNE's serving RFSS identity. */

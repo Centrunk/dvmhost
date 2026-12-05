@@ -884,12 +884,14 @@ TEST_CASE("P25RoamingService forwards Home Deregistration and Query to the servi
         CHECK(service.servingRecords().size() == 1U);
     }
 
-    SECTION("Home_Deregistration_For_An_Unknown_SUID_Is_Not_Found") {
+    SECTION("Home_Deregistration_For_An_Unknown_SUID_Is_Answered_Success") {
+        // BACA 5.5.5(2b), (3): a Home Deregistration is not refused merely because the SU is not present
         const SUID unknown = { 0xDEE00U, 0x911U, 99U };
         deliver(service, FNE_A, simple(NET_SUBFUNC::ROAM_HOME_DEREG, unknown, 0x3003U, RoamQualifier::ROAMED), 0U);
         REQUIRE(host.sent.size() == 1U);
         CHECK(host.sent[0U].link == FNE_A);
-        CHECK(decodeSent(host.sent[0U]).result == RoamResult::MME_SU_UNKNOWN);
+        CHECK(decodeSent(host.sent[0U]).result == RoamResult::SUCCESS);
+        CHECK(service.pendingCount() == 0U);
     }
 
     SECTION("Query_Round_Trip") {

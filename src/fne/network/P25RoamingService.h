@@ -19,13 +19,16 @@
 #include "fne/Defines.h"
 #include "fne/network/P25RoamingConfig.h"
 #include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingTransaction.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <random>
 #include <set>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -69,6 +72,20 @@ namespace network
      * @ingroup fne_network
      */
     const uint32_t ROAM_MAX_LINK_RECORDS = 16384U;
+
+    /**
+     * @brief Most registrations an FNE sends again per clock() after a link toward another system comes up (the FNE
+     *  clocks its roaming services every 100 ms, so at most 80 a second); the rest wait for the following clocks.
+     * @ingroup fne_network
+     */
+    const uint32_t ROAM_RESYNC_PER_TICK = 8U;
+
+    /**
+     * @brief Most answers to ROAMING requests one FNE roaming service keeps for retransmitted requests (twice
+     *  ROAM_MAX_LINK_RECORDS); the oldest is dropped first.
+     * @ingroup fne_network
+     */
+    const uint32_t ROAM_FNE_ANSWER_CACHE_MAX = 32768U;
 
     /**
      * @brief Deferred sends and host updates a roaming service runs with runActions() after its lock is released.
@@ -288,6 +305,9 @@ namespace network
                                                         //!<  as their announcement group (BACA 5.5.1(3a)).
             uint64_t announcementGroup = 0U;            //!< Packed SGID of the announcement group this group's profile names
                                                         //!<  and this record holds interest in, or 0.
+            uint32_t resyncs = 0U;                      //!< Serving Registrations of the group sent again after a link came
+                                                        //!<  up and accepted so far; a Group SD interest registration that
+                                                        //!<  depends on the group's is sent again when this grows.
         };
 
         /**
@@ -302,6 +322,9 @@ namespace network
             P25RoamingLink homeLink;                    //!< Link the accepted registration was forwarded toward the group
                                                         //!<  home on; the group home's requests arrive only on it.
             uint64_t expiresAtMs = 0U;                  //!< Expiry of the relayed registration in milliseconds.
+            uint32_t resyncs = 0U;                      //!< Registrations this FNE sent again for the serving RFSS after a
+                                                        //!<  link came up and the group home accepted; a Group SD interest
+                                                        //!<  registration relayed for it is sent again when this grows.
         };
 
         /**
@@ -353,7 +376,13 @@ namespace network
          *  another link that is up already holds (the first holder keeps it; the same link logging in again replaces
          *  its own claim), and an upstream link claiming a system pinned to downstream peers
          *  (system.p25RoamingPeerSystems). A host link logging in again starts without group affiliations: the reports
-         *  and affiliations it held before are dropped, and the host reports again.
+         *  and affiliations it held before are dropped, and the host reports again. An FNE link recorded roaming capable
+         *  (a first login or a login after the link was lost) starts the resynchronisation toward it: on the following
+         *  clocks this FNE sends again, as Not Confirmed refreshes and at most ROAM_RESYNC_PER_TICK per clock, the unit
+         *  Serving Registrations of its served-roamer records and the group Serving Registrations it holds or relayed
+         *  whose home is reached over the link, so that a home that restarted or lost the link learns them again
+         *  without anything sent on air (BACA 5.5.1(3a) lets a serving RFSS register again before expires). A record
+         *  sent again within RetryTime is skipped, so a flapping link does not multiply the sends.
          * @param link Link.
          * @param capable Flag indicating P25 roaming was negotiated on the link.
          * @param fne Flag indicating the far end is an FNE (another system) rather than a host.
@@ -441,8 +470,9 @@ namespace network
          */
         void process(const P25RoamingLink& ingress, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t nowMs);
         /**
-         * @brief Expires forwarded transactions and home, group home and transit records, and runs the group serving
-         *  timers.
+         * @brief Expires forwarded transactions and home, group home and transit records, retransmits the unanswered
+         *  requests this FNE originated, attempts again a Home Deregistration that timed out, sends the link
+         *  resynchronisation work due, and runs the group serving timers.
          * @param nowMs Current time in milliseconds.
          */
         void clock(uint64_t nowMs);
@@ -481,6 +511,11 @@ namespace network
          * @returns size_t Pending transaction count.
          */
         size_t pendingCount() const;
+        /**
+         * @brief Gets the number of registrations waiting to be sent again toward links that came up.
+         * @returns size_t Resynchronisation backlog.
+         */
+        size_t resyncBacklog() const;
 
         /**
          * @brief Sets the other systems allowed to register this system's talkgroups; every other system is answered
@@ -582,6 +617,14 @@ namespace network
          */
         std::vector<GroupHomeRecord> groupServingLinks(const roaming::SGID& sgid) const;
         /**
+         * @brief Gets how many times a group Serving Registration held here, this FNE's own or one it relayed for a
+         *  serving RFSS behind another link, was sent again after a link came up and accepted by the group home.
+         * @param sgid Group homed in another system.
+         * @param serving Serving RFSS of the registration (this FNE's own identity for its own registration).
+         * @returns uint32_t Count (0 when no such registration is held).
+         */
+        uint32_t groupResyncs(const roaming::SGID& sgid, const roaming::RfssIdentity& serving) const;
+        /**
          * @brief Deregisters a serving RFSS from a group homed here by local policy (Non-Roamed Home Deregistration;
          *  BACA 5.5.5(3)).
          * @param sgid Group homed in this system.
@@ -637,9 +680,21 @@ namespace network
             uint8_t subFunc = 0U;                       //!< Request sub-function.
             uint64_t suid = 0U;                         //!< Packed subject: the SUID, or the SGID of a group request.
             uint64_t startedMs = 0U;                    //!< Time the request was sent.
-            uint64_t requestSeq = 0U;                   //!< Arrival order of the request at this FNE.
+            uint64_t requestSeq = 0U;                   //!< Arrival order of the request at this FNE; for a unit Serving
+                                                        //!<  Registration sent again after a link came up, the arrival order
+                                                        //!<  of the served-roamer record it was sent for.
             roaming::RfssIdentity serving;              //!< Serving RFSS named by the request (forwarded Serving Registration
                                                         //!<  or group request).
+            std::vector<uint8_t> bytes;                 //!< Request as sent on the egress link: retransmitted as is when
+                                                        //!<  originated here, forwarded again for a retransmission when relayed.
+            std::vector<uint8_t> received;              //!< Request as received on the ingress link (relayed only); a copy
+                                                        //!<  that matches it is a retransmission, and the relayed answer is
+                                                        //!<  kept for it.
+            roaming::RetransmitTimer resend;            //!< Retransmission schedule (originated only).
+            bool resync = false;                        //!< Flag indicating a registration sent again after a link came up.
+            uint8_t value = 0U;                         //!< Qualifier of a Home Deregistration originated here.
+            uint32_t attempt = 0U;                      //!< Attempt number of a Home Deregistration originated here (1 first;
+                                                        //!<  above ROAM_HOME_DEREG_ATTEMPTS once stopped).
         };
 
         /** @brief Group home or transit table key: (packed SGID, packed serving RFSS identity). */
@@ -700,6 +755,62 @@ namespace network
         };
         std::unordered_map<uint32_t, LocalRegWatch> m_localRegWatch;                    //!< Keyed by home Unit ID.
         uint32_t m_linkRecordCap;                       //!< Records one link may hold in each table (ROAM_MAX_LINK_RECORDS).
+
+        /**
+         * @brief Home Deregistration that timed out and is attempted again after RetryTime (BACA-B-2 5.5 Gen Req 11).
+         * @ingroup fne_network
+         */
+        struct DeregRetry {
+            uint8_t subFunc = 0U;                       //!< ROAM_HOME_DEREG or ROAM_GRP_HOME_DEREG.
+            P25RoamingLink link;                        //!< Link toward the serving RFSS being deregistered.
+            uint64_t subject = 0U;                      //!< Packed SUID, or packed SGID of a group.
+            roaming::RfssIdentity serving;              //!< Serving RFSS being deregistered (group only).
+            uint8_t qualifier = 0U;                     //!< Roamed or Non-Roamed.
+            uint32_t attempt = 0U;                      //!< Attempt that timed out (1 first).
+            uint64_t retryAtMs = 0U;                    //!< Earliest time of the next attempt in milliseconds.
+        };
+        std::vector<DeregRetry> m_deregRetry;           //!< Home Deregistrations waiting for their next attempt.
+
+        /**
+         * @brief Kind of a registration sent again after a link came up.
+         * @ingroup fne_network
+         */
+        enum class ResyncKind : uint8_t {
+            UNIT,                                       //!< A served-roamer record (unit Serving Registration).
+            GROUP,                                      //!< This FNE's own group Serving Registration.
+            GROUP_TRANSIT                               //!< A group Serving Registration this FNE relayed for a serving RFSS
+                                                        //!<  behind another link.
+        };
+
+        /**
+         * @brief One registration waiting to be sent again toward a link that came up.
+         * @ingroup fne_network
+         */
+        struct ResyncItem {
+            ResyncKind kind = ResyncKind::UNIT;         //!< Kind of registration.
+            uint64_t subject = 0U;                      //!< Packed SUID (UNIT) or packed SGID (GROUP, GROUP_TRANSIT).
+            uint64_t serving = 0U;                      //!< Packed serving RFSS identity (GROUP_TRANSIT only).
+        };
+        /** @brief Resynchronisation hold key: (ResyncKind, subject, packed serving RFSS identity). */
+        typedef std::tuple<uint8_t, uint64_t, uint64_t> ResyncKey;
+        std::map<uint64_t, std::pair<P25RoamingLink, std::deque<ResyncItem>>> m_resync;    //!< Work per link that came up, by link key.
+        std::map<ResyncKey, uint64_t> m_resyncHold;     //!< Registration sent again -> time it may be sent again (RetryTime).
+
+        /**
+         * @brief Request being dispatched, whose answer process() keeps for a retransmission of it.
+         * @ingroup fne_network
+         */
+        struct RxRequest {
+            bool active = false;                        //!< Flag indicating a request is being dispatched.
+            P25RoamingLink link;                        //!< Link it arrived on.
+            uint8_t subFunc = 0U;                       //!< Request sub-function.
+            uint32_t txnId = 0U;                        //!< Transaction ID.
+            std::vector<uint8_t> bytes;                 //!< Request as received.
+            uint64_t nowMs = 0U;                        //!< Time it was received in milliseconds.
+        };
+        RxRequest m_rx;                                 //!< Request being dispatched (set and cleared by process()).
+        mutable roaming::P25RoamingAnswerCache m_answers;   //!< Answers kept for retransmitted requests; recorded as the
+                                                        //!<  answers are queued, so const send helpers record them as well.
 
         /**
          * @brief Checks a WACN ID and System ID against this system (caller holds m_mutex).
@@ -865,8 +976,96 @@ namespace network
          * @param suid Home SUID.
          * @param qualifier Roamed or Non-Roamed.
          * @param nowMs Current time in milliseconds.
+         * @param attempt Attempt number (1 for the first; see ROAM_HOME_DEREG_ATTEMPTS).
          */
-        void sendHomeDereg(ActionList& actions, const P25RoamingLink& link, const roaming::SUID& suid, uint8_t qualifier, uint64_t nowMs);
+        void sendHomeDereg(ActionList& actions, const P25RoamingLink& link, const roaming::SUID& suid, uint8_t qualifier, uint64_t nowMs,
+            uint32_t attempt = 1U);
+        /**
+         * @brief Encodes a message in the version negotiated on a link (caller holds m_mutex).
+         * @param link Destination link.
+         * @param msg Message.
+         * @param[out] bytes Encoded message.
+         * @returns bool True if encoded; otherwise, false.
+         */
+        bool encodeFor(const P25RoamingLink& link, const roaming::RoamingMessage& msg, std::vector<uint8_t>& bytes) const;
+        /**
+         * @brief Encodes a request originated here into its transaction, starts its retransmission schedule and queues
+         *  its send (caller holds m_mutex).
+         * @param actions Action list.
+         * @param link Destination link.
+         * @param msg Request.
+         * @param[in,out] pending Transaction of the request; receives the encoded request and the schedule.
+         * @param nowMs Current time in milliseconds.
+         */
+        void queueRequest(ActionList& actions, const P25RoamingLink& link, const roaming::RoamingMessage& msg, Pending& pending, uint64_t nowMs);
+        /**
+         * @brief Retransmits the requests originated here whose retransmission is due; each goes out unchanged on the link
+         *  it was sent on (caller holds m_mutex).
+         * @param actions Action list.
+         * @param nowMs Current time in milliseconds.
+         */
+        void retransmitClock(ActionList& actions, uint64_t nowMs);
+        /**
+         * @brief Schedules the next attempt of a Home Deregistration originated here that timed out or lost its link, or
+         *  logs that it is given up after ROAM_HOME_DEREG_ATTEMPTS (caller holds m_mutex).
+         * @param pending Transaction that ended without an answer.
+         * @param nowMs Current time in milliseconds.
+         */
+        void scheduleDeregRetry(const Pending& pending, uint64_t nowMs);
+        /**
+         * @brief Sends the Home Deregistrations whose next attempt is due, unless the object registered behind the same link
+         *  again (caller holds m_mutex).
+         * @param actions Action list.
+         * @param nowMs Current time in milliseconds.
+         */
+        void deregRetryClock(ActionList& actions, uint64_t nowMs);
+        /**
+         * @brief Stops the Home Deregistrations of an SU toward a link it has registered behind again: their open
+         *  transactions stop retransmitting and no further attempt is made (caller holds m_mutex).
+         * @param suid SU.
+         * @param link Link the SU registered behind.
+         */
+        void cancelHomeDereg(const roaming::SUID& suid, const P25RoamingLink& link);
+        /**
+         * @brief Queues the registrations to send again toward an FNE link that came up, replacing any work still queued
+         *  for it (caller holds m_mutex).
+         * @param link Link that came up.
+         */
+        void scheduleResync(const P25RoamingLink& link);
+        /**
+         * @brief Sends up to ROAM_RESYNC_PER_TICK queued registrations toward links that came up (caller holds m_mutex).
+         * @param actions Action list.
+         * @param nowMs Current time in milliseconds.
+         */
+        void resyncClock(ActionList& actions, uint64_t nowMs);
+        /**
+         * @brief Sends one queued registration again when it is still held, still reached over the link, has no request
+         *  open and was not sent again within RetryTime (caller holds m_mutex).
+         * @param actions Action list.
+         * @param link Link that came up.
+         * @param item Queued registration.
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if a request was sent; otherwise, false.
+         */
+        bool resyncSend(ActionList& actions, const P25RoamingLink& link, const ResyncItem& item, uint64_t nowMs);
+        /**
+         * @brief Checks whether a Serving Registration of an SU, forwarded or originated, is open at this FNE (caller
+         *  holds m_mutex).
+         * @param suid Packed SUID.
+         * @returns bool True if one is open; otherwise, false.
+         */
+        bool unitRegistrationOpen(uint64_t suid) const;
+        /**
+         * @brief Applies the answer to a unit Serving Registration this FNE sent again after a link came up: a home that
+         *  records the SU at another serving RFSS (MME_MUST_CONFIRM_SU_PRESENCE) shows the record here is stale, and the
+         *  roamer is released behind this FNE with a Roamed Home Deregistration, as a serving host releases a roamer
+         *  whose own refresh draws that answer; any other answer is only logged (caller holds m_mutex).
+         * @param actions Action list.
+         * @param pending Completed transaction.
+         * @param rsp Response.
+         * @param nowMs Current time in milliseconds.
+         */
+        void unitResyncOutcome(ActionList& actions, const Pending& pending, const roaming::RoamingMessage& rsp, uint64_t nowMs);
         /**
          * @brief Matches and relays (or consumes) a response (caller holds m_mutex). Relaying a successful Serving
          *  Registration Response moves the served-roamer record to the relay link; when the record was on a different
@@ -957,8 +1156,10 @@ namespace network
          * @param subFunc ROAM_GRP_HOME_DEREG.
          * @param value Query type or qualifier.
          * @param nowMs Current time in milliseconds.
+         * @param attempt Attempt number of a Home Deregistration (1 for the first; see ROAM_HOME_DEREG_ATTEMPTS).
          */
-        void sendGroupHomeRequest(ActionList& actions, const GroupHomeRecord& rec, uint8_t subFunc, uint8_t value, uint64_t nowMs);
+        void sendGroupHomeRequest(ActionList& actions, const GroupHomeRecord& rec, uint8_t subFunc, uint8_t value, uint64_t nowMs,
+            uint32_t attempt = 1U);
         /**
          * @brief Sends this FNE's group Serving Registration toward the group home and opens its transaction; without a
          *  link toward the group home the attempt completes as a timeout (caller holds m_mutex).

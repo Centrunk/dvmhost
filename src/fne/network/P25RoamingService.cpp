@@ -49,7 +49,12 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_groupRetryHold(),
     m_groupStatusSent(),
     m_localRegWatch(),
-    m_linkRecordCap(ROAM_MAX_LINK_RECORDS)
+    m_linkRecordCap(ROAM_MAX_LINK_RECORDS),
+    m_deregRetry(),
+    m_resync(),
+    m_resyncHold(),
+    m_rx(),
+    m_answers(ROAM_FNE_ANSWER_CACHE_MAX)
 {
     assert(host != nullptr);
 
@@ -157,6 +162,15 @@ bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
     else if (!capable && m_upstreamDefault == link) {
         // the default upstream reconnected without roaming
         selectUpstreamDefault();
+    }
+
+    // answers given before the far end logged in again belong to transactions it no longer holds
+    m_answers.eraseLink(link.key());
+
+    // A home that restarted, or lost the link while it was down, holds nothing for the registrations it would receive
+    //  over the link; they are sent again, paced on the following clocks (see resyncClock).
+    if (capable && fne) {
+        scheduleResync(link);
     }
 
     // links that did not negotiate roaming stay silent
@@ -447,7 +461,29 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
                 ingress.peerId, msg.subFunc, msg.txnId);
         }
         else if (P25Roaming::isRequest(msg.subFunc)) {
-            handleRequest(actions, ingress, msg, nowMs, authorized, localPeer, groupHomed, groupProfile, unitProfile);
+            // A retransmission of a request already answered here gets the same answer again and changes nothing: no
+            //  second record change, deregistration of a previous serving RFSS or relay. A retransmission of a request
+            //  still open toward the next FNE is sent on again by forward().
+            uint8_t rspSubFunc = 0U;
+            std::vector<uint8_t> rsp;
+            if (m_answers.find(ingress.key(), msg.subFunc, data, length, nowMs, rspSubFunc, rsp)) {
+                LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u retransmitted request subFunc = $%02X, txnId = %08X, answered again", linkName(ingress),
+                    ingress.peerId, msg.subFunc, msg.txnId);
+                queueRoamingSend(actions, m_host, ingress, rspSubFunc, rsp.data(), (uint32_t)rsp.size());
+            }
+            else {
+                m_rx.active = true;
+                m_rx.link = ingress;
+                m_rx.subFunc = msg.subFunc;
+                m_rx.txnId = msg.txnId;
+                m_rx.bytes.assign(data, data + length);
+                m_rx.nowMs = nowMs;
+
+                handleRequest(actions, ingress, msg, nowMs, authorized, localPeer, groupHomed, groupProfile, unitProfile);
+
+                m_rx.active = false;
+                m_rx.bytes.clear();
+            }
         }
         else {
             handleResponse(actions, ingress, msg, nowMs);
@@ -469,13 +505,20 @@ void P25RoamingService::clock(uint64_t nowMs)
         m_lastNowMs = nowMs;
 
         std::vector<std::pair<uint32_t, Pending>> groupRegs;
+        const RfssIdentity own = ownRfss(m_netId, m_sysId);
         for (auto it = m_pending.begin(); it != m_pending.end();) {
             if (nowMs >= it->second.startedMs && nowMs - it->second.startedMs >= ROAM_FNE_PENDING_TIMEOUT_MS) {
+                // a Home Deregistration originated here is attempted again after RetryTime (BACA-B-2 5.5 Gen Req 11)
+                if (!it->second.ingress.valid() && (it->second.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG ||
+                    it->second.subFunc == NET_SUBFUNC::ROAM_GRP_HOME_DEREG)) {
+                    scheduleDeregRetry(it->second, nowMs);
+                }
+
                 if (P25Roaming::isGroup(it->second.subFunc)) {
                     const SGID sgid = SGID::unpack(it->second.suid);
                     LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X, sgid = $%05X.$%03X.$%04X, txnId = %08X expired without a response, completed as FAILED",
                         linkName(it->second.egress), it->second.egress.peerId, it->second.subFunc, sgid.netId, sgid.sysId, sgid.groupId, it->first.second);
-                    if (!it->second.ingress.valid() && it->second.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG) {
+                    if (!it->second.ingress.valid() && it->second.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG && it->second.serving == own) {
                         groupRegs.push_back(std::make_pair(it->first.second, it->second));
                     }
                 }
@@ -540,6 +583,15 @@ void P25RoamingService::clock(uint64_t nowMs)
                 ++it;
             }
         }
+
+        for (auto it = m_resyncHold.begin(); it != m_resyncHold.end();) {
+            it = (nowMs >= it->second) ? m_resyncHold.erase(it) : std::next(it);
+        }
+
+        m_answers.expire(nowMs);
+        retransmitClock(actions, nowMs);
+        deregRetryClock(actions, nowMs);
+        resyncClock(actions, nowMs);
 
         hostReportsExpire(actions, nowMs);
         groupClock(actions, nowMs);
@@ -685,11 +737,11 @@ bool P25RoamingService::forcedQuery(const SUID& suid, uint64_t nowMs)
         pending.subFunc = query.subFunc;
         pending.suid = suid.pack();
         pending.startedMs = nowMs;
-        m_pending[std::make_pair(link.key(), query.txnId)] = pending;
 
         LogInfoEx(LOG_MASTER, "P25 ROAMING, Forced query to %s %u, suid = $%05X.$%03X.$%06X, txnId = %08X", linkName(link), link.peerId,
             suid.netId, suid.sysId, suid.unitId, query.txnId);
-        queueSend(actions, link, query);
+        queueRequest(actions, link, query, pending, nowMs);
+        m_pending[std::make_pair(link.key(), query.txnId)] = pending;
     }
 
     runActions(actions);
@@ -728,6 +780,19 @@ size_t P25RoamingService::pendingCount() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_pending.size();
+}
+
+/* Gets the number of registrations waiting to be sent again toward links that came up. */
+
+size_t P25RoamingService::resyncBacklog() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    size_t count = 0U;
+    for (const auto& entry : m_resync) {
+        count += entry.second.second.size();
+    }
+
+    return count;
 }
 
 /* Gets the link toward another P25 system. */
@@ -951,6 +1016,20 @@ bool P25RoamingService::groupReregister(const SGID& sgid, uint64_t nowMs)
     return true;
 }
 
+/* Gets how many times a group Serving Registration held here was sent again after a link came up and accepted. */
+
+uint32_t P25RoamingService::groupResyncs(const SGID& sgid, const RfssIdentity& serving) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (serving == ownRfss(m_netId, m_sysId)) {
+        auto it = m_groupServing.find(sgid.pack());
+        return (it == m_groupServing.end()) ? 0U : it->second.resyncs;
+    }
+
+    auto it = m_groupTransit.find(std::make_pair(sgid.pack(), rfssKey(serving)));
+    return (it == m_groupTransit.end()) ? 0U : it->second.resyncs;
+}
+
 /* Gets the serving RFSSs registered for a group homed here. */
 
 std::vector<P25RoamingService::GroupHomeRecord> P25RoamingService::groupServingLinks(const SGID& sgid) const
@@ -1051,6 +1130,24 @@ uint32_t P25RoamingService::nextTxnId(const P25RoamingLink& link)
 
 void P25RoamingService::queueSend(ActionList& actions, const P25RoamingLink& link, const RoamingMessage& msg) const
 {
+    std::vector<uint8_t> bytes;
+    if (!encodeFor(link, msg, bytes)) {
+        return;
+    }
+
+    // the answer to the request being dispatched is kept for a retransmission of that request
+    if (m_rx.active && link == m_rx.link && msg.txnId == m_rx.txnId && !P25Roaming::isRequest(msg.subFunc) &&
+        (msg.subFunc == (uint8_t)(m_rx.subFunc + 1U) || (msg.subFunc == NET_SUBFUNC::ROAM_GEN_RSP && msg.rejectedSubFunc == m_rx.subFunc))) {
+        m_answers.store(link.key(), m_rx.subFunc, m_rx.bytes, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_rx.nowMs);
+    }
+
+    queueRoamingSend(actions, m_host, link, msg.subFunc, bytes.data(), (uint32_t)bytes.size());
+}
+
+/* Encodes a message in the version negotiated on a link. */
+
+bool P25RoamingService::encodeFor(const P25RoamingLink& link, const RoamingMessage& msg, std::vector<uint8_t>& bytes) const
+{
     RoamingMessage out = msg;
     auto it = m_links.find(link.key());
     out.version = (it == m_links.end()) ? ROAM_VERSION : it->second.version;
@@ -1059,10 +1156,25 @@ void P25RoamingService::queueSend(ActionList& actions, const P25RoamingLink& lin
     const uint32_t length = P25Roaming::encode(out, buffer, sizeof(buffer));
     if (length == 0U) {
         LogError(LOG_MASTER, "P25 ROAMING, failed to encode subFunc = $%02X, txnId = %08X", msg.subFunc, msg.txnId);
+        bytes.clear();
+        return false;
+    }
+
+    bytes.assign(buffer, buffer + length);
+    return true;
+}
+
+/* Encodes a request originated here into its transaction and queues its send. */
+
+void P25RoamingService::queueRequest(ActionList& actions, const P25RoamingLink& link, const RoamingMessage& msg, Pending& pending, uint64_t nowMs)
+{
+    if (!encodeFor(link, msg, pending.bytes)) {
         return;
     }
 
-    queueRoamingSend(actions, m_host, link, msg.subFunc, buffer, length);
+    // the request is retransmitted unchanged until answered or timed out (BACA-B-2 5.5 Gen Req 1, Table 58 T1 and T2)
+    pending.resend.start(nowMs);
+    queueRoamingSend(actions, m_host, link, msg.subFunc, pending.bytes.data(), (uint32_t)pending.bytes.size());
 }
 
 /* Checks whether a request from a link fits the per-link caps. */
@@ -1395,6 +1507,17 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
         return;
     }
 
+    // The home's own sites are a serving RFSS as well: a Not Confirmed registration (a refresh, or one sent again after
+    //  a link came up) for an SU registered on a home site must confirm presence, and the home-site registration stays
+    //  (BACA 5.5.1(2b)(i)(2)).
+    if (localPeer != 0U && msg.presence == RoamPresence::NOT_CONFIRMED) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u Serving Registration presence Not Confirmed from $%05X.$%03X RFSS $%02X for an SU registered at home site PEER %u, suid = $%05X.$%03X.$%06X, txnId = %08X, answered MME_MUST_CONFIRM_SU_PRESENCE",
+            linkName(ingress), ingress.peerId, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, localPeer, msg.suid.netId,
+            msg.suid.sysId, msg.suid.unitId, msg.txnId);
+        queueReply(actions, ingress, msg, RoamResult::MME_MUST_CONFIRM_SU_PRESENCE);
+        return;
+    }
+
     const bool hadPrevious = (existing != m_home.end());
     HomeRecord previous;
     if (hadPrevious) {
@@ -1413,6 +1536,9 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
     LogInfoEx(LOG_MASTER, "P25 ROAMING, Serving Registration accepted, suid = $%05X.$%03X.$%06X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X, expires = %us",
         msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.txnId, m_expires);
     queueSend(actions, ingress, successResponse(msg, ingress, profile));
+
+    // the SU is served behind the link again: a Home Deregistration still trying toward it must not release it there
+    cancelHomeDereg(msg.suid, ingress);
 
     // A unit is registered at only one serving RFSS at a time (BACA 5.1, 5.5.1(2a)(iii)). The home deregisters the
     // previous serving RFSS only when it sits behind a different link. When both sit behind the same link, the
@@ -1507,10 +1633,13 @@ void P25RoamingService::forwardTowardServing(ActionList& actions, const P25Roami
 {
     auto it = m_serving.find(msg.suid.pack());
     if (it == m_serving.end() || it->second.link == ingress) {
-        // Not Found (BACA 2.1.4.1.3)
-        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X for an SU not served behind another link, suid = $%05X.$%03X.$%06X, txnId = %08X, answered MME_SU_UNKNOWN",
-            linkName(ingress), ingress.peerId, msg.subFunc, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
-        queueReply(actions, ingress, msg, RoamResult::MME_SU_UNKNOWN);
+        // A Home Deregistration is answered success whether or not the SU is believed present (BACA 5.5.5(2b), (3)), so a
+        //  retransmission that arrives after the SU was released gets the answer the first copy got. A Query for an SU
+        //  this FNE does not serve is Not Found (BACA 5.5.3(2a), 2.1.4.1.3).
+        const uint8_t result = (msg.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG) ? RoamResult::SUCCESS : RoamResult::MME_SU_UNKNOWN;
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X for an SU not served behind another link, suid = $%05X.$%03X.$%06X, txnId = %08X, answered $%02X",
+            linkName(ingress), ingress.peerId, msg.subFunc, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId, result);
+        queueReply(actions, ingress, msg, result);
         return;
     }
 
@@ -1539,7 +1668,19 @@ void P25RoamingService::forward(ActionList& actions, const P25RoamingLink& ingre
     }
 
     const std::pair<uint64_t, uint32_t> key = std::make_pair(egress.key(), msg.txnId);
-    if (m_pending.find(key) != m_pending.end()) {
+    auto open = m_pending.find(key);
+    if (open != m_pending.end()) {
+        // A retransmission from the same sender (the same bytes on the same link) of a request still open is sent on
+        //  again along the same route, unchanged: the first copy may have been lost beyond this FNE. Its hop count is the
+        //  first copy's, so it is not mistaken for a loop. Anything else reusing the transaction is dropped.
+        if (open->second.ingress == ingress && m_rx.active && !open->second.received.empty() && open->second.received == m_rx.bytes &&
+            !open->second.bytes.empty()) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, retransmitted request subFunc = $%02X, txnId = %08X from %s %u, forwarded again to %s %u", msg.subFunc,
+                msg.txnId, linkName(ingress), ingress.peerId, linkName(egress), egress.peerId);
+            queueRoamingSend(actions, m_host, egress, msg.subFunc, open->second.bytes.data(), (uint32_t)open->second.bytes.size());
+            return;
+        }
+
         LogWarning(LOG_MASTER, "P25 ROAMING, duplicate transaction txnId = %08X toward %s %u, dropped", msg.txnId, linkName(egress), egress.peerId);
         return;
     }
@@ -1564,10 +1705,17 @@ void P25RoamingService::forward(ActionList& actions, const P25RoamingLink& ingre
     pending.startedMs = nowMs;
     pending.requestSeq = ++m_requestSeq;
     pending.serving = msg.serving;
-    m_pending[key] = pending;
+    if (m_rx.active && m_rx.link == ingress && m_rx.txnId == msg.txnId) {
+        pending.received = m_rx.bytes;
+    }
 
     RoamingMessage fwd = msg;
     fwd.hopCount = (uint8_t)(msg.hopCount - 1U);
+    if (!encodeFor(egress, fwd, pending.bytes)) {
+        return;
+    }
+
+    m_pending[key] = pending;
     if (P25Roaming::isGroup(msg.subFunc)) {
         LogInfoEx(LOG_MASTER, "P25 ROAMING, forward subFunc = $%02X from %s %u to %s %u, sgid = $%05X.$%03X.$%04X, txnId = %08X", msg.subFunc,
             linkName(ingress), ingress.peerId, linkName(egress), egress.peerId, msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.txnId);
@@ -1577,12 +1725,14 @@ void P25RoamingService::forward(ActionList& actions, const P25RoamingLink& ingre
             linkName(ingress), ingress.peerId, linkName(egress), egress.peerId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
     }
 
-    queueSend(actions, egress, fwd);
+    // the transit does not retransmit on its own: the originator does, and forward() sends each copy on
+    queueRoamingSend(actions, m_host, egress, fwd.subFunc, pending.bytes.data(), (uint32_t)pending.bytes.size());
 }
 
 /* Sends a Home Deregistration originated here and opens its transaction. */
 
-void P25RoamingService::sendHomeDereg(ActionList& actions, const P25RoamingLink& link, const SUID& suid, uint8_t qualifier, uint64_t nowMs)
+void P25RoamingService::sendHomeDereg(ActionList& actions, const P25RoamingLink& link, const SUID& suid, uint8_t qualifier, uint64_t nowMs,
+    uint32_t attempt)
 {
     RoamingMessage dereg;
     dereg.subFunc = NET_SUBFUNC::ROAM_HOME_DEREG;
@@ -1595,11 +1745,382 @@ void P25RoamingService::sendHomeDereg(ActionList& actions, const P25RoamingLink&
     pending.subFunc = dereg.subFunc;
     pending.suid = suid.pack();
     pending.startedMs = nowMs;
-    m_pending[std::make_pair(link.key(), dereg.txnId)] = pending;
+    pending.value = qualifier;
+    pending.attempt = attempt;
 
-    LogInfoEx(LOG_MASTER, "P25 ROAMING, Home Deregistration (%s) to %s %u, suid = $%05X.$%03X.$%06X, txnId = %08X",
-        (qualifier == RoamQualifier::ROAMED) ? "Roamed" : "Non-Roamed", linkName(link), link.peerId, suid.netId, suid.sysId, suid.unitId, dereg.txnId);
-    queueSend(actions, link, dereg);
+    LogInfoEx(LOG_MASTER, "P25 ROAMING, Home Deregistration (%s) to %s %u, suid = $%05X.$%03X.$%06X, txnId = %08X, attempt %u",
+        (qualifier == RoamQualifier::ROAMED) ? "Roamed" : "Non-Roamed", linkName(link), link.peerId, suid.netId, suid.sysId, suid.unitId, dereg.txnId,
+        attempt);
+    queueRequest(actions, link, dereg, pending, nowMs);
+    m_pending[std::make_pair(link.key(), dereg.txnId)] = pending;
+}
+
+/* Retransmits the requests originated here whose retransmission is due. */
+
+void P25RoamingService::retransmitClock(ActionList& actions, uint64_t nowMs)
+{
+    for (auto& entry : m_pending) {
+        Pending& pending = entry.second;
+        if (pending.ingress.valid() || pending.bytes.empty() || !pending.resend.due(nowMs)) {
+            continue;
+        }
+
+        // the same bytes, transaction ID included, on the link the request was sent on
+        if (linkCapableLocked(pending.egress)) {
+            LogDebug(LOG_MASTER, "P25 ROAMING, %s %u retransmit subFunc = $%02X, txnId = %08X, next in %ums", linkName(pending.egress),
+                pending.egress.peerId, pending.subFunc, entry.first.second, pending.resend.intervalMs);
+            queueRoamingSend(actions, m_host, pending.egress, pending.subFunc, pending.bytes.data(), (uint32_t)pending.bytes.size());
+        }
+    }
+}
+
+/* Schedules the next attempt of a Home Deregistration originated here that went unanswered. */
+
+void P25RoamingService::scheduleDeregRetry(const Pending& pending, uint64_t nowMs)
+{
+    // a deregistration stopped because the object registered behind the link again ends without a warning
+    const bool group = (pending.subFunc == NET_SUBFUNC::ROAM_GRP_HOME_DEREG);
+    if (pending.attempt > ROAM_HOME_DEREG_ATTEMPTS) {
+        return;
+    }
+
+    if (pending.attempt == ROAM_HOME_DEREG_ATTEMPTS) {
+        // given up: the previous serving RFSS keeps the object until its own refresh is refused, or until it is sent
+        //  again after a link to this system comes up and refused (see unitResyncOutcome), or until it lapses
+        if (group) {
+            const SGID sgid = SGID::unpack(pending.suid);
+            LogWarning(LOG_MASTER, "P25 ROAMING, group Home Deregistration (%s) to %s %u unanswered after %u attempts, given up, sgid = $%05X.$%03X.$%04X, serving = $%05X.$%03X RFSS $%02X",
+                (pending.value == RoamQualifier::ROAMED) ? "Roamed" : "Non-Roamed", linkName(pending.egress), pending.egress.peerId, pending.attempt,
+                sgid.netId, sgid.sysId, sgid.groupId, pending.serving.netId, pending.serving.sysId, pending.serving.rfssId);
+        }
+        else {
+            const SUID suid = SUID::unpack(pending.suid);
+            LogWarning(LOG_MASTER, "P25 ROAMING, Home Deregistration (%s) to %s %u unanswered after %u attempts, given up, suid = $%05X.$%03X.$%06X",
+                (pending.value == RoamQualifier::ROAMED) ? "Roamed" : "Non-Roamed", linkName(pending.egress), pending.egress.peerId, pending.attempt,
+                suid.netId, suid.sysId, suid.unitId);
+        }
+        return;
+    }
+
+    for (const DeregRetry& retry : m_deregRetry) {
+        if (retry.subFunc == pending.subFunc && retry.link == pending.egress && retry.subject == pending.suid &&
+            (!group || retry.serving == pending.serving)) {
+            return;
+        }
+    }
+
+    DeregRetry retry;
+    retry.subFunc = pending.subFunc;
+    retry.link = pending.egress;
+    retry.subject = pending.suid;
+    retry.serving = pending.serving;
+    retry.qualifier = pending.value;
+    retry.attempt = pending.attempt;
+    retry.retryAtMs = nowMs + ROAM_RETRY_TIME_MS;
+    m_deregRetry.push_back(retry);
+}
+
+/* Sends the Home Deregistrations whose next attempt is due. */
+
+void P25RoamingService::deregRetryClock(ActionList& actions, uint64_t nowMs)
+{
+    std::vector<DeregRetry> due;
+    for (auto it = m_deregRetry.begin(); it != m_deregRetry.end();) {
+        if (nowMs >= it->retryAtMs) {
+            due.push_back(*it);
+            it = m_deregRetry.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    for (DeregRetry& retry : due) {
+        // the object registered behind the same link again: the deregistration no longer applies
+        bool registeredAgain = false;
+        if (retry.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG) {
+            auto home = m_home.find(retry.subject);
+            auto served = m_serving.find(retry.subject);
+            registeredAgain = (home != m_home.end() && home->second.link == retry.link) ||
+                (served != m_serving.end() && served->second.link == retry.link);
+        }
+        else {
+            auto home = m_groupHome.find(std::make_pair(retry.subject, rfssKey(retry.serving)));
+            registeredAgain = (home != m_groupHome.end() && home->second.link == retry.link);
+        }
+
+        if (registeredAgain) {
+            continue;
+        }
+
+        // a link that is not up counts the attempt; the next waits RetryTime again
+        if (!linkCapableLocked(retry.link)) {
+            Pending missed;
+            missed.egress = retry.link;
+            missed.subFunc = retry.subFunc;
+            missed.suid = retry.subject;
+            missed.serving = retry.serving;
+            missed.value = retry.qualifier;
+            missed.attempt = retry.attempt + 1U;
+            scheduleDeregRetry(missed, nowMs);
+            continue;
+        }
+
+        if (retry.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG) {
+            sendHomeDereg(actions, retry.link, SUID::unpack(retry.subject), retry.qualifier, nowMs, retry.attempt + 1U);
+        }
+        else {
+            GroupHomeRecord rec;
+            rec.sgid = SGID::unpack(retry.subject);
+            rec.serving = retry.serving;
+            rec.link = retry.link;
+            sendGroupHomeRequest(actions, rec, NET_SUBFUNC::ROAM_GRP_HOME_DEREG, retry.qualifier, nowMs, retry.attempt + 1U);
+        }
+    }
+}
+
+/* Stops the Home Deregistrations of an SU toward a link it has registered behind again. */
+
+void P25RoamingService::cancelHomeDereg(const SUID& suid, const P25RoamingLink& link)
+{
+    const uint64_t key = suid.pack();
+    for (auto& entry : m_pending) {
+        Pending& pending = entry.second;
+        if (!pending.ingress.valid() && pending.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG && pending.suid == key && pending.egress == link) {
+            // the transaction stays open for its answer, but is neither retransmitted nor attempted again
+            pending.resend.stop();
+            pending.attempt = ROAM_HOME_DEREG_ATTEMPTS + 1U;
+        }
+    }
+
+    for (auto it = m_deregRetry.begin(); it != m_deregRetry.end();) {
+        const bool match = it->subFunc == NET_SUBFUNC::ROAM_HOME_DEREG && it->subject == key && it->link == link;
+        it = match ? m_deregRetry.erase(it) : std::next(it);
+    }
+}
+
+/* Queues the registrations to send again toward an FNE link that came up. */
+
+void P25RoamingService::scheduleResync(const P25RoamingLink& link)
+{
+    // A link that comes up again before its queue drained replaces the queue: the work is coalesced, not added to.
+    //  Each registration is checked again when its turn comes (resyncSend).
+    std::deque<ResyncItem> items;
+    P25RoamingLink toward;
+    for (const auto& entry : m_serving) {
+        const ServingRecord& rec = entry.second;
+        if (rec.link != link && systemLinkLocked(rec.suid.netId, rec.suid.sysId, toward) && toward == link) {
+            ResyncItem item;
+            item.kind = ResyncKind::UNIT;
+            item.subject = entry.first;
+            items.push_back(item);
+        }
+    }
+
+    for (const auto& entry : m_groupServing) {
+        const GroupServingRecord& rec = entry.second;
+        if (rec.state == GroupRegState::REGISTERED && systemLinkLocked(rec.sgid.netId, rec.sgid.sysId, toward) && toward == link) {
+            ResyncItem item;
+            item.kind = ResyncKind::GROUP;
+            item.subject = entry.first;
+            items.push_back(item);
+        }
+    }
+
+    for (const auto& entry : m_groupTransit) {
+        const GroupTransitRecord& rec = entry.second;
+        if (rec.link != link && systemLinkLocked(rec.sgid.netId, rec.sgid.sysId, toward) && toward == link) {
+            ResyncItem item;
+            item.kind = ResyncKind::GROUP_TRANSIT;
+            item.subject = entry.first.first;
+            item.serving = entry.first.second;
+            items.push_back(item);
+        }
+    }
+
+    if (items.empty()) {
+        m_resync.erase(link.key());
+        return;
+    }
+
+    LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u link up, %u registration(s) to send again toward it", linkName(link), link.peerId, (uint32_t)items.size());
+    m_resync[link.key()] = std::make_pair(link, items);
+}
+
+/* Sends up to ROAM_RESYNC_PER_TICK queued registrations toward links that came up. */
+
+void P25RoamingService::resyncClock(ActionList& actions, uint64_t nowMs)
+{
+    // registrations skipped (no longer held, open, or sent again within RetryTime) cost no send, but the number looked
+    //  at per clock is bounded as well
+    uint32_t sent = 0U;
+    uint32_t examined = 0U;
+    for (auto it = m_resync.begin(); it != m_resync.end() && sent < ROAM_RESYNC_PER_TICK && examined < ROAM_RESYNC_PER_TICK * 32U;) {
+        const P25RoamingLink link = it->second.first;
+        std::deque<ResyncItem>& items = it->second.second;
+        if (!linkCapableLocked(link)) {
+            it = m_resync.erase(it);
+            continue;
+        }
+
+        while (!items.empty() && sent < ROAM_RESYNC_PER_TICK && examined < ROAM_RESYNC_PER_TICK * 32U) {
+            const ResyncItem item = items.front();
+            items.pop_front();
+            ++examined;
+            if (resyncSend(actions, link, item, nowMs)) {
+                ++sent;
+            }
+        }
+
+        it = items.empty() ? m_resync.erase(it) : std::next(it);
+    }
+}
+
+/* Sends one queued registration again. */
+
+bool P25RoamingService::resyncSend(ActionList& actions, const P25RoamingLink& link, const ResyncItem& item, uint64_t nowMs)
+{
+    const ResyncKey holdKey((uint8_t)item.kind, item.subject, item.serving);
+    auto hold = m_resyncHold.find(holdKey);
+    if (hold != m_resyncHold.end() && nowMs < hold->second) {
+        return false;
+    }
+
+    P25RoamingLink toward;
+    switch (item.kind) {
+    case ResyncKind::UNIT:
+    {
+        auto it = m_serving.find(item.subject);
+        if (it == m_serving.end() || it->second.link == link || !systemLinkLocked(it->second.suid.netId, it->second.suid.sysId, toward) ||
+            toward != link || unitRegistrationOpen(item.subject)) {
+            return false;
+        }
+
+        // a refresh in the name of the serving RFSS the record names: presence is not confirmed, so nothing is sent on
+        //  air and a home that records the SU elsewhere asks for confirmation (BACA 5.5.1(1a)(i), (2b)(i)(2))
+        const ServingRecord& rec = it->second;
+        RoamingMessage reg;
+        reg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG;
+        reg.txnId = nextTxnId(link);
+        reg.suid = rec.suid;
+        reg.serving = rec.serving;
+        reg.presence = RoamPresence::NOT_CONFIRMED;
+
+        Pending pending;
+        pending.egress = link;
+        pending.subFunc = reg.subFunc;
+        pending.suid = item.subject;
+        pending.startedMs = nowMs;
+        pending.requestSeq = rec.requestSeq;
+        pending.serving = rec.serving;
+
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, Serving Registration sent again to %s %u after link up, suid = $%05X.$%03X.$%06X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X",
+            linkName(link), link.peerId, rec.suid.netId, rec.suid.sysId, rec.suid.unitId, rec.serving.netId, rec.serving.sysId, rec.serving.rfssId,
+            reg.txnId);
+        queueRequest(actions, link, reg, pending, nowMs);
+        m_pending[std::make_pair(link.key(), reg.txnId)] = pending;
+        break;
+    }
+    case ResyncKind::GROUP:
+    {
+        auto it = m_groupServing.find(item.subject);
+        if (it == m_groupServing.end() || it->second.state != GroupRegState::REGISTERED || it->second.txnId != 0U ||
+            !systemLinkLocked(it->second.sgid.netId, it->second.sgid.sysId, toward) || toward != link) {
+            return false;
+        }
+
+        groupSendRegistration(actions, it->second, nowMs);
+        auto sent = m_pending.find(std::make_pair(link.key(), it->second.txnId));
+        if (sent != m_pending.end()) {
+            sent->second.resync = true;
+        }
+        break;
+    }
+    case ResyncKind::GROUP_TRANSIT:
+    {
+        auto it = m_groupTransit.find(std::make_pair(item.subject, item.serving));
+        if (it == m_groupTransit.end() || it->second.link == link || !systemLinkLocked(it->second.sgid.netId, it->second.sgid.sysId, toward) ||
+            toward != link) {
+            return false;
+        }
+
+        for (const auto& entry : m_pending) {
+            if (entry.second.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG && entry.second.suid == item.subject &&
+                rfssKey(entry.second.serving) == item.serving) {
+                return false;
+            }
+        }
+
+        // the relayed registration is renewed in the name of the serving RFSS behind the other link, which the group
+        //  home already accepted from this link
+        const GroupTransitRecord& rec = it->second;
+        RoamingMessage reg;
+        reg.subFunc = NET_SUBFUNC::ROAM_GRP_SERVING_REG;
+        reg.txnId = nextTxnId(link);
+        reg.sgid = rec.sgid;
+        reg.serving = rec.serving;
+
+        Pending pending;
+        pending.egress = link;
+        pending.subFunc = reg.subFunc;
+        pending.suid = item.subject;
+        pending.startedMs = nowMs;
+        pending.serving = rec.serving;
+        pending.resync = true;
+
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, group Serving Registration of a serving RFSS behind %s %u sent again to %s %u after link up, sgid = $%05X.$%03X.$%04X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X",
+            linkName(rec.link), rec.link.peerId, linkName(link), link.peerId, rec.sgid.netId, rec.sgid.sysId, rec.sgid.groupId, rec.serving.netId,
+            rec.serving.sysId, rec.serving.rfssId, reg.txnId);
+        queueRequest(actions, link, reg, pending, nowMs);
+        m_pending[std::make_pair(link.key(), reg.txnId)] = pending;
+        break;
+    }
+    default:
+        return false;
+    }
+
+    // one send per registration per RetryTime, however often the link comes up
+    m_resyncHold[holdKey] = nowMs + ROAM_RETRY_TIME_MS;
+    return true;
+}
+
+/* Checks whether a Serving Registration of an SU is open at this FNE. */
+
+bool P25RoamingService::unitRegistrationOpen(uint64_t suid) const
+{
+    for (const auto& entry : m_pending) {
+        if (entry.second.subFunc == NET_SUBFUNC::ROAM_SERVING_REG && entry.second.suid == suid) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Applies the answer to a unit Serving Registration this FNE sent again after a link came up. */
+
+void P25RoamingService::unitResyncOutcome(ActionList& actions, const Pending& pending, const RoamingMessage& rsp, uint64_t nowMs)
+{
+    const SUID suid = SUID::unpack(pending.suid);
+    if (rsp.subFunc != NET_SUBFUNC::ROAM_SERVING_REG_RSP || rsp.result != RoamResult::MME_MUST_CONFIRM_SU_PRESENCE) {
+        if (rsp.result != RoamResult::SUCCESS) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, Serving Registration sent again after link up refused, suid = $%05X.$%03X.$%06X, result = $%02X; the serving host's own refresh decides",
+                suid.netId, suid.sysId, suid.unitId, rsp.result);
+        }
+        return;
+    }
+
+    // only the record the request was sent for, with no newer registration of the SU relayed or open since
+    auto served = m_serving.find(pending.suid);
+    if (served == m_serving.end() || served->second.requestSeq != pending.requestSeq || unitRegistrationOpen(pending.suid)) {
+        return;
+    }
+
+    const P25RoamingLink link = served->second.link;
+    m_serving.erase(served);
+    LogWarning(LOG_MASTER, "P25 ROAMING, home records the SU at another serving RFSS, roamer released behind %s %u, suid = $%05X.$%03X.$%06X",
+        linkName(link), link.peerId, suid.netId, suid.sysId, suid.unitId);
+    sendHomeDereg(actions, link, suid, RoamQualifier::ROAMED, nowMs);
 }
 
 /* Matches and relays (or consumes) a response. */
@@ -1625,15 +2146,26 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
 
     m_pending.erase(it);
 
-    // A response to a request originated here completes the transaction. It never touches the served-roamer table,
-    // so a late answer from a previous serving link cannot release the roamer's new record.
+    // A response to a request originated here completes the transaction. Only the answer to a unit Serving Registration
+    //  sent again after a link came up may touch the served-roamer table, and only the record it was sent for (see
+    //  unitResyncOutcome), so a late answer from a previous serving link cannot release the roamer's new record.
     if (!pending.ingress.valid()) {
         if (P25Roaming::isGroup(pending.subFunc)) {
             const SGID sgid = SGID::unpack(pending.suid);
             LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u response subFunc = $%02X, sgid = $%05X.$%03X.$%04X, txnId = %08X, result = $%02X", linkName(from),
                 from.peerId, msg.subFunc, sgid.netId, sgid.sysId, sgid.groupId, msg.txnId, msg.result);
-            if (pending.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG) {
+            if (pending.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG && pending.serving == ownRfss(m_netId, m_sysId)) {
                 groupRegistrationOutcome(actions, pending, msg.txnId, &msg, nowMs);
+            }
+            else if (pending.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG && msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP &&
+                msg.result == RoamResult::SUCCESS) {
+                // a relayed registration sent again for a serving RFSS behind another link was renewed at the group home
+                auto transit = m_groupTransit.find(std::make_pair(pending.suid, rfssKey(pending.serving)));
+                if (transit != m_groupTransit.end()) {
+                    transit->second.homeLink = from;
+                    transit->second.expiresAtMs = nowMs + ((uint64_t)msg.expires * 1000U);
+                    transit->second.resyncs++;
+                }
             }
             return;
         }
@@ -1641,6 +2173,9 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
         const SUID suid = SUID::unpack(pending.suid);
         LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u response subFunc = $%02X, suid = $%05X.$%03X.$%06X, txnId = %08X, result = $%02X", linkName(from),
             from.peerId, msg.subFunc, suid.netId, suid.sysId, suid.unitId, msg.txnId, msg.result);
+        if (pending.subFunc == NET_SUBFUNC::ROAM_SERVING_REG) {
+            unitResyncOutcome(actions, pending, msg, nowMs);
+        }
         return;
     }
 
@@ -1677,6 +2212,9 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
             rec.hasProfile = msg.hasUnitProfile;
             rec.profile = msg.hasUnitProfile ? msg.unitProfile : UnitProfile();
             m_serving[pending.suid] = rec;
+
+            // the SU is served behind the relay link again: a Home Deregistration still trying toward it must stop
+            cancelHomeDereg(msg.suid, pending.ingress);
         }
     }
     else if (msg.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG_RSP) {
@@ -1696,6 +2234,8 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
             rec.link = pending.ingress;
             rec.homeLink = from;
             rec.expiresAtMs = nowMs + ((uint64_t)msg.expires * 1000U);
+            auto held = m_groupTransit.find(key);
+            rec.resyncs = (held != m_groupTransit.end()) ? held->second.resyncs : 0U;
             m_groupTransit[key] = rec;
         }
         else {
@@ -1724,7 +2264,15 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING, relay response subFunc = $%02X from %s %u to %s %u, txnId = %08X, result = $%02X", msg.subFunc,
         linkName(from), from.peerId, linkName(pending.ingress), pending.ingress.peerId, msg.txnId, msg.result);
-    queueSend(actions, pending.ingress, fwd);
+    std::vector<uint8_t> relayed;
+    if (encodeFor(pending.ingress, fwd, relayed)) {
+        // a retransmission of the request arriving after this answer gets the same answer (see process())
+        if (!pending.received.empty()) {
+            m_answers.store(pending.ingress.key(), pending.subFunc, pending.received, fwd.subFunc, relayed.data(), (uint32_t)relayed.size(), nowMs);
+        }
+
+        queueRoamingSend(actions, m_host, pending.ingress, fwd.subFunc, relayed.data(), (uint32_t)relayed.size());
+    }
 
     if (staleSuccess) {
         LogWarning(LOG_MASTER, "P25 ROAMING, Serving Registration success for an earlier request overtaken by a later one, suid = $%05X.$%03X.$%06X, txnId = %08X, deregistering %s %u",
@@ -1750,14 +2298,25 @@ void P25RoamingService::linkDownLocked(ActionList& actions, const P25RoamingLink
         selectUpstreamDefault();
     }
 
+    // registrations still queued to be sent again over the link wait for its next login; answers given on it are void
+    m_resync.erase(link.key());
+    m_answers.eraseLink(link.key());
+
     // transactions using the link complete as FAILED; FAILED is never sent on the wire
     uint32_t failed = 0U;
     std::vector<std::pair<uint32_t, Pending>> groupRegs;
+    const RfssIdentity own = ownRfss(m_netId, m_sysId);
     for (auto it = m_pending.begin(); it != m_pending.end();) {
         if (it->first.first == link.key() || it->second.ingress == link) {
             ++failed;
-            if (!it->second.ingress.valid() && it->second.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG) {
+            if (!it->second.ingress.valid() && it->second.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG && it->second.serving == own) {
                 groupRegs.push_back(std::make_pair(it->first.second, it->second));
+            }
+
+            // a Home Deregistration originated here is attempted again after RetryTime, when the link may be back
+            if (!it->second.ingress.valid() && (it->second.subFunc == NET_SUBFUNC::ROAM_HOME_DEREG ||
+                it->second.subFunc == NET_SUBFUNC::ROAM_GRP_HOME_DEREG)) {
+                scheduleDeregRetry(it->second, m_lastNowMs);
             }
 
             it = m_pending.erase(it);
@@ -1906,10 +2465,11 @@ void P25RoamingService::handleGroupHomeDereg(ActionList& actions, const P25Roami
 
 void P25RoamingService::handleGroupServingHomeDereg(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs)
 {
+    // a Home Deregistration is answered success whether or not the group is held here (BACA 5.5.5(2b), (3))
     const uint64_t key = msg.sgid.pack();
     auto it = m_groupServing.find(key);
     if (it == m_groupServing.end()) {
-        queueReply(actions, ingress, msg, RoamResult::MME_SG_UNKNOWN);
+        queueReply(actions, ingress, msg, RoamResult::SUCCESS);
         return;
     }
 
@@ -1965,10 +2525,12 @@ void P25RoamingService::forwardGroupTowardServing(ActionList& actions, const P25
 {
     auto it = m_groupTransit.find(std::make_pair(msg.sgid.pack(), rfssKey(msg.serving)));
     if (it == m_groupTransit.end() || it->second.link == ingress) {
-        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X for a serving RFSS $%05X.$%03X RFSS $%02X not registered behind another link, sgid = $%05X.$%03X.$%04X, txnId = %08X, answered MME_SG_UNKNOWN",
+        // a Home Deregistration is answered success whether or not the registration is held (BACA 5.5.5(2b), (3))
+        const uint8_t result = (msg.subFunc == NET_SUBFUNC::ROAM_GRP_HOME_DEREG) ? RoamResult::SUCCESS : RoamResult::MME_SG_UNKNOWN;
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X for a serving RFSS $%05X.$%03X RFSS $%02X not registered behind another link, sgid = $%05X.$%03X.$%04X, txnId = %08X, answered $%02X",
             linkName(ingress), ingress.peerId, msg.subFunc, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.sgid.netId,
-            msg.sgid.sysId, msg.sgid.groupId, msg.txnId);
-        queueReply(actions, ingress, msg, RoamResult::MME_SG_UNKNOWN);
+            msg.sgid.sysId, msg.sgid.groupId, msg.txnId, result);
+        queueReply(actions, ingress, msg, result);
         return;
     }
 
@@ -1986,7 +2548,8 @@ void P25RoamingService::forwardGroupTowardServing(ActionList& actions, const P25
 
 /* Sends a group Home Query or Home Deregistration originated here and opens its transaction. */
 
-void P25RoamingService::sendGroupHomeRequest(ActionList& actions, const GroupHomeRecord& rec, uint8_t subFunc, uint8_t value, uint64_t nowMs)
+void P25RoamingService::sendGroupHomeRequest(ActionList& actions, const GroupHomeRecord& rec, uint8_t subFunc, uint8_t value, uint64_t nowMs,
+    uint32_t attempt)
 {
     RoamingMessage req;
     req.subFunc = subFunc;
@@ -2002,12 +2565,15 @@ void P25RoamingService::sendGroupHomeRequest(ActionList& actions, const GroupHom
     pending.suid = rec.sgid.pack();
     pending.startedMs = nowMs;
     pending.serving = rec.serving;
-    m_pending[std::make_pair(rec.link.key(), req.txnId)] = pending;
+    pending.value = value;
+    pending.attempt = attempt;
 
-    LogInfoEx(LOG_MASTER, "P25 ROAMING, group %s %u to %s %u, sgid = $%05X.$%03X.$%04X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X",
+    LogInfoEx(LOG_MASTER, "P25 ROAMING, group %s %u to %s %u, sgid = $%05X.$%03X.$%04X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X, attempt %u",
         (subFunc == NET_SUBFUNC::ROAM_GRP_QUERY) ? "Home Query, type" : "Home Deregistration, qualifier", value, linkName(rec.link),
-        rec.link.peerId, rec.sgid.netId, rec.sgid.sysId, rec.sgid.groupId, rec.serving.netId, rec.serving.sysId, rec.serving.rfssId, req.txnId);
-    queueSend(actions, rec.link, req);
+        rec.link.peerId, rec.sgid.netId, rec.sgid.sysId, rec.sgid.groupId, rec.serving.netId, rec.serving.sysId, rec.serving.rfssId, req.txnId,
+        attempt);
+    queueRequest(actions, rec.link, req, pending, nowMs);
+    m_pending[std::make_pair(rec.link.key(), req.txnId)] = pending;
 }
 
 /* Sends this FNE's group Serving Registration toward the group home and opens its transaction. */
@@ -2038,13 +2604,13 @@ void P25RoamingService::groupSendRegistration(ActionList& actions, GroupServingR
     pending.suid = rec.sgid.pack();
     pending.startedMs = nowMs;
     pending.serving = reg.serving;
-    m_pending[std::make_pair(link.key(), reg.txnId)] = pending;
 
     rec.link = link;
     rec.txnId = reg.txnId;
     LogInfoEx(LOG_MASTER, "P25 ROAMING, group Serving Registration to %s %u, sgid = $%05X.$%03X.$%04X, txnId = %08X", linkName(link), link.peerId,
         rec.sgid.netId, rec.sgid.sysId, rec.sgid.groupId, reg.txnId);
-    queueSend(actions, link, reg);
+    queueRequest(actions, link, reg, pending, nowMs);
+    m_pending[std::make_pair(link.key(), reg.txnId)] = pending;
 }
 
 /* Sends this FNE's group Serving Deregistration and opens its transaction. */
@@ -2063,11 +2629,11 @@ void P25RoamingService::groupSendDeregistration(ActionList& actions, const SGID&
     pending.suid = sgid.pack();
     pending.startedMs = nowMs;
     pending.serving = dereg.serving;
-    m_pending[std::make_pair(link.key(), dereg.txnId)] = pending;
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING, group Serving Deregistration to %s %u, sgid = $%05X.$%03X.$%04X, txnId = %08X", linkName(link), link.peerId,
         sgid.netId, sgid.sysId, sgid.groupId, dereg.txnId);
-    queueSend(actions, link, dereg);
+    queueRequest(actions, link, dereg, pending, nowMs);
+    m_pending[std::make_pair(link.key(), dereg.txnId)] = pending;
 }
 
 /* Completes a group Serving Registration that went unanswered. */
@@ -2308,6 +2874,9 @@ void P25RoamingService::groupRegistrationOutcome(ActionList& actions, const Pend
 
     // the group home's requests for the group retrace the registration it accepted (see handleRequest)
     rec.homeLink = pending.egress;
+    if (pending.resync) {
+        rec.resyncs++;
+    }
 
     // refresh well inside expires, never sooner than RetryTime
     const uint64_t expiresMs = (uint64_t)rsp->expires * 1000U;
@@ -2399,7 +2968,8 @@ bool P25RoamingService::groupAffiliationLocked(ActionList& actions, const SGID& 
 
         // a registration sent for an earlier interest and still unanswered is adopted, not sent twice
         for (const auto& entry : m_pending) {
-            if (!entry.second.ingress.valid() && entry.second.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG && entry.second.suid == key) {
+            if (!entry.second.ingress.valid() && entry.second.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG && entry.second.suid == key &&
+                entry.second.serving == ownRfss(m_netId, m_sysId)) {
                 rec.link = entry.second.egress;
                 rec.txnId = entry.first.second;
                 break;

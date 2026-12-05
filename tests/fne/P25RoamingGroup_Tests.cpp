@@ -612,9 +612,9 @@ TEST_CASE("Group home deregisters a serving RFSS, and the serving FNE waits for 
     pair.serving.clock(20000000U);
     CHECK(pair.servingHost.sent.empty());
 
-    // a group Home Deregistration for a group without interest is answered MME_SG_UNKNOWN
+    // a group Home Deregistration for a group without interest is still answered success (BACA 5.5.5(2b), (3))
     deliver(pair.serving, UPSTREAM, groupRequest(NET_SUBFUNC::ROAM_GRP_HOME_DEREG, SG_AGROUP, SERVING_13B, 0x0501U), 20000000U);
-    CHECK(lastSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_HOME_DEREG_RSP).result == RoamResult::MME_SG_UNKNOWN);
+    CHECK(lastSent(pair.servingHost, UPSTREAM, NET_SUBFUNC::ROAM_GRP_HOME_DEREG_RSP).result == RoamResult::SUCCESS);
     pair.servingHost.sent.clear();
 
     REQUIRE(pair.serving.groupAffiliation(SG, 102U, 0x001236U, 20000000U));

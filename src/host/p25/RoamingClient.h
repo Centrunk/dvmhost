@@ -18,6 +18,7 @@
 
 #include "Defines.h"
 #include "common/network/roaming/P25Roaming.h"
+#include "common/network/roaming/P25RoamingTransaction.h"
 #include "p25/DeferredActions.h"
 
 #include <cstdint>
@@ -29,6 +30,20 @@
 
 namespace p25
 {
+    // ---------------------------------------------------------------------------
+    //  Constants
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @addtogroup host_p25
+     * @{
+     */
+
+    /** @brief Most answers to Home Deregistration and Query requests a serving host keeps for retransmissions of them. */
+    const uint32_t ROAM_HOST_ANSWER_CACHE_MAX = 1024U;
+
+    /** @} */
+
     // ---------------------------------------------------------------------------
     //  Class Declaration
     // ---------------------------------------------------------------------------
@@ -204,6 +219,19 @@ namespace p25
             uint32_t txnId = 0U;                    //!< Transaction ID.
             uint32_t elapsedMs = 0U;                //!< Time waited so far.
             bool onAir = false;                     //!< An SU request waits for an on-air answer.
+            std::vector<uint8_t> bytes;             //!< Request as sent, retransmitted unchanged.
+            network::roaming::RetransmitTimer resend;   //!< Retransmission schedule.
+        };
+
+        /**
+         * @brief Serving Deregistration waiting for its answer.
+         * @ingroup host_p25
+         */
+        struct DeregPending {
+            network::roaming::SUID suid;            //!< Roaming SUID.
+            uint32_t elapsedMs = 0U;                //!< Time waited so far.
+            std::vector<uint8_t> bytes;             //!< Request as sent, retransmitted unchanged.
+            network::roaming::RetransmitTimer resend;   //!< Retransmission schedule.
         };
 
         /**
@@ -235,6 +263,9 @@ namespace p25
         std::map<uint64_t, Pending> m_pending;
         std::map<uint64_t, Roamer> m_roamers;
         std::map<uint64_t, HoldOff> m_holdOff;
+        std::map<uint32_t, DeregPending> m_deregs;  //!< Serving Deregistrations waiting for an answer, by transaction ID.
+        uint64_t m_nowMs;                           //!< Time accumulated by clock() in milliseconds.
+        network::roaming::P25RoamingAnswerCache m_answers;  //!< Answers kept for retransmitted Home Deregistrations and Queries.
         std::mt19937 m_random;
         std::function<bool(network::roaming::RfssIdentity&)> m_provider;
         std::function<bool(uint8_t, const uint8_t*, uint32_t)> m_sender;
@@ -262,11 +293,43 @@ namespace p25
          */
         static uint32_t refreshPeriodMs(uint32_t expires);
         /**
+         * @brief Encodes a message in the version negotiated on the link.
+         * @param msg Message.
+         * @param[out] bytes Encoded message.
+         * @returns bool True if encoded; otherwise, false.
+         */
+        bool encode(const network::roaming::RoamingMessage& msg, std::vector<uint8_t>& bytes) const;
+        /**
+         * @brief Queues the send of an encoded message.
+         * @param actions Action list.
+         * @param subFunc Sub-function.
+         * @param bytes Encoded message.
+         */
+        void queueBytes(ActionList& actions, uint8_t subFunc, const std::vector<uint8_t>& bytes) const;
+        /**
          * @brief Encodes a message and queues its send.
          * @param actions Action list.
          * @param msg Message.
          */
         void queueSend(ActionList& actions, const network::roaming::RoamingMessage& msg) const;
+        /**
+         * @brief Encodes a Serving Registration into its transaction, starts its retransmission schedule and queues its
+         *  send (caller holds m_mutex).
+         * @param actions Action list.
+         * @param msg Request.
+         * @param[in,out] entry Transaction; receives the encoded request and the schedule.
+         */
+        void queueRequest(ActionList& actions, const network::roaming::RoamingMessage& msg, Pending& entry);
+        /**
+         * @brief Encodes the answer to a request from the home, keeps it for a retransmission of the request and queues
+         *  its send.
+         * @param actions Action list.
+         * @param request Request as received.
+         * @param requestSubFunc Request sub-function.
+         * @param rsp Answer.
+         */
+        void queueAnswer(ActionList& actions, const std::vector<uint8_t>& request, uint8_t requestSubFunc,
+            const network::roaming::RoamingMessage& rsp);
         /**
          * @brief Starts a Not Confirmed refresh for a roamer (caller holds m_mutex).
          * @param actions Action list.
@@ -298,13 +361,15 @@ namespace p25
         /**
          * @brief Handles ROAM_HOME_DEREG.
          * @param msg Decoded request.
+         * @param request Request as received.
          */
-        void handleHomeDereg(const network::roaming::RoamingMessage& msg);
+        void handleHomeDereg(const network::roaming::RoamingMessage& msg, const std::vector<uint8_t>& request);
         /**
          * @brief Handles ROAM_QUERY.
          * @param msg Decoded request.
+         * @param request Request as received.
          */
-        void handleQuery(const network::roaming::RoamingMessage& msg);
+        void handleQuery(const network::roaming::RoamingMessage& msg, const std::vector<uint8_t>& request);
     };
 } // namespace p25
 

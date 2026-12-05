@@ -344,7 +344,8 @@ TEST_CASE("P25 roaming client timeout, hold-off and late responses", "[p25][roam
         CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::HELD_OFF);
         rig.client.clock(1U);
         CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
-        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
+        // the first request, its one retransmission inside the single 4999 ms clock step, and the new request
+        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 3U);
 
         // a configured roamingHomeTimeout replaces the default for the next request
         rig.client.clock(5000U);
@@ -601,10 +602,11 @@ TEST_CASE("P25 roaming client Home Deregistration, Query and Serving Deregistrat
         CHECK_FALSE(rig.outcomes.back().onAir);
     }
 
-    SECTION("Home_Deregistration_Not_Found") {
+    SECTION("Home_Deregistration_Not_Found_Is_Answered_Success") {
+        // BACA 5.5.5(2b), (3): a Home Deregistration is not refused merely because the SU is not present
         rig.homeDeregFound = false;
         rig.request(NET_SUBFUNC::ROAM_HOME_DEREG, SUID{ 0xBB800U, 0x002U, 99U }, 0x78U, RoamQualifier::NON_ROAMED);
-        CHECK(rig.last(NET_SUBFUNC::ROAM_HOME_DEREG_RSP).result == RoamResult::MME_SU_UNKNOWN);
+        CHECK(rig.last(NET_SUBFUNC::ROAM_HOME_DEREG_RSP).result == RoamResult::SUCCESS);
     }
 
     SECTION("Normal_Query") {
