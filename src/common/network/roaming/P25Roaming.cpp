@@ -980,7 +980,7 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
 /* Encodes the RPTC ACK payload. */
 
 uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId, bool unitCall,
-    uint8_t version, bool systemWuid, bool confirmedGroup)
+    uint8_t version, bool systemWuid, bool confirmedGroup, bool talkerSuid)
 {
     if (payload == nullptr || payloadLen < 1U) {
         return 0U;
@@ -1001,7 +1001,8 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
     //  the confirmed group call procedures likewise run only with unit call control
     payload[0U] = CONFIG_ACK_ALT_DIAG_PORT | CONFIG_ACK_ROAMING_CAPABLE | (unitCall ? CONFIG_ACK_UNIT_CALL : 0U) |
         ((unitCall && systemWuid) ? CONFIG_ACK_SYSTEM_WUID : 0U) |
-        ((unitCall && confirmedGroup) ? CONFIG_ACK_CONFIRMED_GROUP : 0U);           // Flags
+        ((unitCall && confirmedGroup) ? CONFIG_ACK_CONFIRMED_GROUP : 0U) |
+        (talkerSuid ? CONFIG_ACK_TALKER_SUID : 0U);                                 // Flags
     SET_UINT24(netId, payload, 1U);                                                 // Master WACN ID
     SET_UINT16(sysId, payload, 4U);                                                 // Master System ID
     payload[6U] = version;                                                          // Negotiated Version
@@ -1011,7 +1012,7 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
 /* Decodes the RPTC ACK payload. */
 
 bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
-    bool* unitCall, uint8_t* version, bool* systemWuid, bool* confirmedGroup)
+    bool* unitCall, uint8_t* version, bool* systemWuid, bool* confirmedGroup, bool* talkerSuid)
 {
     if (payload == nullptr || length < 1U) {
         return false;
@@ -1027,6 +1028,9 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
         }
         if (confirmedGroup != nullptr) {
             *confirmedGroup = false;
+        }
+        if (talkerSuid != nullptr) {
+            *talkerSuid = false;
         }
         return true;
     }
@@ -1060,6 +1064,9 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
     }
     if (confirmedGroup != nullptr) {
         *confirmedGroup = (payload[0U] & (CONFIG_ACK_UNIT_CALL | CONFIG_ACK_CONFIRMED_GROUP)) == (CONFIG_ACK_UNIT_CALL | CONFIG_ACK_CONFIRMED_GROUP);
+    }
+    if (talkerSuid != nullptr) {
+        *talkerSuid = (payload[0U] & CONFIG_ACK_TALKER_SUID) != 0x00U;
     }
     if (version != nullptr) {
         *version = (masterVersion < ROAM_VERSION) ? masterVersion : ROAM_VERSION;
@@ -1120,6 +1127,40 @@ bool P25Roaming::decodeGrantSource(const uint8_t* buffer, uint32_t length, uint3
 
     netId = srcNetId;
     sysId = srcSysId;
+    return true;
+}
+
+/* Writes the talker SUID field at an offset of a message. */
+
+bool P25Roaming::encodeTalkerSuid(uint8_t* buffer, uint32_t length, uint32_t offset, const SUID& talker)
+{
+    if (buffer == nullptr || offset > length || length - offset < ROAM_TALKER_SUID_LEN) {
+        return false;
+    }
+
+    if (!validParty(talker)) {
+        ::memset(buffer + offset, 0x00U, ROAM_TALKER_SUID_LEN);
+        return false;
+    }
+
+    writeSUID(talker, buffer, offset);
+    return true;
+}
+
+/* Reads the talker SUID field at an offset of a message. */
+
+bool P25Roaming::decodeTalkerSuid(const uint8_t* buffer, uint32_t length, uint32_t offset, SUID& talker)
+{
+    if (buffer == nullptr || offset > length || length - offset < ROAM_TALKER_SUID_LEN) {
+        return false;
+    }
+
+    SUID suid;
+    if (!readSUID(buffer, offset, suid) || !validParty(suid)) {
+        return false;
+    }
+
+    talker = suid;
     return true;
 }
 

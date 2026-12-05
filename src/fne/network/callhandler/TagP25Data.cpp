@@ -1191,7 +1191,7 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 /* Process a grant request frame from the network. */
 
 bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit, uint8_t serviceOptions,
-    uint32_t peerId, uint16_t pktSeq, uint32_t streamId, uint32_t netId, uint32_t sysId, uint8_t roamFlags)
+    uint32_t peerId, uint16_t pktSeq, uint32_t streamId, uint32_t netId, uint32_t sysId, uint8_t roamFlags, const roaming::SUID* talker)
 {
     // the system fields name the home system of the source; with the destination flag they name the destination's,
     //  and the source is a unit of that same system unless it is flagged as one of our own; a party named by its
@@ -1206,11 +1206,26 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
         sgid.sysId = sysId;
         sgid.groupId = dstId;
 
-        roaming::SUID talker;
-        talker.netId = ((roamFlags & roaming::ROAM_GRANT_REQ_SRC_OWN) != 0U) ? m_network->m_roamingConfig.netId() : netId;
-        talker.sysId = ((roamFlags & roaming::ROAM_GRANT_REQ_SRC_OWN) != 0U) ? m_network->m_roamingConfig.sysId() : sysId;
-        talker.unitId = srcId;
-        if (dstId == 0U || dstId > roaming::ROAM_MAX_GROUP_ID || !talker.valid() || talker.unitId == 0U) {
+        roaming::SUID requester;
+        requester.netId = ((roamFlags & roaming::ROAM_GRANT_REQ_SRC_OWN) != 0U) ? m_network->m_roamingConfig.netId() : netId;
+        requester.sysId = ((roamFlags & roaming::ROAM_GRANT_REQ_SRC_OWN) != 0U) ? m_network->m_roamingConfig.sysId() : sysId;
+        requester.unitId = srcId;
+
+        // a source named in full is a unit of a third system: its Unit ID repeats in bytes 11-13, and it is neither of
+        //  this system nor of the group's
+        if (talker != nullptr) {
+            const bool ownTalker = talker->netId == m_network->m_roamingConfig.netId() && talker->sysId == m_network->m_roamingConfig.sysId();
+            const bool groupTalker = talker->netId == netId && talker->sysId == sysId;
+            if ((roamFlags & roaming::ROAM_GRANT_REQ_SRC_OWN) != 0U || talker->unitId != srcId || ownTalker || groupTalker) {
+                LogWarning(LOG_P25, "PEER %u group grant request for $%05X.$%03X.%u names source $%05X.$%03X.%u in full that is not of a third system, srcId = %u, dropped",
+                    peerId, netId, sysId, dstId, talker->netId, talker->sysId, talker->unitId, srcId);
+                return false;
+            }
+
+            requester = *talker;
+        }
+
+        if (dstId == 0U || dstId > roaming::ROAM_MAX_GROUP_ID || !requester.valid() || requester.unitId == 0U) {
             LogWarning(LOG_P25, "PEER %u group grant request for $%05X.$%03X.%u, srcId = %u, out of range, dropped", peerId, netId, sysId,
                 dstId, srcId);
             return false;
@@ -1226,7 +1241,7 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
         // the P25 service options octet keeps emergency, protected and priority where group call control expects them
         const uint8_t groupOptions = serviceOptions & (roaming::ROAM_GRP_SVC_EMERGENCY | roaming::ROAM_GRP_SVC_PROTECTED |
             roaming::ROAM_GRP_SVC_PRIORITY_MASK);
-        return m_network->m_roamingGroupCall->grantRequest(ccPeerId, sgid, talker, groupOptions, now);
+        return m_network->m_roamingGroupCall->grantRequest(ccPeerId, sgid, requester, groupOptions, now);
     }
 
     const bool roamingSrc = homeSystem;
@@ -3445,7 +3460,7 @@ bool TagP25Data::validate(uint32_t peerId, lc::LC& control, DUID::E duid, const 
 /* Helper to write a grant packet. */
 
 bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstId,
-    uint8_t serviceOptions, bool grp, bool requestingPeer, uint32_t netId, uint32_t sysId, uint8_t partyFlags)
+    uint8_t serviceOptions, bool grp, bool requestingPeer, uint32_t netId, uint32_t sysId, uint8_t partyFlags, const roaming::SUID* talker)
 {
     bool emergency = ((serviceOptions & 0xFFU) & 0x80U) == 0x80U;           // Emergency Flag
     bool encryption = ((serviceOptions & 0xFFU) & 0x40U) == 0x40U;          // Encryption Flag
@@ -3485,7 +3500,7 @@ bool TagP25Data::write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstI
                 iosp->toString().c_str(), iosp->getEmergency(), iosp->getEncrypted(), iosp->getPriority(), iosp->getGrpVchId(), iosp->getGrpVchNo(), iosp->getSrcId(), iosp->getDstId(), peerId);
         }
 
-        write_TSDU(peerId, iosp.get(), netId, sysId, partyFlags);
+        write_TSDU(peerId, iosp.get(), netId, sysId, partyFlags, false, talker);
     }
     else {
         std::unique_ptr<lc::tsbk::IOSP_UU_VCH> iosp = std::make_unique<lc::tsbk::IOSP_UU_VCH>();
@@ -3552,7 +3567,8 @@ void TagP25Data::write_TSDU_Queue(uint32_t peerId, uint32_t srcId, uint32_t dstI
 
 /* Helper to write a network TSDU. */
 
-void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uint32_t sysId, uint8_t partyFlags, bool inbound)
+void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uint32_t sysId, uint8_t partyFlags, bool inbound,
+    const roaming::SUID* talker)
 {
     uint8_t data[P25_TSDU_FRAME_LENGTH_BYTES];
     ::memset(data, 0x00U, P25_TSDU_FRAME_LENGTH_BYTES);
@@ -3608,6 +3624,12 @@ void TagP25Data::write_TSDU(uint32_t peerId, lc::TSBK* tsbk, uint32_t netId, uin
             LogWarning(LOG_P25, "PEER %u parties would need two different systems at the far end, TSDU not sent, lco = $%02X, srcId = %u, dstId = %u",
                 peerId, tsbk->getLCO(), tsbk->getSrcId(), tsbk->getDstId());
             return;
+        }
+
+        // a host that carries the talker SUID field is named a talker of a third system there
+        TrafficNetwork::PeerConnectionPtr connection = m_network->findPeer(peerId);
+        if (talker != nullptr && connection != nullptr && connection->p25TalkerSuid() && connection->peerClass() != PEER_CONN_CLASS_NEIGHBOR) {
+            BaseNetwork::writeP25TalkerSuid(message.get(), messageLength, *talker);
         }
 
         m_network->writePeer(peerId, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength,

@@ -108,12 +108,14 @@ namespace network
              * @param roamFlags GRANT_REQ party flags (roaming::ROAM_GRANT_REQ_DST, roaming::ROAM_GRANT_REQ_SRC_OWN); zero
              *  with a home system names the source only. On a group request the destination flag names a group of the
              *  home system, whose call roaming group call control sets up.
+             * @param talker Optional source named in full by the talker SUID field of the request (a unit of a third system
+             *  on that group), already taken only from a host that carries the field; nullptr when the request has none.
              * @returns bool True, if the grant was processed (or, for a group of another system, the floor request was
              *  taken), otherwise false.
              */
             bool processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit, uint8_t serviceOptions,
                 uint32_t peerId, uint16_t pktSeq, uint32_t streamId, uint32_t netId = 0U, uint32_t sysId = 0U,
-                uint8_t roamFlags = 0U);
+                uint8_t roamFlags = 0U, const roaming::SUID* talker = nullptr);
 
             /**
              * @brief Helper to trigger a call takeover from a In-Call control event.
@@ -702,11 +704,13 @@ namespace network
              * @param sysId Home System ID of the parties named by home identity (ignored when partyFlags is zero).
              * @param partyFlags NET_CTRL_SRC_SUID and NET_CTRL_DST_SUID flags naming the parties that are units of
              *  the home system; the block carries their home Unit IDs.
+             * @param talker Optional talker of a third system named in the talker SUID field toward a peer that carries it
+             *  (see write_TSDU()); nullptr names none.
              * @returns True, if granted, otherwise false.
              */
             bool write_TSDU_Grant(uint32_t peerId, uint32_t srcId, uint32_t dstId,
                 uint8_t serviceOptions, bool grp, bool requestingPeer = false, uint32_t netId = 0U, uint32_t sysId = 0U,
-                uint8_t partyFlags = 0U);
+                uint8_t partyFlags = 0U, const roaming::SUID* talker = nullptr);
             /**
              * @brief Helper to write a deny packet.
              * @param peerId Peer ID.
@@ -739,9 +743,11 @@ namespace network
              * @param partyFlags NET_CTRL_SRC_SUID and NET_CTRL_DST_SUID flags naming the parties that are units of
              *  the home system.
              * @param inbound Flag indicating the block is an inbound request (NET_CTRL_ISP), which a host never airs.
+             * @param talker Optional talker of a third system named in the talker SUID field of a block written to one
+             *  peer (peerId nonzero) that carries the field; nullptr, or any other peer, leaves the packet pad zero.
              */
             void write_TSDU(uint32_t peerId, p25::lc::TSBK* tsbk, uint32_t netId = 0U, uint32_t sysId = 0U,
-                uint8_t partyFlags = 0U, bool inbound = false);
+                uint8_t partyFlags = 0U, bool inbound = false, const roaming::SUID* talker = nullptr);
         };
     } // namespace callhandler
 } // namespace network

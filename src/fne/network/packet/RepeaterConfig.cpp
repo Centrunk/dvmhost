@@ -190,6 +190,11 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                             homeIdentity->second.get<bool>();
                         const bool roamingAware = homeIdentityPeer || offered.find("p25Roaming") != offered.end();
 
+                        // a peer that reads and writes the talker SUID field says so; it is confirmed in the ACK below
+                        const json::object::const_iterator talkerSuid = offered.find("p25TalkerSuid");
+                        const bool talkerSuidPeer = talkerSuid != offered.end() && talkerSuid->second.is<bool>() &&
+                            talkerSuid->second.get<bool>();
+
                         // the payload is built once the mobility service has recorded the link (below), as a
                         //  claim of a system another link already holds is refused there
                         bool roamingRefused = roamingLogin == RoamingLogin::PIN_REFUSED;
@@ -197,6 +202,7 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         // roaming capability is raised once the mobility service has recorded the link
                         connection->p25RoamingCapable(false);
                         connection->p25HomeIdentity(homeIdentityPeer);
+                        connection->p25TalkerSuid(false);
 
                         json::object peerConfig = connection->config();
 
@@ -439,11 +445,15 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         uint8_t buffer[roaming::CONFIG_ACK_ROAMING_LEN];
                         ::memset(buffer, 0x00U, sizeof(buffer));
                         uint32_t ackLength = roamingAware ? network->m_roamingConfig.buildConfigAck(buffer, sizeof(buffer), roamingRefused,
-                            peerRoaming.version, systemWuid, peerRoaming.confirmedGroup) : 0U;
+                            peerRoaming.version, systemWuid, peerRoaming.confirmedGroup, talkerSuidPeer) : 0U;
                         if (ackLength == 0U) {
                             buffer[0U] = roaming::CONFIG_ACK_ALT_DIAG_PORT;
                             ackLength = 1U;
                         }
+
+                        // the talker SUID field is carried exactly when the ACK confirmed it
+                        connection->p25TalkerSuid((buffer[0U] & (roaming::CONFIG_ACK_ROAMING_CAPABLE | roaming::CONFIG_ACK_TALKER_SUID)) ==
+                            (roaming::CONFIG_ACK_ROAMING_CAPABLE | roaming::CONFIG_ACK_TALKER_SUID));
 
                         network->writePeerACK(peerId, streamId, buffer, ackLength);
                         LogInfoEx(LOG_MASTER, "PEER %u RPTC ACK, completed the configuration exchange", peerId);

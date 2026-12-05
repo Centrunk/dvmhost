@@ -1186,6 +1186,18 @@ bool FNETestHooks::hasPeer(const TrafficNetwork& network, uint32_t peerId)
 }
 
 /**
+ * @brief Checks whether the specified peer carries the P25 talker SUID field.
+ * @param network The TrafficNetwork instance.
+ * @param peerId The ID of the peer to check.
+ * @return True if the peer exists and carries the field, false otherwise.
+ */
+bool FNETestHooks::peerCarriesTalkerSuid(const TrafficNetwork& network, uint32_t peerId)
+{
+    const auto connection = network.findPeer(peerId);
+    return connection != nullptr && connection->p25TalkerSuid();
+}
+
+/**
  * @brief Retrieves the number of peers in the TrafficNetwork.
  * @param network The TrafficNetwork instance.
  * @return The number of peers.

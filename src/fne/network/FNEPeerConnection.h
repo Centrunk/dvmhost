@@ -76,6 +76,7 @@ namespace network
             m_p25RoamingCapable(false),
             m_p25HomeIdentity(false),
             m_p25LocalForm(false),
+            m_p25TalkerSuid(false),
             m_config(),
             m_peerLockMtx(),
             m_jitterBuffers(),
@@ -117,6 +118,7 @@ namespace network
             m_p25RoamingCapable(false),
             m_p25HomeIdentity(false),
             m_p25LocalForm(false),
+            m_p25TalkerSuid(false),
             m_config(),
             m_peerLockMtx(),
             m_jitterBuffers(),
@@ -316,6 +318,13 @@ namespace network
          *  talker named by home identity with the talker named locally.
          */
         DECLARE_PROPERTY_PLAIN(bool, p25LocalForm);
+        /**
+         * @brief Flag indicating the talker SUID field is carried on this connection: the peer said so in its RPTC
+         *  configuration (p25TalkerSuid) and this FNE's RPTC ACK confirmed it with the P25 roaming capability. Such a
+         *  peer is named a talker of a third system on a group homed in another system in full; any other peer gets
+         *  Unit ID 0 and a zero packet pad.
+         */
+        DECLARE_PROPERTY_PLAIN(bool, p25TalkerSuid);
 
         /**
          * @brief JSON objecting containing peer configuration information.

@@ -2143,8 +2143,23 @@ void Control::processNetwork()
         m_netDstGroupSgid = sgid;
         dstId = wgid;
 
+        // a talker of a third system is Unit ID 0 unflagged, named in full by the talker SUID field when the master
+        //  carries it; it is then a source named by its home identity like a flagged one, shown by the address it has
+        //  here (its WUID, or 0)
+        network::roaming::SUID talker;
+        if (!m_netSourceRoaming && srcId == 0U && m_network->isP25TalkerSuidActive() &&
+            network::BaseNetwork::readP25TalkerSuid(buffer.get(), length, talker) &&
+            (talker.netId != sgid.netId || talker.sysId != sgid.sysId) &&
+            (talker.netId != lc::LC::getSiteData().netId() || talker.sysId != lc::LC::getSiteData().sysId())) {
+            m_netSourceRoaming = true;
+            m_netSourceSuid = talker;
+            srcId = networkSourceToAir(talker);
+            netId = talker.netId;
+            sysId = talker.sysId;
+        }
+
         // the header system names the group's home; an unflagged source is a unit of this system, or 0 for a talker
-        //  of a third system
+        //  of a third system the master did not name
         if (!m_netSourceRoaming) {
             netId = lc::LC::getSiteData().netId();
             sysId = lc::LC::getSiteData().sysId();
@@ -4216,11 +4231,18 @@ bool Control::rfGroupVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& nam
     naming.sysId = sgid.sysId;
     naming.controlFlags = network::NET_CTRL_DST_SUID;
 
-    // the talker is flagged only as a roaming SU of the group's own system; a unit of a third system cannot be named
+    // the talker is flagged only as a roaming SU of the group's own system; a unit of a third system is source 0,
+    //  named in full in the talker SUID field when the master carries it
     network::roaming::SUID suid;
     if (roamingSource(srcId, suid)) {
         if (suid.netId != sgid.netId || suid.sysId != sgid.sysId) {
-            return false;
+            if (m_network == nullptr || !m_network->isP25TalkerSuidActive()) {
+                return false;
+            }
+
+            naming.srcId = 0U;
+            naming.talker = suid;
+            return true;
         }
 
         naming.srcId = suid.unitId;
@@ -4434,7 +4456,7 @@ bool Control::rfUnitNetworkNaming(lc::LC& netLC, uint8_t& controlByte) const
 
 /* Names voice from RF for the network. */
 
-bool Control::rfVoiceNetworkNaming(lc::LC& netLC, uint8_t& controlByte, bool terminator) const
+bool Control::rfVoiceNetworkNaming(lc::LC& netLC, uint8_t& controlByte, bool terminator, network::roaming::SUID* talker) const
 {
     const uint32_t srcId = netLC.getSrcId();
     const uint32_t dstId = netLC.getDstId();
@@ -4450,7 +4472,16 @@ bool Control::rfVoiceNetworkNaming(lc::LC& netLC, uint8_t& controlByte, bool ter
         }
 
         if (foreignGroup) {
-            // a group homed in another system is named by its home identity, never as this system's talkgroup
+            // a group homed in another system is named by its home identity, never as this system's talkgroup; a talker
+            //  of a third system goes in the talker SUID field, which a caller that cannot write it does not send
+            if (groupNaming.talker.unitId != 0U) {
+                if (talker == nullptr) {
+                    return false;
+                }
+
+                *talker = groupNaming.talker;
+            }
+
             netLC.setSrcId(groupNaming.srcId);
             netLC.setDstId(groupNaming.dstId);
             netLC.setNetId(groupNaming.netId);
@@ -4507,7 +4538,8 @@ bool Control::rfGrantDemandNaming(uint32_t srcId, uint32_t dstId, bool group, lc
     //  it sends no grant demand
     UnitNaming naming;
     bool foreignGroup = false;
-    const bool named = !group || rfGroupVoiceNaming(srcId, dstId, naming, foreignGroup);
+    // a talker named only in the talker SUID field sends no grant demand, as before
+    const bool named = !group || (rfGroupVoiceNaming(srcId, dstId, naming, foreignGroup) && naming.talker.unitId == 0U);
     if (foreignGroup && named) {
         demandLC.setSrcId(naming.srcId);
         demandLC.setDstId(naming.dstId);

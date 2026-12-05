@@ -75,6 +75,34 @@ namespace {
     }
 
     /**
+     * @brief Tests whether a talker on a group is a unit of a third system: neither of this system nor of the group's
+     *  home. Such a talker has no place in the message header toward a site, which names it Unit ID 0; the talker SUID
+     *  field names it in full to a site that carries the field.
+     * @param ownNetId This system's WACN ID.
+     * @param ownSysId This system's System ID.
+     * @param sgid Group.
+     * @param talker Talker; all zero when unknown.
+     * @returns bool True if the talker is known and of a third system; otherwise, false.
+     */
+    bool talkerOfThirdSystem(uint32_t ownNetId, uint32_t ownSysId, const SGID& sgid, const SUID& talker)
+    {
+        const bool ownTalker = talker.netId == ownNetId && talker.sysId == ownSysId;
+        const bool groupTalker = talker.netId == sgid.netId && talker.sysId == sgid.sysId;
+        return P25Roaming::validParty(talker) && !ownTalker && !groupTalker;
+    }
+
+    /**
+     * @brief Tests whether a peer carries the talker SUID field: a host (never another FNE, which learns the talker from
+     *  the group call control messages) whose login confirmed the field.
+     * @param connection Peer connection.
+     * @returns bool True if the peer carries the field; otherwise, false.
+     */
+    bool carriesTalkerSuid(const std::shared_ptr<FNEPeerConnection>& connection)
+    {
+        return connection != nullptr && connection->p25TalkerSuid() && connection->peerClass() != PEER_CONN_CLASS_NEIGHBOR;
+    }
+
+    /**
      * @brief Reads the service options of a talk spurt from a P25 network LDU1: the emergency flag and priority from
      *  the link control, and the protected state from the link control or an HDU's algorithm ID.
      * @param[in] buffer P25 network message.
@@ -146,11 +174,18 @@ void TagP25Data::writeGroupFloorDenied(uint32_t peerId, const SGID& sgid, const 
         message[13U] = reason;
     }
 
+    // a host that carries the talker SUID field is named a talker of a third system there, so that it finds the
+    //  request and the RF talker the denial ends; any other host gets Unit ID 0 as before
+    DECLARE_UINT8_ARRAY(namedMessage, messageLength);
+    ::memcpy(namedMessage, message.get(), messageLength);
+    const bool named = talkerOfThirdSystem(m_network->m_roamingConfig.netId(), m_network->m_roamingConfig.sysId(), sgid, talker) &&
+        BaseNetwork::writeP25TalkerSuid(namedMessage, messageLength, talker);
+
     LogInfoEx(LOG_P25, "P25 ROAMING GROUP CALL, grant denial to PEER %u, srcId = %u, dstId = %u, reason = %u", peerId, srcId, sgid.groupId,
         reason);
     const uint32_t streamId = m_network->createStreamId();
-    m_network->writePeer(peerId, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength,
-        RTP_END_OF_CALL_SEQ, streamId);
+    m_network->writePeer(peerId, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 },
+        (named && carriesTalkerSuid(m_network->findPeer(peerId))) ? namedMessage : message.get(), messageLength, RTP_END_OF_CALL_SEQ, streamId);
 
     // the talker may be on a voice channel of the site, which stops it on RF; a voice channel that does not carry the
     //  talker on the group ignores the denial. A group of this system is named as a plain talkgroup, which a voice
@@ -161,8 +196,8 @@ void TagP25Data::writeGroupFloorDenied(uint32_t peerId, const SGID& sgid, const 
 
     for (const auto& peer : m_network->peersSnapshot()) {
         if (peer.second != nullptr && peer.first != peerId && peer.second->ccPeerId() == peerId) {
-            m_network->writePeer(peer.first, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(),
-                messageLength, RTP_END_OF_CALL_SEQ, streamId);
+            m_network->writePeer(peer.first, m_network->m_peerId, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 },
+                (named && carriesTalkerSuid(peer.second)) ? namedMessage : message.get(), messageLength, RTP_END_OF_CALL_SEQ, streamId);
         }
     }
 }
@@ -174,7 +209,10 @@ void TagP25Data::writeGroupFloorGranted(uint32_t peerId, const SGID& sgid, const
     uint32_t srcId = 0U, netId = 0U, sysId = 0U;
     uint8_t flags = 0U;
     groupHeaderView(m_network->m_roamingConfig.netId(), m_network->m_roamingConfig.sysId(), sgid, talker, false, srcId, flags, netId, sysId);
-    write_TSDU_Grant(peerId, srcId, sgid.groupId, serviceOptions, true, true, netId, sysId, flags);
+
+    // a talker of a third system is named in the talker SUID field to a host that carries it
+    const bool third = talkerOfThirdSystem(m_network->m_roamingConfig.netId(), m_network->m_roamingConfig.sysId(), sgid, talker);
+    write_TSDU_Grant(peerId, srcId, sgid.groupId, serviceOptions, true, true, netId, sysId, flags, third ? &talker : nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -240,6 +278,18 @@ bool TagP25Data::routeRoamingGroupVoice(uint8_t* buffer, uint32_t len, uint32_t 
         frame.talker.sysId = ownSysId;
     }
     frame.talker.unitId = srcId;
+
+    // a host of this system that carries the talker SUID field names a talker of a third system there, beside Unit ID 0
+    //  unflagged; group call control admits it only as a roamer the host serves, like any talker a host names. Another
+    //  FNE's field is never read: the group home names the talker of its talk spurt in its group call control messages
+    if (!fromUpstream && !frame.ingressFne && dstSuid && (controlByte & NET_CTRL_SRC_SUID) == 0U && srcId == 0U) {
+        SUID named;
+        if (carriesTalkerSuid(m_network->findPeer(peerId)) && BaseNetwork::readP25TalkerSuid(buffer, len, named) &&
+            talkerOfThirdSystem(ownNetId, ownSysId, frame.sgid, named)) {
+            frame.talker = named;
+        }
+    }
+
     frame.terminator = duid == DUID::TDU || duid == DUID::TDULC;
     frame.serviceOptions = (duid == DUID::LDU1) ? ldu1ServiceOptions(buffer, len) : 0U;
 
@@ -274,6 +324,9 @@ bool TagP25Data::routeRoamingGroupVoice(uint8_t* buffer, uint32_t len, uint32_t 
     SET_UINT16(viewSysId, buffer, 11U);
     buffer[14U] = (uint8_t)((controlByte & ~(NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID)) | flags);
     SET_UINT24(viewNetId, buffer, 16U);
+
+    // the home's own sites name any talker in the header; a talker SUID field the frame arrived with is not passed on
+    BaseNetwork::writeP25TalkerSuid(buffer, len, SUID());
     localPath = true;
     return false;
 }
@@ -296,6 +349,14 @@ void TagP25Data::writeRoamingGroupVoice(const uint8_t* buffer, uint32_t len, uin
     outboundPeerBuffer[14U] = (uint8_t)((outboundPeerBuffer[14U] & ~(NET_CTRL_SRC_SUID | NET_CTRL_DST_SUID | NET_CTRL_U2U)) | flags);
     SET_UINT24(netId, outboundPeerBuffer, 16U);
 
+    // only this FNE names a talker in the talker SUID field, and only toward a host that carries it: the field the frame
+    //  arrived with is never passed on, and every other receiver gets a zero packet pad
+    BaseNetwork::writeP25TalkerSuid(outboundPeerBuffer, len, SUID());
+    DECLARE_UINT8_ARRAY(namedPeerBuffer, len);
+    ::memcpy(namedPeerBuffer, outboundPeerBuffer, len);
+    const bool named = !hop.linkIsFne && talkerOfThirdSystem(m_network->m_roamingConfig.netId(), m_network->m_roamingConfig.sysId(),
+        decision.sgid, decision.talker) && BaseNetwork::writeP25TalkerSuid(namedPeerBuffer, len, decision.talker);
+
     if (!hop.link.upstream) {
         // a site's control channel and its voice channels, or a downstream FNE; never back to the peer the frame came from
         for (const auto& peer : m_network->peersSnapshot()) {
@@ -304,8 +365,8 @@ void TagP25Data::writeRoamingGroupVoice(const uint8_t* buffer, uint32_t len, uin
             }
 
             if (peer.first == hop.link.peerId || (!hop.linkIsFne && peer.second->ccPeerId() == hop.link.peerId)) {
-                m_network->writePeer(peer.first, ssrc, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, outboundPeerBuffer, len,
-                    pktSeq, hop.streamId);
+                m_network->writePeer(peer.first, ssrc, { NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 },
+                    (named && carriesTalkerSuid(peer.second)) ? namedPeerBuffer : outboundPeerBuffer, len, pktSeq, hop.streamId);
             }
         }
         return;

@@ -200,6 +200,7 @@ namespace {
         struct LDU1Write {
             p25::lc::LC lc;                     //!< Link control as named for the network.
             uint8_t controlByte;                //!< Message header control byte.
+            network::roaming::SUID talker;      //!< Talker named in the talker SUID field; all zero when none.
         };
 
         /**
@@ -263,12 +264,18 @@ namespace {
         }
 
         /**
+         * @brief Marks the master as carrying the talker SUID field (RPTC ACK bit 2).
+         */
+        void carryTalkerSuid() { m_masterP25TalkerSuid = true; }
+        /**
          * @brief Queues a P25 voice frame from the FNE into the receive buffer.
          * @param control Link control carried by the message header and voice frames.
          * @param duid LDU1 or LDU2.
          * @param controlByte Message header control byte.
+         * @param talker Optional talker written to the talker SUID field; nullptr leaves the packet pad zero.
          */
-        void queueVoice(const p25::lc::LC& control, p25::defines::DUID::E duid, uint8_t controlByte)
+        void queueVoice(const p25::lc::LC& control, p25::defines::DUID::E duid, uint8_t controlByte,
+            const network::roaming::SUID* talker = nullptr)
         {
             p25::data::LowSpeedData lsd;
             uint32_t length = 0U;
@@ -277,6 +284,9 @@ namespace {
                 createP25_LDU2Message(length, control, lsd, CAL_LDU2, controlByte);
             REQUIRE(message != nullptr);
             REQUIRE(length > 0U);
+            if (talker != nullptr) {
+                REQUIRE(writeP25TalkerSuid(message.get(), length, *talker));
+            }
 
             if (length >= 254U) {
                 const uint8_t marker = 254U;
@@ -303,8 +313,28 @@ namespace {
         bool writeP25LDU1(const p25::lc::LC& control, const p25::data::LowSpeedData& lsd, const uint8_t* data,
             p25::defines::FrameType::E frameType, uint8_t controlByte = 0U) override
         {
-            m_ldu1Writes.push_back(LDU1Write{ control, controlByte });
+            m_ldu1Writes.push_back(LDU1Write{ control, controlByte, network::roaming::SUID() });
             return network::Network::writeP25LDU1(control, lsd, data, frameType, controlByte);
+        }
+
+        /**
+         * @brief Records a P25 LDU1 written with the talker SUID field before sending it.
+         * @param duid LDU1, LDU2 or TDU.
+         * @param control Link control for the frame.
+         * @param lsd Low speed data.
+         * @param data Encoded LDU data.
+         * @param frameType Frame type.
+         * @param controlByte Network control byte.
+         * @param talker Talker named in the field.
+         * @returns bool True, if the frame was sent; otherwise, false.
+         */
+        bool writeP25VoiceTalker(p25::defines::DUID::E duid, const p25::lc::LC& control, const p25::data::LowSpeedData& lsd,
+            const uint8_t* data, p25::defines::FrameType::E frameType, uint8_t controlByte, const network::roaming::SUID& talker) override
+        {
+            if (duid == p25::defines::DUID::LDU1) {
+                m_ldu1Writes.push_back(LDU1Write{ control, controlByte, talker });
+            }
+            return network::Network::writeP25VoiceTalker(duid, control, lsd, data, frameType, controlByte, talker);
         }
 
         /**
@@ -619,10 +649,14 @@ namespace {
      * @param sysId System ID of the message header (0 for none).
      * @param controlByte Message header control byte.
      * @param superframes Number of LDU1 and LDU2 pairs.
+     * @param talker Optional talker written to the talker SUID field of every frame.
+     * @param dstId Group the FNE names (a home Group ID when flagged NET_CTRL_DST_SUID).
+     * @param lateEntry Flag indicating the call is joined late: the first frame received is an LDU2.
      * @returns std::vector<std::vector<uint8_t>> Link control words of the aired LDU1s.
      */
     std::vector<std::vector<uint8_t>> airGroupCall(AirP25Harness& harness, uint32_t srcId, uint32_t netId, uint32_t sysId,
-        uint8_t controlByte, uint32_t superframes)
+        uint8_t controlByte, uint32_t superframes, const network::roaming::SUID* talker = nullptr, uint32_t dstId = TALKGROUP,
+        bool lateEntry = false)
     {
         using namespace p25::defines;
 
@@ -631,13 +665,17 @@ namespace {
         lc.setMFId(MFG_STANDARD);
         lc.setGroup(true);
         lc.setSrcId(srcId);
-        lc.setDstId(TALKGROUP);
+        lc.setDstId(dstId);
         lc.setNetId(netId);
         lc.setSysId(sysId);
-        for (uint32_t i = 0U; i < superframes; i++) {
-            harness.m_network.queueVoice(lc, DUID::LDU1, controlByte);
+        if (lateEntry) {
+            harness.m_network.queueVoice(lc, DUID::LDU2, controlByte, talker);
             HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
-            harness.m_network.queueVoice(lc, DUID::LDU2, controlByte);
+        }
+        for (uint32_t i = 0U; i < superframes; i++) {
+            harness.m_network.queueVoice(lc, DUID::LDU1, controlByte, talker);
+            HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+            harness.m_network.queueVoice(lc, DUID::LDU2, controlByte, talker);
             HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
         }
 
@@ -933,6 +971,125 @@ TEST_CASE("P25 network group voice of a talker of another Home system carries th
             for (const std::vector<uint8_t>& word : words) {
                 CHECK(word == GROUP_USER_HOME_2001);
             }
+        }
+    }
+}
+
+/** @brief LCO 0, S = 1, source address 0 (a talker with no WUID here): 00 00 04 01 0F A1 00 00 00. */
+static const std::vector<uint8_t> GROUP_USER_S_ZERO = { 0x00U, 0x00U, 0x04U, 0x01U, 0x0FU, 0xA1U, 0x00U, 0x00U, 0x00U,
+    0xCCU, 0xF4U, 0xA3U, 0x2DU, 0xFFU, 0xA1U, 0x51U, 0x66U, 0xD7U };
+/** @brief LCO 0, S = 0, source address 0 (a talker of a third system not named): 00 00 04 00 0F A1 00 00 00. */
+static const std::vector<uint8_t> GROUP_USER_NO_S_ZERO = { 0x00U, 0x00U, 0x04U, 0x00U, 0x0FU, 0xA1U, 0x00U, 0x00U, 0x00U,
+    0x8CU, 0x7BU, 0x5EU, 0xE8U, 0x88U, 0x8FU, 0x5CU, 0x92U, 0xF1U };
+
+TEST_CASE("P25 network group voice of a third-system talker named in the talker SUID field carries the Source ID Extension",
+    "[p25][host][roaming][air][conformance][voice][explicit-source][talker]")
+{
+    // site $BB800.$001 serves group $BB800.$004.$01F4 on talkgroup 4001; talker $BB800.$002.1001 is of a third system
+    const AirSiteDataGuard siteDataGuard;
+    const network::roaming::SUID talker = { 0xBB800U, 0x002U, 1001U };
+    const uint32_t HOME_GROUP = 0x01F4U;
+
+    auto setUp = [](AirP25Harness& harness, bool allow) {
+        HostTestHooks::p25SetAllowExplicitSourceId(*harness.m_control, allow);
+        yaml::Node root;
+        REQUIRE(yaml::Parse(root, std::string("roamingGroupMap:\n  - BB800.004.01F4=4001\n")));
+        REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
+        harness.m_control->permittedTG(TALKGROUP);
+    };
+
+    for (const bool allow : { false, true }) {
+        INFO("allowExplicitSourceId " << allow);
+
+        SECTION(allow ? "With_WUID_Option_On" : "With_WUID_Option_Off") {
+            // S set with the talker's WUID, then the extension with its full SUID, on every LDU1
+            AirP25Harness harness(false);
+            setUp(harness, allow);
+            harness.m_network.carryTalkerSuid();
+            REQUIRE(harness.serveRoamer(0xBB800U, 0x002U, 1001U) == POOL_START);
+
+            const std::vector<std::vector<uint8_t>> words = airGroupCall(harness, 0U, 0xBB800U, 0x004U,
+                network::NET_CTRL_DST_SUID, 4U, &talker, HOME_GROUP);
+            REQUIRE(words.size() == 4U);
+            CHECK(words[0U] == GROUP_USER_S_WUID);
+            CHECK(words[1U] == EXT_BB800_002_1001);
+            CHECK(words[2U] == GROUP_USER_S_WUID);
+            CHECK(words[3U] == EXT_BB800_002_1001);
+        }
+
+        SECTION(allow ? "Without_WUID_Option_On" : "Without_WUID_Option_Off") {
+            // a talker with no WUID here is Source Address 0 with S set
+            AirP25Harness harness(false);
+            setUp(harness, allow);
+            harness.m_network.carryTalkerSuid();
+
+            const std::vector<std::vector<uint8_t>> words = airGroupCall(harness, 0U, 0xBB800U, 0x004U,
+                network::NET_CTRL_DST_SUID, 4U, &talker, HOME_GROUP);
+            REQUIRE(words.size() == 4U);
+            CHECK(words[0U] == GROUP_USER_S_ZERO);
+            CHECK(words[1U] == EXT_BB800_002_1001);
+            CHECK(words[2U] == GROUP_USER_S_ZERO);
+            CHECK(words[3U] == EXT_BB800_002_1001);
+        }
+    }
+
+    SECTION("Late_Entry") {
+        // joined on an LDU2: every LDU1 aired still carries the dual word
+        AirP25Harness harness(false);
+        setUp(harness, false);
+        harness.m_network.carryTalkerSuid();
+        REQUIRE(harness.serveRoamer(0xBB800U, 0x002U, 1001U) == POOL_START);
+
+        const std::vector<std::vector<uint8_t>> words = airGroupCall(harness, 0U, 0xBB800U, 0x004U,
+            network::NET_CTRL_DST_SUID, 4U, &talker, HOME_GROUP, true);
+        REQUIRE(words.size() == 4U);
+        CHECK(words[0U] == GROUP_USER_S_WUID);
+        CHECK(words[1U] == EXT_BB800_002_1001);
+        CHECK(words[2U] == GROUP_USER_S_WUID);
+        CHECK(words[3U] == EXT_BB800_002_1001);
+    }
+
+    SECTION("Field_Ignored_When_Not_Negotiated") {
+        // a master that did not answer with the field bit: the talker stays source 0 with S clear, as before
+        AirP25Harness harness(false);
+        setUp(harness, false);
+        REQUIRE(harness.serveRoamer(0xBB800U, 0x002U, 1001U) == POOL_START);
+
+        const std::vector<std::vector<uint8_t>> words = airGroupCall(harness, 0U, 0xBB800U, 0x004U,
+            network::NET_CTRL_DST_SUID, 4U, &talker, HOME_GROUP);
+        REQUIRE(words.size() == 4U);
+        for (const std::vector<uint8_t>& word : words) {
+            CHECK(word == GROUP_USER_NO_S_ZERO);
+        }
+    }
+
+    SECTION("Field_Naming_The_Group_Home_Or_This_System_Ignored") {
+        // the group's home names its own talkers in the header, and this system's units are named by Unit ID
+        for (const network::roaming::SUID& named : { network::roaming::SUID{ 0xBB800U, 0x004U, 1001U },
+                network::roaming::SUID{ 0xBB800U, 0x001U, 1001U } }) {
+            AirP25Harness harness(false);
+            setUp(harness, false);
+            harness.m_network.carryTalkerSuid();
+
+            const std::vector<std::vector<uint8_t>> words = airGroupCall(harness, 0U, 0xBB800U, 0x004U,
+                network::NET_CTRL_DST_SUID, 2U, &named, HOME_GROUP);
+            REQUIRE(words.size() == 2U);
+            for (const std::vector<uint8_t>& word : words) {
+                CHECK(word == GROUP_USER_NO_S_ZERO);
+            }
+        }
+    }
+
+    SECTION("Field_Ignored_Beside_A_Named_Source") {
+        // a source the header names keeps its own identity: an own unit on a group of this system is unchanged
+        AirP25Harness harness(false);
+        setUp(harness, false);
+        harness.m_network.carryTalkerSuid();
+
+        const std::vector<std::vector<uint8_t>> words = airGroupCall(harness, 2001U, 0U, 0U, 0U, 2U, &talker);
+        REQUIRE(words.size() == 2U);
+        for (const std::vector<uint8_t>& word : words) {
+            CHECK(word == GROUP_USER_HOME_2001);
         }
     }
 }
@@ -1281,6 +1438,41 @@ TEST_CASE("P25 RF voice of a roaming talker keeps its WUID as the call's source 
         CHECK(words[4U] == GROUP_USER_S_WUID);
 
         checkNetwork(harness, 5U, false, TALKGROUP);
+    }
+
+    SECTION("Third_System_Talker_On_A_Group_Homed_Elsewhere") {
+        // the roamer of $002 talks on talkgroup 4001, which serves group $BB800.$004.$01F4, at a host without control
+        //  whose FNE carries the talker SUID field: the extension is repeated with the held identity, and every network
+        //  LDU1 names the group by its home with source 0 and the roamer in the field
+        AirP25Harness harness(false);
+        yaml::Node root;
+        REQUIRE(yaml::Parse(root, std::string("roamingGroupMap:\n  - BB800.004.01F4=4001\n")));
+        REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], true));
+        harness.m_control->permittedTG(TALKGROUP);
+        harness.m_network.carryTalkerSuid();
+        REQUIRE(harness.serveRoamer(0xBB800U, 0x002U, 1001U) == POOL_START);
+        p25::lc::LC user = groupUser();
+        p25::lc::LC ext = extension(0x002U, 1001U);
+
+        const std::vector<std::vector<uint8_t>> words = play(harness,
+            { { &user, false }, { &ext, false }, { &user, true }, { &ext, false } });
+        REQUIRE(words.size() == 4U);
+        for (size_t i = 0U; i < words.size(); i++) {
+            INFO("LDU1 " << (i + 1U));
+            CHECK(words[i] == (((i & 1U) == 0U) ? GROUP_USER_S_WUID : EXT_BB800_002_1001));
+        }
+
+        const std::vector<AirNetwork::LDU1Write>& writes = harness.m_network.ldu1Writes();
+        REQUIRE(writes.size() == 4U);
+        for (size_t i = 0U; i < writes.size(); i++) {
+            INFO("network LDU1 " << (i + 1U));
+            CHECK(writes[i].lc.getSrcId() == 0U);
+            CHECK(writes[i].lc.getDstId() == 0x01F4U);
+            CHECK(writes[i].lc.getNetId() == 0xBB800U);
+            CHECK(writes[i].lc.getSysId() == 0x004U);
+            CHECK(writes[i].controlByte == network::NET_CTRL_DST_SUID);
+            CHECK(writes[i].talker == network::roaming::SUID{ 0xBB800U, 0x002U, 1001U });
+        }
     }
 
     SECTION("Own_Unit_Is_Unchanged") {

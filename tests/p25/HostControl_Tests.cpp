@@ -852,6 +852,9 @@ public:
         m_voiceWriteCount(0U),
         m_lastVoiceLC(),
         m_lastVoiceControlByte(0U),
+        m_talkerWriteCount(0U),
+        m_lastTalkerDuid(p25::defines::DUID::HDU),
+        m_lastTalker(),
         m_tduWriteCount(0U),
         m_lastTDULC(),
         m_lastTDUControlByte(0U),
@@ -1179,8 +1182,9 @@ public:
      * @param control Link control naming the message header source, destination and (when flagged) system.
      * @param[in] raw Decoded trunking block (P25_TSBK_LENGTH_BYTES, with its CRC).
      * @param controlByte Message header control byte.
+     * @param talker Optional talker written to the talker SUID field; nullptr leaves the packet pad zero.
      */
-    void queueTSDU(const p25::lc::LC& control, const uint8_t* raw, uint8_t controlByte)
+    void queueTSDU(const p25::lc::LC& control, const uint8_t* raw, uint8_t controlByte, const network::roaming::SUID* talker = nullptr)
     {
         uint8_t fec[p25::defines::P25_TSBK_FEC_LENGTH_BYTES] = { 0U };
         uint8_t encoded[p25::defines::P25_TSDU_FRAME_LENGTH_BYTES] = { 0U };
@@ -1193,6 +1197,9 @@ public:
         REQUIRE(message != nullptr);
         REQUIRE(length > 0U);
         REQUIRE(length < 254U);
+        if (talker != nullptr) {
+            REQUIRE(writeP25TalkerSuid(message.get(), length, *talker));
+        }
 
         const uint8_t frameLength = static_cast<uint8_t>(length);
         m_rxP25Data.addData(&frameLength, 1U);
@@ -1204,8 +1211,9 @@ public:
      * @param control Link control naming the message header source, destination and (when flagged) system.
      * @param controlByte Message header control byte.
      * @param byte13 Message header byte 13 (the group home's deny reason on a group floor denial).
+     * @param talker Optional talker written to the talker SUID field; nullptr leaves the packet pad zero.
      */
-    void queueTDU(const p25::lc::LC& control, uint8_t controlByte, uint8_t byte13 = 0x00U)
+    void queueTDU(const p25::lc::LC& control, uint8_t controlByte, uint8_t byte13 = 0x00U, const network::roaming::SUID* talker = nullptr)
     {
         p25::data::LowSpeedData lsd;
         uint32_t length = 0U;
@@ -1214,6 +1222,9 @@ public:
         REQUIRE(length > 0U);
         REQUIRE(length < 254U);
         message[13U] = byte13;
+        if (talker != nullptr) {
+            REQUIRE(writeP25TalkerSuid(message.get(), length, *talker));
+        }
 
         const uint8_t frameLength = static_cast<uint8_t>(length);
         m_rxP25Data.addData(&frameLength, 1U);
@@ -1388,6 +1399,28 @@ public:
     }
 
     /**
+     * @brief Records a P25 voice frame naming its talker in the talker SUID field before sending it.
+     * @param duid LDU1, LDU2 or TDU.
+     * @param control Link control for the frame.
+     * @param lsd Low speed data.
+     * @param data Encoded LDU data.
+     * @param frameType Frame type.
+     * @param controlByte Network control byte.
+     * @param talker Talker named in the field.
+     * @returns bool True, if the frame was sent; otherwise, false.
+     */
+    bool writeP25VoiceTalker(p25::defines::DUID::E duid, const p25::lc::LC& control, const p25::data::LowSpeedData& lsd,
+        const uint8_t* data, p25::defines::FrameType::E frameType, uint8_t controlByte, const network::roaming::SUID& talker) override
+    {
+        ++m_talkerWriteCount;
+        m_lastTalkerDuid = duid;
+        m_lastTalker = talker;
+        m_lastVoiceLC = control;
+        m_lastVoiceControlByte = controlByte;
+        return network::Network::writeP25VoiceTalker(duid, control, lsd, data, frameType, controlByte, talker);
+    }
+
+    /**
      * @brief Records a P25 LDU2 write before sending it.
      * @param control Link control for the LDU2.
      * @param lsd Low speed data.
@@ -1436,6 +1469,15 @@ public:
     /** @brief Gets the link control of the last P25 LDU1 write. */
     const p25::lc::LC& lastVoiceLC() const { return m_lastVoiceLC; }
 
+    /** @brief Gets the number of P25 voice frames written with the talker SUID field. */
+    uint32_t talkerWriteCount() const { return m_talkerWriteCount; }
+
+    /** @brief Gets the DUID of the last P25 voice frame written with the talker SUID field. */
+    p25::defines::DUID::E lastTalkerDuid() const { return m_lastTalkerDuid; }
+
+    /** @brief Gets the talker of the last P25 voice frame written with the talker SUID field. */
+    const network::roaming::SUID& lastTalker() const { return m_lastTalker; }
+
     /** @brief Gets the network control byte of the last P25 LDU1 write. */
     uint8_t lastVoiceControlByte() const { return m_lastVoiceControlByte; }
 
@@ -1467,6 +1509,11 @@ public:
      * @param capable True for a current FNE, false for an older one.
      */
     void setMasterP25CapableForTest(bool capable) { m_masterP25Capable = capable; }
+    /**
+     * @brief Sets the talker SUID field bit of the master's RPTC ACK.
+     * @param talkerSuid True for an FNE that carries the talker SUID field.
+     */
+    void setMasterP25TalkerSuidForTest(bool talkerSuid) { m_masterP25TalkerSuid = talkerSuid; }
 
     /**
      * @brief Records a P25 TDU write before sending it.
@@ -1680,6 +1727,9 @@ private:
     uint32_t m_voiceWriteCount;
     p25::lc::LC m_lastVoiceLC;
     uint8_t m_lastVoiceControlByte;
+    uint32_t m_talkerWriteCount;
+    p25::defines::DUID::E m_lastTalkerDuid;
+    network::roaming::SUID m_lastTalker;
     uint32_t m_tduWriteCount;
     p25::lc::LC m_lastTDULC;
     uint8_t m_lastTDUControlByte;
@@ -8969,9 +9019,10 @@ static p25::lc::LC networkGroupLC(uint32_t srcId, const network::roaming::SGID& 
  * @param srcId Talker as the network names it.
  * @param controlByte Message header party flags.
  * @param sgid Group.
+ * @param talker Optional talker of a third system named in the talker SUID field.
  */
 static void queueGroupFloorGrant(P25HostHarness& harness, uint32_t srcId, uint8_t controlByte,
-    const network::roaming::SGID& sgid = GROUP_HOMED_ELSEWHERE)
+    const network::roaming::SGID& sgid = GROUP_HOMED_ELSEWHERE, const network::roaming::SUID* talker = nullptr)
 {
     uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
     ::memset(raw, 0x00U, sizeof(raw));
@@ -8981,7 +9032,7 @@ static void queueGroupFloorGrant(P25HostHarness& harness, uint32_t srcId, uint8_
     SET_UINT16(sgid.groupId, raw, 5U);                                              // Group Address
     SET_UINT24(srcId, raw, 7U);                                                     // Source Address
     edac::CRC::addCCITT162(raw, p25::defines::P25_TSBK_LENGTH_BYTES);
-    harness.network()->queueTSDU(networkGroupLC(srcId, sgid), raw, controlByte);
+    harness.network()->queueTSDU(networkGroupLC(srcId, sgid), raw, controlByte, talker);
     HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
 }
 
@@ -8991,11 +9042,13 @@ static void queueGroupFloorGrant(P25HostHarness& harness, uint32_t srcId, uint8_
  * @param srcId Talker as the network names it.
  * @param controlByte Message header party flags.
  * @param reason Group home's deny reason (GroupPttDeny::E) in header byte 13, or 0.
+ * @param talker Optional talker of a third system named in the talker SUID field.
  */
-static void queueGroupFloorDenial(P25HostHarness& harness, uint32_t srcId, uint8_t controlByte, uint8_t reason = 0U)
+static void queueGroupFloorDenial(P25HostHarness& harness, uint32_t srcId, uint8_t controlByte, uint8_t reason = 0U,
+    const network::roaming::SUID* talker = nullptr)
 {
     harness.network()->queueTDU(networkGroupLC(srcId, GROUP_HOMED_ELSEWHERE),
-        network::NET_CTRL_GRANT_DEMAND | network::NET_CTRL_GRANT_DENIAL | controlByte, reason);
+        network::NET_CTRL_GRANT_DEMAND | network::NET_CTRL_GRANT_DENIAL | controlByte, reason, talker);
     HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
 }
 
@@ -9129,6 +9182,38 @@ TEST_CASE("P25 control channel host asks the FNE for group voice on a group home
         // the grant is never released on the network as talkgroup 600
         CHECK(HostTestHooks::p25GroupCallGrantReleased(*harness.m_control, 600U));
         CHECK_FALSE(HostTestHooks::p25GroupCallGrant(*harness.m_control, 600U, sgid));
+    }
+
+    SECTION("Third_System_Roamer_Is_Granted_And_Denied_By_The_Talker_SUID_Field") {
+        // roamer $BB800.$003.77 asks through an FNE that carries the field; the FNE's grant and denial name it as
+        //  Unit ID 0 with the field, which the host matches to the roamer's WUID
+        harness.network()->setMasterP25CapableForTest(true);
+        harness.network()->setMasterP25TalkerSuidForTest(true);
+        const SUID roamer = { 0xBB800U, 0x003U, 77U };
+        const p25::lookups::P25WuidLookup::SUID home = { roamer.netId, roamer.sysId, roamer.unitId };
+        const uint32_t wuid = HostTestHooks::p25WuidLookup(*harness.m_control)->allocate(home);
+        REQUIRE(wuid != 0U);
+        p25::GroupCallControl* groupCall = HostTestHooks::p25GroupCall(*harness.m_control);
+        groupCall->processRequest(wuid, 600U, GROUP_HOMED_ELSEWHERE, 0x04U);
+        CHECK(denyReasonOf(drainTSBKs(*harness.m_control)) == 0U);
+        REQUIRE(HostTestHooks::p25GroupCallRequest(*harness.m_control, wuid, 600U, netSrcId, roamFlags, sgid));
+        CHECK(netSrcId == 77U);
+        CHECK(roamFlags == ROAM_GRANT_REQ_DST);
+
+        queueGroupFloorGrant(harness, 0U, network::NET_CTRL_DST_SUID, GROUP_HOMED_ELSEWHERE, &roamer);
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* grant = findGroupGrant(tsbks);
+        REQUIRE(grant != nullptr);
+        CHECK(grantGroupOf(*grant) == 600U);
+        CHECK(grantSourceOf(*grant) == wuid);
+        CHECK(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 0U);
+        CHECK(HostTestHooks::p25GroupCallGrantReleased(*harness.m_control, 600U));
+
+        groupCall->processRequest(wuid, 600U, GROUP_HOMED_ELSEWHERE, 0x04U);
+        drainTSBKs(*harness.m_control);
+        queueGroupFloorDenial(harness, 0U, network::NET_CTRL_DST_SUID, GroupPttDeny::BUSY, &roamer);
+        CHECK(denyReasonOf(drainTSBKs(*harness.m_control)) == ReasonCode::DENY_PTT_COLLIDE);
+        CHECK(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 0U);
     }
 
     SECTION("Group_Voice_From_RF_Names_The_Group_Never_The_Local_Talkgroup") {
@@ -9655,6 +9740,85 @@ TEST_CASE("P25 host without control names a mapped group homed elsewhere by its 
     uint32_t wgid = 0U;
     CHECK(HostTestHooks::p25RoamingGroupHeld(*harness.m_control, GROUP_HOMED_ELSEWHERE, wgid));
     CHECK(wgid == 600U);
+}
+
+TEST_CASE("P25 host names RF group voice of a third-system roamer on a group homed elsewhere in the talker SUID field",
+    "[p25][host][roaming][group][grpcall][talker]")
+{
+    using namespace p25::defines;
+
+    // site $BB800.$001 serves group $BB800.$002.$01F4 on talkgroup 600; the talker is a roamer of System $003
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    harness.network()->activateForTest();
+    HostTestHooks::p25SetSiteData(*harness.m_control, p25::SiteData(0xBB800U, 0x001U, 1U, 1U, 1U, 1U, 1U, 0x00U, 0));
+    REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U, false));
+    yaml::Node root;
+    REQUIRE(yaml::Parse(root, std::string("roamingGroupMap:\n  - BB800.002.01F4=600\n")));
+    REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*harness.m_control, root["roamingGroupMap"], false));
+    harness.network()->setMasterP25CapableForTest(true);
+    const p25::lookups::P25WuidLookup::SUID home = { 0xBB800U, 0x003U, 77U };
+    const uint32_t wuid = HostTestHooks::p25WuidLookup(*harness.m_control)->allocate(home);
+    REQUIRE(wuid == 9000000U);
+
+    p25::lc::LC lc;
+    lc.setLCO(LCO::GROUP);
+    lc.setGroup(true);
+    lc.setSrcId(wuid);
+    lc.setDstId(600U);
+
+    SECTION("Not_Sent_Without_The_Field") {
+        // as before: the talker cannot be named, so its voice is not sent
+        const uint32_t before = harness.network()->voiceWriteCount();
+        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
+        CHECK(harness.network()->voiceWriteCount() == before);
+        CHECK(harness.network()->talkerWriteCount() == 0U);
+    }
+
+    SECTION("Sent_With_The_Field") {
+        harness.network()->setMasterP25TalkerSuidForTest(true);
+        const uint32_t before = harness.network()->voiceWriteCount();
+        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
+        CHECK(harness.network()->voiceWriteCount() == before);
+        REQUIRE(harness.network()->talkerWriteCount() == 1U);
+        CHECK(harness.network()->lastTalkerDuid() == DUID::LDU1);
+
+        // the header names the group by its home identity with source 0 unflagged; the field names the talker
+        CHECK(harness.network()->lastVoiceControlByte() == network::NET_CTRL_DST_SUID);
+        CHECK(harness.network()->lastVoiceLC().getSrcId() == 0U);
+        CHECK(harness.network()->lastVoiceLC().getDstId() == 0x01F4U);
+        CHECK(harness.network()->lastVoiceLC().getNetId() == 0xBB800U);
+        CHECK(harness.network()->lastVoiceLC().getSysId() == 0x002U);
+        CHECK(harness.network()->lastTalker() == network::roaming::SUID{ 0xBB800U, 0x003U, 77U });
+
+        // a roamer of the group's own system, and an own unit, keep the header naming
+        const p25::lookups::P25WuidLookup::SUID groupHome = { 0xBB800U, 0x002U, 88U };
+        lc.setSrcId(HostTestHooks::p25WuidLookup(*harness.m_control)->allocate(groupHome));
+        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
+        CHECK(harness.network()->talkerWriteCount() == 1U);
+        CHECK(harness.network()->voiceWriteCount() == before + 1U);
+        CHECK(harness.network()->lastVoiceControlByte() == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
+        CHECK(harness.network()->lastVoiceLC().getSrcId() == 88U);
+
+        lc.setSrcId(1001U);
+        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, lc);
+        CHECK(harness.network()->talkerWriteCount() == 1U);
+        CHECK(harness.network()->voiceWriteCount() == before + 2U);
+        CHECK(harness.network()->lastVoiceControlByte() == network::NET_CTRL_DST_SUID);
+        CHECK(harness.network()->lastVoiceLC().getSrcId() == 1001U);
+    }
+
+    SECTION("Unit_To_Unit_Unaffected") {
+        // the field never names a party of unit-to-unit voice
+        harness.network()->setMasterP25TalkerSuidForTest(true);
+        p25::lc::LC u2u;
+        u2u.setLCO(LCO::PRIVATE);
+        u2u.setGroup(false);
+        u2u.setSrcId(wuid);
+        u2u.setDstId(1001U);
+        HostTestHooks::p25WriteVoiceNetwork(*harness.m_control, u2u);
+        CHECK(harness.network()->talkerWriteCount() == 0U);
+    }
 }
 
 // ---------------------------------------------------------------------------

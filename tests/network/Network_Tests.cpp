@@ -87,6 +87,11 @@ public:
      */
     void setMasterP25CapableForTest(bool capable) { m_masterP25Capable = capable; }
     /**
+     * @brief Forces the talker SUID field bit of the master's RPTC ACK for transport tests.
+     * @param talkerSuid True to mark the master as carrying the talker SUID field.
+     */
+    void setMasterP25TalkerSuidForTest(bool talkerSuid) { m_masterP25TalkerSuid = talkerSuid; }
+    /**
      * @brief Gets whether the master's RPTC ACK carried the P25 roaming capability bit.
      * @returns bool True if the master answered P25 roaming capable.
      */
@@ -1193,6 +1198,18 @@ TEST_CASE("Network negotiates P25 roaming from the config ack", "[network][loopb
     CHECK_FALSE(network.isMasterP25UnitCall());
     network.setP25RoamingUnitCall(false);
 
+    // the talker SUID field needs the master's flag bit 2 ($C4) beside the capability bit; every login learns it again
+    const std::vector<uint8_t> talkerAck = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0xC4U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U };
+    CHECK_FALSE(network.isP25TalkerSuidActive());
+    sendConfigAck(talkerAck);
+    CHECK(network.isP25TalkerSuidActive());
+    sendConfigAck(versionAck);
+    CHECK_FALSE(network.isP25TalkerSuidActive());
+    sendConfigAck(talkerAck);
+    sendConfigAck(legacyAck);
+    CHECK_FALSE(network.isP25TalkerSuidActive());
+
     // a capability bit without the identity bytes is malformed and leaves roaming off
     sendConfigAck(truncatedAck);
     CHECK_FALSE(network.isP25RoamingActive());
@@ -1450,6 +1467,98 @@ TEST_CASE("Network grant requests carry the source WACN and System ID in bytes 4
     rig.masterReceiver.close();
 }
 
+TEST_CASE("Network group grant requests name a talker of a third system in bytes 24-31 only toward a master that carries the field",
+    "[network][loopback][roaming][talker]")
+{
+    LoopbackRig rig(9014U, 0x5151U, 0x5252U);
+    TestableNetwork& network = rig.network;
+    FrameQueue& masterReceiverQueue = rig.masterReceiverQueue;
+    FrameQueue& masterSenderQueue = rig.masterSenderQueue;
+    sockaddr_storage& networkDestination = rig.networkDestination;
+    uint32_t& networkDestinationLen = rig.networkDestinationLen;
+
+    completeHandshake(network, masterReceiverQueue, masterSenderQueue, networkDestination, networkDestinationLen, 9014U);
+    network.setMasterP25CapableForTest(true);
+
+    const roaming::SUID talker = { 0xBB800U, 0x002U, 1001U };
+
+    // a master that does not carry the field is never sent it
+    CHECK_FALSE(network.isP25TalkerSuidActive());
+    CHECK_FALSE(network.writeGrantReq(2U, 1001U, 0x01F4U, 0U, false, 0x04U, 0xBB800U, 0x004U, roaming::ROAM_GRANT_REQ_DST, &talker));
+
+    network.setMasterP25TalkerSuidForTest(true);
+    REQUIRE(network.isP25TalkerSuidActive());
+
+    // talker $BB800.$002.1001 ($0003E9) asking for group $01F4 homed in $BB800.$004: bytes 4-8 the group's system,
+    //  11-13 the talker's Unit ID, 15-17 the group, byte 19 the destination flag alone ($40), 20 the slot, 21 the
+    //  service options, then the talker in full in bytes 24-31
+    REQUIRE(network.writeGrantReq(2U, 1001U, 0x01F4U, 0U, false, 0x04U, 0xBB800U, 0x004U, roaming::ROAM_GRANT_REQ_DST, &talker));
+    std::string payload;
+    RTPFNEHeader fneHeader;
+    REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::GRANT_REQ, payload, fneHeader));
+    REQUIRE(payload.size() == roaming::ROAM_GRANT_REQ_TALKER_LEN);
+    const uint8_t expected[32U] = {
+        0x00U, 0x00U, 0x00U, 0x00U, 0x0BU, 0xB8U, 0x00U, 0x00U, 0x04U, 0x00U, 0x00U, 0x00U,
+        0x03U, 0xE9U, 0x00U, 0x00U, 0x01U, 0xF4U, 0x00U, 0x40U, 0x02U, 0x04U, 0x00U, 0x00U,
+        0x0BU, 0xB8U, 0x00U, 0x00U, 0x02U, 0x00U, 0x03U, 0xE9U };
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(payload.data());
+    for (uint32_t i = 0U; i < 32U; i++) {
+        INFO("byte " << i);
+        CHECK(bytes[i] == expected[i]);
+    }
+
+    // only a group request flagged by its destination alone names a talker, and only one whose Unit ID it repeats
+    CHECK_FALSE(network.writeGrantReq(2U, 1001U, 0x01F4U, 0U, false, 0x04U, 0xBB800U, 0x004U,
+        roaming::ROAM_GRANT_REQ_DST | roaming::ROAM_GRANT_REQ_SRC_OWN, &talker));
+    CHECK_FALSE(network.writeGrantReq(2U, 1001U, 0x235BU, 0U, true, 0x04U, 0xBB800U, 0x004U, roaming::ROAM_GRANT_REQ_DST, &talker));
+    CHECK_FALSE(network.writeGrantReq(2U, 1002U, 0x01F4U, 0U, false, 0x04U, 0xBB800U, 0x004U, roaming::ROAM_GRANT_REQ_DST, &talker));
+    const roaming::SUID none;
+    CHECK_FALSE(network.writeGrantReq(2U, 1001U, 0x01F4U, 0U, false, 0x04U, 0xBB800U, 0x004U, roaming::ROAM_GRANT_REQ_DST, &none));
+
+    // without a talker the request keeps its 24 bytes
+    REQUIRE(network.writeGrantReq(2U, 1001U, 0x01F4U, 0U, false, 0x04U, 0xBB800U, 0x004U, roaming::ROAM_GRANT_REQ_DST));
+    REQUIRE(waitForFunctionMessage(masterReceiverQueue, NET_FUNC::GRANT_REQ, payload, fneHeader));
+    CHECK(payload.size() == MSG_HDR_SIZE);
+
+    rig.masterReceiver.close();
+}
+
+TEST_CASE("P25 talker SUID field takes the packet pad that follows each P25 frame", "[network][roaming][talker]")
+{
+    using namespace p25::defines;
+
+    const roaming::SUID talker = { 0xBB800U, 0x002U, 1001U };
+    const uint8_t field[8U] = { 0x0BU, 0xB8U, 0x00U, 0x00U, 0x02U, 0x00U, 0x03U, 0xE9U };
+
+    // DUID in byte 22; the field starts where the frame ends: LDU1 193, LDU2 181, TDU 24, TSDU 69, TDULC 78
+    const std::vector<std::pair<uint8_t, uint32_t>> layouts = { { DUID::LDU1, 193U }, { DUID::LDU2, 181U }, { DUID::TDU, 24U },
+        { DUID::TSDU, 69U }, { DUID::TDULC, 78U } };
+    for (const auto& layout : layouts) {
+        INFO("duid $" << std::hex << (uint32_t)layout.first);
+        std::vector<uint8_t> message(layout.second + 8U, 0x00U);
+        message[22U] = layout.first;
+        REQUIRE(BaseNetwork::writeP25TalkerSuid(message.data(), (uint32_t)message.size(), talker));
+        CHECK(::memcmp(message.data() + layout.second, field, sizeof(field)) == 0);
+        for (uint32_t i = 23U; i < layout.second; i++) {
+            CHECK(message[i] == 0x00U);
+        }
+
+        roaming::SUID read;
+        REQUIRE(BaseNetwork::readP25TalkerSuid(message.data(), (uint32_t)message.size(), read));
+        CHECK(read == talker);
+
+        // a frame without its pad, or with the pad zero, names no talker
+        CHECK_FALSE(BaseNetwork::readP25TalkerSuid(message.data(), (uint32_t)message.size() - 1U, read));
+        REQUIRE_FALSE(BaseNetwork::writeP25TalkerSuid(message.data(), (uint32_t)message.size(), roaming::SUID()));
+        CHECK_FALSE(BaseNetwork::readP25TalkerSuid(message.data(), (uint32_t)message.size(), read));
+    }
+
+    // a header data unit has no field
+    std::vector<uint8_t> hdu(64U, 0x00U);
+    hdu[22U] = DUID::HDU;
+    CHECK_FALSE(BaseNetwork::writeP25TalkerSuid(hdu.data(), (uint32_t)hdu.size(), talker));
+}
+
 TEST_CASE("Network grant releases carry a roaming source's home WACN and System ID in bytes 4-8", "[network][loopback][roaming]")
 {
     LoopbackRig rig(9013U, 0x5151U, 0x5252U);
@@ -1605,6 +1714,8 @@ TEST_CASE("Network toward an older master sends the base wire forms and never P2
     json::object configObject = config.get<json::object>();
     REQUIRE(configObject["p25HomeIdentity"].is<bool>());
     CHECK(configObject["p25HomeIdentity"].get<bool>());
+    REQUIRE(configObject["p25TalkerSuid"].is<bool>());
+    CHECK(configObject["p25TalkerSuid"].get<bool>());
     CHECK(configObject.find("p25Roaming") == configObject.end());
 
     CHECK_FALSE(network.getMasterP25CapableForTest());

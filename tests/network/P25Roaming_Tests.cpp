@@ -1363,3 +1363,105 @@ TEST_CASE("P25 roaming presence, unit Home Deregistration qualifier, interested,
         CHECK(out.result == 0x7EU);
     }
 }
+
+TEST_CASE("P25 roaming talker SUID field and its RPTC ACK bit", "[network][roaming][talker]")
+{
+    SECTION("Field_Known_Answer") {
+        // SUID $BB800.$002.1001 ($0003E9) at offset 4 of a 16 byte buffer: WACN ID 3 octets, System ID 2 octets,
+        //  Unit ID 3 octets
+        const uint8_t expected[16U] = { 0xAAU, 0xAAU, 0xAAU, 0xAAU, 0x0BU, 0xB8U, 0x00U, 0x00U, 0x02U, 0x00U, 0x03U, 0xE9U,
+            0xAAU, 0xAAU, 0xAAU, 0xAAU };
+        uint8_t buffer[16U];
+        ::memset(buffer, 0xAAU, sizeof(buffer));
+        REQUIRE(P25Roaming::encodeTalkerSuid(buffer, sizeof(buffer), 4U, SUID{ 0xBB800U, 0x002U, 1001U }));
+        CHECK(::memcmp(buffer, expected, sizeof(expected)) == 0);
+
+        SUID talker;
+        REQUIRE(P25Roaming::decodeTalkerSuid(expected, sizeof(expected), 4U, talker));
+        CHECK(talker == SUID{ 0xBB800U, 0x002U, 1001U });
+    }
+
+    SECTION("All_Zero_Names_No_Talker") {
+        const uint8_t zero[8U] = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+        SUID talker;
+        CHECK_FALSE(P25Roaming::decodeTalkerSuid(zero, sizeof(zero), 0U, talker));
+
+        // an invalid talker clears the field
+        uint8_t buffer[8U];
+        ::memset(buffer, 0xAAU, sizeof(buffer));
+        CHECK_FALSE(P25Roaming::encodeTalkerSuid(buffer, sizeof(buffer), 0U, SUID()));
+        CHECK(::memcmp(buffer, zero, sizeof(zero)) == 0);
+    }
+
+    SECTION("Bounds_And_Range") {
+        uint8_t buffer[8U];
+        ::memset(buffer, 0x00U, sizeof(buffer));
+        CHECK_FALSE(P25Roaming::encodeTalkerSuid(buffer, 7U, 0U, SUID{ 0xBB800U, 0x002U, 1001U }));
+        CHECK_FALSE(P25Roaming::encodeTalkerSuid(buffer, sizeof(buffer), 1U, SUID{ 0xBB800U, 0x002U, 1001U }));
+        CHECK_FALSE(P25Roaming::encodeTalkerSuid(buffer, sizeof(buffer), 9U, SUID{ 0xBB800U, 0x002U, 1001U }));
+
+        SUID talker;
+        // Unit ID 0, WACN ID 0 and a WACN ID above 20 bits name no talker
+        const uint8_t unitZero[8U] = { 0x0BU, 0xB8U, 0x00U, 0x00U, 0x02U, 0x00U, 0x00U, 0x00U };
+        const uint8_t wacnZero[8U] = { 0x00U, 0x00U, 0x00U, 0x00U, 0x02U, 0x00U, 0x03U, 0xE9U };
+        const uint8_t wacnWide[8U] = { 0x10U, 0x00U, 0x00U, 0x00U, 0x02U, 0x00U, 0x03U, 0xE9U };
+        CHECK_FALSE(P25Roaming::decodeTalkerSuid(unitZero, sizeof(unitZero), 0U, talker));
+        CHECK_FALSE(P25Roaming::decodeTalkerSuid(wacnZero, sizeof(wacnZero), 0U, talker));
+        CHECK_FALSE(P25Roaming::decodeTalkerSuid(wacnWide, sizeof(wacnWide), 0U, talker));
+        CHECK_FALSE(P25Roaming::decodeTalkerSuid(unitZero, 7U, 0U, talker));
+    }
+
+    SECTION("RPTC_ACK_Bit_2") {
+        // flags: alt diag port, roaming capable, talker SUID field = $C4; WACN $DEE00, System $13B, version 1
+        const uint8_t expected[7U] = { 0xC4U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
+        uint8_t payload[7U];
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, false, 1U, false, false, true) == 7U);
+        CHECK(::memcmp(payload, expected, sizeof(expected)) == 0);
+
+        bool capable = false;
+        uint32_t netId = 0U;
+        uint32_t sysId = 0U;
+        bool confirmedGroup = true;
+        bool talkerSuid = false;
+        REQUIRE(P25Roaming::decodeConfigAck(expected, sizeof(expected), capable, netId, sysId, nullptr, nullptr, nullptr, &confirmedGroup,
+            &talkerSuid));
+        CHECK(capable);
+        CHECK(talkerSuid);
+        CHECK_FALSE(confirmedGroup);
+
+        // both talker SUID field and confirmed group calls (with unit call control): alt diag, capable, unit call,
+        //  confirmed group, talker SUID = $EC
+        const uint8_t both[7U] = { 0xECU, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, true, 1U, false, true, true) == 7U);
+        CHECK(::memcmp(payload, both, sizeof(both)) == 0);
+        confirmedGroup = false;
+        talkerSuid = false;
+        bool unitCall = false;
+        REQUIRE(P25Roaming::decodeConfigAck(both, sizeof(both), capable, netId, sysId, &unitCall, nullptr, nullptr, &confirmedGroup,
+            &talkerSuid));
+        CHECK(unitCall);
+        CHECK(confirmedGroup);
+        CHECK(talkerSuid);
+
+        // confirmed group calls alone ($E8) do not carry the field
+        const uint8_t confirmedOnly[7U] = { 0xE8U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
+        REQUIRE(P25Roaming::decodeConfigAck(confirmedOnly, sizeof(confirmedOnly), capable, netId, sysId, nullptr, nullptr, nullptr,
+            &confirmedGroup, &talkerSuid));
+        CHECK(confirmedGroup);
+        CHECK_FALSE(talkerSuid);
+
+        // without the bit, and from a master that is not capable, no field is carried
+        const uint8_t without[7U] = { 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
+        REQUIRE(P25Roaming::decodeConfigAck(without, sizeof(without), capable, netId, sysId, nullptr, nullptr, nullptr, nullptr, &talkerSuid));
+        CHECK_FALSE(talkerSuid);
+        const uint8_t legacy[1U] = { 0x84U };
+        talkerSuid = true;
+        REQUIRE(P25Roaming::decodeConfigAck(legacy, sizeof(legacy), capable, netId, sysId, nullptr, nullptr, nullptr, nullptr, &talkerSuid));
+        CHECK_FALSE(capable);
+        CHECK_FALSE(talkerSuid);
+
+        // a master that is not capable sends the one byte form whatever is asked
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), false, 0xDEE00U, 0x13BU, false, 1U, false, false, true) == 1U);
+        CHECK(payload[0U] == 0x80U);
+    }
+}

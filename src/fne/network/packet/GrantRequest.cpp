@@ -101,6 +101,18 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
                 roamFlags = 0U;
             }
 
+            // a host that carries the talker SUID field names a unit of a third system asking for a group of the system
+            //  in bytes 4-8 in full in bytes 24-31; the field is read only beside the destination flag alone, and only
+            //  from such a host
+            roaming::SUID talker;
+            bool talkerNamed = false;
+            if (roamFlags == roaming::ROAM_GRANT_REQ_DST && !unitToUnit && connection->p25TalkerSuid() &&
+                connection->peerClass() != PEER_CONN_CLASS_NEIGHBOR &&
+                req->length >= static_cast<int>(roaming::ROAM_GRANT_REQ_TALKER_LEN)) {
+                talkerNamed = roaming::P25Roaming::decodeTalkerSuid(req->buffer, static_cast<uint32_t>(req->length), roaming::ROAM_GRANT_REQ_LEN,
+                    talker);
+            }
+
             switch (state) {
             case STATE_DMR:
                 if (network->m_dmrEnabled) {
@@ -116,7 +128,8 @@ void TrafficNetwork::PacketHandler::grantRequest(TrafficNetwork* network,
                 if (network->m_p25Enabled) {
                     if (network->m_tagP25 != nullptr) {
                         network->m_tagP25->processGrantReq(srcId, dstId, unitToUnit, serviceOptions,
-                            peerId, req->rtpHeader.getSequence(), streamId, ownSystem ? 0U : srcNetId, ownSystem ? 0U : srcSysId, roamFlags);
+                            peerId, req->rtpHeader.getSequence(), streamId, ownSystem ? 0U : srcNetId, ownSystem ? 0U : srcSysId, roamFlags,
+                            talkerNamed ? &talker : nullptr);
                     } else {
                         network->writePeerNAK(peerId, streamId, TAG_P25_DATA, NET_CONN_NAK_MODE_NOT_ENABLED);
                     }

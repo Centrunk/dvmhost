@@ -65,20 +65,24 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
             network->m_masterP25ConfirmedGroup = false;
             network->m_masterP25Version = roaming::ROAM_VERSION;
             network->m_masterP25Capable = false;
+            network->m_masterP25TalkerSuid = false;
             if (length > 6) {
                 bool capable = false;
                 bool unitCall = false;
                 bool systemWuid = false;
                 bool confirmedGroup = false;
+                bool talkerSuid = false;
                 uint32_t masterNetId = 0U;
                 uint32_t masterSysId = 0U;
                 uint8_t masterVersion = roaming::ROAM_VERSION;
                 const bool decoded = roaming::P25Roaming::decodeConfigAck(buffer + 6U, static_cast<uint32_t>(length - 6), capable, masterNetId, masterSysId,
-                    &unitCall, &masterVersion, &systemWuid, &confirmedGroup);
+                    &unitCall, &masterVersion, &systemWuid, &confirmedGroup, &talkerSuid);
 
                 // a master that answers capable understands parties named by home identity and the protocol tag of a
                 //  unit registration, whether or not this peer offered roaming; an older master never sets the bit
                 network->m_masterP25Capable = decoded && capable;
+                // this peer always offers the talker SUID field; the master confirms it with the capability bit
+                network->m_masterP25TalkerSuid = decoded && capable && talkerSuid;
                 if (network->m_p25RoamingOffered && decoded && capable) {
                     // identity first, so a reader that sees the flag raised also sees the identity; unit call control
                     //  needs both ends to offer it

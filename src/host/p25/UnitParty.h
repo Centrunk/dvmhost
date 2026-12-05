@@ -65,6 +65,7 @@ namespace p25
         uint32_t sysId = 0U;                    //!< System ID of the home system of the flagged parties; 0 when neither is flagged.
         uint8_t controlFlags = 0U;              //!< NET_CTRL_SRC_SUID and NET_CTRL_DST_SUID message header flags.
         bool dstForeign = false;                //!< Flag indicating the destination is a unit of another system, flagged or not.
+        network::roaming::SUID talker;          //!< Talker of a third system named in the talker SUID field (source 0, unflagged); all zero otherwise.
     };
 } // namespace p25
 

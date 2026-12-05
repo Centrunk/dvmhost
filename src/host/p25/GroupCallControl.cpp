@@ -57,16 +57,22 @@ void GroupCallControl::processRequest(uint32_t srcId, uint32_t wgid, const SGID&
     }
 
     // the FNE names the requester by its home identity: a roaming SU of the group's system by its home Unit ID, an own
-    //  unit by its Unit ID; neither the request nor the voice can name a unit of a third system
+    //  unit by its Unit ID, and a roaming SU of a third system in full in the talker SUID field, which only a master
+    //  that carries the field can be sent
     uint32_t netSrcId = srcId;
     uint8_t roamFlags = ROAM_GRANT_REQ_DST | ROAM_GRANT_REQ_SRC_OWN;
     SUID suid;
+    SUID talker;
     if (m_p25->roamingSource(srcId, suid)) {
-        if (suid.netId != sgid.netId || suid.sysId != sgid.sysId) {
+        if ((suid.netId != sgid.netId || suid.sysId != sgid.sysId) && !network->isP25TalkerSuidActive()) {
             LogWarning(LOG_RF, P25_TSDU_STR ", IOSP_GRP_VCH (Group Voice Channel Request) denial, roaming unit $%05X.$%03X.%u is not of group $%05X.$%03X.$%04X's system, srcId = %u, dstId = %u",
                 suid.netId, suid.sysId, suid.unitId, sgid.netId, sgid.sysId, sgid.groupId, srcId, wgid);
             deny(srcId, wgid, ReasonCode::DENY_SYS_UNSUPPORTED_SVC);
             return;
+        }
+
+        if (suid.netId != sgid.netId || suid.sysId != sgid.sysId) {
+            talker = suid;
         }
 
         netSrcId = suid.unitId;
@@ -111,7 +117,7 @@ void GroupCallControl::processRequest(uint32_t srcId, uint32_t wgid, const SGID&
 
     // a request lost on the way is covered by the answer timer
     network->writeGrantReq(modem::DVM_STATE::STATE_P25, netSrcId, sgid.groupId, 0U, false, serviceOptions, sgid.netId, sgid.sysId,
-        roamFlags);
+        roamFlags, (talker.unitId != 0U) ? &talker : nullptr);
 }
 
 /* Processes a group voice grant from the FNE for a group homed in another system. */

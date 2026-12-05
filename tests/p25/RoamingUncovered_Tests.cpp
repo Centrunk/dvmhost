@@ -157,6 +157,15 @@ namespace {
             return true;
         }
 
+        /**
+         * @brief Marks the master as answering P25 capable with the talker SUID field bit.
+         */
+        void carryTalkerSuid()
+        {
+            m_masterP25Capable = true;
+            m_masterP25TalkerSuid = true;
+        }
+
     private:
         int m_sinkFd;                           //!< Loopback sink socket (never read).
     };
@@ -345,6 +354,21 @@ TEST_CASE("P25 group call control denies group voice on a group homed elsewhere 
         REQUIRE(HostTestHooks::p25GroupCallRequest(*harness.m_control, sameSystem, WGID, netSrcId, roamFlags, sgid));
         CHECK(netSrcId == 88U);
         CHECK(roamFlags == network::roaming::ROAM_GRANT_REQ_DST);
+    }
+
+    SECTION("Third_System_Roamer_Is_Asked_For_In_Full_Toward_A_Master_That_Carries_The_Field") {
+        // the request names the roamer's home Unit ID flagged by the destination alone; its system goes in the field
+        harness.m_network.carryTalkerSuid();
+        const uint32_t wuid = harness.serveRoamer(0xBB800U, 0x003U, 77U);
+        groupCall->processRequest(wuid, WGID, GROUP_HOMED_ELSEWHERE, 0x04U);
+        CHECK(denyReasons(harness.drain()).empty());
+        uint32_t netSrcId = 0U;
+        uint8_t roamFlags = 0U;
+        network::roaming::SGID sgid;
+        REQUIRE(HostTestHooks::p25GroupCallRequest(*harness.m_control, wuid, WGID, netSrcId, roamFlags, sgid));
+        CHECK(netSrcId == 77U);
+        CHECK(roamFlags == network::roaming::ROAM_GRANT_REQ_DST);
+        CHECK(sgid == GROUP_HOMED_ELSEWHERE);
     }
 
     SECTION("Unassigned_Pool_WUID_Gets_Requesting_Unit_Not_Valid") {

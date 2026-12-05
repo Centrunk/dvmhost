@@ -366,11 +366,11 @@ RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, 
 /* Builds the RPTC ACK payload. */
 
 uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused, uint8_t version, bool systemWuid,
-    bool confirmedGroup) const
+    bool confirmedGroup, bool talkerSuid) const
 {
     const bool capable = m_enabled && !refused;
     return P25Roaming::encodeConfigAck(payload, payloadLen, capable, m_netId, m_sysId, capable, version, capable && systemWuid,
-        capable && confirmedGroup);
+        capable && confirmedGroup, capable && talkerSuid);
 }
 
 /* Sets the system WUID pool directly. */

@@ -104,6 +104,7 @@ Network::Network(const std::string& address, uint16_t port, uint16_t localPort, 
     m_masterP25ConfirmedGroup(false),
     m_masterP25Version(roaming::ROAM_VERSION),
     m_masterP25Capable(false),
+    m_masterP25TalkerSuid(false),
     m_p25RoamingCallback(nullptr)
 {
     assert(!address.empty());
@@ -145,12 +146,16 @@ Network::~Network()
 
 bool Network::writeGrantReq(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
     const uint8_t slot, const bool unitToUnit, const uint8_t serviceOptions, const uint32_t srcNetId, const uint32_t srcSysId,
-    const uint8_t roamFlags)
+    const uint8_t roamFlags, const roaming::SUID* talker)
 {
     if (m_disallowUnitToUnit && unitToUnit)
         return false;
 
-    return BaseNetwork::writeGrantReq(mode, srcId, dstId, slot, unitToUnit, serviceOptions, srcNetId, srcSysId, roamFlags);
+    // a master that does not carry the talker SUID field would read the request as one of the group's system
+    if (talker != nullptr && !isP25TalkerSuidActive())
+        return false;
+
+    return BaseNetwork::writeGrantReq(mode, srcId, dstId, slot, unitToUnit, serviceOptions, srcNetId, srcSysId, roamFlags, talker);
 }
 
 /* Releases a grant previously assigned by the connected FNE. */
@@ -845,6 +850,11 @@ bool Network::writeConfig()
     //  DVRS and voice channel hosts); an FNE sends such traffic and the extended RPTC ACK only to peers that say so
     bool homeIdentity = true;
     config["p25HomeIdentity"].set<bool>(homeIdentity);                              // P25 Home Identity Marker
+
+    // this host names a talker of a third system on a group homed in another system by the talker SUID field; an FNE
+    //  writes the field only to peers that say so, and this host writes it only when the master's RPTC ACK confirms it
+    bool talkerSuid = true;
+    config["p25TalkerSuid"].set<bool>(talkerSuid);                                  // P25 Talker SUID Marker
 
     // offer the P25 identity for roaming negotiation; absent when not configured
     appendP25RoamingConfig(config);

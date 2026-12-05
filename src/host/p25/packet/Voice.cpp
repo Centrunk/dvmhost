@@ -1567,8 +1567,17 @@ void Voice::writeNetwork(const uint8_t *data, defines::DUID::E duid, defines::Fr
 
     lc::LC netLC = m_rfLC;
     uint8_t controlByte = 0U;
-    if (!m_p25->rfVoiceNetworkNaming(netLC, controlByte, duid == DUID::TDU || duid == DUID::TDULC))
+    network::roaming::SUID talker;
+    if (!m_p25->rfVoiceNetworkNaming(netLC, controlByte, duid == DUID::TDU || duid == DUID::TDULC, &talker))
         return;
+
+    // a talker of a third system on a group homed in another system is named in full in the talker SUID field
+    if (talker.unitId != 0U) {
+        if (duid == DUID::LDU1 || duid == DUID::LDU2 || duid == DUID::TDU || duid == DUID::TDULC) {
+            m_p25->m_network->writeP25VoiceTalker((duid == DUID::TDULC) ? DUID::TDU : duid, netLC, m_rfLSD, data, frameType, controlByte, talker);
+        }
+        return;
+    }
 
     switch (duid) {
         case DUID::HDU:
