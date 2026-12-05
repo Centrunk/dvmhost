@@ -14,6 +14,7 @@
 #include "p25/RoamingUnitControl.h"
 #include "p25/RoamingGroupClient.h"
 #include "p25/RoamingGroupControl.h"
+#include "p25/SuppDataControl.h"
 #include "p25/packet/ControlSignaling.h"
 #include "p25/lookups/P25AffiliationLookup.h"
 #include "p25/Control.h"
@@ -92,8 +93,15 @@ bool RoamingUnitControl::processUnit(lc::TSBK* tsbk, uint32_t srcId, uint32_t ds
     switch (lco) {
     case TSBKO::IOSP_GRP_AFF:
     case TSBKO::ISP_LOC_REG_REQ:
+    {
         m_p25->m_affiliations->touchUnitRegTimer(srcId);
+
+        // the roamer makes its presence known here: an uninhibit this site holds pending for it starts again
+        //  (TIA-102.AABD-B 13.4.1)
+        const network::roaming::SUID present = { suid.netId, suid.sysId, suid.unitId };
+        m_p25->m_suppData->restartUninhibit(present);
         return true;
+    }
 
     case TSBKO::IOSP_GRP_VCH:
     case TSBKO::IOSP_UU_VCH:

@@ -1323,3 +1323,75 @@ TEST_CASE("P25 roaming loopback: a roamer registering on air while a Not Confirm
     CHECK(home.serving.sysId == SYS_A);
     CHECK(HostTestHooks::p25RoamingClient(*world.hostA1.control)->isRoamer(roamer));
 }
+
+TEST_CASE("P25 roaming loopback: a pending uninhibit is started again by the home when the roamer registers at another system",
+    "[p25][roaming][roamloop][registration][inhibit]")
+{
+    using namespace p25::defines;
+
+    // offsets in a traced datagram, as in the registration inhibit test: SERVING_REG_RSP octet 20 is the flags
+    const size_t functionOffset = RTP_HEADER_LENGTH_BYTES + 6U;
+    const size_t messageOffset = RTP_HEADER_LENGTH_BYTES + RTP_EXTENSION_HEADER_LENGTH_BYTES + RTP_FNE_HEADER_LENGTH_BYTES;
+    TwoSystems world;
+
+    // the home holds an uninhibit of the roamer pending (TIA-102.AABD-B 13.4.1)
+    world.fneB.traffic.roaming()->recordRadioUninhibitPending(ROAMER);
+    world.fabric.trace.clear();
+    const uint32_t wuid = world.registerRoamerAtA();
+    REQUIRE(wuid != 0U);
+
+    // accepted with no radio inhibit flag, so A airs no inhibit
+    size_t responses = 0U;
+    for (const LoopbackFabric::Trace& datagram : world.fabric.trace) {
+        if (datagram.to == HOST_A1_PORT && datagram.data.size() > messageOffset + 20U &&
+            datagram.data[functionOffset] == network::NET_FUNC::ROAMING &&
+            datagram.data[functionOffset + 1U] == network::NET_SUBFUNC::ROAM_SERVING_REG_RSP) {
+            CHECK(datagram.data[messageOffset + 20U] == 0x00U);
+            responses++;
+        }
+    }
+    CHECK(responses == 1U);
+
+    // the home starts the uninhibit at its next clock; A airs it to the roamer's WUID in the extended EXT_FNCT CMD, as
+    //  the roamer is away from its home, naming the home's General FNE address: header LLID the target, octets 8 - 9
+    //  and data octets 0 - 1 the source WACN ID and System ID, 2 - 3 the function, 4 - 6 the argument (Source ID)
+    REQUIRE(world.fabric.advance(200U));
+    world.hostA1.drainAir();
+    CHECK(world.hostA1.aired(TSBKO::IOSP_EXT_FNCT).empty());
+    const std::vector<AirFrame> ext = world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT);
+    REQUIRE(ext.size() == 1U);
+    REQUIRE(ext[0U].pduData.size() >= 7U);
+    CHECK(ext[0U].pduHeader.getLLId() == wuid);
+    CHECK(ext[0U].pduHeader.getAMBTField8() == ((WACN >> 12) & 0xFFU));
+    CHECK(ext[0U].pduHeader.getAMBTField9() == ((WACN >> 4) & 0xFFU));
+    CHECK(ext[0U].pduData[0U] == (uint8_t)(((WACN & 0x0FU) << 4) | ((SYS_B >> 8) & 0x0FU)));
+    CHECK(ext[0U].pduData[1U] == (SYS_B & 0xFFU));
+    CHECK(((uint32_t)ext[0U].pduData[2U] << 8 | ext[0U].pduData[3U]) == ExtendedFunctions::UNINHIBIT);
+    CHECK(get24(ext[0U].pduData, 4U) == WUID_FNE);
+    CHECK(world.fneB.traffic.roaming()->isUninhibitPending(ROAMER));
+
+    // the roamer acknowledges (EXT_FNCT RSP: octets 2-3 the function, 4-6 the argument, 7-9 the responder): the
+    //  home's record is cleared
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    ::memset(raw, 0x00U, P25_TSBK_LENGTH_BYTES);
+    raw[0U] = 0x80U | TSBKO::IOSP_EXT_FNCT;
+    raw[1U] = MFG_STANDARD;
+    raw[2U] = (ExtendedFunctions::UNINHIBIT_ACK >> 8) & 0xFFU;
+    raw[3U] = ExtendedFunctions::UNINHIBIT_ACK & 0xFFU;
+    raw[4U] = (WUID_FNE >> 16) & 0xFFU;
+    raw[5U] = (WUID_FNE >> 8) & 0xFFU;
+    raw[6U] = WUID_FNE & 0xFFU;
+    raw[7U] = (wuid >> 16) & 0xFFU;
+    raw[8U] = (wuid >> 8) & 0xFFU;
+    raw[9U] = wuid & 0xFFU;
+    edac::CRC::addCCITT162(raw, P25_TSBK_LENGTH_BYTES);
+    REQUIRE(world.hostA1.rf(raw));
+    REQUIRE(world.fabric.advance(200U));
+    CHECK_FALSE(world.fneB.traffic.roaming()->isUninhibitPending(ROAMER));
+    CHECK_FALSE(world.fneB.traffic.roaming()->isHomeUnitInhibited(ROAMER));
+
+    // nothing more is aired
+    REQUIRE(world.fabric.advance(5000U));
+    world.hostA1.drainAir();
+    CHECK(world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT).size() == 1U);
+}

@@ -1611,9 +1611,13 @@ void TagP25Data::write_TSDU_Ext_Func(uint32_t peerId, uint32_t func, uint32_t ar
     LogInfoEx(LOG_P25, P25_TSDU_STR ", %s, mfId = $%02X, op = $%02X, arg = %u, tgt = %u",
         iosp->toString().c_str(), iosp->getMFId(), iosp->getExtendedFunction(), iosp->getSrcId(), iosp->getDstId());
 
-    // the P25 roaming home reports the unit radio inhibited from the command on (no-op without roaming)
+    // the P25 roaming home reports the unit radio inhibited from the command on, and an uninhibit as pending until the
+    //  unit acknowledges it (no-op without roaming)
     if (func == ExtendedFunctions::INHIBIT) {
         m_network->m_roaming->recordRadioInhibit(dstId);
+    }
+    else if (func == ExtendedFunctions::UNINHIBIT) {
+        m_network->m_roaming->recordRadioUninhibitPending(dstId);
     }
 
     write_TSDU(peerId, iosp.get());
@@ -1951,6 +1955,10 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
                     case ExtendedFunctions::UNINHIBIT:
                         m_network->subscriberOperations().start(SubscriberOperationStore::Protocol::P25,
                             SubscriberOperationStore::Kind::UNINHIBIT, iosp->getDstId(), peerId);
+
+                        // the FNE does not see the end of the unit's retries, so the P25 roaming home holds the uninhibit
+                        //  pending until the unit acknowledges it (no-op without roaming)
+                        m_network->m_roaming->recordRadioUninhibitPending(iosp->getDstId());
                         break;
                     case ExtendedFunctions::CHECK_ACK:
                         m_network->subscriberOperations().complete(SubscriberOperationStore::Protocol::P25,

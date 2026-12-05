@@ -52,6 +52,7 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_linkRecordCap(ROAM_MAX_LINK_RECORDS),
     m_deregRetry(),
     m_inhibitedUnits(),
+    m_uninhibitRestarts(),
     m_resync(),
     m_resyncHold(),
     m_rx(),
@@ -793,10 +794,16 @@ void P25RoamingService::recordRadioInhibit(uint32_t unitId)
         return;
     }
 
-    // the condition holds from the command on, acknowledged or not (TIA-102.AABD-B 13.3)
-    if (m_inhibitedUnits.insert(unitId).second) {
+    // the condition holds from the command on, acknowledged or not (TIA-102.AABD-B 13.3); a new inhibit replaces a
+    //  pending uninhibit, which is then not started again
+    auto it = m_inhibitedUnits.find(unitId);
+    if (it == m_inhibitedUnits.end() || it->second != InhibitState::INHIBITED) {
+        m_inhibitedUnits[unitId] = InhibitState::INHIBITED;
         LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit radio inhibited, suid = $%05X.$%03X.$%06X", m_netId, m_sysId, unitId);
     }
+
+    m_uninhibitRestarts.erase(std::remove_if(m_uninhibitRestarts.begin(), m_uninhibitRestarts.end(),
+        [unitId](const SUID& suid) { return suid.unitId == unitId; }), m_uninhibitRestarts.end());
 }
 
 /* Records that one of this system's units acknowledged a Radio Uninhibit. */
@@ -805,7 +812,34 @@ void P25RoamingService::recordRadioUninhibit(uint32_t unitId)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_inhibitedUnits.erase(unitId) > 0U) {
-        LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit no longer radio inhibited, suid = $%05X.$%03X.$%06X", m_netId, m_sysId, unitId);
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit no longer radio inhibited, uninhibit acknowledged, suid = $%05X.$%03X.$%06X", m_netId,
+            m_sysId, unitId);
+    }
+
+    m_uninhibitRestarts.erase(std::remove_if(m_uninhibitRestarts.begin(), m_uninhibitRestarts.end(),
+        [unitId](const SUID& suid) { return suid.unitId == unitId; }), m_uninhibitRestarts.end());
+}
+
+/* Records a pending Radio Uninhibit for one of this system's units. */
+
+void P25RoamingService::recordRadioUninhibitPending(uint32_t unitId)
+{
+    if (unitId == 0U || unitId > ROAM_MAX_UNIT_ID) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_netId == 0U || m_sysId == 0U) {
+        return;
+    }
+
+    // the unit is a normal unit again, and without its response the uninhibit stays pending until the unit next makes
+    //  its presence known (TIA-102.AABD-B 13.4, 13.4.1)
+    auto it = m_inhibitedUnits.find(unitId);
+    if (it == m_inhibitedUnits.end() || it->second != InhibitState::UNINHIBIT_PENDING) {
+        m_inhibitedUnits[unitId] = InhibitState::UNINHIBIT_PENDING;
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit radio uninhibit pending until acknowledged, suid = $%05X.$%03X.$%06X",
+            m_netId, m_sysId, unitId);
     }
 }
 
@@ -814,7 +848,27 @@ void P25RoamingService::recordRadioUninhibit(uint32_t unitId)
 bool P25RoamingService::isHomeUnitInhibited(uint32_t unitId) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_inhibitedUnits.find(unitId) != m_inhibitedUnits.end();
+    auto it = m_inhibitedUnits.find(unitId);
+    return it != m_inhibitedUnits.end() && it->second == InhibitState::INHIBITED;
+}
+
+/* Gets whether the home holds a pending Radio Uninhibit for one of its units. */
+
+bool P25RoamingService::isUninhibitPending(uint32_t unitId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_inhibitedUnits.find(unitId);
+    return it != m_inhibitedUnits.end() && it->second == InhibitState::UNINHIBIT_PENDING;
+}
+
+/* Takes the units whose pending Radio Uninhibit is to be started again. */
+
+std::vector<SUID> P25RoamingService::takeUninhibitRestarts()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<SUID> restarts;
+    restarts.swap(m_uninhibitRestarts);
+    return restarts;
 }
 
 /* Handles a home SU registering on one of this system's own sites. */
@@ -1758,8 +1812,12 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
     const uint64_t key = msg.suid.pack();
     auto existing = m_home.find(key);
 
-    // radio inhibited is only what an inhibit command made the unit; the profile says so (BACA 3.8.2.15)
-    const bool inhibited = m_inhibitedUnits.find(msg.suid.unitId) != m_inhibitedUnits.end();
+    // Radio inhibited is only what an inhibit command made the unit; the profile says so (BACA 3.8.2.15). A unit with a
+    //  pending uninhibit is not flagged: a flagged unit is inhibited again by its serving RFSS (TIA-102.AABD-B 13.3.1),
+    //  where the home is to start the uninhibit again (13.4.1).
+    auto inhibitRec = m_inhibitedUnits.find(msg.suid.unitId);
+    const bool inhibited = inhibitRec != m_inhibitedUnits.end() && inhibitRec->second == InhibitState::INHIBITED;
+    const bool uninhibitPending = inhibitRec != m_inhibitedUnits.end() && inhibitRec->second == InhibitState::UNINHIBIT_PENDING;
 
     // a duplicate of an accepted request gets the same answer and changes nothing
     if (existing != m_home.end() && existing->second.lastTxnId == msg.txnId && existing->second.link == ingress) {
@@ -1825,8 +1883,15 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING, Serving Registration accepted, suid = $%05X.$%03X.$%06X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X, expires = %us%s",
         msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.txnId, m_expires,
-        inhibited ? ", radio inhibited" : "");
+        inhibited ? ", radio inhibited" : (uninhibitPending ? ", radio uninhibit pending" : ""));
     queueSend(actions, ingress, successResponse(msg, ingress, profile, inhibited));
+
+    // the unit made its presence known (a registration, not a refresh), so its pending uninhibit is started again
+    //  after this answer, toward the serving RFSS just recorded (TIA-102.AABD-B 13.4.1)
+    if (uninhibitPending && msg.presence == RoamPresence::CONFIRMED &&
+        std::none_of(m_uninhibitRestarts.begin(), m_uninhibitRestarts.end(), [&](const SUID& suid) { return suid == msg.suid; })) {
+        m_uninhibitRestarts.push_back(msg.suid);
+    }
 
     // the SU is served behind the link again: a Home Deregistration still trying toward it must not release it there
     cancelHomeDereg(msg.suid, ingress);

@@ -44,6 +44,7 @@ P25RoamingSuppDataService::P25RoamingSuppDataService(P25RoamingService* roaming,
     m_byTag(),
     m_nextRecordId(0U),
     m_nextTxnId(0U),
+    m_nextTagSeq(0U),
     m_lastNowMs(0U),
     m_interestServing(),
     m_interestHome(),
@@ -365,6 +366,16 @@ void P25RoamingSuppDataService::clock(uint64_t nowMs)
                 }
             }
 
+            // a request this FNE originated has no upstream hop to retransmit it: its legs still waiting are sent again,
+            //  unchanged, on its own schedule until answered (the non-INVITE rule BACA invokes)
+            if (txn.origin && nowMs < txn.deadlineMs && txn.resend.due(nowMs)) {
+                for (const Leg& leg : txn.legs) {
+                    if (leg.state == LEG_PENDING && !leg.bytes.empty()) {
+                        queueRoamingSend(actions, m_host, leg.link, NET_SUBFUNC::ROAM_SD_REQ, leg.bytes.data(), (uint32_t)leg.bytes.size());
+                    }
+                }
+            }
+
             if (nowMs < txn.deadlineMs) {
                 continue;
             }
@@ -390,6 +401,11 @@ void P25RoamingSuppDataService::clock(uint64_t nowMs)
 
         for (uint64_t id : erase) {
             eraseTxn(id);
+        }
+
+        // own units with a pending uninhibit that registered since the last pass (TIA-102.AABD-B 13.4.1)
+        for (const SUID& unit : m_roaming->takeUninhibitRestarts()) {
+            originateUninhibit(actions, unit, nowMs);
         }
 
         m_requestAnswers.expire(nowMs);
@@ -835,9 +851,14 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 return;
             }
 
-            // the inhibited condition holds from the command on, acknowledged or not (TIA-102.AABD-B 13.3)
+            // The inhibited condition holds from the command on, acknowledged or not (TIA-102.AABD-B 13.3). An uninhibit
+            //  makes the unit a normal unit with the uninhibit pending until the unit acknowledges it (13.4, 13.4.1);
+            //  recorded as it goes out, so that an inhibit sent while it is in flight is not undone by its failure.
             if (msg.function == SuppDataFunction::RADIO_INHIBIT) {
                 m_roaming->recordRadioInhibit(msg.destUnit.unitId);
+            }
+            else if (msg.function == SuppDataFunction::RADIO_UNINHIBIT) {
+                m_roaming->recordRadioUninhibitPending(msg.destUnit.unitId);
             }
 
             planned = true;
@@ -1452,6 +1473,17 @@ void P25RoamingSuppDataService::answer(ActionList& actions, Txn& txn, uint8_t re
         ::memcpy(rsp.params, from->params, from->paramLen);
     }
 
+    // a request this FNE originated ends here, with no upstream hop to answer
+    if (txn.origin) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING SD, own %s ended, tag = $%05X.$%03X.%u/%08X, dst = $%05X.$%03X.$%06X, result = $%02X",
+            P25RoamingSuppData::functionName(txn.req.function), txn.req.tagRfss.netId, txn.req.tagRfss.sysId, txn.req.tagRfss.rfssId,
+            txn.req.tagSeq, txn.req.destUnit.netId, txn.req.destUnit.sysId, txn.req.destUnit.unitId, result);
+        txn.answered = true;
+        txn.answer = rsp;
+        txn.lingerUntilMs = nowMs + ROAM_SD_LINGER_MS;
+        return;
+    }
+
     LogInfoEx(LOG_MASTER, "P25 ROAMING SD, %s %u answered, %s, tag = $%05X.$%03X.%u/%08X, result = $%02X", linkName(txn.prev),
         txn.prev.peerId, P25RoamingSuppData::functionName(txn.req.function), txn.req.tagRfss.netId, txn.req.tagRfss.sysId,
         txn.req.tagRfss.rfssId, txn.req.tagSeq, result);
@@ -1661,6 +1693,77 @@ void P25RoamingSuppDataService::queueEmergency(ActionList& actions, const SuppDa
     actions.push_back([sdHost, msg, hostPeers]() {
         sdHost->groupEmergency(msg, hostPeers);
     });
+}
+
+/* Starts a pending Radio Uninhibit of an own unit again toward the serving RFSS of its home registration. */
+
+void P25RoamingSuppDataService::originateUninhibit(ActionList& actions, const SUID& unit, uint64_t nowMs)
+{
+    uint32_t netId = 0U, sysId = 0U;
+    if (!m_roaming->identity(netId, sysId) || unit.netId != netId || unit.sysId != sysId) {
+        return;
+    }
+
+    // one uninhibit of a unit at a time: one still open here, from a console or an earlier registration, covers this one
+    for (const auto& entry : m_txns) {
+        const Txn& open = entry.second;
+        if (!open.answered && (open.roles & ROLE_DEST_HOME) != 0U && !open.req.groupDest && open.req.destUnit == unit &&
+            open.req.function == SuppDataFunction::RADIO_UNINHIBIT) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING SD, pending Radio Uninhibit already in progress, dst = $%05X.$%03X.$%06X", unit.netId,
+                unit.sysId, unit.unitId);
+            return;
+        }
+    }
+
+    // an inhibit or an acknowledgement since the registration ended the pending condition
+    if (!m_roaming->isUninhibitPending(unit.unitId)) {
+        return;
+    }
+
+    P25RoamingService::HomeRecord home;
+    if (!m_roaming->homeRecord(unit, home) || !m_roaming->isLinkCapable(home.link)) {
+        LogWarning(LOG_MASTER, "P25 ROAMING SD, pending Radio Uninhibit not started, unit registered nowhere, dst = $%05X.$%03X.$%06X",
+            unit.netId, unit.sysId, unit.unitId);
+        return;
+    }
+
+    // the tag sequence of a request this FNE originates is never zero
+    do {
+        ++m_nextTagSeq;
+    } while (m_nextTagSeq == 0U);
+
+    Txn txn;
+    txn.req.subFunc = NET_SUBFUNC::ROAM_SD_REQ;
+    txn.req.hopCount = ROAM_DEFAULT_HOP_COUNT;
+    txn.req.tagSeq = m_nextTagSeq;
+    txn.req.tagRfss = ownServing();
+    txn.req.source.netId = netId;
+    txn.req.source.sysId = sysId;
+    txn.req.source.unitId = SD_FIRST_FNE_UNIT_ID;
+    txn.req.destUnit = unit;
+    txn.req.function = SuppDataFunction::RADIO_UNINHIBIT;
+    txn.req.targetRole = SuppDataRole::CALLED_HOME;
+    txn.prevTxnId = txn.req.tagSeq;
+    txn.timer = TIMER_CALLED_HOME;
+    txn.deadlineMs = nowMs + ROAM_SD_CALLED_HOME_TIMEOUT_MS;
+    txn.origin = true;
+
+    // the request is delivered as the destination home delivers any r-uinh: to the serving FNE, or to a site host
+    const bool host = !isFneLink(home.link);
+    txn.roles = ROLE_DEST_HOME | (host ? ROLE_DEST_SERVING : 0U);
+
+    const TagKey tag(rfssKey(txn.req.tagRfss), txn.req.tagSeq, txn.req.targetRole, rfssKey(txn.req.serving));
+    if (m_byTag.find(tag) != m_byTag.end()) {
+        return;
+    }
+
+    LogInfoEx(LOG_MASTER, "P25 ROAMING SD, pending Radio Uninhibit started again, tag = $%05X.$%03X.%u/%08X, dst = $%05X.$%03X.$%06X, serving = $%05X.$%03X RFSS $%02X",
+        txn.req.tagRfss.netId, txn.req.tagRfss.sysId, txn.req.tagRfss.rfssId, txn.req.tagSeq, unit.netId, unit.sysId, unit.unitId,
+        home.serving.netId, home.serving.sysId, home.serving.rfssId);
+
+    const uint64_t id = storeTxn(txn, tag);
+    addLeg(actions, id, home.link, host, SuppDataRole::CALLED_SERVING, ROAM_DEFAULT_HOP_COUNT, RfssIdentity(), nowMs);
+    m_txns[id].resend.start(nowMs);
 }
 
 /* Checks whether a function is still delivered to a radio inhibited unit. */

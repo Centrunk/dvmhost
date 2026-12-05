@@ -330,16 +330,18 @@ namespace {
          * @param suid Roamer.
          * @param[out] result Result the home answered, when not nullptr.
          * @param[out] flags Service flags of a successful answer, when not nullptr.
+         * @param presence SU presence of the registration (RoamPresence::E); a timer refresh is not confirmed.
          * @returns bool True if the home answered success.
          */
-        bool registerRoamer(const SUID& suid, uint8_t* result = nullptr, uint8_t* flags = nullptr)
+        bool registerRoamer(const SUID& suid, uint8_t* result = nullptr, uint8_t* flags = nullptr,
+            uint8_t presence = RoamPresence::CONFIRMED)
         {
             RoamingMessage reg;
             reg.subFunc = NET_SUBFUNC::ROAM_SERVING_REG;
             reg.txnId = ++g_txnId;
             reg.suid = suid;
             reg.serving = rfss;
-            reg.presence = RoamPresence::CONFIRMED;
+            reg.presence = presence;
             uint8_t buffer[MSG_ROAM_MAX_LEN];
             const uint32_t len = P25Roaming::encode(reg, buffer, sizeof(buffer));
             rx.clear();
@@ -1156,11 +1158,24 @@ TEST_CASE("P25 roaming inhibit: an inhibit block for an own unit is recorded at 
         fne.run(inhibitAck, TSDU_SITE_B, ++stream);
         CHECK(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
 
-        // an uninhibit command alone changes nothing (TIA-102.AABD-B 13.4.1); its acknowledgement clears the record
+        // an uninhibit command leaves the unit a normal unit with the uninhibit pending, as the FNE does not see the
+        //  end of the site's retries (TIA-102.AABD-B 13.4, 13.4.1); its acknowledgement clears the record
         fne.run(uninhibit, TSDU_SITE_A, ++stream);
-        CHECK(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+        CHECK_FALSE(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+        CHECK(fne.traffic.roaming()->isUninhibitPending(TSDU_OWN));
         fne.run(uninhibitAck, TSDU_SITE_B, ++stream);
         CHECK_FALSE(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+        CHECK_FALSE(fne.traffic.roaming()->isUninhibitPending(TSDU_OWN));
+
+        // the FNE's own uninhibit command (REST) is held pending the same way, and a new inhibit replaces it
+        std::vector<FNETestHooks::PeerWrite> uninhibitWrites;
+        FNETestHooks::capturePeerWriteData(fne.traffic, uninhibitWrites);
+        fne.traffic.p25TrafficHandler()->write_TSDU_Ext_Func(TSDU_SITE_B, ExtendedFunctions::UNINHIBIT, WUID_FNE, TSDU_OWN);
+        FNETestHooks::clearPeerWriteCapture(fne.traffic);
+        CHECK(fne.traffic.roaming()->isUninhibitPending(TSDU_OWN));
+        fne.run(inhibit, TSDU_SITE_A, ++stream);
+        CHECK(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+        CHECK_FALSE(fne.traffic.roaming()->isUninhibitPending(TSDU_OWN));
 
         // the FNE's own command (REST) is recorded the same way
         std::vector<FNETestHooks::PeerWrite> writes;
@@ -1177,6 +1192,8 @@ TEST_CASE("P25 roaming inhibit: an inhibit block for an own unit is recorded at 
         fne.traffic.setP25RoamingConfig(P25RoamingConfig());
         CHECK(fne.run(inhibit, TSDU_SITE_A, ++stream).count(TSDU_SITE_B) == 1U);
         CHECK_FALSE(fne.traffic.roaming()->isHomeUnitInhibited(TSDU_OWN));
+        CHECK(fne.run(uninhibit, TSDU_SITE_A, ++stream).count(TSDU_SITE_B) == 1U);
+        CHECK_FALSE(fne.traffic.roaming()->isUninhibitPending(TSDU_OWN));
     }
 }
 
@@ -1331,13 +1348,15 @@ TEST_CASE("P25 roaming inhibit: a radio inhibit sent through the home leaves the
         CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_CALLING_INHIBITED);
         CHECK(rawResult(chain.hostS1.rx) == WIRE_CALLING_INHIBITED);
 
-        // an uninhibit reaches it at S1; one that is not acknowledged leaves it inhibited (TIA-102.AABD-B 13.4.1)
+        // an uninhibit reaches it at S1; one that is not acknowledged leaves it a normal unit with the uninhibit
+        //  pending (TIA-102.AABD-B 13.4, 13.4.1)
         chain.clear();
         chain.hostS1.send(chain.hostS1.request(SuppDataFunction::RADIO_UNINHIBIT, X, Y));
         const SuppDataMessage unacked = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_REQ);
         CHECK(unacked.destUnit == Y);
         chain.hostS1.answer(unacked, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
-        CHECK(chain.h2.mobility.isHomeUnitInhibited(Y.unitId));
+        CHECK_FALSE(chain.h2.mobility.isHomeUnitInhibited(Y.unitId));
+        CHECK(chain.h2.mobility.isUninhibitPending(Y.unitId));
 
         // an acknowledged one clears it: requests reach Y again and its next registration carries no flag
         chain.clear();
@@ -1364,4 +1383,270 @@ TEST_CASE("P25 roaming inhibit: a radio inhibit the home refuses records nothing
     chain.hostS1.send(chain.hostS1.request(SuppDataFunction::RADIO_INHIBIT, X, Y));
     CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_CALLED_NOT_AUTH);
     CHECK_FALSE(chain.h2.mobility.isHomeUnitInhibited(Y.unitId));
+}
+
+namespace {
+    /** @brief General FNE address of system $222, the source of an uninhibit its home starts again (BACD 2.1.1). */
+    const SUID H2_FNE = { WACN, 0x222U, p25::defines::WUID_FNE };
+
+    /**
+     * @brief Leaves an uninhibit of Y pending at H2: Y is inhibited, then X's uninhibit reaches S2 and is not
+     *  acknowledged there.
+     * @param chain Chain.
+     */
+    void leaveUninhibitPending(Chain& chain)
+    {
+        chain.h2.sd.setInhibitSystems({ inhibitSystem(WACN, 0x911U) });
+        chain.h2.mobility.recordRadioInhibit(Y.unitId);
+        chain.clear();
+        chain.hostS1.send(chain.hostS1.request(SuppDataFunction::RADIO_UNINHIBIT, X, Y));
+        const SuppDataMessage unacked = chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ);
+        chain.hostS2.answer(unacked, SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+        CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result != SuppDataResult::SUCCESS);
+        chain.clear();
+    }
+
+    /**
+     * @brief Gets the raw supplementary data requests a host received.
+     * @param host Host.
+     * @returns std::vector<std::vector<uint8_t>> Encoded requests, in arrival order.
+     */
+    std::vector<std::vector<uint8_t>> rawRequests(const FakeHost& host)
+    {
+        std::vector<std::vector<uint8_t>> out;
+        for (const Received& r : host.rx) {
+            if (r.subFunc == NET_SUBFUNC::ROAM_SD_REQ) {
+                out.push_back(r.data);
+            }
+        }
+        return out;
+    }
+} // namespace
+
+TEST_CASE("P25 roaming inhibit: an uninhibit the unit does not acknowledge stays pending and its home starts it again at its next registration",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    Chain chain;
+    leaveUninhibitPending(chain);
+
+    // pending: a normal unit, its uninhibit kept for its next presence (TIA-102.AABD-B 13.4, 13.4.1)
+    CHECK_FALSE(chain.h2.mobility.isHomeUnitInhibited(Y.unitId));
+    CHECK(chain.h2.mobility.isUninhibitPending(Y.unitId));
+
+    // nothing is started without a registration
+    for (uint32_t i = 0U; i < 20U; i++) {
+        g_now += 500U;
+        chain.h2.sd.clock(g_now);
+    }
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+
+    SECTION("Registration_At_The_Same_Serving_System") {
+        // Y registers again at S2: no radio inhibit flag, so S2 inhibits nothing; the home answers first, then starts
+        //  the uninhibit toward S2 from the system's General FNE address
+        uint8_t flags = 0xFFU;
+        REQUIRE(chain.hostS2.registerRoamer(Y, nullptr, &flags));
+        CHECK(flags == 0x00U);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+        chain.h2.sd.clock(g_now);
+        const SuppDataMessage req = chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ);
+        CHECK(req.function == SuppDataFunction::RADIO_UNINHIBIT);
+        CHECK(req.source == H2_FNE);
+        CHECK(req.destUnit == Y);
+        CHECK_FALSE(req.groupDest);
+        CHECK(req.tagRfss.netId == WACN);
+        CHECK(req.tagRfss.sysId == 0x222U);
+        CHECK(req.tagSeq != 0U);
+
+        // the acknowledgement clears the record, with nothing sent anywhere else
+        chain.hostS2.answer(req, SuppDataResult::SUCCESS);
+        CHECK_FALSE(chain.h2.mobility.isUninhibitPending(Y.unitId));
+        CHECK_FALSE(chain.h2.mobility.isHomeUnitInhibited(Y.unitId));
+        CHECK(chain.hostS1.rx.empty());
+        CHECK(chain.hostH2.rx.empty());
+
+        // a later registration starts nothing
+        chain.clear();
+        REQUIRE(chain.hostS2.registerRoamer(Y, nullptr, &flags));
+        chain.h2.sd.clock(g_now);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+    }
+
+    SECTION("Not_Acknowledged_Again_It_Waits_For_The_Next_Registration") {
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        chain.h2.sd.clock(g_now);
+        chain.hostS2.answer(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ), SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+        CHECK(chain.h2.mobility.isUninhibitPending(Y.unitId));
+
+        // no loop: nothing more until the unit next makes its presence known
+        chain.clear();
+        for (uint32_t i = 0U; i < 40U; i++) {
+            g_now += 500U;
+            chain.h2.sd.clock(g_now);
+        }
+        CHECK(chain.hostS2.rx.empty());
+
+        // a registration timer refresh is not the unit's presence
+        uint8_t flags = 0xFFU;
+        REQUIRE(chain.hostS2.registerRoamer(Y, nullptr, &flags, RoamPresence::NOT_CONFIRMED));
+        CHECK(flags == 0x00U);
+        chain.h2.sd.clock(g_now);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+
+        // its next registration is
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        chain.h2.sd.clock(g_now);
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ).function == SuppDataFunction::RADIO_UNINHIBIT);
+    }
+
+    SECTION("Registrations_While_One_Is_Open_Start_One") {
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        chain.h2.sd.clock(g_now);
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        chain.h2.sd.clock(g_now);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+        CHECK(FNETestHooks::sdTransactionCount(chain.h2.sd) == 1U);
+    }
+
+    SECTION("Retransmitted_Unchanged_Until_Answered") {
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        chain.h2.sd.clock(g_now);
+        REQUIRE(rawRequests(chain.hostS2).size() == 1U);
+
+        // the home's own request is sent again on its retransmission schedule, byte for byte; S2 relays the copy, so
+        //  that the site answers its delivery once
+        g_now += ROAM_RETRANSMIT_T1_MS - 1U;
+        chain.h2.sd.clock(g_now);
+        CHECK(rawRequests(chain.hostS2).size() == 1U);
+        g_now += 1U;
+        chain.h2.sd.clock(g_now);
+        const std::vector<std::vector<uint8_t>> copies = rawRequests(chain.hostS2);
+        REQUIRE(copies.size() == 2U);
+        CHECK(copies[0U] == copies[1U]);
+
+        const SuppDataMessage req = chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ)[0U];
+        chain.hostS2.answer(req, SuppDataResult::SUCCESS);
+        chain.hostS2.answer(req, SuppDataResult::SUCCESS);
+        CHECK_FALSE(chain.h2.mobility.isUninhibitPending(Y.unitId));
+
+        chain.clear();
+        for (uint32_t i = 0U; i < 10U; i++) {
+            g_now += 500U;
+            chain.h2.sd.clock(g_now);
+        }
+        CHECK(chain.hostS2.rx.empty());
+    }
+
+    SECTION("Unanswered_It_Times_Out_And_Stays_Pending") {
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        chain.h2.sd.clock(g_now);
+        g_now += ROAM_SD_CALLED_HOME_TIMEOUT_MS;
+        chain.h2.sd.clock(g_now);
+        CHECK(chain.h2.mobility.isUninhibitPending(Y.unitId));
+
+        chain.clear();
+        for (uint32_t i = 0U; i < 20U; i++) {
+            g_now += 500U;
+            chain.h2.sd.clock(g_now);
+        }
+        CHECK(chain.hostS2.rx.empty());
+    }
+
+    SECTION("A_New_Inhibit_Replaces_It") {
+        chain.hostS1.send(chain.hostS1.request(SuppDataFunction::RADIO_INHIBIT, X, Y));
+        chain.hostS2.answer(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ), SuppDataResult::SUCCESS);
+        CHECK(chain.h2.mobility.isHomeUnitInhibited(Y.unitId));
+        CHECK_FALSE(chain.h2.mobility.isUninhibitPending(Y.unitId));
+
+        chain.clear();
+        uint8_t flags = 0U;
+        REQUIRE(chain.hostS2.registerRoamer(Y, nullptr, &flags));
+        CHECK(flags == ROAM_FLAG_RADIO_INHIBITED);
+        chain.h2.sd.clock(g_now);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+    }
+
+    SECTION("A_New_Inhibit_Between_Registration_And_Start_Cancels_The_Start") {
+        REQUIRE(chain.hostS2.registerRoamer(Y));
+        chain.h2.mobility.recordRadioInhibit(Y.unitId);
+        chain.h2.sd.clock(g_now);
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: a pending uninhibit is started again toward another serving system the unit registers at",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    Chain chain;
+    leaveUninhibitPending(chain);
+
+    // Y moves to S1 (H2 and S1 each list the other's system behind their link to H1)
+    P25RoamingPeerSystem pin;
+    pin.peerId = 5002U;
+    pin.netId = WACN;
+    pin.sysId = 0x911U;
+    pin.upstream = true;
+    pin.behind = { RfssIdentity{ WACN, 0x13BU, 0x00U } };
+    chain.h2.mobility.setPinnedSystems({ pin });
+    pin.peerId = 5001U;
+    pin.behind = { RfssIdentity{ WACN, 0x222U, 0x00U } };
+    chain.s1.mobility.setPinnedSystems({ pin });
+
+    uint8_t flags = 0xFFU;
+    REQUIRE(chain.hostS1.registerRoamer(Y, nullptr, &flags));
+    CHECK(flags == 0x00U);
+    chain.clear();
+    chain.h2.sd.clock(g_now);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+    const SuppDataMessage req = chain.hostS1.only(NET_SUBFUNC::ROAM_SD_REQ);
+    CHECK(req.function == SuppDataFunction::RADIO_UNINHIBIT);
+    CHECK(req.source == H2_FNE);
+    CHECK(req.destUnit == Y);
+
+    chain.hostS1.answer(req, SuppDataResult::SUCCESS);
+    CHECK_FALSE(chain.h2.mobility.isUninhibitPending(Y.unitId));
+    CHECK_FALSE(chain.h2.mobility.isHomeUnitInhibited(Y.unitId));
+}
+
+TEST_CASE("P25 roaming inhibit: a serving FNE refuses an uninhibit from the General FNE address arriving off the unit's home link",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    Chain chain;
+
+    // a link of system $911 asks S2 to deliver it to Y: refused, as Y's registration came back on another link
+    Probe other(chain.s2, 7001U, WACN, 0x911U);
+    injectOn(chain.s2, other.link, 0x950U, SuppDataFunction::RADIO_UNINHIBIT, SuppDataRole::CALLED_SERVING, H2_FNE, Y);
+    const std::vector<SuppDataMessage> refused = decodeAll(other.rx, NET_SUBFUNC::ROAM_SD_RSP);
+    REQUIRE(refused.size() == 1U);
+    CHECK(refused[0U].result == SuppDataResult::SDE_SU_NR_AT_SERVING);
+    CHECK(rawResult(other.rx) == WIRE_SU_NR_AT_SERVING);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+
+    // a second link presenting Y's home system is not Y's home link either: nothing reaches Y's site
+    Probe second(chain.s2, 7002U, WACN, 0x222U);
+    injectOn(chain.s2, second.link, 0x951U, SuppDataFunction::RADIO_UNINHIBIT, SuppDataRole::CALLED_SERVING, H2_FNE, Y);
+    CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_SD_REQ).empty());
+
+    // positive control, differing only in the arrival link: from Y's home link it is delivered
+    injectOn(chain.s2, P25RoamingLink{ 5003U, true }, 0x952U, SuppDataFunction::RADIO_UNINHIBIT, SuppDataRole::CALLED_SERVING, H2_FNE, Y);
+    CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ).source == H2_FNE);
+}
+
+TEST_CASE("P25 roaming inhibit: nothing is recorded pending or started again without a system identity",
+    "[p25][fne][roaming][sd][inhibit]")
+{
+    SdFne fne(WACN, 0x222U);
+    fne.mobility.setIdentity(0U, 0U, ROAM_DEFAULT_EXPIRES);
+    fne.mobility.recordRadioUninhibitPending(Y.unitId);
+    CHECK_FALSE(fne.mobility.isUninhibitPending(Y.unitId));
+    CHECK(fne.mobility.takeUninhibitRestarts().empty());
+
+    // out of range Unit IDs are not recorded either
+    SdFne own(WACN, 0x222U);
+    own.mobility.recordRadioUninhibitPending(0U);
+    own.mobility.recordRadioUninhibitPending(ROAM_MAX_UNIT_ID + 1U);
+    CHECK_FALSE(own.mobility.isUninhibitPending(0U));
+    CHECK_FALSE(own.mobility.isUninhibitPending(ROAM_MAX_UNIT_ID + 1U));
+    own.mobility.recordRadioUninhibitPending(ROAM_MAX_UNIT_ID);
+    CHECK(own.mobility.isUninhibitPending(ROAM_MAX_UNIT_ID));
 }
