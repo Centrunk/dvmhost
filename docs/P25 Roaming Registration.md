@@ -117,9 +117,27 @@ nothing (both its neighbours are direct); the same entries cover call setups, su
 Group SD interest relayed through B. Listing the link's own system under `behind` changes nothing;
 a system may be listed behind several links (redundant paths). A system listed behind a link can still
 be named by that link's neighbour for any of this system's authorized units, so list only systems the
-neighbour actually relays. The rule binds the WACN ID and System ID, not the RFSS ID. It is local policy,
-which the standard permits (a home may refuse any registration it has not authorized), not a standard
-mechanism.
+neighbour actually relays. It is local policy, which the standard permits (a home may refuse any
+registration it has not authorized), not a standard mechanism.
+
+The rule also binds the RFSS ID where the link can truthfully carry only one. A site host is one RFSS of
+this system and logs in with the RFSS ID of its own configuration (`rfssConfig` RFSS ID, offered in the
+RPTC `p25Roaming` object), which it puts in every roaming message it originates. Its FNE takes a unit
+Serving Registration or Deregistration from it only when the serving RFSS carries that RFSS ID, a unit
+call setup only when the origin does, and a supplementary data request only when the SD tag does;
+otherwise the registration is answered `MME_SU_REG_DISALLOWED`, the deregistration
+`MME_OBJ_NOT_REG_AT_SERV`, the setup `GEN_PROC_UNSUPPORTED` and the request is dropped, exactly as for a
+host naming another system, with the same single warning naming the RFSS and the RFSS ID the link logged
+in with. So a site host cannot register a roamer, deregister one, set up a unit call or tag supplementary
+data as another site of this system, or as the system's group serving function (RFSS ID 0, which no host
+can be): the call key (calling serving RFSS and call ID) and the SD tag, which identify and de-duplicate
+requests at every FNE, stay the site's own, as does the serving RFSS a home records. A host's other roaming messages (group affiliation
+reports, WUID queries, RF status) carry no RFSS ID, and none carries a Site ID, so nothing more is bound.
+Another system's FNE fronts every RFSS of its system, each of which may have its own RFSS ID, plus the
+group serving function, and relays for the systems behind it, so on an FNE link only the WACN ID and
+System ID are bound: it may name any RFSS ID of a system it may speak for. Every record, call key and tag
+it can create that way lies within that system's own identity, for which the neighbour is already
+trusted, so a list of RFSS IDs per link would close nothing and is not offered.
 
 While enforcement is on, a host that offers a `rfssConfig` WACN ID different from `p25NetId`, or a
 System ID different from a non-zero `p25SysId`, is rejected at login (RPTC NAK, logged as an identity

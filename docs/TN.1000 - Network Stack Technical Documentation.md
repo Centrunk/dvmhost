@@ -891,9 +891,17 @@ pin; upstream: the master's identity in the RPTC ACK), and also for the systems
 a link not yet recorded as roaming capable, or refused, speaks for none. Every FNE that receives such a
 message applies the rule on its inbound side, the home and each transit FNE alike, before any record,
 route or transaction changes, so a registration relayed across a chain needs a `behind` entry at every hop
-whose inbound link is not the serving system's own. The bound identity is the WACN ID and System ID; the
-RFSS ID is not bound. A refused message is answered and logged once (rate limited per peer, naming the
-peer, the claimed system and the link's system):
+whose inbound link is not the serving system's own. On an FNE link the bound identity is the WACN ID and
+System ID: the far end fronts every RFSS of its system (and relays for the systems behind it), so the RFSS
+ID it names is not bound. A site host link is one RFSS of this system and is also bound to the RFSS ID it
+offered in its RPTC `p25Roaming` object: the serving RFSS of its ROAM_SERVING_REG and ROAM_SERVING_DEREG,
+the origin of its ROAM_CALL_SETUP (with the call ID, the call's key) and the SD tag RFSS of its ROAM_SD_REQ
+must carry that RFSS ID, or the registration is answered 0x18, the deregistration 0x57, the setup
+`GEN_PROC_UNSUPPORTED` and the request is dropped, as for a host naming another system, logged once in the
+same way with the named RFSS and the link's RFSS ID. A host's other roaming messages name no RFSS of their
+own (group affiliation reports, WUID queries, RF status) or name the RFSS of the call or transaction they
+answer, and no roaming message carries a Site ID. A refused message is answered and logged once (rate
+limited per peer, naming the peer, the claimed system and the link's system):
 
 | Message (receiving role) | System it speaks for | Refusal |
 |--------------------------|----------------------|---------|

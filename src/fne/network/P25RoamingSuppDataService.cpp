@@ -589,6 +589,12 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
         return;
     }
 
+    // the tag keys the request at every FNE it reaches, so a host tags it with the RFSS it logged in as; dropped as a
+    //  foreign tag is otherwise
+    if (!ingressFne && !m_roaming->admitRfssClaim(actions, ingress, msg.subFunc, msg.tagRfss)) {
+        return;
+    }
+
     // An FNE asks for a role on behalf of one system: the calling serving RFSS (the tag) asks for the calling home
     //  role, the source's home for the called home role, and the destination's home (the unit's or the group's) for the
     //  called serving role; a transit FNE relays each unchanged. That system must be the one the link presented at login

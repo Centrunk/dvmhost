@@ -2014,6 +2014,29 @@ TEST_CASE("FNE RPTC handler answers with the exact roaming ACK and identity-mism
     CHECK_FALSE(FNETestHooks::hasPeer(harness.traffic, 1002U));
 }
 
+TEST_CASE("FNE binds a site host to the RFSS ID it offered at login", "[p25][fne][roaming][login][rfssbind]")
+{
+    RoamingFNEHarness harness;
+    harness.traffic.setP25RoamingConfig(configFor(0xDEE00U, 0x13BU));
+
+    FNETestHooks::addPeer(harness.traffic, 1001U, network::NET_STAT_WAITING_CONFIG);
+    FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, 1001U,
+        rptcPacket("{\"identity\": \"SITE315\", \"peerClass\": 0, \"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 2}}"));
+
+    network::P25RoamingLink link;
+    link.peerId = 1001U;
+    REQUIRE(harness.traffic.roaming()->isLinkCapable(link));
+
+    // the RFSS ID of the p25Roaming object, not linkUp()'s default of 1, is the one the host may name
+    network::ActionList actions;
+    CHECK(harness.traffic.roaming()->admitRfssClaim(actions, link, network::NET_SUBFUNC::ROAM_SERVING_REG,
+        network::roaming::RfssIdentity{ 0xDEE00U, 0x13BU, 0x02U }));
+    CHECK(actions.empty());
+    CHECK_FALSE(harness.traffic.roaming()->admitRfssClaim(actions, link, network::NET_SUBFUNC::ROAM_SERVING_REG,
+        network::roaming::RfssIdentity{ 0xDEE00U, 0x13BU, 0x01U }));
+    CHECK(actions.size() == 1U);
+}
+
 namespace {
     // ---------------------------------------------------------------------------
     //  Constants

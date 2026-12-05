@@ -108,7 +108,7 @@ bool P25RoamingService::enabled() const
 /* Records a link that completed login. */
 
 bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall,
-    uint8_t version, bool systemWuid, bool confirmedGroup)
+    uint8_t version, bool systemWuid, bool confirmedGroup, uint8_t rfssId)
 {
     if (!link.valid()) {
         return false;
@@ -179,6 +179,7 @@ bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
     state.version = P25Roaming::knownVersion(version) ? version : ROAM_VERSION;
     state.systemWuid = state.unitCall && !fne && !link.upstream && systemWuid && m_wuidStart != 0U;
     state.confirmedGroup = state.unitCall && confirmedGroup;
+    state.rfssId = fne ? 0U : rfssId;
     m_links[link.key()] = state;
 
     // each FNE keeps a table (WACN, System ID) -> peer link
@@ -1077,6 +1078,14 @@ bool P25RoamingService::admitLinkClaim(ActionList& actions, const P25RoamingLink
     return admitLinkClaimLocked(actions, link, subFunc, netId, sysId);
 }
 
+/* Applies admitLinkClaim() to an RFSS a message names as its sender, binding a host link's RFSS ID. */
+
+bool P25RoamingService::admitRfssClaim(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, const RfssIdentity& rfss) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return admitRfssClaimLocked(actions, link, subFunc, rfss);
+}
+
 /* Sets the per-link record cap. */
 
 void P25RoamingService::setLinkRecordCap(uint32_t cap)
@@ -1692,6 +1701,36 @@ bool P25RoamingService::admitLinkClaimLocked(ActionList& actions, const P25Roami
     return false;
 }
 
+/* admitRfssClaim() for a caller that holds m_mutex. */
+
+bool P25RoamingService::admitRfssClaimLocked(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, const RfssIdentity& rfss) const
+{
+    if (!admitLinkClaimLocked(actions, link, subFunc, rfss.netId, rfss.sysId)) {
+        return false;
+    }
+
+    // A site host is one RFSS of this system and originates messages only as that RFSS: the RFSS ID it offered at login
+    //  from its own configuration, the one it puts in every message it originates. Another system's FNE fronts every RFSS
+    //  of its system and relays for the systems behind it, so nothing narrower than the system can be bound to its link.
+    auto it = m_links.find(link.key());
+    if (it == m_links.end() || it->second.fne || it->second.rfssId == rfss.rfssId) {
+        return true;
+    }
+
+    // the limiter takes a TrafficNetwork lock, so it runs after the service locks are released
+    P25RoamingServiceHost* host = m_host;
+    const uint8_t linkRfssId = it->second.rfssId;
+    actions.push_back([host, link, subFunc, rfss, linkRfssId]() {
+        uint32_t suppressed = 0U;
+        if (host->ingressDropWarn(link.peerId, suppressed)) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, %s %u subFunc = $%02X names RFSS $%05X.$%03X.$%02X, link logged in as RFSS $%02X, not this link's RFSS, refused (%u similar suppressed)",
+                linkName(link), link.peerId, subFunc, rfss.netId, rfss.sysId, rfss.rfssId, linkRfssId, suppressed);
+        }
+    });
+
+    return false;
+}
+
 /* Queues the response to a request with a result. */
 
 void P25RoamingService::queueReply(ActionList& actions, const P25RoamingLink& link, const RoamingMessage& request, uint8_t result) const
@@ -1763,8 +1802,9 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
         }
 
         // a registration is refused as from a serving system the home has not authorized (registration disallowed); a
-        //  deregistration as from an RFSS the object is not registered at, the answer a home already gives one
-        if (!admitLinkClaimLocked(actions, ingress, msg.subFunc, msg.serving.netId, msg.serving.sysId)) {
+        //  deregistration as from an RFSS the object is not registered at, the answer a home already gives one; a site
+        //  host naming an RFSS other than the one it logged in as is refused the same way
+        if (!admitRfssClaimLocked(actions, ingress, msg.subFunc, msg.serving)) {
             queueReply(actions, ingress, msg, (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG) ? RoamResult::MME_SU_REG_DISALLOWED :
                 RoamResult::MME_OBJ_NOT_REG_AT_SERV);
             return;
