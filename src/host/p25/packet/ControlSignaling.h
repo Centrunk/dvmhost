@@ -446,7 +446,8 @@ namespace p25
              */
             void writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const UnitParty& called, uint8_t serviceOptions, bool noNetwork);
             /**
-             * @brief Helper to write a acknowledge packet.
+             * @brief Helper to write a acknowledge packet. Without a SUID, a WUID held by a roaming SU here is
+             *  acknowledged in the extended form naming the SU by its home identity, and is not sent to the network.
              * @param dstId Target Radio ID (WUID, or the SUID Unit ID when a SUID is given).
              * @param service Service being acknowledged.
              * @param extended Flag indicating this is an extended acknowledgement.
@@ -477,6 +478,17 @@ namespace p25
              * @param dstId Target Address (the target SU's address at this site).
              */
             void writeRF_TSDU_Ext_Func_Extended(uint32_t func, uint32_t arg, uint32_t srcNetId, uint32_t srcSysId, uint32_t dstId);
+            /**
+             * @brief Helper to write a call alert in the extended format from a source of this system, which it names
+             *  by this system's WACN ID and System ID and its address. The alert uses the standard MFID and is not
+             *  forwarded to the network.
+             * @param srcId Source Address and Source ID (an address of this system, such as the FNE's).
+             * @param dstId Target Address (the target SU's address at this site).
+             * @param dstNetId WACN ID of the target SU's home system.
+             * @param dstSysId System ID of the target SU's home system.
+             * @param dstUnitId Target ID (the target SU's home Unit ID).
+             */
+            void writeRF_TSDU_Call_Alrt_Extended(uint32_t srcId, uint32_t dstId, uint32_t dstNetId, uint32_t dstSysId, uint32_t dstUnitId);
 
             /**
              * @brief Emits a group-affiliation query without changing transaction state.
@@ -604,7 +616,8 @@ namespace p25
             void writeNet_TSDU_From_RF(lc::TSBK* tsbk, uint8_t* data);
 
             /**
-             * @brief Helper to automatically inhibit a source ID on a denial.
+             * @brief Helper to automatically inhibit a source ID on a denial. A roaming SU (a pool WUID, or an
+             *  address this site knows as a roaming SU's) is never inhibited automatically.
              * @param srcId Source Radio ID.
              */
             void denialInhibit(uint32_t srcId);

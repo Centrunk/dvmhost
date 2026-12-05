@@ -3625,10 +3625,25 @@ void ControlSignaling::writeRF_TSDU_UU_Ans_Req(const UnitParty& caller, const Un
 void ControlSignaling::writeRF_TSDU_ACK_FNE(uint32_t dstId, uint32_t service, bool extended, bool noNetwork, bool refreshRegistration,
     uint32_t suidNetId, uint32_t suidSysId)
 {
+    // the FNE sources this acknowledgement, so the addressed SU is the only SU it identifies; the abbreviated form with
+    //  a Source Address serves only an SU at its home (TIA-102.AABC-E 6.2.1.1), so a roaming SU addressed by its WUID
+    //  is named by its home WACN ID, System ID and Target ID; a WUID is never sent to the network
+    uint32_t targetId = dstId;
+    if (suidNetId == SUID_SITE_DEFAULT && suidSysId == SUID_SITE_DEFAULT) {
+        lookups::P25WuidLookup::SUID suid;
+        if (m_p25->m_roamingUnit->homeIdentity(dstId, suid)) {
+            extended = true;
+            noNetwork = true;
+            targetId = suid.unitId;
+            suidNetId = suid.netId;
+            suidSysId = suid.sysId;
+        }
+    }
+
     std::unique_ptr<IOSP_ACK_RSP> iosp = std::make_unique<IOSP_ACK_RSP>();
     iosp->setAIV(true);
     iosp->setEX(false);
-    iosp->setSrcId(dstId);
+    iosp->setSrcId(targetId);
     iosp->setDstId(WUID_SYSTEM);
     iosp->setService(service);
 
@@ -3641,7 +3656,7 @@ void ControlSignaling::writeRF_TSDU_ACK_FNE(uint32_t dstId, uint32_t service, bo
 
     if (m_verbose) {
         LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, AIV = %u, EX = %u, serviceType = $%02X, srcId = %u, dstId = %u",
-            iosp->toString().c_str(), iosp->getAIV(), iosp->getEX(), iosp->getService(), WUID_SYSTEM, dstId);
+            iosp->toString().c_str(), iosp->getAIV(), iosp->getEX(), iosp->getService(), WUID_SYSTEM, targetId);
     }
 
     writeRF_TSDU_SBF_Imm(iosp.get(), noNetwork);
@@ -3696,6 +3711,26 @@ void ControlSignaling::writeRF_TSDU_Ext_Func_Extended(uint32_t func, uint32_t ar
     default:
         break;
     }
+
+    writeRF_TSDU_AMBT(osp.get(), true);
+}
+
+/* Helper to write a call alert in the extended format from a source of this system. */
+
+void ControlSignaling::writeRF_TSDU_Call_Alrt_Extended(uint32_t srcId, uint32_t dstId, uint32_t dstNetId, uint32_t dstSysId, uint32_t dstUnitId)
+{
+    // without a source identity the encoder names the source by this system's WACN ID and System ID and its address
+    std::unique_ptr<MBT_IOSP_CALL_ALRT> osp = std::make_unique<MBT_IOSP_CALL_ALRT>();
+    osp->setSrcId(srcId);
+    osp->setDstId(dstId);
+    osp->setDstIdentity(dstNetId, dstSysId, dstUnitId);
+
+    if (m_verbose) {
+        LogInfoEx(LOG_RF, P25_TSDU_STR ", %s, srcId = %u, dstId = %u, dst = $%05X.$%03X.%u", osp->toString().c_str(),
+            srcId, dstId, dstNetId, dstSysId, dstUnitId);
+    }
+
+    ::ActivityLogEx(LOG_P25, true, "call alert request from %u to %u ($%05X.$%03X.%u)", srcId, dstId, dstNetId, dstSysId, dstUnitId);
 
     writeRF_TSDU_AMBT(osp.get(), true);
 }
@@ -4272,6 +4307,15 @@ void ControlSignaling::writeNet_TSDU_From_RF(lc::TSBK* tsbk, uint8_t* data)
 void ControlSignaling::denialInhibit(uint32_t srcId)
 {
     if (!m_p25->m_inhibitUnauth) {
+        return;
+    }
+
+    // a roaming SU is never inhibited automatically: a radio inhibit is sent only when directed (TIA-102.AABD-B 13.3)
+    //  and a roaming SU is authorized by its home system, not by this site's RID ACL; a pool address names a roaming
+    //  SU even once its WUID has lapsed
+    network::roaming::SUID suid;
+    if (m_p25->isRoamingWuid(srcId) || m_p25->roamingSource(srcId, suid)) {
+        LogWarning(LOG_P25, P25_TSDU_STR ", denial, roaming unit not auto-inhibited, srcId = %u", srcId);
         return;
     }
 

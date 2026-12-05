@@ -1802,6 +1802,49 @@ void Control::grantTG(uint32_t srcId, uint32_t dstId, bool grp)
     m_control->writeRF_TSDU_Grant(srcId, dstId, 4U, grp);
 }
 
+/* Writes a call alert from this system's FNE to a unit at this site, as an operator command. */
+
+void Control::writeRF_OperatorCallAlert(uint32_t dstId)
+{
+    // the abbreviated format serves only a target at its home that shares the source's home; a roaming SU is away
+    //  from its home, so the extended format names it by its home identity (TIA-102.AABC-E 6.2.4)
+    UnitParty target;
+    if (airUnitParty(dstId, target) && !target.isPlain()) {
+        m_control->writeRF_TSDU_Call_Alrt_Extended(WUID_FNE, dstId, target.suid.netId, target.suid.sysId, target.suid.unitId);
+        return;
+    }
+
+    m_control->writeRF_TSDU_Call_Alrt(WUID_FNE, dstId);
+}
+
+/* Writes an extended function command from this system's FNE to a unit at this site, as an operator command. */
+
+bool Control::writeRF_OperatorExtFunc(uint32_t func, uint32_t arg, uint32_t dstId)
+{
+    UnitParty target;
+    if (!airUnitParty(dstId, target) || target.isPlain()) {
+        m_control->writeRF_TSDU_Ext_Func(func, arg, dstId);
+        return true;
+    }
+
+    // only the standard radio check, inhibit and uninhibit have an extended format that names the source's system
+    //  (TIA-102.AABC-E 6.2.6.2); the abbreviated format serves only a target at its home (6.2.6.1)
+    if (func != ExtendedFunctions::CHECK && func != ExtendedFunctions::INHIBIT && func != ExtendedFunctions::UNINHIBIT) {
+        LogWarning(LOG_P25, "P25, extended function $%04X not sent to a roaming unit, dstId = %u, suid = $%05X.$%03X.%u", func, dstId,
+            target.suid.netId, target.suid.sysId, target.suid.unitId);
+        return false;
+    }
+
+    m_control->writeRF_TSDU_Ext_Func_Extended(func, arg, m_siteData.netId(), m_siteData.sysId(), dstId);
+
+    // a roamer is considered radio inhibited from the command on, acknowledged or not (TIA-102.AABD-B 13.3.1)
+    if (func == ExtendedFunctions::INHIBIT && m_roamingClient != nullptr) {
+        m_roamingClient->setRoamerInhibited(target.suid, true);
+    }
+
+    return true;
+}
+
 /* Clears the current operating RF state back to idle. */
 
 void Control::clearRFReject()

@@ -283,6 +283,25 @@ namespace p25
         /** @} */
 
         /**
+         * @brief Writes a call alert from this system's FNE to a unit at this site, as an operator command. An own
+         *  unit at its home takes the abbreviated format as before; a roaming SU holding a WUID here takes the
+         *  extended format, which names it by its home identity and the source by this system's identity.
+         * @param dstId Address of the unit at this site: its Unit ID, or a roaming SU's WUID.
+         */
+        void writeRF_OperatorCallAlert(uint32_t dstId);
+        /**
+         * @brief Writes an extended function command from this system's FNE to a unit at this site, as an operator
+         *  command. An own unit at its home takes the abbreviated format as before; a roaming SU holding a WUID here
+         *  takes the extended format for radio check, inhibit and uninhibit, and is recorded radio inhibited from an
+         *  inhibit on. No other extended function is sent to a roaming SU.
+         * @param func Extended Function Operation.
+         * @param arg Function Argument (the Source ID for radio check, inhibit and uninhibit).
+         * @param dstId Address of the unit at this site: its Unit ID, or a roaming SU's WUID.
+         * @returns bool True if the command was written; false if the function is not sent to a roaming SU.
+         */
+        bool writeRF_OperatorExtFunc(uint32_t func, uint32_t arg, uint32_t dstId);
+
+        /**
          * @brief Gets instance of the NID class.
          * @returns NID Instance of the NID class.
          */

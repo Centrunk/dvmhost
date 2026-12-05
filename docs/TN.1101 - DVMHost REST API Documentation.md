@@ -1933,19 +1933,31 @@ Content-Type: application/json
 }
 ```
 
+**Individual Regroup To A Roaming Unit (P25 roaming only):**
+```json
+{
+  "status": 400,
+  "message": "command not supported for a roaming unit"
+}
+```
+
 **Implementation Behavior:**
 - Commands are case-insensitive (converted to lowercase)
 - Most commands use WUID_FNE (FNE unit ID) addressing
 - Command implementations:
   * `"p25-setmfid"`: Calls `control()->setLastMFId(mfId)` - no RF transmission
-  * `"page"`: Calls `writeRF_TSDU_Call_Alrt(WUID_FNE, dstId)`
-  * `"check"`: Calls `writeRF_TSDU_Ext_Func(CHECK, WUID_FNE, dstId)`
-  * `"inhibit"`: Calls `writeRF_TSDU_Ext_Func(INHIBIT, WUID_FNE, dstId)`
-  * `"uninhibit"`: Calls `writeRF_TSDU_Ext_Func(UNINHIBIT, WUID_FNE, dstId)`
-  * `"dyn-regrp"`: Calls `writeRF_TSDU_Ext_Func(DYN_REGRP_REQ, tgId, dstId)`
-  * `"dyn-regrp-cancel"`: Calls `writeRF_TSDU_Ext_Func(DYN_REGRP_CANCEL, 0, dstId)`
-  * `"dyn-regrp-lock"`: Calls `writeRF_TSDU_Ext_Func(DYN_REGRP_LOCK, 0, dstId)`
-  * `"dyn-regrp-unlock"`: Calls `writeRF_TSDU_Ext_Func(DYN_REGRP_UNLOCK, 0, dstId)`
+  * `"page"`: Calls `writeRF_OperatorCallAlert(dstId)` - `CALL_ALRT` from WUID_FNE
+  * `"check"`: Calls `writeRF_OperatorExtFunc(CHECK, WUID_FNE, dstId)`
+  * `"inhibit"`: Calls `writeRF_OperatorExtFunc(INHIBIT, WUID_FNE, dstId)`
+  * `"uninhibit"`: Calls `writeRF_OperatorExtFunc(UNINHIBIT, WUID_FNE, dstId)`
+  * `"dyn-regrp"`: Calls `writeRF_OperatorExtFunc(DYN_REGRP_REQ, tgId, dstId)`
+  * `"dyn-regrp-cancel"`: Calls `writeRF_OperatorExtFunc(DYN_REGRP_CANCEL, 0, dstId)`
+  * `"dyn-regrp-lock"`: Calls `writeRF_OperatorExtFunc(DYN_REGRP_LOCK, 0, dstId)`
+  * `"dyn-regrp-unlock"`: Calls `writeRF_OperatorExtFunc(DYN_REGRP_UNLOCK, 0, dstId)`
+  * A unit of this system gets the abbreviated TSBK as before. When `dstId` is the WUID of a P25
+    roaming SU registered at the site, `page`, `check`, `inhibit` and `uninhibit` take the extended
+    format naming the SU by its home identity, `inhibit` records the roamer radio inhibited, and the
+    `dyn-regrp*` commands are refused (see "P25 Roaming Registration").
   * `"group-aff-req"`: Calls `writeRF_TSDU_Grp_Aff_Q(dstId)` - GAQ message
   * `"unit-reg"`: Calls `writeRF_TSDU_U_Reg_Cmd(dstId)` - U_REG message
   * `"emerg"`: Calls `writeRF_TSDU_Emerg_Alrm(srcId, dstId)`

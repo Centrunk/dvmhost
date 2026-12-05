@@ -5365,6 +5365,86 @@ TEST_CASE("P25 roaming registration skips the RID ACL", "[p25][host][roaming][ac
     CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_EXT_FNCT) != nullptr);
 }
 
+TEST_CASE("P25 automatic inhibit on a denial never targets a roaming SU", "[p25][host][roaming][acl][inhibit]")
+{
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, false, 0U, 1U, false, false, true, true);
+    harness.m_ridLookup.addEntry(1001U, true, "home 1001");
+    prepareRoaming(harness, true, {});
+    HostTestHooks::p25SetInhibitUnauth(*harness.m_control, true);
+
+    // roaming SU $BB800.$002.1005 holds WUID 9000000 here
+    REQUIRE(registerUnit(harness, 0xBB800U, 0x002U, 1005U) == 9000000U);
+    drainTSBKs(*harness.m_control);
+
+    SECTION("Own_Unit_Outside_The_RID_ACL_Still_Inhibited") {
+        // EXT_FNCT_CMD abbreviated (AABC-E 6.2.6.1): $A4, MFID $00, inhibit $007F, argument the FNE $FFFFFC, target 1006
+        //  ($0003EE), CRC computed independently; the bytes the host sent before
+        HostTestHooks::p25DenialInhibit(*harness.m_control, 1006U);
+        const std::vector<uint8_t> expected = { 0xA4U, 0x00U, 0x00U, 0x7FU, 0xFFU, 0xFFU, 0xFCU, 0x00U, 0x03U, 0xEEU, 0x16U, 0xA7U };
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* inhibit = findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT);
+        REQUIRE(inhibit != nullptr);
+        CHECK(*inhibit == expected);
+    }
+
+    SECTION("Own_Unit_Not_Inhibited_With_The_Option_Off") {
+        HostTestHooks::p25SetInhibitUnauth(*harness.m_control, false);
+        HostTestHooks::p25DenialInhibit(*harness.m_control, 1006U);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_EXT_FNCT) == nullptr);
+    }
+
+    SECTION("Roamer_Holding_A_WUID_Not_Inhibited") {
+        HostTestHooks::p25DenialInhibit(*harness.m_control, 9000000U);
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT) == nullptr);
+        CHECK(ambts.empty());
+    }
+
+    SECTION("Lapsed_Pool_WUID_Not_Inhibited") {
+        HostTestHooks::p25DenialInhibit(*harness.m_control, 9000005U);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_EXT_FNCT) == nullptr);
+    }
+
+    SECTION("Voice_From_A_Lapsed_Pool_WUID_Denied_Without_Inhibit") {
+        // before the fix a roamer keying up under a WUID this site no longer holds was denied and inhibited, since a
+        //  pool WUID is never in the RID ACL
+        uint8_t frame[P25_LDU_FRAME_LENGTH_BYTES + 2U];
+        buildP25RFFrame(CAL_P25_LDU1_1K, frame);
+        p25::lc::LC lc;
+        REQUIRE(lc.decodeLDU1(frame + 2U));
+        lc.setSrcId(9000005U);
+        lc.encodeLDU1(frame + 2U);
+        HostTestHooks::p25StampRFFrameNID(*harness.m_control, frame, DUID::LDU1);
+        CHECK_FALSE(harness.m_control->processFrame(frame, sizeof(frame)));
+
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, TSBKO::OSP_DENY_RSP) != nullptr);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT) == nullptr);
+    }
+
+    SECTION("Voice_From_An_Own_Unit_Outside_The_RID_ACL_Still_Inhibited") {
+        uint8_t frame[P25_LDU_FRAME_LENGTH_BYTES + 2U];
+        buildP25RFFrame(CAL_P25_LDU1_1K, frame);
+        p25::lc::LC lc;
+        REQUIRE(lc.decodeLDU1(frame + 2U));
+        lc.setSrcId(1006U);
+        lc.encodeLDU1(frame + 2U);
+        HostTestHooks::p25StampRFFrameNID(*harness.m_control, frame, DUID::LDU1);
+        CHECK_FALSE(harness.m_control->processFrame(frame, sizeof(frame)));
+
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, TSBKO::OSP_DENY_RSP) != nullptr);
+        const std::vector<uint8_t>* inhibit = findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT);
+        REQUIRE(inhibit != nullptr);
+        CHECK(getUint24(inhibit->data(), 7U) == 1006U);
+    }
+}
+
 TEST_CASE("P25 unit registration and de-registration with roaming off match the pre-roaming behavior", "[p25][host][roaming][off]")
 {
     const TSBKSiteDataGuard siteDataGuard;
@@ -9601,13 +9681,16 @@ TEST_CASE("P25 supplementary data from a roamer is sent to the FNE, acknowledged
                 CHECK(req.params[1U] == svc.p1);
             }
 
-            // ACK_RSP_FNE sourced by the FNE: the request is pending (octets 4-6 the system, 7-9 the requester)
+            // ACK_RSP_FNE sourced by the FNE: the request is pending; the requester is the only SU named and is away
+            //  from its home, so AIV 1, EX 1 with its home WACN ID and System ID (octets 3-6) and Target ID (7-9)
             std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
             const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
             REQUIRE(ack != nullptr);
+            CHECK(((*ack)[2U] & 0xC0U) == 0xC0U);
             CHECK(((*ack)[2U] & 0x3FU) == svc.lco);
-            CHECK(getUint24(ack->data(), 4U) == WUID_SYSTEM);
-            CHECK(getUint24(ack->data(), 7U) == 9000000U);
+            CHECK(getUint24(ack->data(), 3U) == 0xBB8000U); // WACN ID $BB800, System ID $002
+            CHECK((*ack)[6U] == 0x02U);
+            CHECK(getUint24(ack->data(), 7U) == 2001U);
             CHECK(findTSBK(tsbks, TSBKO::OSP_DENY_RSP) == nullptr);
             CHECK(HostTestHooks::p25SuppDataRequestCount(*harness.m_control) == 1U);
 
@@ -10257,6 +10340,52 @@ TEST_CASE("P25 extended status query response that answers no delivery is consum
     CHECK(sdWrites(harness, network::NET_SUBFUNC::ROAM_SD_RSP).empty());
 }
 
+TEST_CASE("P25 operator radio inhibit of a roamer from the host REST interface is recorded in its profile", "[p25][host][roaming][rest][inhibit]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareSuppData(harness);
+    const SUID roamer = { 0xBB800U, 0x002U, 2001U };
+    p25::RoamingClient* client = HostTestHooks::p25RoamingClient(*harness.m_control);
+    REQUIRE(client != nullptr);
+    p25::RoamingClient::Profile profile;
+    REQUIRE(client->roamerProfile(roamer, profile));
+    REQUIRE_FALSE(profile.inhibited);
+    const uint32_t tsduBefore = harness.network()->tsduWriteCount();
+
+    SECTION("Inhibit_Recorded_From_The_Command_On") {
+        // a roamer is considered radio inhibited from the command on, acknowledged or not (TIA-102.AABD-B 13.3.1)
+        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, 9000000U));
+        std::vector<std::vector<uint8_t>> tsbks;
+        std::vector<AiredAMBT> ambts;
+        drainTSBKsAndAMBTs(*harness.m_control, tsbks, ambts);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT) == nullptr);
+        REQUIRE(findAMBT(ambts, TSBKO::IOSP_EXT_FNCT) != nullptr);
+        REQUIRE(client->roamerProfile(roamer, profile));
+        CHECK(profile.inhibited);
+
+        // the WUID never reaches the network
+        CHECK(harness.network()->tsduWriteCount() == tsduBefore);
+    }
+
+    SECTION("Check_And_Uninhibit_Leave_The_Profile") {
+        // only an acknowledged uninhibit clears the condition (TIA-102.AABD-B 13.4.1)
+        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::CHECK, WUID_FNE, 9000000U));
+        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::UNINHIBIT, WUID_FNE, 9000000U));
+        REQUIRE(client->roamerProfile(roamer, profile));
+        CHECK_FALSE(profile.inhibited);
+    }
+
+    SECTION("Own_Unit_Inhibit_Leaves_Roamer_Profiles") {
+        REQUIRE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::INHIBIT, WUID_FNE, 1001U));
+        REQUIRE(client->roamerProfile(roamer, profile));
+        CHECK_FALSE(profile.inhibited);
+    }
+}
+
 TEST_CASE("P25 supplementary data control keeps its requests and deliveries consistent while the RF thread and the main loop run at once",
     "[p25][host][roaming][sd][concurrency]")
 {
@@ -10367,8 +10496,11 @@ TEST_CASE("P25 emergency alarm from a roamer on a group homed elsewhere is sent 
     std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
     const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
     REQUIRE(ack != nullptr);
+    CHECK(((*ack)[2U] & 0xC0U) == 0xC0U);                                          // AIV 1, EX 1: the roamer by its home identity
     CHECK(((*ack)[2U] & 0x3FU) == TSBKO::ISP_EMERG_ALRM_REQ);
-    CHECK(getUint24(ack->data(), 7U) == 9000000U);
+    CHECK(getUint24(ack->data(), 3U) == 0xBB8000U); // WACN ID $BB800, System ID $002
+    CHECK((*ack)[6U] == 0x02U);
+    CHECK(getUint24(ack->data(), 7U) == 2001U);
     REQUIRE(harness.network()->tsduWriteCount() == tsduBefore + 1U);
     const auto& block = harness.network()->tsduWrites().back();
     CHECK(block.lco == TSBKO::ISP_EMERG_ALRM_REQ);
@@ -10445,8 +10577,11 @@ TEST_CASE("P25 emergency alarm from a roamer on a group homed elsewhere is sent 
         const std::vector<std::vector<uint8_t>> acks = drainTSBKs(*harness.m_control);
         const std::vector<uint8_t>* gack = findTSBK(acks, TSBKO::IOSP_ACK_RSP);
         REQUIRE(gack != nullptr);
+        CHECK(((*gack)[2U] & 0xC0U) == 0xC0U);                                     // AIV 1, EX 1: the roamer by its home identity
         CHECK(((*gack)[2U] & 0x3FU) == TSBKO::IOSP_GRP_VCH);
-        CHECK(getUint24(gack->data(), 7U) == 9000000U);
+        CHECK(getUint24(gack->data(), 3U) == 0xBB8000U); // WACN ID $BB800, System ID $002
+        CHECK((*gack)[6U] == 0x02U);
+        CHECK(getUint24(gack->data(), 7U) == 2001U);
         CHECK(harness.network()->tsduWriteCount() == tsduAtCancel);
 
         // the result only reports delivery
@@ -10714,12 +10849,15 @@ TEST_CASE("P25 emergency alarm from a roamer on an own talkgroup is acknowledged
     buildEmergencyAlarmRequest(9000000U, 2001U, 0x00U, 0x01U, raw);
     REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
 
-    // acknowledged on air as before
+    // acknowledged on air as before, naming the roamer by its home identity (AIV 1, EX 1)
     const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
     const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
     REQUIRE(ack != nullptr);
+    CHECK(((*ack)[2U] & 0xC0U) == 0xC0U);
     CHECK(((*ack)[2U] & 0x3FU) == TSBKO::ISP_EMERG_ALRM_REQ);
-    CHECK(getUint24(ack->data(), 7U) == 9000000U);
+    CHECK(getUint24(ack->data(), 3U) == 0xBB8000U); // WACN ID $BB800, System ID $002
+    CHECK((*ack)[6U] == 0x02U);
+    CHECK(getUint24(ack->data(), 7U) == 2001U);
 
     // the trunking block reaches the FNE once, naming the roamer by its home identity
     REQUIRE(harness.network()->tsduWriteCount() == tsduBefore + 1U);

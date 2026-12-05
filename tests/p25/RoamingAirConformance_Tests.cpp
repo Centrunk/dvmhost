@@ -1299,3 +1299,186 @@ TEST_CASE("P25 unit-to-unit answer request takes the extended format whenever a 
         CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_UU_ANS, 1U) == expected);
     }
 }
+
+/*
+** ACK_RSP_FNE sourced by the FNE (AABC-E 6.2.1.1) names one SU only. Octet 0 = LB, opcode %100000 = $A0; octet 1 MFID $00;
+**  octet 2 AIV, EX and the Service Type; octets 3-6 the Additional Information; octets 7-9 the Target Address (EX 0) or
+**  Target ID (EX 1); octets 10-11 the CRC-CCITT, computed independently of the encoder. With EX 0 the Additional
+**  Information is the system's address $FFFFFD as the source; with EX 1 it is the target's home WACN ID and System ID.
+*/
+TEST_CASE("P25 acknowledgement sourced by the FNE names a roaming SU alone by its home identity",
+    "[p25][host][roaming][air][conformance][ack]")
+{
+    using namespace p25::defines;
+
+    const AirSiteDataGuard siteDataGuard;
+    AirP25Harness harness(true);
+    const uint32_t wuid = harness.serveRoamer(0xBB800U, 0x002U, 2002U);
+    REQUIRE(wuid == POOL_START);
+    HostTestHooks::p25RegisterUnit(*harness.m_control, 1001U);
+    HostTestHooks::p25RegisterUnit(*harness.m_control, wuid);
+    harness.drainFrames();
+
+    SECTION("Roamer_Named_By_Its_Home_WACN_ID_System_ID_And_Target_ID") {
+        // AIV 1, EX 1, service CALL_ALRT %011111 = $DF; WACN ID $BB800, System ID $002; Target ID 2002 = 00 07 D2
+        HostTestHooks::p25WriteAckFNE(*harness.m_control, wuid, TSBKO::IOSP_CALL_ALRT, false);
+        const std::vector<uint8_t> expected = { 0xA0U, 0x00U, 0xDFU, 0xBBU, 0x80U, 0x00U, 0x02U, 0x00U, 0x07U, 0xD2U, 0x3FU, 0x5AU };
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+        REQUIRE(ack != nullptr);
+        CHECK(*ack == expected);
+    }
+
+    SECTION("Roamer_Named_By_Its_Home_Identity_When_The_Caller_Asks_For_The_Extended_Form") {
+        // the site's WACN ID and System ID would pair the WUID into another unit's SUID
+        HostTestHooks::p25WriteAckFNE(*harness.m_control, wuid, TSBKO::IOSP_CALL_ALRT, true);
+        const std::vector<uint8_t> expected = { 0xA0U, 0x00U, 0xDFU, 0xBBU, 0x80U, 0x00U, 0x02U, 0x00U, 0x07U, 0xD2U, 0x3FU, 0x5AU };
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+        REQUIRE(ack != nullptr);
+        CHECK(*ack == expected);
+    }
+
+    SECTION("Home_Unit_Unchanged") {
+        // AIV 1, EX 0, service $1F = $9F; source the system $FFFFFD (00 FF FF FD); target 1001 = 00 03 E9, as before
+        HostTestHooks::p25WriteAckFNE(*harness.m_control, 1001U, TSBKO::IOSP_CALL_ALRT, false);
+        const std::vector<uint8_t> expected = { 0xA0U, 0x00U, 0x9FU, 0x00U, 0xFFU, 0xFFU, 0xFDU, 0x00U, 0x03U, 0xE9U, 0xAAU, 0xBEU };
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+        REQUIRE(ack != nullptr);
+        CHECK(*ack == expected);
+    }
+
+    SECTION("Pool_Address_With_No_Roamer_Unchanged") {
+        // a lapsed pool WUID names no SU with a home identity: AIV 1, EX 0 to the address, as before
+        HostTestHooks::p25WriteAckFNE(*harness.m_control, POOL_START + 0x10U, TSBKO::IOSP_CALL_ALRT, false);
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+        REQUIRE(ack != nullptr);
+        const uint32_t source = GET_UINT32(ack->data(), 3U);
+        const uint32_t target = GET_UINT24(ack->data(), 7U);
+        CHECK((*ack)[2U] == 0x9FU);
+        CHECK(source == WUID_SYSTEM);
+        CHECK(target == POOL_START + 0x10U);
+    }
+
+    // a unit's cancellation of its own unit-to-unit call is acknowledged by the FNE (ISP_CAN_SRV_REQ, AABC-E 6.1.2)
+    auto cancelUnitCall = [&](uint32_t srcId) {
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        ::memset(raw, 0x00U, sizeof(raw));
+        raw[0U] = 0x80U | TSBKO::ISP_CAN_SRV_REQ;                                  // LB, opcode
+        raw[1U] = MFG_STANDARD;
+        raw[2U] = TSBKO::IOSP_UU_VCH;                                              // AIV 0, Service Type
+        raw[3U] = 0x10U;                                                           // Reason Code
+        SET_UINT24(srcId, raw, 7U);                                                // Source Address
+        edac::CRC::addCCITT162(raw, P25_TSBK_LENGTH_BYTES);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* ack = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
+        return (ack != nullptr) ? *ack : std::vector<uint8_t>();
+    };
+
+    SECTION("Roamer_Cancel_Of_Its_Unit_Call_Acknowledged_By_Its_Home_Identity") {
+        // AIV 1, EX 1, service UU_VCH %000100 = $C4; WACN ID $BB800, System ID $002; Target ID 2002 (before the fix the
+        //  WUID was the Target Address with the system's address as the source)
+        const std::vector<uint8_t> expected = { 0xA0U, 0x00U, 0xC4U, 0xBBU, 0x80U, 0x00U, 0x02U, 0x00U, 0x07U, 0xD2U, 0xD4U, 0x41U };
+        CHECK(cancelUnitCall(wuid) == expected);
+    }
+
+    SECTION("Home_Unit_Cancel_Of_Its_Unit_Call_Unchanged") {
+        const std::vector<uint8_t> expected = { 0xA0U, 0x00U, 0x84U, 0x00U, 0xFFU, 0xFFU, 0xFDU, 0x00U, 0x03U, 0xE9U, 0x41U, 0xA5U };
+        CHECK(cancelUnitCall(1001U) == expected);
+    }
+}
+
+/*
+** Operator commands of the host REST interface (page, radio check, inhibit and uninhibit), sourced by the FNE reserved
+**  address $FFFFFC of this system ($BB800.$001). Abbreviated CALL_ALRT (AABC-E 6.2.4.1): octet 0 = $9F; octets 2-3
+**  reserved; 4-6 Target Address; 7-9 Source Address. Abbreviated EXT_FNCT_CMD (6.2.6.1): octet 0 = $A4; octets 2-3
+**  Extended Function; 4-6 Argument; 7-9 Target Address. The extended formats follow the layouts written out above
+**  (6.2.4.2, 6.2.6.2); a system source is named by this system's WACN ID and System ID and Source ID $FFFFFC. Every CRC
+**  was computed independently of the encoder.
+*/
+TEST_CASE("P25 operator commands of the host REST interface take the extended format to a roaming SU",
+    "[p25][host][roaming][air][conformance][rest]")
+{
+    using namespace p25::defines;
+
+    const AirSiteDataGuard siteDataGuard;
+    AirP25Harness harness(true);
+    const uint32_t wuid = harness.serveRoamer(0xBB800U, 0x002U, 2002U);
+    REQUIRE(wuid == POOL_START);
+    HostTestHooks::p25RegisterUnit(*harness.m_control, 1001U);
+    HostTestHooks::p25RegisterUnit(*harness.m_control, wuid);
+    harness.drainFrames();
+
+    SECTION("Page_Home_Unit_Unchanged") {
+        harness.m_control->writeRF_OperatorCallAlert(1001U);
+        const std::vector<uint8_t> expected = { 0x9FU, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U, 0xE9U, 0xFFU, 0xFFU, 0xFCU, 0xA2U, 0xACU };
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* alert = findTSBK(tsbks, TSBKO::IOSP_CALL_ALRT);
+        REQUIRE(alert != nullptr);
+        CHECK(*alert == expected);
+    }
+
+    SECTION("Page_Roamer_Extended") {
+        // header: Target Address $E00000, two blocks, opcode $1F, Source WACN ID $BB800 b19-b4; first block: WACN b3-b0 and
+        //  System ID $001, Source ID $FFFFFC, five reserved octets, Source Address b23-b8; last block: Source Address
+        //  b7-b0, target WACN ID $BB800 and System ID $002, Target ID 2002
+        harness.m_control->writeRF_OperatorCallAlert(wuid);
+        const std::vector<uint8_t> expected = {
+            0x37U, 0xFDU, 0x00U, 0xE0U, 0x00U, 0x00U, 0x82U, 0x1FU, 0xBBU, 0x80U, 0x10U, 0x5AU,
+            0x00U, 0x01U, 0xFFU, 0xFFU, 0xFCU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xFFU, 0xFFU,
+            0xFCU, 0xBBU, 0x80U, 0x00U, 0x02U, 0x00U, 0x07U, 0xD2U, 0x7FU, 0xBFU, 0xC8U, 0x42U };
+        CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_CALL_ALRT) == expected);
+    }
+
+    struct Command {
+        uint32_t func;
+        uint8_t homeCrc[2U];
+        uint8_t roamerCrc[4U];
+    };
+    const Command commands[] = {
+        { ExtendedFunctions::CHECK, { 0x68U, 0xC8U }, { 0xB4U, 0xB0U, 0x55U, 0xF2U } },
+        { ExtendedFunctions::UNINHIBIT, { 0xDEU, 0x21U }, { 0xC1U, 0xCAU, 0x12U, 0x90U } },
+        { ExtendedFunctions::INHIBIT, { 0x66U, 0x40U }, { 0x88U, 0xC7U, 0x75U, 0x1DU } },
+    };
+
+    for (const Command& cmd : commands) {
+        const uint8_t op = (uint8_t)(cmd.func & 0xFFU);
+
+        DYNAMIC_SECTION("Home_Unit_Unchanged_op_" << (uint32_t)op) {
+            REQUIRE(harness.m_control->writeRF_OperatorExtFunc(cmd.func, WUID_FNE, 1001U));
+            const std::vector<uint8_t> expected = { 0xA4U, 0x00U, 0x00U, op, 0xFFU, 0xFFU, 0xFCU, 0x00U, 0x03U, 0xE9U,
+                cmd.homeCrc[0U], cmd.homeCrc[1U] };
+            const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+            const std::vector<uint8_t>* aired = findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT);
+            REQUIRE(aired != nullptr);
+            CHECK(*aired == expected);
+        }
+
+        DYNAMIC_SECTION("Roamer_Extended_op_" << (uint32_t)op) {
+            REQUIRE(harness.m_control->writeRF_OperatorExtFunc(cmd.func, WUID_FNE, wuid));
+            const std::vector<uint8_t> expected = {
+                0x37U, 0xFDU, 0x00U, 0xE0U, 0x00U, 0x00U, 0x81U, 0x24U, 0xBBU, 0x80U, 0xBEU, 0xD2U,
+                0x00U, 0x01U, 0x00U, op, 0xFFU, 0xFFU, 0xFCU, 0x00U, cmd.roamerCrc[0U], cmd.roamerCrc[1U], cmd.roamerCrc[2U],
+                cmd.roamerCrc[3U] };
+            CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_EXT_FNCT, 1U) == expected);
+        }
+    }
+
+    SECTION("Individual_Regroup_Not_Sent_To_A_Roamer") {
+        // no extended format of the manufacturer's regroup functions is defined; the command is refused, nothing aired
+        CHECK_FALSE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::DYN_REGRP_REQ, TALKGROUP, wuid));
+        CHECK_FALSE(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::DYN_REGRP_CANCEL, 0U, wuid));
+        CHECK(drainTSBKs(*harness.m_control).empty());
+
+        // an own unit still gets it
+        CHECK(harness.m_control->writeRF_OperatorExtFunc(ExtendedFunctions::DYN_REGRP_REQ, TALKGROUP, 1001U));
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* aired = findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT);
+        REQUIRE(aired != nullptr);
+        const uint32_t target = GET_UINT24(aired->data(), 7U);
+        CHECK(target == 1001U);
+    }
+}
