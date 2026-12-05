@@ -546,7 +546,9 @@ system:
     #   each control channel host whose own pool (protocols.p25.roamingWuidStart/roamingWuidEnd in
     #   config.example.yml) holds this whole pool; any other host keeps choosing from its own pool and a
     #   warning names it at login. 0 with p25RoamingWuidEnd 0 leaves every site to its own pool. An invalid range stops the FNE
-    #   from starting. Read only while P25 roaming is available. Restart required.
+    #   from starting. Read only while P25 roaming is available. Restart required. For the first 60 seconds
+    #   after the FNE starts, while the sites send their roamers again, no new WUID is assigned: a roamer new
+    #   to the system gets no answer and its radio retries by itself; roamers already registered are unaffected.
     p25RoamingWuidStart: 0
     # Last WUID of the system WUID pool (decimal, p25RoamingWuidStart - 16777211; higher WUIDs are reserved).
     #   The pool size limits the number of roaming SUs registered across the whole system at once.

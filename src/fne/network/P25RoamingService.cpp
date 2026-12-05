@@ -61,7 +61,10 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_wuidEnd(0U),
     m_wuidOrphanHoldMs(ROAM_WUID_ORPHAN_HOLD_MS),
     m_wuids(),
-    m_wuidBySuid()
+    m_wuidBySuid(),
+    m_wuidHoldStarted(false),
+    m_wuidHoldStartMs(0U),
+    m_wuidHoldOver(false)
 {
     assert(host != nullptr);
 
@@ -518,6 +521,7 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_lastNowMs = nowMs;
+        wuidHoldClockLocked(nowMs);
 
         // the home site found before the lock is released only while no home-site registration of the unit has been
         //  seen since: a registration seen in between may be a fresh one at that very site, and is left in place
@@ -613,6 +617,7 @@ void P25RoamingService::clock(uint64_t nowMs)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_lastNowMs = nowMs;
+        wuidHoldClockLocked(nowMs);
         wuidClockLocked(nowMs);
 
         std::vector<std::pair<uint32_t, Pending>> groupRegs;
@@ -1426,6 +1431,60 @@ void P25RoamingService::wuidClockLocked(uint64_t nowMs)
     }
 }
 
+/* Tracks the start-up WUID hold-off. */
+
+void P25RoamingService::wuidHoldClockLocked(uint64_t nowMs)
+{
+    if (m_wuidHoldOver) {
+        return;
+    }
+
+    if (!m_wuidHoldStarted) {
+        m_wuidHoldStarted = true;
+        m_wuidHoldStartMs = nowMs;
+        return;
+    }
+
+    // a wall clock stepped back must not stretch the hold-off, so it ends as well
+    if (nowMs < m_wuidHoldStartMs || nowMs - m_wuidHoldStartMs >= ROAM_WUID_STARTUP_HOLD_MS) {
+        m_wuidHoldOver = true;
+        if (m_wuidStart != 0U) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, start-up hold-off over, new system WUIDs are assigned, %u held", (uint32_t)m_wuids.size());
+        }
+    }
+}
+
+/* Checks whether the start-up WUID hold-off is in effect. */
+
+bool P25RoamingService::wuidHoldActiveLocked() const
+{
+    return m_wuidStart != 0U && !m_wuidHoldOver;
+}
+
+/* Learns the system WUID a site host reports it holds for a roaming SU. */
+
+void P25RoamingService::wuidLearnReportLocked(const P25RoamingLink& ingress, const RoamingMessage& msg)
+{
+    // an SU holding a WUID keeps it here; where it is served is decided by the home's answer, as is any other WUID
+    const uint64_t suid = msg.suid.pack();
+    if (!msg.hasWuid || m_wuidStart == 0U || m_wuidBySuid.find(suid) != m_wuidBySuid.end()) {
+        return;
+    }
+
+    // a WUID outside the pool, or one another SU holds or reserves, is never taken: the home's answer gives another
+    if (msg.wuid < m_wuidStart || msg.wuid > m_wuidEnd || m_wuids.find(msg.wuid) != m_wuids.end()) {
+        return;
+    }
+
+    WuidBinding binding;
+    binding.suid = suid;
+    binding.link = ingress;
+    m_wuids[msg.wuid] = binding;
+    m_wuidBySuid[suid] = msg.wuid;
+    LogInfoEx(LOG_MASTER, "P25 ROAMING, system WUID %u learned for suid = $%05X.$%03X.$%06X from the report of %s %u", msg.wuid, msg.suid.netId,
+        msg.suid.sysId, msg.suid.unitId, linkName(ingress), ingress.peerId);
+}
+
 /* Chooses a new upstream default among capable upstream links. */
 
 void P25RoamingService::selectUpstreamDefault()
@@ -1718,6 +1777,23 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
             handleHomeServingReg(actions, ingress, msg, nowMs, authorized, known, localPeer, unitProfile);
         }
         else {
+            if (linkSystemWuidLocked(ingress)) {
+                // a site's report of a roamer it already holds teaches the FNE its WUID now, not only on the home's answer
+                if (msg.presence == RoamPresence::NOT_CONFIRMED) {
+                    wuidLearnReportLocked(ingress, msg);
+                }
+                // Within the start-up hold-off a unit with no WUID would be given a fresh one, which a site that has not
+                //  resynchronised yet may still hold. The request is not relayed (the home is not touched) and the host
+                //  is told to let the SU try again: it sends no answer on air, so the SU keeps the ACK_RSP_FNE it has
+                //  and restarts its request on its own timer (TIA-102.AABD-B 6.4.1.2(d), 6.5.1.3(a)).
+                else if (wuidHoldActiveLocked() && m_wuidBySuid.find(msg.suid.pack()) == m_wuidBySuid.end()) {
+                    LogWarning(LOG_MASTER, "P25 ROAMING, %s %u Serving Registration needs a new system WUID within the start-up hold-off, suid = $%05X.$%03X.$%06X, txnId = %08X, answered DVM_RETRY_LATER",
+                        linkName(ingress), ingress.peerId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
+                    queueReply(actions, ingress, msg, RoamResult::DVM_RETRY_LATER);
+                    break;
+                }
+            }
+
             forwardTowardHome(actions, ingress, msg, nowMs);
         }
         break;
@@ -2479,6 +2555,14 @@ void P25RoamingService::unitResyncOutcome(ActionList& actions, const Pending& pe
 
 void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink& from, const RoamingMessage& msg, uint64_t nowMs)
 {
+    // DVM_RETRY_LATER is DVM-local and passes only from an FNE to its own site host; arriving here it is no answer at
+    //  all, so it is neither relayed nor allowed to close the transaction, which times out at the originator as before
+    if (msg.result == RoamResult::DVM_RETRY_LATER) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u response subFunc = $%02X, txnId = %08X carries the DVM-local retry later result, dropped",
+            linkName(from), from.peerId, msg.subFunc, msg.txnId);
+        return;
+    }
+
     auto it = m_pending.find(std::make_pair(from.key(), msg.txnId));
     if (it == m_pending.end()) {
         LogWarning(LOG_MASTER, "P25 ROAMING, %s %u response with unknown or stale txnId = %08X, subFunc = $%02X, suid = $%05X.$%03X.$%06X, dropped",

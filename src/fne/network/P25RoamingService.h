@@ -97,6 +97,17 @@ namespace network
     const uint64_t ROAM_WUID_ORPHAN_HOLD_MS = 14400000U;
 
     /**
+     * @brief Time in milliseconds after the roaming service starts during which an FNE with a system WUID pool makes no
+     *  new WUID assignment (60 s): a host's link ping (10 s), its reconnect retry (10 s), its RetryTime hold before
+     *  the resynchronisation (10 s) and one round trip to the home (up to 10 s), with 20 s of margin; the same as the
+     *  dead-master timeout. Within it a Confirmed Serving Registration of a unit with no WUID is answered
+     *  RoamResult::DVM_RETRY_LATER and not relayed, while the sites' resynchronisation teaches the FNE the WUIDs they
+     *  hold.
+     * @ingroup fne_network
+     */
+    const uint64_t ROAM_WUID_STARTUP_HOLD_MS = 60000U;
+
+    /**
      * @brief Deferred sends and host updates a roaming service runs with runActions() after its lock is released.
      * @ingroup fne_network
      */
@@ -955,6 +966,12 @@ namespace network
                                                         //!<  went down or logged in again.
         std::map<uint32_t, WuidBinding> m_wuids;        //!< System WUID assignments, ordered by WUID.
         std::unordered_map<uint64_t, uint32_t> m_wuidBySuid;    //!< Packed SUID -> assigned system WUID.
+        bool m_wuidHoldStarted;                         //!< Flag indicating m_wuidHoldStartMs holds the first time the
+                                                        //!<  service saw.
+        uint64_t m_wuidHoldStartMs;                     //!< First time in milliseconds the service saw (process() or
+                                                        //!<  clock()); the start-up WUID hold-off runs from it.
+        bool m_wuidHoldOver;                            //!< Flag indicating the start-up WUID hold-off has ended; once set
+                                                        //!<  it stays set.
 
         /**
          * @brief Checks a WACN ID and System ID against this system (caller holds m_mutex).
@@ -1015,6 +1032,30 @@ namespace network
          * @param nowMs Current time in milliseconds.
          */
         void wuidClockLocked(uint64_t nowMs);
+        /**
+         * @brief Tracks the start-up WUID hold-off from the times the service sees (caller holds m_mutex). The first
+         *  time seen starts it; a time ROAM_WUID_STARTUP_HOLD_MS or more past the start, or a time before the start (the
+         *  wall clock stepped back), ends it for good.
+         * @param nowMs Current time in milliseconds.
+         */
+        void wuidHoldClockLocked(uint64_t nowMs);
+        /**
+         * @brief Checks whether the start-up WUID hold-off is in effect (caller holds m_mutex): a system WUID pool is set
+         *  and the hold-off has not ended.
+         * @returns bool True if no new system WUID may be assigned yet; otherwise, false.
+         */
+        bool wuidHoldActiveLocked() const;
+        /**
+         * @brief Learns the system WUID a site host reports it holds for a roaming SU, from a Not Confirmed Serving
+         *  Registration (a refresh or the resynchronisation after a link came up) on a link with system WUIDs, as the
+         *  request arrives and whether or not the home answers it (caller holds m_mutex). Only an SU with no WUID
+         *  yet takes one here, and only the reported WUID when it lies in the pool and no SU holds or reserves it; any
+         *  other case is left to the home's answer (see wuidAssignLocked). The binding is released by the usual rules:
+         *  a refusal by the home, a deregistration, or the hold after the host link goes down.
+         * @param ingress Host link the request arrived on.
+         * @param msg ROAM_SERVING_REG.
+         */
+        void wuidLearnReportLocked(const P25RoamingLink& ingress, const roaming::RoamingMessage& msg);
         /**
          * @brief Chooses a new upstream default among capable upstream links (caller holds m_mutex).
          */

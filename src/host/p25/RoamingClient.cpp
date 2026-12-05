@@ -1042,6 +1042,21 @@ void RoamingClient::handleRegResponse(const RoamingMessage& msg, bool general)
         case RoamResult::MME_SU_AUTHEN_REQUIRED:
             outcome = Outcome::REJECTED;
             break;
+        case RoamResult::DVM_RETRY_LATER:
+            // The FNE cannot assign a new system WUID yet (its start-up hold-off) and did not ask the home. An SU waiting
+            //  on air restarts its request on its own timer (TIA-102.AABD-B 6.4.1.2(d)), which must reach the FNE again,
+            //  so nothing is held off; the FNE never answers a refresh this way, which is then treated as FAILED.
+            if (onAir) {
+                LogInfoEx(LOG_P25, "P25 ROAMING, FNE asks to retry later (start-up WUID hold-off), SU left to retry, suid = $%05X.$%03X.$%06X, txnId = %08X",
+                    suid.netId, suid.sysId, suid.unitId, msg.txnId);
+                outcome = Outcome::RETRY_LATER;
+            }
+            else {
+                LogWarning(LOG_P25, "P25 ROAMING, FNE asks to retry later for a request the SU did not cause, treated as FAILED, suid = $%05X.$%03X.$%06X",
+                    suid.netId, suid.sysId, suid.unitId);
+                outcome = Outcome::FAILED;
+            }
+            break;
         default:
             // an unknown result code is treated as FAILED
             LogWarning(LOG_P25, "P25 ROAMING, unknown result $%02X, treated as FAILED, suid = $%05X.$%03X.$%06X", msg.result, suid.netId,

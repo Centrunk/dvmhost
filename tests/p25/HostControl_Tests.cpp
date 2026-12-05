@@ -1598,6 +1598,9 @@ public:
     /** @brief Marks unit call control as confirmed by the master. */
     void activateUnitCallForTest() { m_masterP25UnitCall = true; }
 
+    /** @brief Marks the master as assigning this site's roaming WUIDs for the whole system. */
+    void activateSystemWuidForTest() { m_masterP25SystemWuid = true; }
+
     /**
      * @brief Sets the ROAMING protocol version the master negotiated, without the limit login puts on it.
      * @param version ROAMING protocol version.
@@ -6014,6 +6017,117 @@ TEST_CASE("P25 roaming Serving Registration through the home system", "[p25][hos
         rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
         REQUIRE(rsp != nullptr);
         CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::FAIL);
+    }
+}
+
+static void buildLocRegRequest(uint32_t srcId, uint16_t groupId, uint8_t* raw);
+
+/**
+ * @brief Answers the last Serving Registration the host sent with success and a system WUID, as an FNE that assigns
+ *  the site's roaming WUIDs does.
+ * @param harness Harness.
+ * @param wuid System WUID.
+ */
+static void answerServingRegistrationWithWuid(P25HostHarness& harness, uint32_t wuid)
+{
+    const network::roaming::RoamingMessage reg = lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_SERVING_REG);
+    network::roaming::RoamingMessage rsp;
+    rsp.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+    rsp.txnId = reg.txnId;
+    rsp.suid = reg.suid;
+    rsp.result = network::roaming::RoamResult::SUCCESS;
+    rsp.expires = network::roaming::ROAM_DEFAULT_EXPIRES;
+    rsp.access = network::roaming::RoamAccess::FULL;
+    rsp.hasWuid = true;
+    rsp.wuid = wuid;
+    injectRoaming(harness, rsp);
+}
+
+TEST_CASE("P25 roaming SU told by the FNE to retry later gets no answer on air and is served on its own retry",
+    "[p25][host][roaming][mobility][wuid][holdoff]")
+{
+    using namespace network::roaming;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareMobility(harness);
+    harness.network()->activateUnitCallForTest();
+    harness.network()->activateSystemWuidForTest();
+    uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
+    const SUID roamer = { 0xBB800U, 0x002U, 1001U };
+
+    SECTION("Unit_Registration") {
+        buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_ACK_RSP) != nullptr);
+        REQUIRE(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
+
+        // the FNE is inside its start-up WUID hold-off: no U_REG_RSP of any kind, the SU keeps its ACK_RSP_FNE
+        answerServingRegistration(harness, RoamResult::DVM_RETRY_LATER, RoamAccess::NONE);
+        tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG) == nullptr);
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_ACK_RSP) == nullptr);
+        CHECK_FALSE(HostTestHooks::p25RoamingClient(*harness.m_control)->isRoamer(roamer));
+        CHECK_FALSE(HostTestHooks::p25RoamingClient(*harness.m_control)->isPending(roamer));
+
+        // the SU's own retry at once is acknowledged and asked of the FNE again, not denied by the RetryTime rule
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_ACK_RSP) != nullptr);
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG) == nullptr);
+        REQUIRE(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
+
+        // after the hold-off the FNE relays it and assigns the WUID: REG_ACCEPT
+        answerServingRegistrationWithWuid(harness, 9000003U);
+        tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
+        REQUIRE(rsp != nullptr);
+        CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::ACCEPT);
+        CHECK(getUint24(rsp->data(), 7U) == 9000003U);
+        CHECK(HostTestHooks::p25IsUnitReg(*harness.m_control, 9000003U));
+    }
+
+    SECTION("An_Unreachable_Home_Is_Still_Denied") {
+        buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        drainTSBKs(*harness.m_control);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 5000U);
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* rsp = findTSBK(tsbks, p25::defines::TSBKO::IOSP_U_REG);
+        REQUIRE(rsp != nullptr);
+        CHECK((((*rsp)[2U] >> 4) & 0x03U) == p25::defines::ResponseCode::DENY);
+    }
+
+    SECTION("Location_Registration") {
+        // the unit holds system WUID 9000004 from another site of the system; this site asks the FNE which unit it names
+        buildLocRegRequest(9000004U, 1U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_ACK_RSP) != nullptr);
+        REQUIRE(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_WUID_QUERY) == 1U);
+
+        RoamingMessage bound;
+        bound.subFunc = network::NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP;
+        bound.txnId = lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_HOST_WUID_QUERY).txnId;
+        bound.wuid = 9000004U;
+        bound.result = RoamResult::SUCCESS;
+        bound.suid = roamer;
+        injectRoaming(harness, bound);
+        REQUIRE(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
+        CHECK(lastRoamingWrite(harness, network::NET_SUBFUNC::ROAM_SERVING_REG).presence == RoamPresence::CONFIRMED);
+
+        // no LOC_REG_RSP and no U_REG_CMD: the unit keeps its ACK_RSP_FNE and retries its location registration
+        answerServingRegistration(harness, RoamResult::DVM_RETRY_LATER, RoamAccess::NONE);
+        tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::OSP_LOC_REG_RSP) == nullptr);
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::OSP_U_REG_CMD) == nullptr);
+
+        // its retry asks the FNE afresh
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, p25::defines::TSBKO::IOSP_ACK_RSP) != nullptr);
+        CHECK(countRoamingWrites(harness, network::NET_SUBFUNC::ROAM_HOST_WUID_QUERY) == 2U);
     }
 }
 

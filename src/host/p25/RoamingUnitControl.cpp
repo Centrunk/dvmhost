@@ -437,6 +437,26 @@ bool RoamingUnitControl::processOutcome(const network::roaming::SUID& roamSuid, 
     const bool granted = (profile.access == network::roaming::RoamAccess::FULL) ||
         (profile.access == network::roaming::RoamAccess::EMERGENCY_ONLY);
 
+    // The FNE cannot give the SU a new system WUID yet (its start-up hold-off): nothing is answered on air, so the SU
+    //  keeps the ACK_RSP_FNE it already has and restarts its request on its own timer (TIA-102.AABD-B 6.4.1.2(d),
+    //  6.5.1.3(a)). A location registration waiting for this answer is dropped, so the unit's retry asks the FNE again.
+    if (outcome == RoamingClient::Outcome::RETRY_LATER) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            for (auto it = m_locations.begin(); it != m_locations.end();) {
+                const network::roaming::SUID& held = it->second.suid;
+                const bool same = it->second.stage == LocationStage::HOME && held.netId == roamSuid.netId &&
+                    held.sysId == roamSuid.sysId && held.unitId == roamSuid.unitId;
+                it = same ? m_locations.erase(it) : std::next(it);
+            }
+        }
+
+        LogInfoEx(LOG_RF, P25_TSDU_STR ", roaming SU left to retry its registration (FNE start-up WUID hold-off), suid = $%05X.$%03X.$%06X",
+            suid.netId, suid.sysId, suid.unitId);
+        uint32_t wuid = 0U;
+        return m_p25->m_wuidLookup->findBySuid(suid, wuid);
+    }
+
     // the Serving Registration of a unit that only registered its location is answered as a location registration
     bool admitted = false;
     if (onAir && processLocationOutcome(roamSuid, outcome, profile, granted, admitted)) {

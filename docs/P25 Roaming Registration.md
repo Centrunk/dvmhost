@@ -584,7 +584,12 @@ does not start. The keys are read only while P25 roaming is available on the FNE
   holds and gets the same WUIDs back; a unit that registers anywhere in the system meanwhile gets its
   WUID back.
 - An FNE that restarts holds no assignments and learns them again from the hosts' resynchronisation:
-  each host offers the WUID it holds and keeps it when no other unit claimed it first. A host told
+  each host offers the WUID it holds and keeps it when no other unit claimed it first. The FNE records
+  the WUID as soon as the host's report (a Serving Registration with presence not confirmed) arrives,
+  not when the home answers it, so a WUID is learned even while the home cannot be reached; it is
+  released by the usual rules above (the home's refusal, a deregistration, the 4 hour hold after the
+  host's link goes down). A report naming a WUID outside the pool or one another unit already holds
+  teaches nothing, and a unit that already holds a WUID keeps it. A host told
   another WUID in a refresh moves the unit to it and sends Unit Registration Command to the old WUID, so
   the radio registers again and learns the new one; a host given no usable WUID ends the unit's
   registration and commands it to register again.
@@ -630,15 +635,54 @@ registers in full: a WUID the FNE binds to no unit, a refusal, an FNE built befo
 `GEN_PROC_UNSUPPORTED`), no answer, a failed check, a group not served on the radio's WGID, a Serving
 Registration that is held off, fails, is refused, grants no access or returns another WUID (the host
 then sends the home a Serving Deregistration as for any success it does not admit), and a group whose
-registration ends in any status but registered. A site that assigns its own WUIDs, and a site whose FNE
+registration ends in any status but registered. The one exception is the FNE's start-up hold-off
+answer (see below): the site then sends the radio nothing, drops the waiting location registration,
+and the radio's own retry asks the FNE again. A site that assigns its own WUIDs, and a site whose FNE
 has no system pool, never ask and answer as before. A site can learn only units that already hold a WUID
 in the FNE: guessing a WUID that is not assigned leads to Unit Registration Command. A full registration
 of the unit while its location registration waits supersedes it and is answered as a registration.
 
-**Remaining gap.** Two roamers can still be given one WUID in two cases: a site cut off from the FNE for longer than the 4 hour reservation while still serving its
-roamers, and, after an FNE restart, a new registration at one site that takes a WUID another site still
-holds before that site's resynchronisation reaches the FNE (the later site's unit is then moved to
-another WUID).
+**Start-up hold-off after an FNE restart.** An FNE that has just started knows none of the WUIDs its
+sites hold until each site reconnects and sends its roamers again. For the first 60 seconds after its
+roaming service starts, and only when it has a system WUID pool, the FNE therefore assigns no new WUID.
+The 60 seconds cover a site noticing the restart (10 s link ping), reconnecting (10 s retry), waiting
+out its RetryTime before resending its roamers (10 s) and one round trip to a home (up to 10 s), with
+20 s of margin; it is the same as the 60 second dead-master timeout. It is fixed and has no
+configuration key. During it:
+
+- roamers the sites already hold are unaffected: each site's report of them is learned as it arrives
+  and passed to the home as before, and a roamer that already holds a WUID (learned, or reserved for a
+  site that logged in again) registers, moves and registers its location normally;
+- a roamer new to the system (no WUID at the FNE) is not passed to its home at all. Its site has already
+  answered the radio `ACK_RSP_FNE`; the FNE tells the site to retry later, and the site sends the radio
+  nothing more. The radio keeps waiting and, when its own timer runs out, sends its registration again
+  (TIA-102.AABD-B 6.4.1.2(d), 6.5.1.3(a)). The site does not start its 10 second RetryTime for this
+  answer, so every retry reaches the FNE again; the first retry after the hold-off is passed to the home
+  and, if the home accepts it, answered `REG_ACCEPT` with a WUID that no site holds;
+- a site whose WUIDs the FNE does not assign, a site of an FNE without a system pool, and a request
+  relayed by another FNE are not held off.
+
+What a roaming user notices: after the FNE restarts, a radio new to the system may wait up to about a
+minute for its registration, retrying by itself with no denial shown; radios already registered are
+unaffected. A home that cannot be reached still ends in `REG_DENY` ("home system unreachable") as before.
+
+The "retry later" answer is a DVM-local result code (`DVM_RETRY_LATER`, `$E0`, see TN.1000), not a
+TIA-102 value. It passes only from an FNE to its own site host and never crosses a link between FNEs.
+A site host built before this change reads it as an unknown result, that is as FAILED: the radio is
+answered `REG_DENY` ("home system unreachable") and the host holds the unit off for RetryTime, so with
+such a host a roamer new to the system is denied during the hold-off and tries another site or
+registers again later.
+
+**Remaining limits.** Two roamers can still share one WUID in two cases, both accepted as they are:
+
+1. A site that reconnects to the FNE only after the hold-off has ended: until its resynchronisation
+   reaches the FNE, a new roamer elsewhere can be given a WUID that site still holds. When the site's
+   report arrives the FNE gives its unit another WUID, and the site moves the unit and commands the
+   radio to register again, which resolves the clash.
+2. A site cut off from the FNE for more than 4 hours while serving roamers: the WUIDs of its units are
+   then free at the FNE and can be given to units elsewhere until the site reconnects. This does no harm
+   while the site is cut off, unless one of the two radios moves to the other's site; it is left as is
+   by design.
 
 ## Groups homed in other systems
 

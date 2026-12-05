@@ -987,7 +987,8 @@ value other than 0 or 1 is rejected on decode (the message is dropped) and refus
 
 Results: 0x00 success, 0x18 MME_SU_REG_DISALLOWED, 0x1A MME_SG_REG_DISALLOWED,
 0x1B MME_MUST_CONFIRM_SU_PRESENCE, 0x1C GEN_PROC_UNSUPPORTED, 0x21 MME_SG_UNKNOWN, 0x22 MME_SU_UNKNOWN
-(also Not Found), 0x2F MME_SU_AUTHEN_REQUIRED, 0x57 MME_OBJ_NOT_REG_AT_SERV. Call control, group call
+(also Not Found), 0x2F MME_SU_AUTHEN_REQUIRED, 0x57 MME_OBJ_NOT_REG_AT_SERV, and the DVM-local 0xE0
+DVM_RETRY_LATER (an FNE to its own site host only, see System WUID assignment). Call control, group call
 control and supplementary data use their own `VCE_*`, `SDE_*` and interest result codes. A mobility
 result code (sub-functions 0x01, 0x03, 0x05, 0x07, 0x09, 0x0B, 0x0D, 0x0F and 0x7F) is not range-checked:
 an undefined one reads as a failure. The result of a call result (0x43), a group call result (0x51), a
@@ -1177,6 +1178,37 @@ registering at any site takes the same WUID back. An FNE that restarts learns th
 WUIDs the hosts offer in their resynchronisation; a host told another WUID in a refresh moves the unit
 to it and commands the unit to register again (U_REG_CMD on the old WUID).
 
+A ROAM_SERVING_REG with presence 0 (Not Confirmed: a refresh or a resynchronisation, so the host already
+holds the unit) from such a host binds the offered WUID to the SUID as the request arrives, before and
+whether or not the home answers, when the SUID holds no WUID yet and the offered WUID lies in the pool and
+no SUID holds or reserves it; otherwise nothing is bound until the home's success, as above. The binding
+is freed by the same rules (a refusal relayed from the home, a deregistration, the 4 hour hold after the
+host link goes down). The request has already passed the serving RFSS and link checks of every
+ROAM_SERVING_REG, so a host binds only units it reports as its own, at most one WUID per SUID and only
+free pool WUIDs.
+
+**Start-up WUID hold-off.** For `ROAM_WUID_STARTUP_HOLD_MS` (60 s, fixed) from the first time its roaming
+service sees (its first clock or message), an FNE with a system WUID pool assigns no new WUID: a
+ROAM_SERVING_REG with presence 1 (Confirmed) from a host link with system WUIDs, for a SUID that holds no
+WUID (assigned or reserved), is not relayed toward the home and is answered at once with
+ROAM_SERVING_REG_RSP result 0xE0 `DVM_RETRY_LATER` in the 21-octet form (expires 0, access 0, flags 0).
+Presence 0 requests, units that hold a WUID, hosts without system WUIDs and requests from FNE links are
+handled as before. The hold-off ends for good at the first time seen 60 s or more after the start, or
+before it (a wall clock stepped back). A host answers 0xE0 for a request its SU caused with nothing on
+air (the SU keeps the ACK_RSP_FNE it has and retries on its own timer, TIA-102.AABD-B 6.4.1.2(d) and
+6.5.1.3(a)), starts no RetryTime hold-off, and drops a location registration waiting for that answer;
+for a refresh it reads 0xE0 as FAILED. A host built before this reads 0xE0 as an undefined result, that
+is FAILED: REG_DENY, with RetryTime held off.
+
+What operators see: after an FNE restart, a roamer new to the system waits up to about a minute for its
+registration, its radio retrying by itself with no denial; roamers already registered are unaffected, and
+an unreachable home still ends in REG_DENY. Two limits remain, accepted as they are: (1) a site that
+reconnects only after the hold-off has ended can still hold a WUID the FNE gives a new roamer elsewhere
+until that site's resynchronisation arrives, which moves the site's unit to another WUID and commands it
+to register again; (2) a site cut off from the FNE for more than 4 hours while serving roamers can share
+a WUID with a unit elsewhere until it reconnects, harmless while it is cut off unless one of the two
+radios moves to the other's site.
+
 ROAM_SERVING_REG_RSP (0x01), 21 octets, or 27 octets with the unit service profile, or 24 or 30 octets with
 the system WUID, home to serving:
 
@@ -1342,6 +1374,13 @@ and 0x0F, octet 9 of 0x15, octet 7 of 0x7F):
 | 0x22 | MME_SU_UNKNOWN | the unit is unknown at the home (also Not Found) |
 | 0x2F | MME_SU_AUTHEN_REQUIRED | unit authentication required |
 | 0x57 | MME_OBJ_NOT_REG_AT_SERV | the object is not registered at the named serving RFSS |
+| 0xE0 | DVM_RETRY_LATER | DVM-local, not a TIA-102 value: the FNE is inside its start-up WUID hold-off and cannot assign a new system WUID yet (ROAM_SERVING_REG_RSP from an FNE to its own site host only) |
+
+0xE0 lies in $87-$FE, where TIA-102.BACA-B (Tables 24 and 57, and Annex A) assigns no condition code (its
+highest codes before 0xFF GEN_MANUF_DISCRETION are the PDE codes 0x82-0x86). It never crosses a link
+between FNEs: an FNE sends it only on a host link that negotiated system WUIDs, and drops any response
+carrying it, from any link, without relaying it or closing the transaction (which then times out at the
+originator as before).
 
 Group status (octet 13 of 0x11 and 0x13):
 
