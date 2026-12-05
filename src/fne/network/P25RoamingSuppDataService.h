@@ -239,6 +239,8 @@ namespace network
             uint8_t state = LEG_PENDING;                //!< Leg state (LegState).
             uint8_t result = 0U;                        //!< Result the leg answered (SuppDataResult::E).
             uint64_t deadlineMs = 0U;                   //!< Local timeout of a host leg in milliseconds, or 0.
+            std::vector<uint8_t> bytes;                 //!< Request sent on the leg as encoded; sent again, unchanged,
+                                                        //!<  when the request is retransmitted to this FNE.
         };
 
         /**
@@ -278,6 +280,7 @@ namespace network
             roaming::SuppDataMessage answer;            //!< Final response sent (re-sent on a repeated request).
             bool secondaryRelayed = false;              //!< Flag indicating a secondary response has been relayed downstream.
             uint64_t lingerUntilMs = 0U;                //!< Time the answered transaction is discarded in milliseconds.
+            std::vector<uint8_t> received;              //!< Request as received (keys the kept answer).
         };
 
         /**
@@ -390,6 +393,9 @@ namespace network
         std::map<HopKey, InterestRelay> m_interestRelay;
         std::map<uint32_t, InterestDereg> m_interestDeregs;     //!< Open interest deregistrations, by transaction ID.
         mutable roaming::P25RoamingAnswerCache m_interestAnswers;   //!< Answers kept for retransmitted interest requests.
+        roaming::P25RoamingAnswerCache m_requestAnswers;    //!< Final SD responses kept for retransmitted SD requests
+                                                            //!<  after their transaction is discarded.
+        std::vector<uint8_t> m_received;                //!< SD request being handled, as received (empty otherwise).
 
         std::set<uint32_t> m_inhibitSystems;            //!< Systems (SUID::systemKey) whose r-inh and r-uinh are accepted.
 
@@ -541,6 +547,14 @@ namespace network
          * @param nowMs Current time in milliseconds.
          */
         void answer(ActionList& actions, Txn& txn, uint8_t result, const roaming::SuppDataMessage* from, uint64_t nowMs);
+        /**
+         * @brief Encodes an SD_REQ, SD_RSP or SD_SRSP in the version negotiated on a link.
+         * @param link Destination link.
+         * @param msg Message.
+         * @param[out] bytes Encoded message.
+         * @returns bool True if encoded; otherwise, false.
+         */
+        bool encodeMessage(const P25RoamingLink& link, const roaming::SuppDataMessage& msg, std::vector<uint8_t>& bytes) const;
         /**
          * @brief Sends a secondary response to every leg of a transaction still waiting (pending, or answered with an
          *  unsuccessful SD response).

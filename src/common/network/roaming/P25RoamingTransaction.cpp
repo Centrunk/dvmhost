@@ -22,8 +22,9 @@ using namespace network::roaming;
 
 /* Starts the schedule for a request sent now. */
 
-void RetransmitTimer::start(uint64_t nowMs)
+void RetransmitTimer::start(uint64_t nowMs, bool capT2)
 {
+    capped = capT2;
     intervalMs = ROAM_RETRANSMIT_T1_MS;
     nextMs = nowMs + ROAM_RETRANSMIT_T1_MS;
 }
@@ -44,7 +45,8 @@ bool RetransmitTimer::due(uint64_t nowMs)
         return false;
     }
 
-    intervalMs = std::min<uint32_t>(intervalMs * 2U, ROAM_RETRANSMIT_T2_MS);
+    // a call setup's interval goes on doubling; it is bounded only so that it cannot wrap
+    intervalMs = std::min<uint32_t>(intervalMs * 2U, capped ? ROAM_RETRANSMIT_T2_MS : ROAM_ANSWER_HOLD_MS);
     nextMs = nowMs + intervalMs;
     return true;
 }
@@ -90,8 +92,9 @@ bool P25RoamingAnswerCache::find(uint64_t linkKey, uint8_t subFunc, const uint8_
 void P25RoamingAnswerCache::store(uint64_t linkKey, uint8_t subFunc, const std::vector<uint8_t>& request, uint8_t rspSubFunc,
     const uint8_t* rsp, uint32_t rspLength, uint64_t nowMs)
 {
+    // an empty answer marks a request handled without one, so that its retransmission is dropped
     uint32_t txnId = 0U;
-    if (rsp == nullptr || rspLength == 0U || !readTxnId(request.data(), (uint32_t)request.size(), txnId)) {
+    if ((rsp == nullptr && rspLength != 0U) || !readTxnId(request.data(), (uint32_t)request.size(), txnId)) {
         return;
     }
 
@@ -109,7 +112,12 @@ void P25RoamingAnswerCache::store(uint64_t linkKey, uint8_t subFunc, const std::
     Entry& entry = m_entries[key];
     entry.request = request;
     entry.rspSubFunc = rspSubFunc;
-    entry.rsp.assign(rsp, rsp + rspLength);
+    if (rspLength > 0U) {
+        entry.rsp.assign(rsp, rsp + rspLength);
+    }
+    else {
+        entry.rsp.clear();
+    }
     entry.storedMs = nowMs;
     m_order.push_back(std::make_pair(key, nowMs));
 }
@@ -135,6 +143,65 @@ void P25RoamingAnswerCache::eraseLink(uint64_t linkKey)
 {
     for (auto it = m_entries.begin(); it != m_entries.end();) {
         it = (std::get<0>(it->first) == linkKey) ? m_entries.erase(it) : std::next(it);
+    }
+}
+
+/* Initializes a new instance of the P25RoamingRepeatList class. */
+
+P25RoamingRepeatList::P25RoamingRepeatList(uint32_t maxEntries) :
+    m_maxEntries((maxEntries > 0U) ? maxEntries : 1U),
+    m_entries()
+{
+    /* stub */
+}
+
+/* Adds a message sent now to be repeated. */
+
+void P25RoamingRepeatList::add(uint64_t linkKey, uint8_t subFunc, const uint8_t* bytes, uint32_t length, uint64_t nowMs, uint32_t windowMs)
+{
+    if (bytes == nullptr || length == 0U) {
+        return;
+    }
+
+    while (m_entries.size() >= m_maxEntries) {
+        m_entries.pop_front();
+    }
+
+    Entry entry;
+    entry.repeat.linkKey = linkKey;
+    entry.repeat.subFunc = subFunc;
+    entry.repeat.bytes.assign(bytes, bytes + length);
+    entry.resend.start(nowMs);
+    entry.untilMs = nowMs + windowMs;
+    m_entries.push_back(entry);
+}
+
+/* Collects the repeats due now and drops the messages whose window has ended. */
+
+std::vector<P25RoamingRepeatList::Repeat> P25RoamingRepeatList::due(uint64_t nowMs)
+{
+    std::vector<Repeat> out;
+    for (auto it = m_entries.begin(); it != m_entries.end();) {
+        if (nowMs >= it->untilMs) {
+            it = m_entries.erase(it);
+            continue;
+        }
+
+        if (it->resend.due(nowMs)) {
+            out.push_back(it->repeat);
+        }
+        ++it;
+    }
+
+    return out;
+}
+
+/* Drops every message repeated on a link. */
+
+void P25RoamingRepeatList::eraseLink(uint64_t linkKey)
+{
+    for (auto it = m_entries.begin(); it != m_entries.end();) {
+        it = (it->repeat.linkKey == linkKey) ? m_entries.erase(it) : std::next(it);
     }
 }
 

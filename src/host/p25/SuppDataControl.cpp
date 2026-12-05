@@ -66,7 +66,9 @@ SuppDataControl::Request::Request() :
     groupId(0U),
     source(),
     dest(),
-    elapsedMs(0U)
+    elapsedMs(0U),
+    bytes(),
+    resend()
 {
     /* stub */
 }
@@ -276,10 +278,15 @@ void SuppDataControl::clock(uint32_t ms)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
 
-        // the FNE answers every request; no answer means the link failed under it
+        // the FNE answers every request; no answer means the link failed under it, or every copy was lost: the request
+        //  is retransmitted unchanged until answered (the non-INVITE rule BACA invokes), within the request time
         for (auto it = m_requests.begin(); it != m_requests.end(); ) {
             it->elapsedMs += ms;
             if (it->elapsedMs < SD_REQUEST_TIMEOUT_MS) {
+                if (!it->bytes.empty() && it->resend.due(it->elapsedMs)) {
+                    const std::vector<uint8_t> bytes = it->bytes;
+                    actions.push_back([this, bytes]() { sendBytes(NET_SUBFUNC::ROAM_SD_REQ, bytes); });
+                }
                 ++it;
                 continue;
             }
@@ -371,11 +378,14 @@ uint32_t SuppDataControl::allocate(uint32_t& counter)
 
 bool SuppDataControl::send(const SuppDataMessage& msg)
 {
-    if (m_p25->m_network == nullptr) {
-        return false;
-    }
+    std::vector<uint8_t> bytes;
+    return encode(msg, bytes) && sendBytes(msg.subFunc, bytes);
+}
 
-    // encoded in the version negotiated on the link
+/* Encodes an SD_REQ or SD_RSP in the version negotiated on the link. */
+
+bool SuppDataControl::encode(const SuppDataMessage& msg, std::vector<uint8_t>& bytes) const
+{
     SuppDataMessage out = msg;
     out.version = m_p25->roamingVersion();
 
@@ -384,10 +394,23 @@ bool SuppDataControl::send(const SuppDataMessage& msg)
     if (len == 0U) {
         LogError(LOG_NET, "P25 ROAMING SD, subFunc = $%02X could not be encoded, %s, txnId = %08X", msg.subFunc,
             P25RoamingSuppData::functionName(msg.function), msg.txnId);
+        bytes.clear();
         return false;
     }
 
-    return m_p25->m_network->writeRoaming((NET_SUBFUNC::ENUM)msg.subFunc, buffer, len);
+    bytes.assign(buffer, buffer + len);
+    return true;
+}
+
+/* Sends an encoded message to the FNE. */
+
+bool SuppDataControl::sendBytes(uint8_t subFunc, const std::vector<uint8_t>& bytes)
+{
+    if (m_p25->m_network == nullptr || bytes.empty()) {
+        return false;
+    }
+
+    return m_p25->m_network->writeRoaming((NET_SUBFUNC::ENUM)subFunc, bytes.data(), (uint32_t)bytes.size());
 }
 
 /* Queues an SD_REQ or SD_RSP to be sent once the mutex is released. */
@@ -712,6 +735,7 @@ bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitP
     const SGID affGroup = affiliatedGroup(source.address);
 
     bool repeated = false;
+    std::vector<uint8_t> bytes;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -743,6 +767,10 @@ bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitP
             req.groupId = groupId;
             req.source = source;
             req.dest = dest;
+            if (encode(msg, req.bytes)) {
+                req.resend.start(0U);
+            }
+            bytes = req.bytes;
             m_requests.push_back(req);
 
             if (msg.groupDest) {
@@ -759,7 +787,7 @@ bool SuppDataControl::sendRequest(SuppDataMessage& msg, uint8_t lco, const UnitP
         return true;
     }
 
-    if (!send(msg)) {
+    if (!sendBytes(msg.subFunc, bytes)) {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             const uint32_t txnId = msg.txnId;

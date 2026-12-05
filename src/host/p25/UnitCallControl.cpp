@@ -68,7 +68,11 @@ UnitCallControl::Call::Call() :
     inCallRoaming(false),
     grantOwner(0U),
     timer(1000U, 0U),
-    serial(0U)
+    serial(0U),
+    setup(),
+    answerSubFunc(0U),
+    answer(),
+    resend()
 {
     /* stub */
 }
@@ -82,6 +86,10 @@ UnitCallControl::UnitCallControl(Control* p25) :
         std::chrono::steady_clock::now().time_since_epoch()).count()),
     m_nextSerial(0U),
     m_mutex(),
+    m_nowMs(0U),
+    m_answers(ROAM_HOST_ANSWER_CACHE_MAX),
+    m_repeats(ROAM_HOST_ANSWER_CACHE_MAX),
+    m_request(),
     m_u2uAvailabilityTransactions()
 {
     assert(p25 != nullptr);
@@ -178,15 +186,20 @@ void UnitCallControl::processRequest(const UnitParty& caller, const UnitParty& c
     msg.serviceOptions = call.serviceOptions;
     msg.initialTx = CallInitialTx::NONE;
 
-    // the record is held before the setup is sent, so the FNE's answer always finds it on the main loop
+    // the record is held before the setup is sent, so the FNE's answer always finds it on the main loop; the setup is
+    //  retransmitted unchanged until answered (see clock())
     call.serial = ++m_nextSerial;
     call.timer.setTimeout(ROAM_CALL_SETUP_TIMEOUT_MS / 1000U);
     call.timer.start();
+    const bool encoded = encode(msg, call.setup);
+    if (encoded) {
+        call.resend.start(m_nowMs, false);
+    }
     m_calls.push_back(call);
     lock.unlock();
 
     runActions(actions);
-    if (!send(msg)) {
+    if (!encoded || !sendBytes(msg.subFunc, call.setup)) {
         LogWarning(LOG_RF, "P25 ROAMING CALL, unit-to-unit setup not sent, no FNE link, srcId = %u", caller.address);
         {
             std::lock_guard<std::mutex> relock(m_mutex);
@@ -242,7 +255,7 @@ bool UnitCallControl::processAnswer(const UnitParty& answerer, const UnitParty& 
             // the called unit is alerting its user; each wait restarts the answer timer
             CallMessage msg = messageFor(*it, NET_SUBFUNC::ROAM_CALL_PROGRESS);
             msg.progress = CallProgress::RINGING;
-            queueSend(actions, msg);
+            answerSetup(actions, *it, msg);
             it->timer.start();
         }
         break;
@@ -441,24 +454,41 @@ void UnitCallControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint3
     ActionList actions;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        switch (subFunc) {
-        case NET_SUBFUNC::ROAM_CALL_SETUP:
-            handleSetup(actions, msg);
-            break;
-        case NET_SUBFUNC::ROAM_CALL_PROGRESS:
-            handleProgress(actions, msg);
-            break;
-        case NET_SUBFUNC::ROAM_CALL_RESULT:
-            handleResult(actions, msg);
-            break;
-        case NET_SUBFUNC::ROAM_CALL_CONFIRM:
-            handleConfirm(actions, msg);
-            break;
-        case NET_SUBFUNC::ROAM_CALL_RELEASE:
-            handleRelease(actions, msg);
-            break;
-        default:
-            break;
+
+        // a retransmitted CALL_SETUP whose record is gone gets the answer the first copy got, or nothing when the call
+        //  has ended since, and a retransmitted CALL_RELEASE is dropped: neither changes anything a second time
+        uint8_t rspSubFunc = 0U;
+        std::vector<uint8_t> rsp;
+        if ((subFunc == NET_SUBFUNC::ROAM_CALL_SETUP || subFunc == NET_SUBFUNC::ROAM_CALL_RELEASE) &&
+            m_answers.find(0U, subFunc, data, length, m_nowMs, rspSubFunc, rsp)) {
+            if (!rsp.empty()) {
+                LogInfoEx(LOG_NET, "P25 ROAMING CALL, retransmitted setup, callId = %08X, answered again", msg.callId);
+                queueBytes(actions, rspSubFunc, rsp);
+            }
+        }
+        else {
+            switch (subFunc) {
+            case NET_SUBFUNC::ROAM_CALL_SETUP:
+                m_request.assign(data, data + length);
+                handleSetup(actions, msg);
+                m_request.clear();
+                break;
+            case NET_SUBFUNC::ROAM_CALL_PROGRESS:
+                handleProgress(actions, msg);
+                break;
+            case NET_SUBFUNC::ROAM_CALL_RESULT:
+                handleResult(actions, msg);
+                break;
+            case NET_SUBFUNC::ROAM_CALL_CONFIRM:
+                handleConfirm(actions, msg);
+                break;
+            case NET_SUBFUNC::ROAM_CALL_RELEASE:
+                handleRelease(actions, msg);
+                m_answers.store(0U, subFunc, std::vector<uint8_t>(data, data + length), 0U, nullptr, 0U, m_nowMs);
+                break;
+            default:
+                break;
+            }
         }
     }
 
@@ -499,6 +529,34 @@ void UnitCallControl::clock(uint32_t ms)
     ActionList actions;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_nowMs += ms;
+
+        // A setup is retransmitted unchanged until answered, and a success until it is confirmed (the INVITE and 2xx
+        //  rules BACA invokes), within the call's own setup and confirm timers; a release, and a failure that followed
+        //  a provisional answer, are repeated within the host transaction time, since nothing answers them.
+        if (negotiated()) {
+            for (Call& call : m_calls) {
+                if (call.resend.due(m_nowMs)) {
+                    const bool answering = call.role == CallRole::CALLED_SERVING || call.inCallRoaming;
+                    if (!answering && call.state == State::SETUP_SENT && !call.setup.empty()) {
+                        queueBytes(actions, NET_SUBFUNC::ROAM_CALL_SETUP, call.setup);
+                    }
+                    else if (answering && call.state == State::AWAIT_CONFIRM && call.answerSubFunc == NET_SUBFUNC::ROAM_CALL_RESULT) {
+                        queueBytes(actions, call.answerSubFunc, call.answer);
+                    }
+                    else {
+                        call.resend.stop();
+                    }
+                }
+            }
+
+            for (const P25RoamingRepeatList::Repeat& repeat : m_repeats.due(m_nowMs)) {
+                queueBytes(actions, repeat.subFunc, repeat.bytes);
+            }
+        }
+
+        m_answers.expire(m_nowMs);
+
         for (size_t i = 0U; i < m_calls.size(); ) {
             auto it = m_calls.begin() + i;
             it->timer.clock(ms);
@@ -559,6 +617,8 @@ void UnitCallControl::reset()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_calls.clear();
+    m_answers.eraseLink(0U);
+    m_repeats.eraseLink(0U);
 }
 
 /* Gets the number of calls held. */
@@ -864,11 +924,14 @@ CallMessage UnitCallControl::messageFor(const Call& call, uint8_t subFunc)
 
 bool UnitCallControl::send(const CallMessage& msg)
 {
-    if (m_p25->m_network == nullptr) {
-        return false;
-    }
+    std::vector<uint8_t> bytes;
+    return encode(msg, bytes) && sendBytes(msg.subFunc, bytes);
+}
 
-    // encoded in the version negotiated on the link
+/* Encodes a call control message in the version negotiated on the link. */
+
+bool UnitCallControl::encode(const CallMessage& msg, std::vector<uint8_t>& bytes) const
+{
     CallMessage out = msg;
     out.version = m_p25->roamingVersion();
 
@@ -876,10 +939,52 @@ bool UnitCallControl::send(const CallMessage& msg)
     const uint32_t len = P25RoamingCall::encode(out, buffer, MSG_ROAM_CALL_MAX_LEN);
     if (len == 0U) {
         LogError(LOG_NET, "P25 ROAMING CALL, subFunc = $%02X could not be encoded, callId = %08X", msg.subFunc, msg.callId);
+        bytes.clear();
         return false;
     }
 
-    return m_p25->m_network->writeRoaming((NET_SUBFUNC::ENUM)msg.subFunc, buffer, len);
+    bytes.assign(buffer, buffer + len);
+    return true;
+}
+
+/* Sends an encoded call control message to the FNE. */
+
+bool UnitCallControl::sendBytes(uint8_t subFunc, const std::vector<uint8_t>& bytes)
+{
+    if (m_p25->m_network == nullptr || bytes.empty()) {
+        return false;
+    }
+
+    return m_p25->m_network->writeRoaming((NET_SUBFUNC::ENUM)subFunc, bytes.data(), (uint32_t)bytes.size());
+}
+
+/* Queues an encoded call control message to be sent once the mutex is released. */
+
+void UnitCallControl::queueBytes(ActionList& actions, uint8_t subFunc, const std::vector<uint8_t>& bytes)
+{
+    actions.push_back([this, subFunc, bytes]() { sendBytes(subFunc, bytes); });
+}
+
+/* Queues the answer of a record that answers a setup and keeps it. */
+
+void UnitCallControl::answerSetup(ActionList& actions, Call& call, const CallMessage& msg)
+{
+    std::vector<uint8_t> bytes;
+    if (!encode(msg, bytes)) {
+        return;
+    }
+
+    // a provisional answer never replaces the final one; a success is retransmitted until confirmed
+    if (msg.subFunc == NET_SUBFUNC::ROAM_CALL_RESULT || call.answerSubFunc != NET_SUBFUNC::ROAM_CALL_RESULT) {
+        call.answerSubFunc = msg.subFunc;
+        call.answer = bytes;
+    }
+
+    if (msg.subFunc == NET_SUBFUNC::ROAM_CALL_RESULT && msg.result == CallResult::SUCCESS) {
+        call.resend.start(m_nowMs);
+    }
+
+    queueBytes(actions, msg.subFunc, bytes);
 }
 
 /* Queues a call control message to be sent once the mutex is released. */
@@ -891,7 +996,7 @@ void UnitCallControl::queueSend(ActionList& actions, const CallMessage& msg)
 
 /* Queues CALL_RESULT for a record that answers a setup. */
 
-void UnitCallControl::sendResult(ActionList& actions, const Call& call, uint8_t result)
+void UnitCallControl::sendResult(ActionList& actions, Call& call, uint8_t result)
 {
     CallMessage msg = messageFor(call, NET_SUBFUNC::ROAM_CALL_RESULT);
     msg.result = result;
@@ -899,12 +1004,30 @@ void UnitCallControl::sendResult(ActionList& actions, const Call& call, uint8_t 
         // half duplex only: the grant this host airs carries no duplex service option
         msg.flags = (uint8_t)(ROAM_CALL_FLAG_RF_AVAILABLE | (call.flags & ROAM_CALL_FLAG_PROTECTED));
         msg.initialTx = call.initialTx;
-    }
-    else {
-        LogInfoEx(LOG_NET, "P25 ROAMING CALL, called serving answers result = $%02X, callId = %08X", result, call.callId);
+        answerSetup(actions, call, msg);
+        return;
     }
 
-    queueSend(actions, msg);
+    LogInfoEx(LOG_NET, "P25 ROAMING CALL, called serving answers result = $%02X, callId = %08X", result, call.callId);
+
+    std::vector<uint8_t> bytes;
+    if (!encode(msg, bytes)) {
+        return;
+    }
+
+    // A retransmission of the setup gets this failure again. After a provisional answer the calling side no longer
+    //  retransmits its setup, and nothing acknowledges a failure, so the failure itself is repeated.
+    if (!call.setup.empty()) {
+        m_answers.store(0U, NET_SUBFUNC::ROAM_CALL_SETUP, call.setup, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs);
+    }
+    if (call.answerSubFunc == NET_SUBFUNC::ROAM_CALL_PROGRESS) {
+        m_repeats.add(0U, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_DEFAULT_HOME_TIMEOUT_MS);
+    }
+
+    call.answerSubFunc = msg.subFunc;
+    call.answer = bytes;
+    call.resend.stop();
+    queueBytes(actions, msg.subFunc, bytes);
 }
 
 /* Queues CALL_RELEASE for a record in the direction its role releases toward. */
@@ -914,7 +1037,28 @@ void UnitCallControl::sendRelease(ActionList& actions, const Call& call, uint8_t
     CallMessage msg = messageFor(call, NET_SUBFUNC::ROAM_CALL_RELEASE);
     msg.direction = (call.role == CallRole::CALLING_SERVING) ? CallReleaseDir::TOWARD_CALLED : CallReleaseDir::TOWARD_CALLING;
     msg.reason = reason;
-    queueSend(actions, msg);
+
+    std::vector<uint8_t> bytes;
+    if (!encode(msg, bytes)) {
+        return;
+    }
+
+    // nothing answers a release, so it is repeated within the host transaction time; the FNE drops a copy
+    m_repeats.add(0U, msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_DEFAULT_HOME_TIMEOUT_MS);
+    queueBytes(actions, msg.subFunc, bytes);
+}
+
+/* Answers a retransmitted CALL_SETUP for a record already held. */
+
+void UnitCallControl::repeatedSetup(ActionList& actions, std::vector<Call>::iterator it)
+{
+    // another setup reusing the segment, or one not answered yet, is ignored
+    if (it->setup != m_request || it->answer.empty()) {
+        return;
+    }
+
+    LogInfoEx(LOG_NET, "P25 ROAMING CALL, retransmitted setup, callId = %08X, answered again", it->callId);
+    queueBytes(actions, it->answerSubFunc, it->answer);
 }
 
 /* Queues a deny response to the calling unit of a calling serving record. */
@@ -1046,9 +1190,13 @@ void UnitCallControl::grantAired(ActionList& actions, std::vector<Call>::iterato
     }
 
     if (calling) {
+        // kept to confirm again a retransmission of the success
         CallMessage msg = messageFor(*it, NET_SUBFUNC::ROAM_CALL_CONFIRM);
         msg.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
-        queueSend(actions, msg);
+        if (encode(msg, it->answer)) {
+            it->answerSubFunc = msg.subFunc;
+            queueBytes(actions, msg.subFunc, it->answer);
+        }
 
         LogInfoEx(LOG_RF, "P25 ROAMING CALL, call established at the calling serving site, callId = %08X", it->callId);
     }
@@ -1084,6 +1232,17 @@ void UnitCallControl::releaseChannel(ActionList& actions, const Call& call)
 
 void UnitCallControl::erase(ActionList& actions, std::vector<Call>::iterator it)
 {
+    // a retransmission of the setup that made a record changes nothing once the record is gone: it gets the failure
+    //  already sent (kept by sendResult()), or nothing when the call ended otherwise
+    const bool answering = it->role == CallRole::CALLED_SERVING || it->inCallRoaming;
+    if (answering && !it->setup.empty()) {
+        uint8_t rspSubFunc = 0U;
+        std::vector<uint8_t> rsp;
+        if (!m_answers.find(0U, NET_SUBFUNC::ROAM_CALL_SETUP, it->setup.data(), (uint32_t)it->setup.size(), m_nowMs, rspSubFunc, rsp)) {
+            m_answers.store(0U, NET_SUBFUNC::ROAM_CALL_SETUP, it->setup, 0U, nullptr, 0U, m_nowMs);
+        }
+    }
+
     const Call call = *it;
     m_calls.erase(it);
     releaseChannel(actions, call);
@@ -1125,7 +1284,7 @@ void UnitCallControl::advanceRf(ActionList& actions, std::vector<Call>::iterator
         else {
             CallMessage msg = messageFor(*it, NET_SUBFUNC::ROAM_CALL_PROGRESS);
             msg.progress = CallProgress::NO_RF_AT_CALLED_SERV;
-            queueSend(actions, msg);
+            answerSetup(actions, *it, msg);
         }
     }
 
@@ -1155,9 +1314,12 @@ void UnitCallControl::handleSetup(ActionList& actions, const CallMessage& msg)
     call.origin = msg.origin;
     call.caller.suid = msg.calling;
     call.called.suid = msg.called;
+    call.setup = m_request;
 
-    // a repeated setup is ignored
-    if (findCall(CallRole::CALLED_SERVING, true, msg) != m_calls.end()) {
+    // a repeated setup is answered again, and changes nothing
+    auto held = findCall(CallRole::CALLED_SERVING, true, msg);
+    if (held != m_calls.end()) {
+        repeatedSetup(actions, held);
         return;
     }
 
@@ -1256,9 +1418,12 @@ void UnitCallControl::handleInCallSetup(ActionList& actions, const CallMessage& 
     call.caller.suid = msg.calling;
     call.called.suid = msg.called;
     call.inCallRoaming = true;
+    call.setup = m_request;
 
-    // a repeated setup is ignored
-    if (findCall(call.role, true, msg) != m_calls.end()) {
+    // a repeated setup is answered again, and changes nothing
+    auto held = findCall(call.role, true, msg);
+    if (held != m_calls.end()) {
+        repeatedSetup(actions, held);
         return;
     }
 
@@ -1365,6 +1530,9 @@ void UnitCallControl::handleProgress(ActionList& actions, const CallMessage& msg
         return;
     }
 
+    // a provisional answer ends the retransmission of the setup
+    it->resend.stop();
+
     // ringing: the target unit queued the call; no RF at the called site: channel resources not available
     //  (TIA-102.AABD-B 7.3.2.1, 7.3.5)
     const uint8_t reason = (msg.progress == CallProgress::RINGING) ? ReasonCode::QUE_TGT_UNIT_QUEUED : ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL;
@@ -1380,10 +1548,21 @@ void UnitCallControl::handleProgress(ActionList& actions, const CallMessage& msg
 void UnitCallControl::handleResult(ActionList& actions, const CallMessage& msg)
 {
     auto it = findCall(CallRole::CALLING_SERVING, false, msg);
-    if (it == m_calls.end() || it->state != State::SETUP_SENT) {
+    if (it == m_calls.end()) {
         return;
     }
 
+    // the called side retransmits a success until confirmed: the confirmation is sent again; while this host still
+    //  waits for a voice channel the retransmission is ignored
+    if (it->state != State::SETUP_SENT) {
+        if (msg.result == CallResult::SUCCESS && it->answerSubFunc == NET_SUBFUNC::ROAM_CALL_CONFIRM) {
+            LogInfoEx(LOG_NET, "P25 ROAMING CALL, retransmitted result, callId = %08X, confirmed again", it->callId);
+            queueBytes(actions, it->answerSubFunc, it->answer);
+        }
+        return;
+    }
+
+    it->resend.stop();
     if (msg.result != CallResult::SUCCESS || (msg.flags & ROAM_CALL_FLAG_RF_AVAILABLE) == 0U) {
         const uint8_t result = (msg.result != CallResult::SUCCESS) ? msg.result : (uint8_t)CallResult::VCE_NO_RF;
         LogInfoEx(LOG_NET, "P25 ROAMING CALL, setup failed, result = $%02X, callId = %08X", result, it->callId);
@@ -1422,6 +1601,8 @@ void UnitCallControl::handleConfirm(ActionList& actions, const CallMessage& msg)
         return;
     }
 
+    // the confirmation ends the retransmission of the success
+    it->resend.stop();
     if ((msg.flags & ROAM_CALL_FLAG_RF_AVAILABLE) == 0U) {
         LogWarning(LOG_NET, "P25 ROAMING CALL, confirm without RF available, callId = %08X", it->callId);
         erase(actions, it);

@@ -19,12 +19,14 @@
 #include "fne/Defines.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingCall.h"
+#include "common/network/roaming/P25RoamingTransaction.h"
 #include "fne/network/P25RoamingService.h"
 
 #include <cstdint>
 #include <map>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 namespace network
 {
@@ -259,6 +261,14 @@ namespace network
             uint32_t segmentId = 0U;                    //!< Segment ID on the link.
             bool sent = false;                          //!< Flag indicating this FNE sent the segment's CALL_SETUP and so
                                                         //!<  chose its segment ID; otherwise the far end did.
+            std::vector<uint8_t> setup;                 //!< CALL_SETUP received on the hop, or sent on it, as encoded; a
+                                                        //!<  received copy equal to it is a retransmission.
+            uint8_t answerSubFunc = 0U;                 //!< Sub-function of answer (0 when none was sent).
+            std::vector<uint8_t> answer;                //!< Received hop: the last CALL_PROGRESS or the successful
+                                                        //!<  CALL_RESULT sent back on it; sent hop: the CALL_CONFIRM sent on
+                                                        //!<  it. Sent again for a retransmitted CALL_SETUP or CALL_RESULT.
+            roaming::RetransmitTimer resend;            //!< Retransmission schedule of a CALL_SETUP this FNE originated on
+                                                        //!<  the hop (an in-call roaming segment) until it is answered.
         };
 
         /**
@@ -306,6 +316,14 @@ namespace network
         uint32_t m_nextSegmentId;
         std::map<SegmentKey, uint64_t> m_voiceWarned;
         uint64_t m_lastWatchMs;
+        roaming::P25RoamingAnswerCache m_answers;       //!< Answers to CALL_SETUPs whose record is gone (empty when the
+                                                        //!<  call ended without one), and CALL_RELEASEs handled (empty).
+        roaming::P25RoamingRepeatList m_repeats;        //!< CALL_RELEASEs, and failures sent after a provisional answer,
+                                                        //!<  repeated on their hop.
+        std::vector<uint8_t> m_request;                 //!< CALL_SETUP being handled, as received (empty otherwise).
+        P25RoamingLink m_requestLink;                   //!< Link m_request arrived on.
+        uint32_t m_requestSegment;                      //!< Segment ID of m_request.
+        uint64_t m_nowMs;                               //!< Time of the message or clock being handled, in milliseconds.
 
         /**
          * @brief Makes the role bit of a role.
@@ -470,7 +488,15 @@ namespace network
          */
         void queueSend(ActionList& actions, const P25RoamingLink& link, const roaming::CallMessage& msg) const;
         /**
-         * @brief Queues a CALL_RESULT failure toward the calling side of a segment.
+         * @brief Encodes a call control message in the version negotiated on a link.
+         * @param link Destination link.
+         * @param msg Message.
+         * @param[out] bytes Encoded message.
+         * @returns bool True if encoded; otherwise, false.
+         */
+        bool encodeCall(const P25RoamingLink& link, const roaming::CallMessage& msg, std::vector<uint8_t>& bytes) const;
+        /**
+         * @brief Queues a CALL_RESULT failure toward the calling side of a segment (caller holds m_mutex).
          * @param actions Deferred action list.
          * @param link Link toward the calling side.
          * @param segmentId Segment ID on that link.
@@ -478,16 +504,52 @@ namespace network
          * @param result Failure code (CallResult::E).
          */
         void queueFailure(ActionList& actions, const P25RoamingLink& link, uint32_t segmentId, const roaming::CallMessage& request,
-            uint8_t result) const;
+            uint8_t result);
         /**
-         * @brief Queues a CALL_RELEASE on a hop of a call.
+         * @brief Sends a failed CALL_RESULT back on the hop a CALL_SETUP arrived on, keeps it for a retransmission of that
+         *  setup, and repeats it when a provisional answer went back first (caller holds m_mutex).
+         * @param actions Deferred action list.
+         * @param in Hop the setup arrived on.
+         * @param rsp Failure.
+         */
+        void answerFailure(ActionList& actions, const Hop& in, const roaming::CallMessage& rsp);
+        /**
+         * @brief Sends an answer back on the hop a CALL_SETUP arrived on and keeps the last provisional or the successful
+         *  answer there for a retransmission of the setup (caller holds m_mutex).
+         * @param actions Deferred action list.
+         * @param[in,out] in Hop the setup arrived on.
+         * @param msg CALL_PROGRESS or successful CALL_RESULT.
+         */
+        void answerHop(ActionList& actions, Hop& in, const roaming::CallMessage& msg);
+        /**
+         * @brief Queues a CALL_RELEASE on a hop of a call and repeats it, since no answer acknowledges it (caller holds
+         *  m_mutex).
          * @param actions Deferred action list.
          * @param call Call record.
          * @param hop Hop to release.
          * @param direction Release direction (CallReleaseDir::E).
          * @param reason Release reason (CallReleaseReason::E).
          */
-        void queueRelease(ActionList& actions, const Call& call, const Hop& hop, uint8_t direction, uint8_t reason) const;
+        void queueRelease(ActionList& actions, const Call& call, const Hop& hop, uint8_t direction, uint8_t reason);
+        /**
+         * @brief Answers a retransmitted CALL_SETUP on a segment this FNE holds: with the answer it last sent back, or
+         *  by forwarding the setup again along the same route while no answer has come (caller holds m_mutex).
+         * @param actions Deferred action list.
+         * @param ingress Link the message arrived on.
+         * @param id Record ID.
+         * @param msg Message.
+         */
+        void repeatedSetup(ActionList& actions, const P25RoamingLink& ingress, uint64_t id, const roaming::CallMessage& msg);
+        /**
+         * @brief Answers a retransmitted successful CALL_RESULT on a segment this FNE sent the setup on: with the
+         *  CALL_CONFIRM it sent there, or by relaying the result again while no confirmation has come (caller holds
+         *  m_mutex).
+         * @param actions Deferred action list.
+         * @param ingress Link the message arrived on.
+         * @param id Record ID.
+         * @param msg Message.
+         */
+        void repeatedResult(ActionList& actions, const P25RoamingLink& ingress, uint64_t id, const roaming::CallMessage& msg);
         /**
          * @brief Releases a call record toward both of its hops, cancels a pending in-call roaming segment, and removes
          *  the record (caller holds m_mutex).
