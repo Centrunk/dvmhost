@@ -483,10 +483,18 @@ behaviour](#known-limitations-and-unverified-behaviour). At the site:
   extended format (TIA-102.AABC-E 6.2.4, 6.2.6): `page` (`CALL_ALRT`) and `check`, `inhibit` and
   `uninhibit` (`EXT_FNCT_CMD`) name the SU by its home identity and the source by the FNE address
   of this system with this system's WACN ID and System ID, and are not sent to the network. To a
-  Home SU they are unchanged. `inhibit` records the roamer radio inhibited in its profile from the
-  command on (TIA-102.AABD-B 13.3.1). The roamer's acknowledgement of an `uninhibit` sent this way
-  is consumed without being matched, so the record stays until the roamer registers again or a
-  roaming uninhibit is acknowledged (13.4.1). The individual regroup commands (`dyn-regrp`,
+  Home SU they are unchanged. `inhibit` and `uninhibit` to a roamer follow the site's rules for an
+  r-inh / r-uinh delivered from the FNE, with nothing sent to the network: the command is aired at
+  once and again on the delivery repeat schedule until the roamer acknowledges it or the delivery
+  time ends (TIA-102.AABD-B 13.3.1, 13.4.1). `inhibit` records the roamer radio inhibited in its
+  profile from the command on and ends an uninhibit pending at the site. An acknowledged `uninhibit`
+  records the roamer a normal unit; one not acknowledged is held pending at the site, the roamer is
+  a normal unit meanwhile (13.4), and its next group affiliation or location registration there airs
+  it again, as described under "Pending radio uninhibit". A command already on air for the roamer
+  is not started a second time, and the command stays on air when the network link is lost. These
+  records are the site's only: the roamer's home is not told, so the home's answer to the roamer's
+  next Serving Registration sets the profile's radio inhibited condition again from the home's own
+  record (see "Known limitations and unverified behaviour"). The individual regroup commands (`dyn-regrp`,
   `dyn-regrp-cancel`, `dyn-regrp-lock`, `dyn-regrp-unlock`) are refused for a roaming SU with an
   error and nothing is aired. `group-aff-req` stays abbreviated, as the site's own affiliation
   query to a roamer does (the host has no extended `GRP_AFF_Q` encoder), and `unit-reg` has one
@@ -1818,6 +1826,14 @@ The sections above describe each limitation in context. In summary:
   address there); consoles and SysView still receive it.
 - Hosts do not encode the extended (SUID) form of radio unit monitor, and several supplementary data
   services are not sent from RF or not delivered (see "Supplementary data host behavior").
+- A host REST `inhibit` or `uninhibit` of a roamer is aired by the serving site directly and is not
+  sent through the roamer's home, so the home's radio inhibited record, its
+  `p25RoamingInhibitSystems` permission and its pending uninhibit do not apply to it, and the home's
+  answer to the roamer's next Serving Registration replaces the site's record. BACD routes a
+  console's radio inhibit and uninhibit as supplementary data through the calling home and the
+  destination home (BACD 2.1.1.11, 2.1.1.12, 5.4); a DVM host cannot yet originate one with the
+  General FNE address as its source, which the FNE's calling serving and calling home checks refuse
+  as an unregistered source.
 - An own unit cannot reach an own unit served by another system, and a unit route learned over an
   upstream link is not recorded.
 - Whether subscribers follow the unit-to-unit grant that brings them back onto a call after in-call
