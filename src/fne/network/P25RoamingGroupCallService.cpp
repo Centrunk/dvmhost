@@ -641,6 +641,13 @@ GroupVoiceRoute::E P25RoamingGroupCallService::routeVoice(const GroupVoiceFrame&
         route = foreignVoice(frame, hasReg, reg, talkerOk, ownRfss(netId, sysId), hasHome, homeLink, nowMs, decision, actions);
     }
 
+    // the end of a talk spurt is told to a segment only after the terminator that ends it has been written there: a
+    //  segment that has been told no longer carries the talk spurt's voice and would drop the terminator
+    if (route == GroupVoiceRoute::FORWARD && frame.terminator) {
+        decision.afterFrame = std::move(actions);
+        return route;
+    }
+
     runActions(actions);
     return route;
 }

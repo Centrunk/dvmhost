@@ -596,6 +596,25 @@ namespace network
             bool routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
                 uint32_t streamId, P25DEF::DUID::E duid, bool fromUpstream, bool callStarted);
             /**
+             * @brief Helper to get the link roaming call control knows a message's ingress by: a voice channel carries the
+             *  calls of its site, which call control knows by the control channel host.
+             * @param peerId Peer ID the message arrived from.
+             * @param fromUpstream Flag indicating the message arrived from an upstream master.
+             * @returns P25RoamingLink Link.
+             */
+            P25RoamingLink roamingCallIngress(uint32_t peerId, bool fromUpstream) const;
+            /**
+             * @brief Helper to get whether a terminator without the unit-to-unit flag ends an established roaming call. A
+             *  unit-to-unit TDU or TDU with link control carries no unit-to-unit flag in its header, so only the call
+             *  record tells it from the terminator of a group call.
+             * @param[in] buffer P25 network message, as received.
+             * @param peerId Peer ID the message arrived from.
+             * @param fromUpstream Flag indicating the message arrived from an upstream master.
+             * @param duid DUID.
+             * @returns bool True if the message is a terminator that an established roaming call maps; otherwise, false.
+             */
+            bool isRoamingCallTerminator(const uint8_t* buffer, uint32_t peerId, bool fromUpstream, P25DEF::DUID::E duid) const;
+            /**
              * @brief Helper to hand unit-to-unit voice to roaming call control: voice of an established roaming call goes
              *  to the call's other hop only, and voice with a party away from home that maps to no call is dropped.
              * @param[in] buffer P25 network message, as received.

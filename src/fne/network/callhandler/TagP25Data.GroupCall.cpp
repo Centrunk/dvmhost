@@ -330,6 +330,9 @@ bool TagP25Data::routeRoamingGroupVoice(uint8_t* buffer, uint32_t len, uint32_t 
         writeRoamingGroupVoice(buffer, len, peerId, ssrc, pktSeq, hop, decision);
     }
 
+    // the messages that end the talk spurt follow the terminator on every hop
+    runActions(decision.afterFrame);
+
     if (!decision.deliverLocal) {
         result = true;
         return true;

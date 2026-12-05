@@ -1209,11 +1209,14 @@ namespace roamloop
         };
 
         std::vector<Trace> trace;                   //!< Every datagram delivered, in delivery order.
+        std::vector<Trace> lost;                    //!< Every datagram the loss rule discarded, in order.
+        std::function<bool(const Trace&)> loses;    //!< Loss rule: when set, a datagram it returns true for is discarded
+                                                    //!<  instead of delivered, and recorded in lost.
 
         /**
          * @brief Initializes a new instance of the LoopbackFabric class.
          */
-        LoopbackFabric() : trace(), m_fnes(), m_clients(), m_delivered(0U), m_fneOffsetMs(0U) { /* stub */ }
+        LoopbackFabric() : trace(), lost(), loses(), m_fnes(), m_clients(), m_delivered(0U), m_fneOffsetMs(0U) { /* stub */ }
 
         /**
          * @brief Adds an FNE.
@@ -1269,6 +1272,10 @@ namespace roamloop
                             }
 
                             datagram.address = endpointAddress(client.port, datagram.addrLen);
+                            if (discards(Trace{ client.port, dst, datagram.data })) {
+                                continue;
+                            }
+
                             trace.push_back(Trace{ client.port, dst, datagram.data });
                             fne->socket->deliver(datagram);
                             FNETestHooks::processLoopbackFrame(fne->traffic, &fne->metadata, dst == fne->port + 1U);
@@ -1289,6 +1296,10 @@ namespace roamloop
                             }
 
                             datagram.address = endpointAddress(fne->port, datagram.addrLen);
+                            if (discards(Trace{ fne->port, dst, datagram.data })) {
+                                continue;
+                            }
+
                             trace.push_back(Trace{ fne->port, dst, datagram.data });
                             client.socket->deliver(datagram);
                             m_delivered++;
@@ -1368,6 +1379,21 @@ namespace roamloop
         uint32_t delivered() const { return m_delivered; }
 
     private:
+        /**
+         * @brief Applies the loss rule to a datagram.
+         * @param datagram Datagram about to be delivered.
+         * @returns bool True if the datagram was discarded (and recorded in lost); otherwise, false.
+         */
+        bool discards(const Trace& datagram)
+        {
+            if (!loses || !loses(datagram)) {
+                return false;
+            }
+
+            lost.push_back(datagram);
+            return true;
+        }
+
         /**
          * @brief One endpoint that logs in to an FNE.
          * @ingroup host_p25

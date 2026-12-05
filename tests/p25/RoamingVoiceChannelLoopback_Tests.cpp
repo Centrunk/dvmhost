@@ -860,11 +860,9 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's radio that flags S and sends
 {
     using namespace p25::defines;
 
-    // DEFECT: the voice channel names the voice that carries the Source ID Extension (LDU1 LCO 9 and the LDU2 and terminator
-    //  after it) as a bare unit. Voice::writeNetwork() names m_rfLC, which the extension LC replaced, so its source is the
-    //  roamer's home Unit ID with no registered WUID behind it: Control::rfGroupVoiceNaming() drops NET_CTRL_SRC_SUID and
-    //  the FNE (P25RoamingGroupCallService::servingStart()) denies the call as "another local talker" because the talker
-    //  is no longer the one the grant named. A roamer's radio sends that word at least once in three link controls.
+    // a roamer's radio sends the Source ID Extension at least once in three link controls; the voice that carries it (LDU1
+    //  LCO 9 and the LDU2 and terminator after it) is still named by the roamer's home identity on a group of the roamer's
+    //  system, so the FNE keeps the talk spurt the grant named instead of denying it as another local talker
     TrunkedSystems world;
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
@@ -970,15 +968,13 @@ TEST_CASE("P25 trunked roaming loopback: a roamer's terminator on the voice chan
 }
 
 TEST_CASE("P25 trunked roaming loopback: the group home's sites hear the terminator of a roamer's talk spurt",
-    "[p25][roaming][roamloop][voicech][group][!shouldfail]")
+    "[p25][roaming][roamloop][voicech][group]")
 {
     using namespace p25::defines;
 
-    // DEFECT: the serving FNE sends the floor release (PTT_END) on the call segment before it forwards the terminator
-    //  that caused it (P25RoamingGroupCallService::foreignVoice() queues the release, routeVoice() runs it, and only
-    //  then does TagP25Data forward the frame on the decision's hops). The group home ends the floor on the release
-    //  and then drops the terminator ("no granted talk spurt on a segment"), so its own sites hear no terminator and
-    //  stay keyed until their network voice timeout. This is not particular to voice channel hosts.
+    // the serving FNE sends the end of the talk spurt (PTT_END) on the call segment only after it has forwarded the
+    //  terminator that caused it, so the group home still carries the talk spurt when the terminator arrives and its
+    //  own sites hear it (P25RoamingGroupCallService::routeVoice() holds the end back for the caller)
     TrunkedSystems world;
     const uint32_t wuid = world.registerRoamerAtA();
     REQUIRE(wuid == WUID_START);
@@ -997,6 +993,115 @@ TEST_CASE("P25 trunked roaming loopback: the group home's sites hear the termina
     const std::vector<NetVoice> home = tracedVoice(world.fabric.trace, FNE_B_PORT, HOST_B2_PORT);
     REQUIRE_FALSE(home.empty());
     CHECK((home.back().duid == DUID::TDU || home.back().duid == DUID::TDULC));
+
+    // the end of the talk spurt followed the terminator, and the home's site is no longer keyed by the network voice
+    //  (the host takes one queued network frame per tick; its network watchdog is not clocked here, so only the
+    //  terminator can end the voice)
+    REQUIRE(world.fabric.advance(3000U));
+    world.drainAll();
+    CHECK(HostTestHooks::p25NetState(*world.hostB2.control) == RS_NET_IDLE);
+}
+
+TEST_CASE("P25 trunked roaming loopback: a roamer's terminator lost toward the group home still ends the talk spurt at its sites",
+    "[p25][roaming][roamloop][voicech][group]")
+{
+    using namespace p25::defines;
+
+    TrunkedSystems world;
+    const uint32_t wuid = world.registerRoamerAtA();
+    REQUIRE(wuid == WUID_START);
+    REQUIRE(world.affiliateRoamerAtA(wuid));
+    REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
+    REQUIRE(world.affiliateOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B, GROUP_B));
+    REQUIRE(world.grantRoamerGroupCall(wuid));
+    REQUIRE(world.talk(world.hostA2, wuid, WGID_A, false, 4U));
+    CHECK(HostTestHooks::p25NetState(*world.hostB2.control) == RS_NET_AUDIO);
+    world.fabric.trace.clear();
+
+    // the terminator never arrives at the group home; the end of the talk spurt, a message of its own, does
+    world.fabric.loses = [](const LoopbackFabric::Trace& datagram) {
+        const size_t offset = RTP_HEADER_LENGTH_BYTES + RTP_EXTENSION_HEADER_LENGTH_BYTES + RTP_FNE_HEADER_LENGTH_BYTES;
+        return datagram.from == FNE_A_PORT && datagram.to == LINK_B_PORT && datagram.data.size() >= offset + 24U &&
+            ::memcmp(datagram.data.data() + offset, TAG_P25_DATA, 4U) == 0 &&
+            (datagram.data[offset + 22U] == DUID::TDU || datagram.data[offset + 22U] == DUID::TDULC);
+    };
+    REQUIRE(world.hostA2.rfTDU());
+    REQUIRE(world.fabric.pump());
+    world.drainAll();
+    world.fabric.loses = nullptr;
+    CHECK(world.fabric.lost.size() == 1U);
+    CHECK(tracedVoice(world.fabric.trace, FNE_B_PORT, HOST_B2_PORT).empty());
+
+    // the home's site is still keyed by the voice it heard, and ends on its own network voice watchdog, which the host
+    //  clocks on its main loop (run out here); the end of the talk spurt released the floor at the group home
+    REQUIRE(world.fabric.advance(3000U));
+    world.drainAll();
+    CHECK(HostTestHooks::p25NetState(*world.hostB2.control) == RS_NET_AUDIO);
+    CHECK(HostTestHooks::p25NetworkWatchdog(*world.hostB2.control).isRunning());
+    world.hostB2.select();
+    HostTestHooks::p25NetworkWatchdog(*world.hostB2.control).clock(0x7FFFFFFFU);
+    HostTestHooks::p25RunOutCallTermination(*world.hostB2.control);
+    CHECK(HostTestHooks::p25NetState(*world.hostB2.control) == RS_NET_IDLE);
+    CHECK_FALSE(HostTestHooks::p25IsGranted(*world.hostA1.control, WGID_A));
+}
+
+TEST_CASE("P25 trunked roaming loopback: the network rejecting a roamer's call in progress names the terminator before the control channel is told",
+    "[p25][roaming][roamloop][voicech][group]")
+{
+    using namespace p25::defines;
+
+    // the In-Call Control reject ends the call on the voice channel like the frame loss path does: the control channel
+    //  withdraws the voice channel's permit when it is told of the release, and the permit is the voice channel's only
+    //  record of the roamer's home identity and of the group's, so the terminator is named first
+    TrunkedSystems world;
+    const uint32_t wuid = world.registerRoamerAtA();
+    REQUIRE(wuid == WUID_START);
+    REQUIRE(world.affiliateRoamerAtA(wuid));
+    REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
+    REQUIRE(world.affiliateOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B, GROUP_B));
+    REQUIRE(world.grantRoamerGroupCall(wuid));
+    REQUIRE(world.talk(world.hostA2, wuid, WGID_A, false, 4U));
+    CHECK(HostTestHooks::p25IsGranted(*world.hostA1.control, WGID_A));
+    world.fabric.trace.clear();
+    LoopbackHost::rpcLog().clear();
+
+    // the reject path tells the control channel itself only for a grant the host holds: a voice channel host holds none
+    //  of its own unless it is given a channel to grant, so one is seeded to reach that path
+    world.hostA2.select();
+    world.hostA2.chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+    REQUIRE(world.hostA2.chLookup.initializeRFCh(1U));
+    REQUIRE(HostTestHooks::p25SeedGrant(*world.hostA2.control, wuid, WGID_A, false));
+    HostTestHooks::p25ProcessInCallCtrl(*world.hostA2.control, network::NET_ICC::REJECT_TRAFFIC, WGID_A);
+    REQUIRE(world.fabric.pump());
+    REQUIRE(world.fabric.advance(3000U));
+    world.drainAll();
+
+    // one terminator, named as the call's voice was
+    const std::vector<NetVoice> ended = tracedVoice(world.fabric.trace, HOST_A2_PORT, FNE_A_PORT);
+    size_t terminators = 0U;
+    for (const NetVoice& v : ended) {
+        terminators += (v.duid == DUID::TDU || v.duid == DUID::TDULC) ? 1U : 0U;
+    }
+    REQUIRE(terminators == 1U);
+    CHECK(ended.back().duid == DUID::TDU);
+    CHECK(ended.back().srcId == ROAMER);
+    CHECK(ended.back().dstId == GROUP_B);
+    CHECK(ended.back().sysId == SYS_B);
+    CHECK(ended.back().netId == WACN);
+    CHECK(ended.back().controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
+
+    // and it reaches the group home, while the control channel still releases its grant and clears the permit
+    const std::vector<NetVoice> overLink = tracedVoice(world.fabric.trace, FNE_A_PORT, LINK_B_PORT);
+    REQUIRE_FALSE(overLink.empty());
+    CHECK(overLink.back().duid == DUID::TDU);
+    CHECK(overLink.back().dstId == GROUP_B);
+    bool released = false;
+    for (const LoopbackHost::RpcMessage& message : LoopbackHost::rpcLog()) {
+        released = released || (message.from == HOST_A2_RPC && message.to == HOST_A1_RPC && message.function == RPC_RELEASE_P25_TG);
+    }
+    CHECK(released);
+    CHECK_FALSE(HostTestHooks::p25IsGranted(*world.hostA1.control, WGID_A));
+    CHECK(HostTestHooks::p25PermittedDstId(*world.hostA2.control) == 0U);
 }
 
 TEST_CASE("P25 trunked roaming loopback: a roamer's terminator with link control on the voice channel names the group by its home identity",
@@ -1327,6 +1432,75 @@ TEST_CASE("P25 trunked roaming loopback: the calling voice channel of a roamer's
     CHECK(refused == 0U);
     CHECK(HostTestHooks::p25IsU2UGranted(*world.hostA1.control, wuid, 0U));
     CHECK(HostTestHooks::p25PermittedDstId(*world.hostA2.control) == wuid);
+}
+
+TEST_CASE("P25 trunked roaming loopback: the terminator of a roamer's unit call is carried to the called unit's sites by the FNEs",
+    "[p25][roaming][roamloop][voicech][u2u]")
+{
+    using namespace p25::defines;
+
+    // a unit-to-unit terminator carries no unit-to-unit flag on the network (as on a non-roaming call); the roaming call
+    //  record, not the header flag, maps it to its call, so it follows the call's voice to the called party's sites
+    TrunkedSystems world;
+    const uint32_t wuid = world.registerRoamerAtA();
+    REQUIRE(wuid == WUID_START);
+    REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
+    REQUIRE(world.placeRoamerCall(wuid));
+    REQUIRE(world.talk(world.hostA2, wuid, 0U, false, 4U, WACN, SYS_B, ROAMER, true));
+    world.fabric.trace.clear();
+
+    REQUIRE(world.hostA2.rfTDU());
+    REQUIRE(world.fabric.pump());
+    world.drainAll();
+
+    // the terminator crosses the system link and reaches the called unit's voice channel, naming the parties as the
+    //  called system sees them, the roamer by its home identity
+    const std::vector<NetVoice> overLink = tracedVoice(world.fabric.trace, FNE_A_PORT, LINK_B_PORT);
+    REQUIRE(overLink.size() == 1U);
+    CHECK(overLink[0U].duid == DUID::TDU);
+    CHECK(overLink[0U].srcId == ROAMER);
+    CHECK(overLink[0U].dstId == HOME_UNIT_B);
+    CHECK((overLink[0U].controlByte & network::NET_CTRL_U2U) == network::NET_CTRL_U2U);
+
+    size_t heard = 0U;
+    for (uint16_t port : { HOST_B1_PORT, HOST_B2_PORT }) {
+        const std::vector<NetVoice> delivered = tracedVoice(world.fabric.trace, FNE_B_PORT, port);
+        heard += delivered.size();
+        for (const NetVoice& v : delivered) {
+            CHECK(v.duid == DUID::TDU);
+            CHECK(v.dstId == HOME_UNIT_B);
+        }
+    }
+    CHECK(heard >= 1U);
+}
+
+TEST_CASE("P25 trunked roaming loopback: the terminator of the called unit's reply is carried to the roamer's sites by the FNEs",
+    "[p25][roaming][roamloop][voicech][u2u]")
+{
+    using namespace p25::defines;
+
+    TrunkedSystems world;
+    const uint32_t wuid = world.registerRoamerAtA();
+    REQUIRE(wuid == WUID_START);
+    REQUIRE(world.registerOwnUnit(world.hostB1, SYS_B, HOME_UNIT_B));
+    REQUIRE(world.placeRoamerCall(wuid));
+    REQUIRE(world.talk(world.hostB2, HOME_UNIT_B, ROAMER, false, 4U, WACN, SYS_B, HOME_UNIT_B, true));
+    world.fabric.trace.clear();
+
+    REQUIRE(world.hostB2.rfTDU());
+    REQUIRE(world.fabric.pump());
+    world.drainAll();
+
+    // the called site's terminator crosses the system link to the calling site's FNE (the link's own port is the called
+    //  system's end of it) and reaches the calling voice channel
+    const std::vector<NetVoice> overLink = tracedVoice(world.fabric.trace, LINK_B_PORT, FNE_A_PORT);
+    REQUIRE(overLink.size() == 1U);
+    CHECK(overLink[0U].duid == DUID::TDU);
+    CHECK((overLink[0U].controlByte & network::NET_CTRL_U2U) == network::NET_CTRL_U2U);
+    const std::vector<NetVoice> atRoamer = tracedVoice(world.fabric.trace, FNE_A_PORT, HOST_A2_PORT);
+    REQUIRE(atRoamer.size() == 1U);
+    CHECK(atRoamer[0U].duid == DUID::TDU);
+    CHECK(atRoamer[0U].srcId == HOME_UNIT_B);
 }
 
 TEST_CASE("P25 trunked roaming loopback: the calling voice channel keeps the grant alive while it airs the home unit's reply",

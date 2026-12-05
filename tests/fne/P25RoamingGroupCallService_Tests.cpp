@@ -437,6 +437,7 @@ namespace {
     struct VoiceOut {
         GroupVoiceRoute::E route = GroupVoiceRoute::NOT_CONTROLLED;    //!< Route.
         GroupVoiceDecision decision;                                    //!< Decision.
+        size_t deferred = 0U;                                           //!< Messages the frame held back until after its hops.
 
         /**
          * @brief Gets whether a hop goes to a link.
@@ -481,6 +482,10 @@ namespace {
 
         VoiceOut out;
         out.route = node.calls.routeVoice(frame, net.now, out.decision);
+
+        // the caller writes the frame on every hop and then runs what the frame held back
+        out.deferred = out.decision.afterFrame.size();
+        runActions(out.decision.afterFrame);
         net.pump();
         return out;
     }
@@ -637,6 +642,136 @@ TEST_CASE("Group call set up by a serving FNE invites the other servings and fan
     CHECK(voice(star.net, star.s2, star.s2Up, true, stream, SUID()).route == GroupVoiceRoute::DROP);
     CHECK(star.home.calls.homeCallCount() == 1U);
     CHECK(star.s1.denials.empty());
+}
+
+TEST_CASE("Group call terminator is written on every hop before the message that ends the talk spurt there", "[p25][fne][roaming][grpcall][terminator]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+    star.join(star.s3);
+    const uint32_t stream = star.s1Talks();
+    REQUIRE(voice(star.net, star.s1, P25RoamingLink{ TALKER_PEER, false }, false, stream, star.s1.unit(0x7D1U)).route == GroupVoiceRoute::FORWARD);
+    REQUIRE(voice(star.net, star.home, star.homeToS1, true, stream, SUID()).route == GroupVoiceRoute::FORWARD);
+
+    // the serving FNE routes the talker's terminator: the end of the talk spurt toward the group home is held back for
+    //  the caller to run once the terminator is written
+    GroupVoiceFrame frame;
+    frame.ingress = P25RoamingLink{ TALKER_PEER, false };
+    frame.streamId = stream;
+    frame.sgid = SG;
+    frame.talker = star.s1.unit(0x7D1U);
+    frame.terminator = true;
+    GroupVoiceDecision servingDecision;
+    REQUIRE(star.s1.calls.routeVoice(frame, star.net.now, servingDecision) == GroupVoiceRoute::FORWARD);
+    star.net.pump();
+    CHECK(servingDecision.afterFrame.size() == 1U);
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_END, star.s1Up) == 0U);
+
+    // the group home still holds the talk spurt when the terminator arrives: its own sites and the other servings get
+    //  it; its own end of the talk spurt toward them is held back the same way
+    GroupVoiceFrame atHome;
+    atHome.ingress = star.homeToS1;
+    atHome.ingressFne = true;
+    atHome.streamId = stream;
+    atHome.sgid = SG;
+    atHome.terminator = true;
+    GroupVoiceDecision homeDecision;
+    REQUIRE(star.home.calls.routeVoice(atHome, star.net.now, homeDecision) == GroupVoiceRoute::FORWARD);
+    star.net.pump();
+    CHECK(homeDecision.deliverLocal);
+    CHECK(homeDecision.talker == star.s1.unit(0x7D1U));
+    CHECK(homeDecision.afterFrame.size() == 2U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS2) == 0U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS3) == 0U);
+
+    // a listening serving still carries the talk spurt when the terminator reaches it
+    VoiceOut out = voice(star.net, star.s2, star.s2Up, true, stream, SUID(), 0U, true);
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.hasHop(P25RoamingLink{ TALKER_PEER, false }));
+    CHECK(out.hasHop(P25RoamingLink{ LISTENER_PEER, false }));
+
+    // the caller has written the terminator on every hop: now the talk spurt ends everywhere
+    runActions(servingDecision.afterFrame);
+    runActions(homeDecision.afterFrame);
+    star.net.pump();
+    CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_PTT_END, star.s1Up) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS2) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS3) == 1U);
+
+    // and nothing of the talk spurt is carried afterward; a talker of another serving may take the floor
+    CHECK(voice(star.net, star.s2, star.s2Up, true, stream, SUID()).route == GroupVoiceRoute::DROP);
+    CHECK(voice(star.net, star.home, star.homeToS1, true, stream, SUID()).route == GroupVoiceRoute::DROP);
+    voice(star.net, star.s2, P25RoamingLink{ TALKER_PEER, false }, false, 0x5200U, star.s2.unit(0x7D1U));
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS2) == 1U);
+}
+
+TEST_CASE("Group call terminator of a talker at the group home reaches the servings before the end of the talk spurt", "[p25][fne][roaming][grpcall][terminator]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+    voice(star.net, star.home, P25RoamingLink{ HOME_SITE, false }, false, 0x7100U, star.home.unit(0x0BB8U));
+    voice(star.net, star.home, P25RoamingLink{ HOME_SITE, false }, false, 0x7100U, star.home.unit(0x0BB8U));
+
+    // the home's own talker ends: the servings are told only after the terminator is written toward them
+    GroupVoiceFrame frame;
+    frame.ingress = P25RoamingLink{ HOME_SITE, false };
+    frame.streamId = 0x7100U;
+    frame.sgid = SG;
+    frame.talker = star.home.unit(0x0BB8U);
+    frame.terminator = true;
+    GroupVoiceDecision decision;
+    REQUIRE(star.home.calls.routeVoice(frame, star.net.now, decision) == GroupVoiceRoute::FORWARD);
+    star.net.pump();
+    CHECK(decision.hops.size() == 2U);
+    CHECK(decision.afterFrame.size() == 2U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS1) == 0U);
+
+    // each serving still carries the talk spurt at that point
+    for (Node* serving : { &star.s1, &star.s2 }) {
+        const P25RoamingLink up = (serving == &star.s1) ? star.s1Up : star.s2Up;
+        const VoiceOut out = voice(star.net, *serving, up, true, 0x7100U, SUID(), 0U, true);
+        REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+        CHECK(out.decision.talker == star.home.unit(0x0BB8U));
+    }
+
+    runActions(decision.afterFrame);
+    star.net.pump();
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS1) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS2) == 1U);
+    CHECK(voice(star.net, star.s1, star.s1Up, true, 0x7100U, SUID()).route == GroupVoiceRoute::DROP);
+}
+
+TEST_CASE("Group call terminator lost toward the group home: the end of the talk spurt alone ends it everywhere", "[p25][fne][roaming][grpcall][terminator]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+    star.join(star.s3);
+    const uint32_t stream = star.s1Talks();
+    REQUIRE(voice(star.net, star.s1, P25RoamingLink{ TALKER_PEER, false }, false, stream, star.s1.unit(0x7D1U)).route == GroupVoiceRoute::FORWARD);
+    REQUIRE(voice(star.net, star.home, star.homeToS1, true, stream, SUID()).route == GroupVoiceRoute::FORWARD);
+
+    // the terminator is routed and held, but never reaches the group home: only the end of the talk spurt does
+    GroupVoiceFrame frame;
+    frame.ingress = P25RoamingLink{ TALKER_PEER, false };
+    frame.streamId = stream;
+    frame.sgid = SG;
+    frame.talker = star.s1.unit(0x7D1U);
+    frame.terminator = true;
+    GroupVoiceDecision decision;
+    REQUIRE(star.s1.calls.routeVoice(frame, star.net.now, decision) == GroupVoiceRoute::FORWARD);
+    runActions(decision.afterFrame);
+    star.net.pump();
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS2) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_END, star.homeToS3) == 1U);
+
+    // the floor is free and the talk spurt is carried nowhere; a late copy of the terminator is dropped as before
+    CHECK(voice(star.net, star.s2, star.s2Up, true, stream, SUID()).route == GroupVoiceRoute::DROP);
+    CHECK(voice(star.net, star.home, star.homeToS1, true, stream, SUID(), 0U, true).route == GroupVoiceRoute::DROP);
+    voice(star.net, star.s3, P25RoamingLink{ TALKER_PEER, false }, false, 0x5300U, star.s3.unit(0x7D1U));
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS3) == 1U);
 }
 
 TEST_CASE("Group home refuses a setup from a serving it has not registered and the serving registers again", "[p25][fne][roaming][grpcall]")
@@ -2084,4 +2219,101 @@ TEST_CASE("Confirmed groups are configured per group and absent means unconfirme
         CHECK_FALSE(config.setConfirmedGroups({ group }));
         CHECK(config.confirmedSetupTime(4001U) == 50U);
     }
+}
+
+TEST_CASE("Transit FNE relays the terminator of a talk spurt before the end of it, and the end alone when the terminator is lost",
+    "[p25][fne][roaming][grpcall][transit][terminator]")
+{
+    Net net;
+    Node& home = net.add(SYS_HOME);
+    Node& transit = net.add(SYS_TRANSIT);
+    Node& s1 = net.add(SYS_S1);
+    Node& s2 = net.add(SYS_S2);
+    home.groups[SG.groupId] = profileOf();
+    std::vector<P25RoamingGroupSystem> systems;
+    for (uint32_t sys : { SYS_S1, SYS_S2 }) {
+        P25RoamingGroupSystem allowed;
+        allowed.netId = WACN;
+        allowed.sysId = sys;
+        allowed.talkgroups = { SG.groupId };
+        systems.push_back(allowed);
+    }
+    home.mobility.setGroupSystems(systems);
+    P25RoamingPeerSystem relay;
+    relay.peerId = 2005U;
+    relay.netId = WACN;
+    relay.sysId = SYS_TRANSIT;
+    relay.behind = { RfssIdentity{ WACN, SYS_S1, 0x00U } };
+    home.mobility.setPinnedSystems({ relay });
+
+    net.connect(home, 2005U, transit);
+    net.connect(transit, 2101U, s1);
+    net.connect(home, 2002U, s2);
+    const P25RoamingLink homeToTransit = { 2005U, false };
+    const P25RoamingLink transitUp = { 2005U, true };
+    const P25RoamingLink transitToS1 = { 2101U, false };
+    const P25RoamingLink s1Up = { 2101U, true };
+    const P25RoamingLink homeToS2 = { 2002U, false };
+    const P25RoamingLink s2Up = { 2002U, true };
+
+    for (Node* node : { &s1, &s2 }) {
+        REQUIRE(node->mobility.groupAffiliation(SG, TALKER_PEER, 0x0007D1U, net.now));
+        net.pump();
+    }
+
+    GroupVoiceFrame frame;
+    frame.ingress = P25RoamingLink{ TALKER_PEER, false };
+    frame.sgid = SG;
+    frame.terminator = true;
+
+    // a spurt whose terminator arrives: it crosses the transit FNE and reaches the home's sites and the other serving
+    //  while each still carries the talk spurt, and the end of the talk spurt follows it on every link
+    voice(net, s1, P25RoamingLink{ TALKER_PEER, false }, false, 0x8100U, s1.unit(0x7D1U));
+    REQUIRE(voice(net, s1, P25RoamingLink{ TALKER_PEER, false }, false, 0x8100U, s1.unit(0x7D1U)).route == GroupVoiceRoute::FORWARD);
+    frame.streamId = 0x8100U;
+    frame.talker = s1.unit(0x7D1U);
+    GroupVoiceDecision servingDecision;
+    REQUIRE(s1.calls.routeVoice(frame, net.now, servingDecision) == GroupVoiceRoute::FORWARD);
+    net.pump();
+    CHECK(servingDecision.afterFrame.size() == 1U);
+    CHECK(count(s1, NET_SUBFUNC::ROAM_GRP_PTT_END, s1Up) == 0U);
+
+    VoiceOut out = voice(net, transit, transitToS1, true, 0x8100U, SUID(), 0U, true);
+    REQUIRE(out.route == GroupVoiceRoute::FORWARD);
+    CHECK(out.hasHop(transitUp));
+    GroupVoiceFrame atHome = frame;
+    atHome.ingress = homeToTransit;
+    atHome.ingressFne = true;
+    atHome.talker = SUID();
+    GroupVoiceDecision homeDecision;
+    REQUIRE(home.calls.routeVoice(atHome, net.now, homeDecision) == GroupVoiceRoute::FORWARD);
+    CHECK(homeDecision.deliverLocal);
+    CHECK(homeDecision.afterFrame.size() == 1U);
+    bool towardS2 = false;
+    for (const GroupVoiceHop& hop : homeDecision.hops) {
+        towardS2 = towardS2 || hop.link == homeToS2;
+    }
+    CHECK(towardS2);
+    out = voice(net, s2, s2Up, true, 0x8100U, SUID(), 0U, true);
+    CHECK(out.route == GroupVoiceRoute::FORWARD);
+    runActions(homeDecision.afterFrame);
+
+    runActions(servingDecision.afterFrame);
+    net.pump();
+    CHECK(count(s1, NET_SUBFUNC::ROAM_GRP_PTT_END, s1Up) == 1U);
+    CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_PTT_END, transitUp) == 1U);
+    CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_END, homeToS2) == 1U);
+
+    // the next spurt loses its terminator on the way: only the end of the talk spurt crosses the transit FNE, and it
+    //  still ends the talk spurt at the group home and at the other serving
+    voice(net, s1, P25RoamingLink{ TALKER_PEER, false }, false, 0x8200U, s1.unit(0x7D1U));
+    REQUIRE(voice(net, s1, P25RoamingLink{ TALKER_PEER, false }, false, 0x8200U, s1.unit(0x7D1U)).route == GroupVoiceRoute::FORWARD);
+    frame.streamId = 0x8200U;
+    GroupVoiceDecision lostDecision;
+    REQUIRE(s1.calls.routeVoice(frame, net.now, lostDecision) == GroupVoiceRoute::FORWARD);
+    runActions(lostDecision.afterFrame);
+    net.pump();
+    CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_END, homeToS2) == 2U);
+    CHECK(voice(net, home, homeToTransit, true, 0x8200U, SUID()).route == GroupVoiceRoute::DROP);
+    CHECK(voice(net, s2, s2Up, true, 0x8200U, SUID()).route == GroupVoiceRoute::DROP);
 }

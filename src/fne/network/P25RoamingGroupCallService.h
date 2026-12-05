@@ -104,6 +104,11 @@ namespace network
         roaming::SGID sgid;                             //!< Group of the call.
         roaming::SUID talker;                           //!< Talker of the talk spurt; all zero when unknown.
         std::vector<GroupVoiceHop> hops;                //!< Links that carry the frame besides the local path.
+        ActionList afterFrame;                          //!< Group call messages a terminator causes (the end of the talk
+                                                        //!<  spurt toward the other segments); the caller runs them with
+                                                        //!<  runActions() once the frame is written on every hop, so the
+                                                        //!<  terminator reaches a link before the message that ends the
+                                                        //!<  talk spurt there.
     };
 
     // ---------------------------------------------------------------------------
@@ -209,7 +214,8 @@ namespace network
          * @brief Maps one group voice frame to group call control.
          * @param frame Frame.
          * @param nowMs Current time in milliseconds.
-         * @param[out] decision Hops and local delivery for a FORWARD result.
+         * @param[out] decision Hops and local delivery for a FORWARD result; for a terminator it also holds the group
+         *  call messages the caller runs after it has written the frame on every hop.
          * @returns GroupVoiceRoute::E Route.
          */
         GroupVoiceRoute::E routeVoice(const GroupVoiceFrame& frame, uint64_t nowMs, GroupVoiceDecision& decision);

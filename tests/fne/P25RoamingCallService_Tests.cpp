@@ -1387,7 +1387,16 @@ TEST_CASE("Roaming call control forwards voice only along the call and drops voi
     const CallMessage setup = hostSetup(chain.hostS1, X, Y);
     const CallMessage atCalled = reachCalled(chain, setup);
     chain.hostS2.send(success(atCalled));
+
+    // a call that is not yet established carries nothing; once it is, voice (a terminator included, which has no
+    //  unit-to-unit flag to tell it from a group call's) is the call's only from either party's own side
+    CHECK_FALSE(chain.s1.calls.carries(chain.hostS1.link, X.unitId, Y.unitId));
     chain.hostS1.send(confirm(setup));
+    CHECK(chain.s1.calls.carries(chain.hostS1.link, X.unitId, Y.unitId));
+    CHECK(chain.s2.calls.carries(chain.hostS2.link, Y.unitId, X.unitId));
+    CHECK_FALSE(chain.s2.calls.carries(chain.hostS2.link, X.unitId, Y.unitId));
+    CHECK_FALSE(chain.s1.calls.carries(chain.hostS1.link, X.unitId, 0x000123U));
+    CHECK_FALSE(chain.s1.calls.carries(P25RoamingLink{ 5001U, true }, X.unitId, Y.unitId));
 
     CallVoiceHop hop;
     // the calling party's voice from its site goes toward its home
