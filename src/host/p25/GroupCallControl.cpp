@@ -319,6 +319,27 @@ void GroupCallControl::processNetwork(uint8_t subFunc, const uint8_t* data, uint
         }
     }
 
+    // A group of this system is held by this FNE as the group home for a confirmed call (BACA 6.6.1.1): the request
+    //  went out as a plain GRANT_REQ, which keeps no pending request here. The talker is named as that GRANT_REQ named
+    //  it: a unit of this system by this system's identity, a roaming unit by its home identity.
+    const bool ownGroup = msg.sgid.netId == m_p25->m_siteData.netId() && msg.sgid.sysId == m_p25->m_siteData.sysId();
+    if (!found && ownGroup && msg.sgid.groupId != 0U) {
+        const bool ownTalker = msg.talker.netId == msg.sgid.netId && msg.talker.sysId == msg.sgid.sysId;
+        const uint32_t srcId = ownTalker ? msg.talker.unitId : m_p25->networkSourceToAir(msg.talker);
+        if (srcId == 0U) {
+            LogWarning(LOG_NET, "P25 ROAMING GROUP CALL, floor wait for talkgroup %u names roaming unit $%05X.$%03X.%u not registered here, dropped",
+                msg.sgid.groupId, msg.talker.netId, msg.talker.sysId, msg.talker.unitId);
+            return;
+        }
+
+        LogInfoEx(LOG_RF, P25_TSDU_STR ", IOSP_GRP_VCH (Group Voice Channel Request), confirmed call held by the FNE, queued, srcId = %u, dstId = %u",
+            srcId, msg.sgid.groupId);
+        if (m_p25->m_enableControl) {
+            m_p25->m_control->writeRF_TSDU_Queue(srcId, msg.sgid.groupId, ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL, TSBKO::IOSP_GRP_VCH, true, true, true);
+        }
+        return;
+    }
+
     if (!found) {
         LogWarning(LOG_NET, "P25 ROAMING GROUP CALL, floor wait for group $%05X.$%03X.$%04X without a pending request, srcId = %u, dropped",
             msg.sgid.netId, msg.sgid.sysId, msg.sgid.groupId, msg.talker.unitId);
@@ -361,7 +382,7 @@ void GroupCallControl::clockRfStatus(uint32_t ms)
     }
 
     m_rfElapsedMs += ms;
-    const bool available = m_p25->m_affiliations->rfCh()->isRFChAvailable();
+    const bool available = rfAvailable();
     if (m_rfSent && available == m_rfReported && m_rfElapsedMs < GROUP_CALL_RF_STATUS_REFRESH_MS) {
         return;
     }
@@ -382,6 +403,30 @@ void GroupCallControl::clockRfStatus(uint32_t ms)
         m_rfReported = available;
         m_rfElapsedMs = 0U;
     }
+}
+
+/* Gets whether this host could grant a new group voice channel now. */
+
+bool GroupCallControl::rfAvailable() const
+{
+    if (!m_p25->m_affiliations->rfCh()->isRFChAvailable()) {
+        return false;
+    }
+
+    // A control channel host that also carries voice grants only while its one RF channel carries no RF or network
+    //  traffic, as ControlSignaling::writeRF_TSDU_Grant() checks it. The talkgroup hang is left out: it refuses only
+    //  another group, and this report names no group.
+    if (!m_p25->m_dedicatedControl) {
+        if (m_p25->m_rfState != RS_RF_LISTENING && m_p25->m_rfState != RS_RF_DATA) {
+            return false;
+        }
+
+        if (m_p25->m_netState != RS_NET_IDLE) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 /* Denies a group voice request on air. */

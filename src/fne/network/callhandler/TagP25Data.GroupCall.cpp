@@ -235,6 +235,30 @@ void TagP25Data::writeGroupHomeFloorGranted(const SGID& sgid, const SUID& talker
     }
 }
 
+/* Grants a grant request of one of this system's sites that roaming group call control held for a confirmed call. */
+
+void TagP25Data::writeGroupHomeRequestGranted(uint32_t peerId, const SGID& sgid, const SUID& talker, uint8_t serviceOptions)
+{
+    // a unit of this system is named by its Unit ID alone; a roamer by its home identity, as in its grant request
+    const bool roamer = talker.netId != m_network->m_roamingConfig.netId() || talker.sysId != m_network->m_roamingConfig.sysId();
+    const uint32_t netId = roamer ? talker.netId : 0U;
+    const uint32_t sysId = roamer ? talker.sysId : 0U;
+
+    // the group may have been granted otherwise while the request was held; the held request is then not granted
+    if (m_network->m_globalAff->isGranted(sgid.groupId) ||
+        !m_network->m_globalAff->grantCh(sgid.groupId, talker.unitId, peerId, fne_lookups::GRANT_TIMER_TIMEOUT, true)) {
+        LogWarning(LOG_P25, "P25 ROAMING GROUP CALL, PEER %u held grant request not granted, group already granted, srcId = %u, dstId = %u",
+            peerId, talker.unitId, sgid.groupId);
+        return;
+    }
+
+    LogInfoEx(LOG_P25, "P25 ROAMING GROUP CALL, PEER %u held grant request granted, srcId = %u, dstId = %u", peerId, talker.unitId, sgid.groupId);
+    const uint8_t partyFlags = roamer ? NET_CTRL_SRC_SUID : 0U;
+    for (const auto& peer : m_network->peersSnapshot()) {
+        write_TSDU_Grant(peer.first, talker.unitId, sgid.groupId, serviceOptions, true, peer.first == peerId, netId, sysId, partyFlags);
+    }
+}
+
 // ---------------------------------------------------------------------------
 //  Private Class Members
 // ---------------------------------------------------------------------------

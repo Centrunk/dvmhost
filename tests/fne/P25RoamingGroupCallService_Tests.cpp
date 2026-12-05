@@ -181,6 +181,29 @@ namespace {
             (void)serviceOptions;
             homeGrants.push_back(std::make_pair(sgid, talker));
         }
+        /**
+         * @brief Records a held grant request of an own site that the group home granted.
+         * @param peerId Host peer.
+         * @param sgid Group.
+         * @param talker Talker.
+         * @param serviceOptions Service options.
+         */
+        void groupHomeRequestGranted(uint32_t peerId, const SGID& sgid, const SUID& talker, uint8_t serviceOptions) override
+        {
+            (void)sgid;
+            (void)serviceOptions;
+            requestGrants.push_back(FloorAnswer{ peerId, talker });
+        }
+        /**
+         * @brief Answers the own sites holding a group from the site table.
+         * @param groupId Group ID.
+         * @returns std::vector<uint32_t> Host peers.
+         */
+        std::vector<uint32_t> groupHomeSites(uint32_t groupId) override
+        {
+            auto it = sites.find(groupId);
+            return (it != sites.end()) ? it->second : std::vector<uint32_t>();
+        }
 
         /**
          * @brief Gets an own unit of this node's system.
@@ -198,6 +221,8 @@ namespace {
         std::vector<FloorAnswer> denials;
         std::vector<FloorAnswer> grants;
         std::vector<std::pair<SGID, SUID>> homeGrants;
+        std::vector<FloorAnswer> requestGrants;
+        std::map<uint32_t, std::vector<uint32_t>> sites;
         //! Called with the Group ID from findHomeGroup(), which group call control calls without its lock.
         std::function<void(uint32_t)> inFindGroup;
     };
@@ -2218,6 +2243,16 @@ TEST_CASE("Confirmed groups are configured per group and absent means unconfirme
         group.setupTime = 0U;
         CHECK_FALSE(config.setConfirmedGroups({ group }));
         CHECK(config.confirmedSetupTime(4001U) == 50U);
+
+        // BACA-B-2 3.8.1.7: 1 to 32766 tenths of a second, 32767 infinite, anything above refused
+        for (uint16_t setupTime : { (uint16_t)1U, (uint16_t)32766U, ROAM_GRP_CCSETUPT_INFINITE }) {
+            group.setupTime = setupTime;
+            REQUIRE(config.setConfirmedGroups({ group }));
+            CHECK(config.confirmedSetupTime(4001U) == setupTime);
+        }
+        group.setupTime = 32768U;
+        CHECK_FALSE(config.setConfirmedGroups({ group }));
+        CHECK(config.confirmedSetupTime(4001U) == ROAM_GRP_CCSETUPT_INFINITE);
     }
 }
 
@@ -2316,4 +2351,311 @@ TEST_CASE("Transit FNE relays the terminator of a talk spurt before the end of i
     CHECK(count(home, NET_SUBFUNC::ROAM_GRP_PTT_END, homeToS2) == 2U);
     CHECK(voice(net, home, homeToTransit, true, 0x8200U, SUID()).route == GroupVoiceRoute::DROP);
     CHECK(voice(net, s2, s2Up, true, 0x8200U, SUID()).route == GroupVoiceRoute::DROP);
+}
+
+// ---------------------------------------------------------------------------
+//  Confirmed group calls at the group home's own sites
+// ---------------------------------------------------------------------------
+
+namespace {
+    /** @brief Host link of the group home's own site holding the group. */
+    const P25RoamingLink HOME_HOST = { HOME_SITE, false };
+
+    /**
+     * @brief Raises the group home's own site host link and lists it as holding a member of SG.
+     * @param star Star.
+     */
+    void homeSiteUp(Star& star)
+    {
+        hostUp(star.home, HOME_SITE);
+        star.home.sites[SG.groupId] = { HOME_SITE };
+    }
+} // namespace
+
+TEST_CASE("Confirmed group call: a grant request at the group home's own site is held, queued at its host, then granted",
+    "[p25][fne][roaming][grpcall][confirmed][homesite]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+    homeSiteUp(star);
+    hostRf(star.net, star.s1, TALKER_PEER, false);
+
+    const SUID talker = star.home.unit(0x0BB8U);
+    REQUIRE(star.home.calls.homeGrantRequest(HOME_SITE, SG, talker, 0U, star.net.now));
+    star.net.pump();
+
+    // the group home originates the call confirmed; S1 answers without RF, so the site's host queues its unit
+    CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS1).flags == ROAM_GRP_CALL_FLAG_CONFIRMED);
+    CHECK(last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s1Up).flags == ROAM_GRP_CALL_FLAG_CONFIRMED);
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT, HOME_HOST) == 1U);
+    const GroupCallMessage wait = last(star.home, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT, HOME_HOST);
+    CHECK(wait.sgid == SG);
+    CHECK(wait.talker == talker);
+
+    // hand-built: header (version 1, hop count 8), SGID $DEE00.$911.$0FA1 (this system's own group), talker
+    //  $DEE00.$911.3000 (an own unit named by this system's identity)
+    const std::vector<uint8_t> expected = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x0FU, 0xA1U,
+        0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x00U, 0x0BU, 0xB8U };
+    CHECK(sends(star.home, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT, HOME_HOST)[0U] == expected);
+    CHECK(star.home.requestGrants.empty());
+    CHECK(star.home.denials.empty());
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START) == 0U);
+
+    // the host repeating the request is held and queued again (BACA 7.9.1(3))
+    REQUIRE(star.home.calls.homeGrantRequest(HOME_SITE, SG, talker, 0U, star.net.now));
+    star.net.pump();
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT, HOME_HOST) == 2U);
+
+    // S1's host gains a channel: the call starts and the held request is granted
+    hostRf(star.net, star.s1, TALKER_PEER, true);
+    star.net.clock(100U);
+    REQUIRE(star.home.requestGrants.size() == 1U);
+    CHECK(star.home.requestGrants[0U].peerId == HOME_SITE);
+    CHECK(star.home.requestGrants[0U].talker == talker);
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS1) == 1U);
+    const GroupCallMessage start = last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS1);
+    CHECK(start.talker == talker);
+
+    // the talker's voice, under its host's own stream ID, reaches S1 under the talk spurt's stream ID
+    VoiceOut out = voice(star.net, star.home, HOME_HOST, false, 0x7100U, talker);
+    CHECK(out.route == GroupVoiceRoute::FORWARD);
+    REQUIRE(out.decision.hops.size() == 1U);
+    CHECK(out.decision.hops[0U].link == star.homeToS1);
+    CHECK(out.decision.hops[0U].streamId == start.streamId);
+    CHECK(voice(star.net, star.home, HOME_HOST, false, 0x7100U, talker).route == GroupVoiceRoute::FORWARD);
+
+    // once the call started, a request is left to the caller (no re-check, BACA 6.6.1.3.1(4))
+    hostRf(star.net, star.s1, TALKER_PEER, false);
+    star.net.clock(100U);
+    CHECK_FALSE(star.home.calls.homeGrantRequest(HOME_SITE, SG, star.home.unit(0x0BB9U), 0U, star.net.now));
+}
+
+TEST_CASE("Confirmed group call: a grant request at the group home's own site is left to the caller when nothing is confirmed or RF suffices",
+    "[p25][fne][roaming][grpcall][confirmed][homesite]")
+{
+    SECTION("Unconfirmed_Group") {
+        Star star(profileOf(), true);
+        confirmedJoin(star, star.s1);
+        homeSiteUp(star);
+        CHECK_FALSE(star.home.calls.homeGrantRequest(HOME_SITE, SG, star.home.unit(0x0BB8U), 0U, star.net.now));
+        CHECK(star.home.calls.homeCallCount() == 0U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP) == 0U);
+    }
+
+    SECTION("No_Serving_Registered") {
+        Star star(confirmedProfile(), true);
+        homeSiteUp(star);
+        CHECK_FALSE(star.home.calls.homeGrantRequest(HOME_SITE, SG, star.home.unit(0x0BB8U), 0U, star.net.now));
+        CHECK(star.home.calls.homeCallCount() == 0U);
+    }
+
+    SECTION("RF_Sufficient_At_Once") {
+        Star star(confirmedProfile(), true);
+        confirmedJoin(star, star.s1);
+        homeSiteUp(star);
+        const SUID talker = star.home.unit(0x0BB8U);
+
+        // the segment must answer first: the first request is held, the second finds the call started
+        REQUIRE(star.home.calls.homeGrantRequest(HOME_SITE, SG, talker, 0U, star.net.now));
+        star.net.pump();
+        CHECK(star.home.requestGrants.size() == 1U);
+        CHECK_FALSE(star.home.calls.homeGrantRequest(HOME_SITE, SG, talker, 0U, star.net.now));
+    }
+}
+
+TEST_CASE("Confirmed group call: at Tgchstartconfirmed expiry a held own-site request is granted, or denied busy when another is preferred",
+    "[p25][fne][roaming][grpcall][confirmed][homesite]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+    homeSiteUp(star);
+    hostRf(star.net, star.s1, LISTENER_PEER, false);
+    const SUID talker = star.home.unit(0x0BB8U);
+    REQUIRE(star.home.calls.homeGrantRequest(HOME_SITE, SG, talker, 0U, star.net.now));
+    star.net.pump();
+
+    SECTION("Alone_Granted") {
+        advance(star.net, 1800U);
+        CHECK(star.home.requestGrants.empty());
+        advance(star.net, 300U);
+        REQUIRE(star.home.requestGrants.size() == 1U);
+        CHECK(star.home.requestGrants[0U].peerId == HOME_SITE);
+        CHECK(star.home.denials.empty());
+    }
+
+    SECTION("Emergency_Preferred") {
+        // a later emergency request on the call set up confirmed is held too, then preferred (BACA 7.9.1)
+        s1Asks(star, ROAM_GRP_SVC_EMERGENCY);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+        advance(star.net, 2100U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+        CHECK(star.home.requestGrants.empty());
+        REQUIRE(star.home.denials.size() == 1U);
+        CHECK(star.home.denials[0U].peerId == HOME_SITE);
+        CHECK(star.home.denials[0U].talker == talker);
+        CHECK(star.home.denials[0U].reason == GroupPttDeny::BUSY);
+    }
+}
+
+TEST_CASE("Confirmed group call: the group home's own site with a member counts in the RF resources, one without does not",
+    "[p25][fne][roaming][grpcall][confirmed][homesite]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+    homeSiteUp(star);
+
+    SECTION("Member_Site_Busy_Holds") {
+        hostRf(star.net, star.home, HOME_SITE, false);
+        s1Asks(star);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+
+        // the site's host gains a channel: the next clock starts the call
+        hostRf(star.net, star.home, HOME_SITE, true);
+        star.net.clock(100U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+        CHECK(star.s1.grants.size() == 1U);
+    }
+
+    SECTION("Site_Without_Members_Does_Not_Hold") {
+        hostUp(star.home, HOME_SITE + 1U);
+        hostRf(star.net, star.home, HOME_SITE + 1U, false);
+        s1Asks(star);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT) == 0U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    }
+}
+
+TEST_CASE("Confirmed group call: a serving reports RF available while every site holding a member has a channel",
+    "[p25][fne][roaming][grpcall][confirmed]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+
+    // a third host of S1 with no member of SG is busy: it does not count
+    hostUp(star.s1, 103U);
+    hostRf(star.net, star.s1, 103U, false);
+    s1Asks(star);
+    CHECK(last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up).flags == (ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_RF_AVAILABLE));
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT) == 0U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+}
+
+TEST_CASE("Confirmed group call: a talker at the group home's own site that starts by voice is held and its voice dropped until the call starts",
+    "[p25][fne][roaming][grpcall][confirmed][homesite]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+    homeSiteUp(star);
+    hostRf(star.net, star.s1, TALKER_PEER, false);
+    const SUID talker = star.home.unit(0x0BB8U);
+
+    CHECK(voice(star.net, star.home, HOME_HOST, false, 0x7100U, talker).route == GroupVoiceRoute::DROP);
+    CHECK(voice(star.net, star.home, HOME_HOST, false, 0x7100U, talker).route == GroupVoiceRoute::DROP);
+    CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS1).flags == ROAM_GRP_CALL_FLAG_CONFIRMED);
+
+    // a site that granted on its own has no request to queue
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT) == 0U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START) == 0U);
+
+    SECTION("Started") {
+        hostRf(star.net, star.s1, TALKER_PEER, true);
+        star.net.clock(100U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START, star.homeToS1) == 1U);
+        VoiceOut out = voice(star.net, star.home, HOME_HOST, false, 0x7100U, talker);
+        CHECK(out.route == GroupVoiceRoute::FORWARD);
+        REQUIRE(out.decision.hops.size() == 1U);
+        CHECK(out.decision.hops[0U].streamId == 0x7100U);
+        CHECK(star.home.denials.empty());
+    }
+
+    SECTION("Ended_Before_Start") {
+        voice(star.net, star.home, HOME_HOST, false, 0x7100U, talker, 0U, true);
+        advance(star.net, 2500U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_START) == 0U);
+        CHECK(star.home.denials.empty());
+    }
+}
+
+TEST_CASE("Confirmed group call: a later request while the call is held is held as well, and the earlier one wins at the start",
+    "[p25][fne][roaming][grpcall][confirmed]")
+{
+    Star star(confirmedProfile(), true);
+    confirmedJoin(star, star.s1);
+    confirmedJoin(star, star.s2);
+    hostRf(star.net, star.s2, LISTENER_PEER, false);
+
+    s1Asks(star);
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+    REQUIRE(star.s2.calls.grantRequest(TALKER_PEER, SG, star.s2.unit(0x7D3U), 0U, star.net.now));
+    star.net.pump();
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS2) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+
+    hostRf(star.net, star.s2, LISTENER_PEER, true);
+    star.net.clock(100U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS2) == 1U);
+    CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS2).reason == GroupPttDeny::BUSY);
+    CHECK(star.s1.grants.size() == 1U);
+}
+
+TEST_CASE("Confirmed group call: an emergency talk spurt that starts the call is set up unconfirmed by either end",
+    "[p25][fne][roaming][grpcall][confirmed][emergency]")
+{
+    SECTION("Serving_Elects_Unconfirmed") {
+        Star star(confirmedProfile(), true);
+        confirmedJoin(star, star.s1);
+        confirmedJoin(star, star.s2);
+        hostRf(star.net, star.s2, LISTENER_PEER, false);
+
+        s1Asks(star, ROAM_GRP_SVC_EMERGENCY);
+        CHECK(last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up).flags == ROAM_GRP_CALL_FLAG_RF_AVAILABLE);
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2).flags == 0U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT) == 0U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+        CHECK(star.s1.grants.size() == 1U);
+    }
+
+    SECTION("Older_Link_Keeps_Its_Bytes") {
+        // a link without the confirmed procedures keeps the setup as before: the confirmed flag from the profile
+        Star star(confirmedProfile(), false);
+        star.join(star.s1);
+        s1Asks(star, ROAM_GRP_SVC_EMERGENCY);
+        CHECK(last(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.s1Up).flags == (ROAM_GRP_CALL_FLAG_CONFIRMED | ROAM_GRP_CALL_FLAG_RF_AVAILABLE));
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
+    }
+
+    SECTION("Group_Home_Elects_Unconfirmed") {
+        Star star(confirmedProfile(), true);
+        confirmedJoin(star, star.s1);
+        homeSiteUp(star);
+        hostRf(star.net, star.s1, TALKER_PEER, false);
+
+        CHECK_FALSE(star.home.calls.homeGrantRequest(HOME_SITE, SG, star.home.unit(0x0BB8U), ROAM_GRP_SVC_EMERGENCY, star.net.now));
+        star.net.pump();
+        CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS1).flags == 0U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT) == 0U);
+        CHECK(star.home.denials.empty());
+    }
+}
+
+TEST_CASE("Confirmed group call setup time keeps the BACA-B-2 range in the profile and expires after one tenth of a second at its minimum",
+    "[p25][fne][roaming][grpcall][confirmed]")
+{
+    GroupServiceProfile profile = confirmedProfile(ROAM_GRP_CCSETUPT_INFINITE);
+    CHECK(profile.valid());
+    profile.ccSetupTime = 32768U;
+    CHECK_FALSE(profile.valid());
+
+    Star star(confirmedProfile(1U), true);
+    confirmedJoin(star, star.s1);
+    hostRf(star.net, star.s1, TALKER_PEER, false);
+    s1Asks(star);
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_WAIT, star.homeToS1) == 1U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT) == 0U);
+    advance(star.net, 200U);
+    CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
 }

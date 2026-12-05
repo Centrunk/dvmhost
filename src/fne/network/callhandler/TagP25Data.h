@@ -251,6 +251,17 @@ namespace network
             void writeGroupHomeFloorGranted(const network::roaming::SGID& sgid, const network::roaming::SUID& talker,
                 uint8_t serviceOptions);
             /**
+             * @brief Helper to grant a grant request of one of this system's sites on a group homed here that roaming
+             *  group call control held for a confirmed call: the grant is taken and every peer is given the group voice
+             *  grant, as processGrantReq() does for a request granted at once.
+             * @param peerId Host peer ID of the site (its control channel host).
+             * @param sgid Group homed in this system.
+             * @param talker Talker; a roamer is named by its home identity.
+             * @param serviceOptions Service options of the request.
+             */
+            void writeGroupHomeRequestGranted(uint32_t peerId, const network::roaming::SGID& sgid, const network::roaming::SUID& talker,
+                uint8_t serviceOptions);
+            /**
              * @brief Helper to show an emergency alarm or its cancellation from another system to this FNE's own peers as
              *  the inbound emergency alarm trunking block of a local alarm: to the host peers holding the group and to
              *  every console and SysView peer, once each. A group emergency cancellation is shown to the console and

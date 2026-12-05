@@ -23,6 +23,7 @@
 #include "fne/network/P25RoamingService.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <tuple>
@@ -151,6 +152,30 @@ namespace network
          * @param serviceOptions Service options of the talk spurt (ROAM_GRP_SVC_*).
          */
         virtual void groupHomeFloorGranted(const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions) = 0;
+        /**
+         * @brief Tells the group home that it granted a grant request of one of its own sites it had held for a confirmed
+         *  call, so that the request is now granted as a grant request of a group of this system is granted at once.
+         *  The default does nothing (an adapter that never holds a grant request).
+         * @param peerId Host peer ID of the site (its control channel host).
+         * @param sgid Group homed in this system.
+         * @param talker Talker.
+         * @param serviceOptions Service options of the request (ROAM_GRP_SVC_*).
+         */
+        virtual void groupHomeRequestGranted(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions)
+        {
+            (void)peerId; (void)sgid; (void)talker; (void)serviceOptions;
+        }
+        /**
+         * @brief Gets the host peers of the group home's own sites that hold at least one affiliation to a group homed
+         *  here; the sites a confirmed call waits for besides the other systems' segments. The default knows no site.
+         * @param groupId Group ID of a group homed in this system.
+         * @returns std::vector<uint32_t> Host peer IDs.
+         */
+        virtual std::vector<uint32_t> groupHomeSites(uint32_t groupId)
+        {
+            (void)groupId;
+            return std::vector<uint32_t>();
+        }
     };
 
     // ---------------------------------------------------------------------------
@@ -238,6 +263,20 @@ namespace network
          */
         bool grantRequest(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions, uint64_t nowMs);
         /**
+         * @brief Takes a grant request of one of the group home's own sites on a confirmed group homed here whose call
+         *  has not started (BACA 6.6.1.1, 6.6.1.3.1): sets the call up, then holds the request until RF resources are
+         *  sufficient or Tgchstartconfirmed expires, answering through P25RoamingGroupCallHost (groupHomeRequestGranted()
+         *  or groupFloorDenied()). Any other request is left to the caller.
+         * @param peerId Host peer ID of the site (its control channel host).
+         * @param sgid Group homed in this system.
+         * @param talker Talker by full SUID.
+         * @param serviceOptions Service options of the request (ROAM_GRP_SVC_*).
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if group call control answers the request later (held or denied); false if the caller
+         *  grants it now as before (no confirmed call to start, or RF resources sufficient at once).
+         */
+        bool homeGrantRequest(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions, uint64_t nowMs);
+        /**
          * @brief Gets the number of calls this FNE holds as group home.
          * @returns size_t Calls.
          */
@@ -273,6 +312,9 @@ namespace network
             uint8_t serviceOptions = 0U;                //!< Service options (ROAM_GRP_SVC_*).
             uint64_t lastVoiceMs = 0U;                  //!< Time of the last voice frame (or the grant) in milliseconds.
             bool voiceSeen = false;                     //!< Flag indicating a voice frame arrived since the grant.
+            uint32_t voiceStreamId = 0U;                //!< RTP stream ID of a talker's host voice at one of the group home's
+                                                        //!<  own sites; 0 until its first voice frame when its grant request
+                                                        //!<  started the talk spurt (streamId is then allocated here).
         };
 
         /**
@@ -305,7 +347,12 @@ namespace network
          * @ingroup fne_network
          */
         struct ConfirmWaiter {
-            uint64_t serving = 0U;                      //!< Packed serving RFSS identity of the requester.
+            bool local = false;                         //!< Flag indicating the requester is at one of the group home's own
+                                                        //!<  sites.
+            uint32_t peerId = 0U;                       //!< Host peer of a local requester (its control channel host).
+            bool grantRequest = false;                  //!< Flag indicating a local requester's grant request, rather than its
+                                                        //!<  voice, started the request.
+            uint64_t serving = 0U;                      //!< Packed serving RFSS identity of a remote requester.
             Spurt request;                              //!< Requested talk spurt.
         };
 
@@ -330,6 +377,9 @@ namespace network
             bool started = false;                       //!< Flag indicating a talk spurt of the call was granted; later
                                                         //!<  requests are arbitrated without the RF check (BACA
                                                         //!<  6.6.1.3.1(4)).
+            bool confirmed = false;                     //!< Flag indicating the call runs the confirmed procedures: the group
+                                                        //!<  has a g-ccsetupT and the call was not set up unconfirmed for an
+                                                        //!<  emergency talk spurt (BACA-B-1 6.6.1.1, 3.8.5.6).
             bool confirmWaiting = false;                //!< Flag indicating Tgchstartconfirmed runs.
             uint64_t confirmDeadlineMs = 0U;            //!< Tgchstartconfirmed expiry in milliseconds, or 0 when infinite.
             std::vector<ConfirmWaiter> waiters;         //!< Requests held while Tgchstartconfirmed runs, in arrival order.
@@ -567,27 +617,48 @@ namespace network
          */
         static uint8_t homeAdmission(const Spurt& request, const roaming::GroupServiceProfile& profile);
         /**
-         * @brief Gets whether every segment of a confirmed call is established with RF resources available; a segment
-         *  whose serving RFSS does not run the confirmed call procedures counts as ready once established.
+         * @brief Gets whether RF resources are sufficient for a confirmed call: every segment established, every segment
+         *  whose serving RFSS runs the confirmed call procedures reporting RF available (one that does not counts as
+         *  ready once established), and every own site of the group home that holds a member of the group not
+         *  reporting that it cannot grant a voice channel (caller holds m_mutex).
          * @param call Call.
+         * @param homeSites Host peers of the group home's own sites holding a member of the group.
          * @returns bool True if the call may start; otherwise, false.
          */
-        static bool homeReady(const HomeCall& call);
+        bool homeReady(const HomeCall& call, const std::vector<uint32_t>& homeSites) const;
         /**
-         * @brief Handles a PTT request of a confirmed call that has not started: holds it with GRP_PTT_WAIT and starts
-         *  Tgchstartconfirmed while RF resources are insufficient (BACA 6.6.1.3.1(3), 7.9.3(4)).
+         * @brief Finds the held request a new copy of a request repeats: a remote request by its serving RFSS and
+         *  stream ID, a local one by its host peer and talker.
+         * @param call Call.
+         * @param waiter Request.
+         * @returns ConfirmWaiter* Held request, or nullptr when there is none.
+         */
+        static ConfirmWaiter* findWaiter(HomeCall& call, const ConfirmWaiter& waiter);
+        /**
+         * @brief Tells a held requester that the decision is deferred: GRP_PTT_WAIT toward a serving RFSS, and
+         *  GRP_HOST_FLOOR_WAIT to an own site's host whose grant request is held when the host negotiated the confirmed
+         *  procedures; a talk spurt an own site's voice started has nobody to tell (caller holds m_mutex).
          * @param actions Deferred actions.
          * @param call Call.
-         * @param seg Requester's segment.
-         * @param servingKey Packed serving RFSS identity of the requester.
-         * @param request Requested talk spurt.
-         * @param profile Group service profile of the group.
-         * @param nowMs Current time in milliseconds.
-         * @returns bool True if the request is held (or was held before and is answered GRP_PTT_WAIT again); false if
-         *  it is to be arbitrated now.
+         * @param waiter Held request.
          */
-        bool homeConfirmHold(ActionList& actions, HomeCall& call, const HomeSegment& seg, uint64_t servingKey, const Spurt& request,
-            const roaming::GroupServiceProfile& profile, uint64_t nowMs);
+        void homeWaitAnswer(ActionList& actions, const HomeCall& call, const ConfirmWaiter& waiter) const;
+        /**
+         * @brief Handles a floor request of a confirmed call that has not started: holds it and starts
+         *  Tgchstartconfirmed while RF resources are insufficient (BACA 6.6.1.1, 6.6.1.3.1(3), 7.9.1(4)).
+         * @param actions Deferred actions.
+         * @param call Call.
+         * @param waiter Request, local or remote.
+         * @param confirmedRequester Flag indicating the requester runs the confirmed procedures (a remote requester's
+         *  segment negotiated them and was set up confirmed; an own site always).
+         * @param profile Group service profile of the group.
+         * @param homeSites Host peers of the group home's own sites holding a member of the group.
+         * @param nowMs Current time in milliseconds.
+         * @returns bool True if the request is held (or was held before and is answered with a wait again); false if it
+         *  is to be arbitrated now.
+         */
+        bool homeConfirmHold(ActionList& actions, HomeCall& call, const ConfirmWaiter& waiter, bool confirmedRequester,
+            const roaming::GroupServiceProfile& profile, const std::vector<uint32_t>& homeSites, uint64_t nowMs);
         /**
          * @brief Starts a confirmed call whose held requests may now be decided: when RF resources are sufficient, when
          *  Tgchstartconfirmed expires, or when a talk spurt was granted otherwise; one held request is arbitrated by
@@ -595,9 +666,17 @@ namespace network
          * @param actions Deferred actions.
          * @param call Call.
          * @param profile Group service profile of the group.
+         * @param homeSites Host peers of the group home's own sites holding a member of the group.
          * @param nowMs Current time in milliseconds.
          */
-        void homeConfirmCheck(ActionList& actions, HomeCall& call, const roaming::GroupServiceProfile& profile, uint64_t nowMs);
+        void homeConfirmCheck(ActionList& actions, HomeCall& call, const roaming::GroupServiceProfile& profile,
+            const std::vector<uint32_t>& homeSites, uint64_t nowMs);
+        /**
+         * @brief Drops held requests and stops Tgchstartconfirmed once no request is held.
+         * @param call Call.
+         * @param match Predicate selecting the held requests to drop.
+         */
+        static void homeDropWaiters(HomeCall& call, const std::function<bool(const ConfirmWaiter&)>& match);
         /**
          * @brief Queues a GRP_CALL_RESULT answering a setup, and keeps it for a retransmission of the setup being handled
          *  (caller holds m_mutex).
@@ -643,10 +722,12 @@ namespace network
          * @param known Flag indicating the group is homed here.
          * @param profile Group service profile of the group.
          * @param registered Serving RFSSs registered for the group.
+         * @param homeSites Host peers of the group home's own sites holding a member of the group.
          * @param nowMs Current time in milliseconds.
          */
         void handleHome(ActionList& actions, const P25RoamingLink& ingress, const roaming::GroupCallMessage& msg, bool known,
-            const roaming::GroupServiceProfile& profile, const std::vector<P25RoamingService::GroupHomeRecord>& registered, uint64_t nowMs);
+            const roaming::GroupServiceProfile& profile, const std::vector<P25RoamingService::GroupHomeRecord>& registered,
+            const std::vector<uint32_t>& homeSites, uint64_t nowMs);
         /**
          * @brief Handles a serving RFSS's setup at the group home (BACA 6.6.1.2.2, 6.6.3).
          * @param actions Deferred actions.
@@ -675,11 +756,9 @@ namespace network
          * @param actions Deferred actions.
          * @param call Call.
          * @param registered Serving RFSSs registered for the group.
-         * @param profile Group service profile of the group.
          * @param nowMs Current time in milliseconds.
          */
-        void homeInvite(ActionList& actions, HomeCall& call, const std::vector<P25RoamingService::GroupHomeRecord>& registered,
-            const roaming::GroupServiceProfile& profile, uint64_t nowMs);
+        void homeInvite(ActionList& actions, HomeCall& call, const std::vector<P25RoamingService::GroupHomeRecord>& registered, uint64_t nowMs);
         /**
          * @brief Arbitrates a floor request at the group home (BACA 7.9.1).
          * @param actions Deferred actions.
@@ -785,6 +864,7 @@ namespace network
          * @param frame Frame.
          * @param profile Group service profile of the group.
          * @param registered Serving RFSSs registered for the group.
+         * @param homeSites Host peers of the group home's own sites holding a member of the group.
          * @param own This FNE's RFSS identity.
          * @param nowMs Current time in milliseconds.
          * @param[out] decision Decision.
@@ -792,8 +872,8 @@ namespace network
          * @returns GroupVoiceRoute::E Route.
          */
         GroupVoiceRoute::E homeVoice(const GroupVoiceFrame& frame, const roaming::GroupServiceProfile& profile,
-            const std::vector<P25RoamingService::GroupHomeRecord>& registered, const roaming::RfssIdentity& own, uint64_t nowMs,
-            GroupVoiceDecision& decision, ActionList& actions);
+            const std::vector<P25RoamingService::GroupHomeRecord>& registered, const std::vector<uint32_t>& homeSites,
+            const roaming::RfssIdentity& own, uint64_t nowMs, GroupVoiceDecision& decision, ActionList& actions);
         /**
          * @brief Maps a voice frame of a group homed elsewhere.
          * @param frame Frame.

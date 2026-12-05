@@ -219,6 +219,13 @@ namespace p25
          * @param ms Elapsed time in milliseconds.
          */
         void clockRfStatus(uint32_t ms);
+        /**
+         * @brief Gets whether this host could grant a new group voice channel now: a free channel in its pool and, for a
+         *  control channel host that also carries voice (not dedicated), no RF or network traffic on its one RF
+         *  channel.
+         * @returns bool True if a voice channel could be granted; otherwise, false.
+         */
+        bool rfAvailable() const;
     };
 } // namespace p25
 

@@ -1668,19 +1668,19 @@ ROAM_GRP_HOST_RF_STATUS (0x5C), 7 octets, host to its FNE:
 | 0 | 1 | Version | 1 |
 | 1 | 1 | Hop Count | 8; not checked |
 | 2-5 | 4 | Reserved | zero; not checked |
-| 6 | 1 | Flags | `0x80` the host can grant a voice channel; any other bit set is rejected |
+| 6 | 1 | Flags | `0x80` the host can grant a voice channel; any other bit set is rejected. A dedicated control channel sets it while its pool has a free voice channel; a control channel host that also carries voice sets it only while its RF channel also carries no RF or network traffic |
 
 ROAM_GRP_HOST_FLOOR_WAIT (0x5D), 21 octets, FNE to the host that sent a group grant request:
 
 | Offset | Length | Field | Description |
 |--------|--------|-------|-------------|
 | 0-5 | 6 | Header | version 1, hop count, octets 2-5 zero (not checked) |
-| 6-12 | 7 | SGID | the group (WACN ID 6-8, System ID 9-10, Group ID 11-12); assigned, nonzero Group ID |
-| 13-20 | 8 | Talker SUID | the requester by full SUID (WACN ID 13-15, System ID 16-17, Unit ID 18-20); assigned, nonzero Unit ID |
+| 6-12 | 7 | SGID | the group (WACN ID 6-8, System ID 9-10, Group ID 11-12); assigned, nonzero Group ID. A group of the host's own system is a talkgroup its FNE holds as the group home: the request was a plain group grant request, and the host airs the queued response on that talkgroup |
+| 13-20 | 8 | Talker SUID | the requester by full SUID (WACN ID 13-15, System ID 16-17, Unit ID 18-20); assigned, nonzero Unit ID. An own unit is named by the host's system, a roamer by its home identity (aired by its WUID) |
 
 | Bit Mask | Name | Description |
 |----------|------|-------------|
-| `0x80` | `ROAM_GRP_CALL_FLAG_CONFIRMED` | setup flags: confirmed group call (from g-ccsetupT). Result flags: the serving runs the confirmed procedures for this call, sent only on a link with them |
+| `0x80` | `ROAM_GRP_CALL_FLAG_CONFIRMED` | setup flags: confirmed group call (from g-ccsetupT). Over a link with the confirmed procedures it is clear in a setup for an emergency talk spurt that starts the call, which is then unconfirmed (from a serving, or from the group home for every serving); over a link without them it follows g-ccsetupT as before. Result flags: the serving runs the confirmed procedures for this call, sent only on a link with them |
 | `0x40` | `ROAM_GRP_CALL_FLAG_RF_AVAILABLE` | setup, result and modification flags: an RF resource is available at the serving RFSS |
 | `0x3F` | (reserved) | setup flags: zero on transmit, message rejected if set |
 | `0x20` | `ROAM_GRP_CALL_FLAG_PROTECTED` | result flags: the call carries protected audio |
