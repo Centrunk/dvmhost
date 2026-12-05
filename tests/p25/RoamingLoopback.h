@@ -695,6 +695,25 @@ namespace roamloop
         }
 
         /**
+         * @brief Configures the host as a whole trunked site in one instance, as setOptions() leaves a host configured
+         *  with control enable and dedicated off, allowRoaming, a roaming WUID pool and a voice channel list naming only
+         *  the host's own channel by its own RPC address and port (as the example configuration does): it is grant
+         *  authoritative, grants its own channel and carries the voice itself.
+         * @param sysIds Permitted home System IDs (empty permits any in the WACN).
+         * @param wuidStart First WUID of the site's roaming WUID pool.
+         * @param wuidEnd Last WUID of the site's roaming WUID pool.
+         */
+        void configureSingleHostSite(const std::vector<uint32_t>& sysIds = {}, uint32_t wuidStart = WUID_START,
+            uint32_t wuidEnd = WUID_END)
+        {
+            configureRoamingControl(sysIds, wuidStart, wuidEnd, false);
+            chLookup.setRFChData(site.channelNo(), lookups::VoiceChData(site.channelId(), site.channelNo(), ADDRESS, rpcPort, ""));
+            chLookup.initializeRFCh(site.channelNo());
+            HostTestHooks::p25ConfigureRFGrantSteering(*control, false, false);
+            installGrantRelease();
+        }
+
+        /**
          * @brief Lets a received RF frame through the controller's RF path, as Host hands it the modem's frame.
          * @param frame Frame with the modem tag and control byte, the LDU or TDU and no length.
          * @param length Frame length in bytes.
@@ -1309,21 +1328,23 @@ namespace roamloop
                     }
                 }
 
-                // each client reads one frame per network clock, then its controller takes what was queued
+                // each client reads one frame per network clock, then its controller takes what was queued: one
+                //  queued frame for each frame read, as a host's main loop takes each frame before the next one of a
+                //  call arrives
                 for (Client& client : m_clients) {
-                    bool read = false;
+                    uint32_t read = 0U;
                     while (client.socket->hasInbound()) {
                         if (client.host != nullptr) {
                             client.host->select();
                         }
 
                         client.network->clock(0U);
-                        read = true;
+                        read++;
                     }
 
-                    if (read) {
+                    if (read > 0U) {
                         progress = true;
-                        if (client.host != nullptr) {
+                        for (uint32_t i = 0U; client.host != nullptr && i < read; i++) {
                             client.host->processNetwork();
                         }
                     }

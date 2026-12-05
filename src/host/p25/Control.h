@@ -719,6 +719,12 @@ namespace p25
          * @param dstId Destination-keyed grant owner reported by the voice channel.
          */
         void releaseGrantFromVoiceChannel(uint32_t dstId);
+        /**
+         * @brief Releases the grant a network call terminator ends. The unit-to-unit grant of a call unit call control
+         *  holds is retained (touched) for the other party's reply instead, as a voice channel's release retains it.
+         * @param dstId Destination ID the terminator names here.
+         */
+        void releaseTerminatedGrant(uint32_t dstId);
 
         /**
          * @brief Helper to retrieve LLA AM1 parameters for a given source ID.
@@ -1089,6 +1095,17 @@ namespace p25
          * @returns bool True if no pool WUID is involved; otherwise, false.
          */
         bool isRFVoiceNetworkAddressable(uint32_t srcId, uint32_t dstId, bool group) const;
+        /**
+         * @brief Tests whether voice from RF that holds no grant may be granted only on request through roaming call
+         *  control, never by a legacy self-grant: voice on a group homed in another system (whose home holds the
+         *  floor), unit-to-unit voice to a roaming SU or a unit of another system, or voice from a pool WUID that
+         *  names no roaming SU registered here.
+         * @param srcId On-air source address.
+         * @param dstId On-air destination address.
+         * @param group Flag indicating group voice.
+         * @returns bool True if the voice requires a grant from a request; otherwise, false.
+         */
+        bool isRFRoamingGrantRequired(uint32_t srcId, uint32_t dstId, bool group) const;
         /**
          * @brief Names a grant demand for voice from RF for the network: a group homed in another system by its home
          *  identity.

@@ -149,6 +149,32 @@ namespace p25
          */
         bool pendingCaller(uint32_t calledAddress, UnitParty& caller) const;
         /**
+         * @brief Finds both parties of a granted call from the addresses its unit-to-unit voice names them by on air,
+         *  as a voice channel finds them in its permit; a party with no address here is named by 0 or by its home
+         *  Unit ID. A host carrying its own control channel names the voice of its own grants this way.
+         * @param srcId Source address of the voice.
+         * @param dstId Destination address of the voice.
+         * @param[out] talker Party named by the source address.
+         * @param[out] listener Party named by the destination address.
+         * @returns bool True if a granted call has those parties; otherwise, false.
+         */
+        bool grantedParties(uint32_t srcId, uint32_t dstId, UnitParty& talker, UnitParty& listener) const;
+        /**
+         * @brief Tests whether a call holds the grant or reservation kept under an address here.
+         * @param grantOwner Address the grant is held under.
+         * @returns bool True if a call holds the grant; otherwise, false.
+         */
+        bool holdsGrant(uint32_t grantOwner) const;
+        /**
+         * @brief Finds the listener of a granted call from the bare home Unit ID the FNE names a listener of another
+         *  system by when the talker is named by its home identity; the listener is a roaming SU with an address here.
+         * @param talker Home identity of the talker.
+         * @param unitId Bare home Unit ID naming the listener.
+         * @param[out] listener Listening party.
+         * @returns bool True if a granted call has those parties; otherwise, false.
+         */
+        bool grantedListener(const network::roaming::SUID& talker, uint32_t unitId, UnitParty& listener) const;
+        /**
          * @brief Finds both parties of a unit-to-unit voice service request from RF. The requesting unit is named by
          *  its address here; an abbreviated request names the target by its address here, and an extended request
          *  by its full identity, which is a roaming SU's WUID here when that SU is registered at this site.
