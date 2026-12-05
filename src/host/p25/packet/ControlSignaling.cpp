@@ -827,8 +827,10 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                 // make sure control data is supported
                 IS_SUPPORT_CONTROL_CHECK(tsbk->toString(true), TSBKO::ISP_GRP_AFF_Q_RSP, srcId);
 
-                // validate the source RID
-                VALID_SRCID(tsbk->toString(true), TSBKO::ISP_GRP_AFF_Q_RSP, srcId);
+                // validate the source RID; a roaming SU is authorized by its home system, not by this site's RID ACL
+                if (!roamingSrc) {
+                    VALID_SRCID(tsbk->toString(true), TSBKO::ISP_GRP_AFF_Q_RSP, srcId);
+                }
 
                 // verify the source RID is registered
                 VERIFY_SRCID_REG(tsbk->toString(true), TSBKO::ISP_GRP_AFF_Q_RSP, srcId);
@@ -878,7 +880,14 @@ bool ControlSignaling::process(uint8_t* data, uint32_t len, std::unique_ptr<lc::
                     return false;
                 }
 
-                writeRF_TSDU_ACK_FNE(srcId, TSBKO::ISP_GRP_AFF_Q_RSP, false, true);
+                // a roaming SU is away from its Home system, so its acknowledgement names it as the only SU of the
+                //  message, by its home identity (TIA-102.AABC-E 6.2.1.1)
+                if (roamingSrc) {
+                    writeRF_TSDU_ACK_FNE_WUID(srcId, TSBKO::ISP_GRP_AFF_Q_RSP, true);
+                }
+                else {
+                    writeRF_TSDU_ACK_FNE(srcId, TSBKO::ISP_GRP_AFF_Q_RSP, false, true);
+                }
 
                 m_p25->m_affiliations->touchUnitReg(srcId);
 
@@ -3227,8 +3236,12 @@ bool ControlSignaling::writeRF_TSDU_Grant(uint32_t srcId, uint32_t dstId, uint8_
                     osp->setDstId(dstId);
                     osp->setGrpVchId(voiceChData.chId());
                     osp->setGrpVchNo(chNo);
-                    osp->setRxGrpVchId(voiceChData.isExplicitCh() ? voiceChData.rxChId() : voiceChData.chId());
-                    osp->setRxGrpVchNo(voiceChData.isExplicitCh() ? voiceChData.rxChNo() : chNo);
+
+                    // Channel (R) names the receive channel of an explicit channel pair; on a channel whose identifier
+                    //  implies its transmit offset it is $FFFF, which tells the SU to ignore it and use implicit channel
+                    //  signaling (TIA-102.AABC-E 2.3.9)
+                    osp->setRxGrpVchId(voiceChData.isExplicitCh() ? voiceChData.rxChId() : CH_ID_IMPLICIT_RX);
+                    osp->setRxGrpVchNo(voiceChData.isExplicitCh() ? voiceChData.rxChNo() : CH_NO_IMPLICIT_RX);
                     osp->setEmergency(emergency);
                     osp->setEncrypted(encryption);
                     osp->setPriority(priority);

@@ -401,7 +401,11 @@ protocols:
         # Flag indicating telephone interconnect requests are forwarded to the network for a telephone
         #   interconnect gateway peer to service. (If disabled, telephone interconnect requests are denied.)
         telephoneInterconnect: false
-        # Flag indicating explicit source ID support is enabled.
+        # Flag indicating explicit source ID support is enabled: network voice whose System ID differs from this
+        #   site's is aired with the Source ID Extension link control.
+        #   (A talker of another Home system named by its home identity, such as a roaming SU, and a unit-to-unit
+        #    call with such a party are always aired with the Source ID Extension, as TIA-102.AABD-B 7.1.5 and 7.3.7
+        #    require; this flag does not govern them.)
         allowExplicitSourceId: false
         # Flag indicating whether or not the host will disable sending deny responses when operating in conventional.
         #   (Some subscriber radios do not handle deny responses in conventional, and rather interpret them as

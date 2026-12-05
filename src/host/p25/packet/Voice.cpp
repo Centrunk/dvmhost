@@ -760,13 +760,20 @@ bool Voice::process(uint8_t* data, uint32_t len)
             const bool voiceUserLC = outboundLC.isStandardMFId() && (outboundLC.getLCO() == LCO::GROUP || outboundLC.getLCO() == LCO::PRIVATE);
             const bool signalingSlot = !trafficVoiceSlot;
 
+            // a roaming talker's own dual link control word (a voice-user LC flagged S or the extended unit-to-unit
+            //  LC, then the Source ID Extension) is repeated as received: the LC after one flagged S must be the
+            //  extension (TIA-102.AABF-D 7.3.1, 7.3.29), so no part of the word is displaced
+            const bool explicitSourceWord = outboundLC.isStandardMFId() &&
+                ((outboundLC.getLCO() == LCO::GROUP && outboundLC.getExplicitId()) ||
+                 outboundLC.getLCO() == LCO::PRIVATE_EXT || outboundLC.getLCO() == LCO::EXPLICIT_SOURCE_ID);
+
             // advance the phase after a signaling slot or a voice-user LC in a traffic slot
             if (!trafficVoiceSlot || voiceUserLC)
                 m_roamLDU1Count = (m_roamLDU1Count + 1U) % EXPLICIT_SOURCE_LDU1_PHASE_COUNT;
 
             // are we swapping the LC out for the RFSS_STS_BCAST or LC_GROUP_UPDT?
             m_pktLDU1Count++;
-            if (signalingSlot && m_pktLDU1Count > PKT_LDU1_COUNT) {
+            if (signalingSlot && !explicitSourceWord && m_pktLDU1Count > PKT_LDU1_COUNT) {
                 m_pktLDU1Count = 0U;
 
                 // conventional registration or DVRS support?
@@ -2123,32 +2130,38 @@ void Voice::writeNet_LDU1()
     }
 
     lc::LC outboundLC(m_netLC);
-    const bool explicitSourceRequired = m_p25->m_allowExplicitSourceId && sysId != lc::LC::getSiteData().sysId();
+    network::roaming::SUID explicitSource;
+    bool explicitSourceAlways = false;
+    const bool explicitSourceRequired = m_p25->networkExplicitSource(netId, sysId, outboundLC.getSrcId(),
+        outboundLC.getLCO() == LCO::PRIVATE, explicitSource, explicitSourceAlways);
     const bool trafficVoiceSlot = m_roamLDU1Count == 0U;
     const bool explicitSourceSlot = explicitSourceRequired && m_roamLDU1Count == 1U;
     const bool signalingSlot = !trafficVoiceSlot && !explicitSourceSlot;
     const bool voiceUserLC = outboundLC.isStandardMFId() && (outboundLC.getLCO() == LCO::GROUP || outboundLC.getLCO() == LCO::PRIVATE);
 
+    // flags a voice-user LC S, so that the next LC is the Source ID Extension (TIA-102.AABF-D 7.3.1); a unit-to-unit
+    //  call takes the extended form, whose octets 6-8 are the Source ID, the Unit ID of the talker's SUID (7.3.29)
+    auto flagExplicitSource = [&](lc::LC& lc) {
+        lc.setExplicitId(true);
+
+        if (lc.getLCO() == LCO::PRIVATE) {
+            lc.setLCO(LCO::PRIVATE_EXT);
+            lc.setSrcId(explicitSource.unitId);
+        }
+    };
+
     // reserve one voice-user LC in each three-LC traffic maintenance interval
     if (trafficVoiceSlot) {
         if (explicitSourceRequired && voiceUserLC) {
-            outboundLC.setExplicitId(true);
-
-            if (outboundLC.getLCO() == LCO::PRIVATE) {
-                outboundLC.setLCO(LCO::PRIVATE_EXT);
-            }
+            flagExplicitSource(outboundLC);
         }
     }
     else if (explicitSourceSlot) {
-        outboundLC.setNetId(netId);
-        outboundLC.setSysId(sysId);
-        outboundLC.setLCO(LCO::EXPLICIT_SOURCE_ID);
-
         // this link control carries the complete SUID of the talker (TIA-102.AABF-D 7.3.32)
-        uint32_t homeUnitId = 0U;
-        if (m_p25->explicitSourceHomeUnit(netId, sysId, homeUnitId)) {
-            outboundLC.setSrcId(homeUnitId);
-        }
+        outboundLC.setNetId(explicitSource.netId);
+        outboundLC.setSysId(explicitSource.sysId);
+        outboundLC.setSrcId(explicitSource.unitId);
+        outboundLC.setLCO(LCO::EXPLICIT_SOURCE_ID);
     }
 
     // advance the phase after a signaling slot or a voice-user LC in a traffic slot
@@ -2195,6 +2208,16 @@ void Voice::writeNet_LDU1()
     // generate LDU1 data
     if (signalingSlot)
         applyUserAlias(outboundLC, m_netUserAliasPhase);
+
+    // a voice-user LC with S clear asserts that the talker is a unit of this site's system (TIA-102.AABF-D 7.3.1); a
+    //  signaling slot nothing displaced therefore airs the voice-user LC flagged S for a party of another Home system,
+    //  and the Source ID Extension follows it in the next LDU1
+    if (signalingSlot && explicitSourceAlways && outboundLC.isStandardMFId() && !outboundLC.getExplicitId() &&
+        (outboundLC.getLCO() == LCO::GROUP || outboundLC.getLCO() == LCO::PRIVATE)) {
+        flagExplicitSource(outboundLC);
+        m_roamLDU1Count = 1U;
+    }
+
     outboundLC.encodeLDU1(buffer + 2U);
 
     // add the Audio

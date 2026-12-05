@@ -1136,7 +1136,6 @@ bool LC::decodeLC(const uint8_t* rs, bool rawOnly)
             m_encrypted = (rs[2U] & 0x40U) == 0x40U;                                // Encryption Flag
         }
         m_priority = (rs[2U] & 0x07U);                                              // Priority
-        m_explicitId = (rs[3U] & 0x01U) == 0x01U;                                   // Explicit Source ID Flag
         m_dstId = (uint32_t)((rsValue >> 24) & 0xFFFFFFU);                          // Target Radio Address
         m_srcId = (uint32_t)(rsValue & 0xFFFFFFU);                                  // Source Radio Address
         break;

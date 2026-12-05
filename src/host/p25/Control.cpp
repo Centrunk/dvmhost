@@ -4248,12 +4248,38 @@ bool Control::isUnairedNetworkSource(uint32_t srcId) const
     return m_netSourceRoaming || (m_netDstGroup && srcId == 0U);
 }
 
-/* Finds the Source ID of an explicit source ID link control for network voice. */
+/* Decides whether network voice names its talker by the Source ID Extension and finds the identity it carries. */
 
-bool Control::explicitSourceHomeUnit(uint32_t netId, uint32_t sysId, uint32_t& unitId) const
+bool Control::networkExplicitSource(uint32_t netId, uint32_t sysId, uint32_t srcId, bool unitToUnit,
+    network::roaming::SUID& source, bool& homeElsewhere) const
 {
-    if (m_netSourceRoaming && netId == m_netSourceSuid.netId && sysId == m_netSourceSuid.sysId) {
-        unitId = m_netSourceSuid.unitId;
+    const uint32_t siteNetId = lc::LC::getSiteData().netId();
+    const uint32_t siteSysId = lc::LC::getSiteData().sysId();
+
+    // a source named by its home identity, or in a unit-to-unit call a listener named by its home identity, of a Home
+    //  system (WACN ID or System ID) other than this site's requires the extension (TIA-102.AABD-B 7.1.5, 7.3.7)
+    const bool srcHomeElsewhere = m_netSourceRoaming &&
+        (m_netSourceSuid.netId != siteNetId || m_netSourceSuid.sysId != siteSysId);
+    const bool dstHomeElsewhere = unitToUnit && m_netDstRoaming &&
+        (m_netDstSuid.netId != siteNetId || m_netDstSuid.sysId != siteSysId);
+    homeElsewhere = srcHomeElsewhere || dstHomeElsewhere;
+
+    // the extension carries the talker's complete SUID: a roaming source's home identity, never the WUID or 0 the
+    //  voice-user link control shows at this site; an unflagged talker beside such a listener is a unit of this system
+    if (srcHomeElsewhere) {
+        source = m_netSourceSuid;
+        return true;
+    }
+
+    if (dstHomeElsewhere) {
+        source = network::roaming::SUID{ siteNetId, siteSysId, srcId };
+        return true;
+    }
+
+    // any other talker is named by the extension only with allowExplicitSourceId, when the traffic names a System ID
+    //  other than this site's
+    if (m_allowExplicitSourceId && sysId != siteSysId) {
+        source = network::roaming::SUID{ netId, sysId, srcId };
         return true;
     }
 

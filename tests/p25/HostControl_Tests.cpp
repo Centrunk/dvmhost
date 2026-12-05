@@ -4660,22 +4660,27 @@ TEST_CASE("P25 network voice from a roamer names the source alike in every LDU1 
     const ulong64_t roamerSuid = 0x00BB8000020003E9ULL;
 
     /*
-    ** With explicit source signaling the LDU1s rotate through a voice-user LC flagged S (the next LC is the Source
-    ** ID Extension), the Source ID Extension, then a signaling slot that keeps the voice-user LC unflagged. The
-    ** Source Address of every voice-user LC is the address this site shows for the source: its WUID, or 0 when it
-    ** has none (AABF-D 7.3.1: an unassigned Source Address is 0); the home Unit ID appears only in the extension.
+    ** With explicit source signaling every voice-user LC of a talker of another Home system is flagged S and is
+    ** followed by the Source ID Extension: S clear would assert that the talker's SUID is the site's WACN ID and
+    ** System ID with the Source Address (AABF-D 7.3.1), so a signaling slot nothing displaced airs the voice-user LC
+    ** flagged S and the extension follows it. The Source Address of every voice-user LC is the address this site
+    ** shows for the source: its WUID, or 0 when it has none (AABF-D 7.3.1: an unassigned Source Address is 0); the
+    ** home Unit ID appears only in the extension.
     */
     auto checkRoamerCall = [&](const std::vector<AiredLDU1LC>& lcs, uint32_t address) {
         REQUIRE(lcs.size() == 4U);
-        for (uint32_t i : { 0U, 2U, 3U }) {
+        for (uint32_t i : { 0U, 2U }) {
             INFO("LDU1 " << (i + 1U));
             CHECK(lcs[i].lco == LCO::GROUP);
             CHECK(lcs[i].srcId == address);
-            CHECK(sBit(lcs[i]) == ((i == 2U) ? 0U : 1U));
+            CHECK(sBit(lcs[i]) == 1U);
         }
 
-        CHECK(lcs[1U].lco == LCO::EXPLICIT_SOURCE_ID);
-        CHECK(lcs[1U].octets == roamerSuid);
+        for (uint32_t i : { 1U, 3U }) {
+            INFO("LDU1 " << (i + 1U));
+            CHECK(lcs[i].lco == LCO::EXPLICIT_SOURCE_ID);
+            CHECK(lcs[i].octets == roamerSuid);
+        }
     };
 
     SECTION("Roamer_Registered_Here_Is_Its_WUID_In_Every_LDU1") {

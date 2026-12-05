@@ -1092,17 +1092,24 @@ namespace p25
          */
         bool isUnairedNetworkSource(uint32_t srcId) const;
         /**
-         * @brief Finds the Source ID of an explicit source ID link control for network voice, which carries the
-         *  complete SUID of the talker (TIA-102.AABF-D 7.3.32): with a roaming source's home WACN ID and System ID
-         *  its Source ID is the home Unit ID, never the WUID or 0 the voice-user link control shows as the source
-         *  address at this site.
-         * @param netId WACN ID the explicit source ID link control carries.
-         * @param sysId System ID the explicit source ID link control carries.
-         * @param[out] unitId Home Unit ID of the roaming source.
-         * @returns bool True if the source is roaming and the link control names its home system; otherwise, false
-         *  (the Source ID is left as the voice-user link control shows it).
+         * @brief Decides whether the voice-user link control of the network voice being aired is followed by the
+         *  Source ID Extension, and finds the complete SUID of the talker it carries (TIA-102.AABF-D 7.3.32). The
+         *  extension is required whenever the talker, or in a unit-to-unit call either party, named by its home
+         *  identity is of a Home system (WACN ID or System ID) other than this site's (TIA-102.AABD-B 7.1.5, 7.3.7),
+         *  whatever allowExplicitSourceId says; for any other talker allowExplicitSourceId adds it when the traffic
+         *  names a System ID other than this site's.
+         * @param netId WACN ID of the network voice (this site's when the network gave none).
+         * @param sysId System ID of the network voice (this site's when the network gave none).
+         * @param srcId Source address of the network voice as aired at this site.
+         * @param unitToUnit Flag indicating the voice is a unit-to-unit call.
+         * @param[out] source Complete SUID of the talker: a roaming source's home identity, never the WUID or 0 the
+         *  voice-user link control shows as its source address at this site.
+         * @param[out] homeElsewhere Flag indicating a party is of another Home system, so that every voice-user link
+         *  control aired names the talker by the extension.
+         * @returns bool True if the voice-user link control is followed by the Source ID Extension; otherwise, false.
          */
-        bool explicitSourceHomeUnit(uint32_t netId, uint32_t sysId, uint32_t& unitId) const;
+        bool networkExplicitSource(uint32_t netId, uint32_t sysId, uint32_t srcId, bool unitToUnit,
+            network::roaming::SUID& source, bool& homeElsewhere) const;
         /**
          * @brief Fills the roaming fields of a group voice channel permit request. The voice channel has no WUID
          *  table, so the site's pool and the roaming source of the call are named, and a group homed in another

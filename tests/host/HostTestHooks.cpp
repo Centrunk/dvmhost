@@ -542,6 +542,15 @@ bool HostTestHooks::p25SeedU2UGrant(p25::Control& control, uint32_t srcId, uint3
     return control.m_affiliations->grantCh(dstId, srcId, 15U, false, false);
 }
 
+/* Airs a P25 unit-to-unit voice channel grant between two parties. */
+
+bool HostTestHooks::p25WriteUnitGrant(p25::Control& control, const p25::UnitParty& src, const p25::UnitParty& dst,
+    uint8_t serviceOptions)
+{
+    return control.m_control->writeRF_TSDU_Grant(src.address, dst.address, serviceOptions, false, false, false, 0U, false,
+        0U, &src, &dst);
+}
+
 /* Configures P25 unit-to-unit call-procedure policy for a test. */
 
 void HostTestHooks::p25ConfigureU2U(p25::Control& control, bool availabilityCheck)
