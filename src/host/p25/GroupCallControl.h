@@ -129,14 +129,16 @@ namespace p25
          */
         void processDenied(uint32_t srcId, uint32_t wgid, uint8_t reason);
         /**
-         * @brief Grants a voice channel to a talk spurt of a group homed in another system the FNE delivers to a
-         *  dedicated control channel host.
+         * @brief Grants a voice channel to a talk spurt of a group homed in another system the FNE delivers, recording
+         *  the group's home for the grant (a dedicated control channel grants a voice channel host; a host carrying
+         *  its own control channel grants itself).
          * @param srcId Talker as aired at this site.
          * @param wgid Local talkgroup the group is served on.
          * @param sgid Group homed in another system.
          * @param serviceOptions Service options of the talk spurt.
+         * @returns bool True if the talkgroup is granted; otherwise, false.
          */
-        void processInboundVoice(uint32_t srcId, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t serviceOptions);
+        bool processInboundVoice(uint32_t srcId, uint32_t wgid, const network::roaming::SGID& sgid, uint8_t serviceOptions);
         /**
          * @brief Tells group call control a grant is being released.
          * @param wgid Local talkgroup of the grant.

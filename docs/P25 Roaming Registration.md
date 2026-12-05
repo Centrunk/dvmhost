@@ -1224,6 +1224,17 @@ Extension with the talker's full identity, so a source of another system with no
 named by its identity alone. A host marks network voice as a unit-to-unit call from the header's `NET_CTRL_U2U` flag on
 every frame, so a voice channel permitted for the call airs it, late entry included.
 
+A single host, which carries its own control channel and voice (`control.enable: true`, `dedicated:
+false`), grants its own channel and has no permit. The call record of its own grant names both
+parties instead: it names the call's RF voice and terminator as above, and, when the FNE flags the
+talker but names a roaming SU listener here by its bare home Unit ID, maps that listener to its WUID
+as a voice channel does from its permit. A terminator of the call from the network, and the
+talkgroup hang that follows network traffic, keep the grant for the other party's reply instead of
+releasing it (message trunking, as a voice channel's release does at its control channel); a
+dedicated control channel keeps the grant the same way when its voice channel's terminator reaches
+it over the network. The grant ends when its timer expires or it is released, which releases the
+call and the other site's grant.
+
 On the FNE, call-controlled unit-to-unit voice is written toward a site host or a downstream FNE only
 when `privateCallRouting.enable` is `true` on that FNE (its default is `false`) and the peer list does
 not deny that peer unit-to-unit calls; voice toward an upstream master is not subject to it. The call setup
@@ -1236,8 +1247,6 @@ Host limitations:
   the trunking blocks carry no duplex option.
 - An own unit roaming in another system is not reachable from the local path; calls between two
   own units never use call control.
-- Call-controlled voice through an authoritative host acting as its own voice channel is not
-  handled.
 - In-call roaming brings the SU onto the call by an ordinary unit-to-unit grant after the confirm;
   whether subscribers follow a grant for a call they were already in after re-registering is
   unverified.
@@ -1545,7 +1554,9 @@ Network voice and grants naming such a group (`NET_CTRL_DST_SUID`, group LCO):
   at the control channel, or the permit at a voice channel). A group this site does not serve is
   ignored.
 - The FNE sends no grant for a talk spurt from another site. A dedicated control channel grants a
-  voice channel on the first LDU1, as for network traffic, and remembers the grant for the group.
+  voice channel on the first LDU1, as for network traffic, and remembers the grant for the group. A
+  single host (control channel and voice on one host) grants itself the same way and remembers the
+  grant for the group as well.
 - What is aired: a roaming SU registered here by its WUID, an own unit by its Unit ID, and any
   other talker (a roaming SU of the group's system not registered here, or a third-system talker
   the FNE sends as 0) as source 0. A flagged talker of a Home system other than the site's, and a
@@ -1562,6 +1573,12 @@ roaming SU of a third system is source 0 unflagged with its full home identity i
 field, and its group voice request is a 32-byte grant request, both only when the FNE negotiated the
 field; otherwise its voice is not sent and its request is denied as before. Voice of a pool WUID with
 no roaming SU is not sent.
+
+A single host does not give the legacy group grant (`legacyGroupGrnt`) to RF voice that holds no
+grant on such a talkgroup, to unit-to-unit voice to a roaming SU or a unit of another system, or to
+voice of a pool WUID with no roaming SU: the transmission is refused and the talker must request
+the grant, so the group home keeps the floor. Own units keying up on this system's own talkgroups
+still get the legacy grant.
 
 A grant denial from the FNE ends the talker's pending request and, when this host carries the
 talker on RF, stops it as an in-call traffic reject does. The FNE sends the denial to the control

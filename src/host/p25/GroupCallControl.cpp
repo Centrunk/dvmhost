@@ -202,10 +202,10 @@ void GroupCallControl::processDenied(uint32_t srcId, uint32_t wgid, uint8_t reas
 
 /* Grants a voice channel to a talk spurt of a group homed in another system the FNE delivers. */
 
-void GroupCallControl::processInboundVoice(uint32_t srcId, uint32_t wgid, const SGID& sgid, uint8_t serviceOptions)
+bool GroupCallControl::processInboundVoice(uint32_t srcId, uint32_t wgid, const SGID& sgid, uint8_t serviceOptions)
 {
     if (m_p25->m_affiliations->isGranted(wgid)) {
-        return;
+        return true;
     }
 
     bool known = false;
@@ -220,11 +220,12 @@ void GroupCallControl::processInboundVoice(uint32_t srcId, uint32_t wgid, const 
             std::lock_guard<std::mutex> lock(m_mutex);
             m_grants.erase(wgid);
         }
-        return;
+        return false;
     }
 
     m_p25->m_netLastSrcId = srcId;
     m_p25->m_netLastDstId = wgid;
+    return true;
 }
 
 /* Tells group call control a grant is being released. */

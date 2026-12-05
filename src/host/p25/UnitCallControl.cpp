@@ -300,6 +300,85 @@ bool UnitCallControl::pendingCaller(uint32_t calledAddress, UnitParty& caller) c
     return false;
 }
 
+/* Finds both parties of a granted call from the addresses its unit-to-unit voice names them by on air. */
+
+bool UnitCallControl::grantedParties(uint32_t srcId, uint32_t dstId, UnitParty& talker, UnitParty& listener) const
+{
+    if (srcId == 0U) {
+        return false;
+    }
+
+    // a party with no address here is named by 0 or by its home Unit ID, as a voice channel's permit accepts it
+    const auto names = [](const UnitParty& party, uint32_t id) {
+        return id == party.address || (party.address == 0U && id == party.suid.unitId);
+    };
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const Call& call : m_calls) {
+        if (call.state != State::CONNECTED || call.grantOwner == 0U) {
+            continue;
+        }
+
+        if (call.caller.address == srcId && names(call.called, dstId)) {
+            talker = call.caller;
+            listener = call.called;
+            return true;
+        }
+
+        if (call.called.address == srcId && names(call.caller, dstId)) {
+            talker = call.called;
+            listener = call.caller;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Tests whether a call holds the grant or reservation kept under an address here. */
+
+bool UnitCallControl::holdsGrant(uint32_t grantOwner) const
+{
+    if (grantOwner == 0U) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return std::any_of(m_calls.begin(), m_calls.end(), [&](const Call& call) { return call.grantOwner == grantOwner; });
+}
+
+/* Finds the listener of a granted call from the bare home Unit ID the FNE names a listener of another system by. */
+
+bool UnitCallControl::grantedListener(const SUID& talker, uint32_t unitId, UnitParty& listener) const
+{
+    if (unitId == 0U) {
+        return false;
+    }
+
+    const auto names = [&](const UnitParty& party) {
+        return party.foreign && party.address != 0U && party.suid.unitId == unitId;
+    };
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const Call& call : m_calls) {
+        if (call.state != State::CONNECTED || call.grantOwner == 0U) {
+            continue;
+        }
+
+        if (call.caller.suid == talker && names(call.called)) {
+            listener = call.called;
+            return true;
+        }
+
+        if (call.called.suid == talker && names(call.caller)) {
+            listener = call.caller;
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /* Finds both parties of a unit-to-unit voice service request from RF. */
 
 bool UnitCallControl::requestParties(lc::TSBK* tsbk, uint32_t srcId, uint32_t dstId, bool extended, UnitParty& caller,

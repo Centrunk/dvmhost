@@ -22,6 +22,7 @@
 #include "common/Log.h"
 #include "common/Utils.h"
 #include "p25/packet/Voice.h"
+#include "p25/GroupCallControl.h"
 #include "HostMain.h"
 
 using namespace p25;
@@ -434,6 +435,17 @@ bool Voice::process(uint8_t* data, uint32_t len)
                 // if the group wasn't granted out -- explicitly grant the group
                 const bool callGranted = (group) ? m_p25->m_affiliations->isGranted(dstId) : m_p25->m_affiliations->isU2UGranted(srcId, dstId);
                 if (!callGranted) {
+                    // roaming voice is granted only on request: a self-grant would take the floor of a group from its
+                    //  home, or carry a unit the roaming call control never set up
+                    if (m_p25->isRFRoamingGrantRequired(srcId, dstId, group)) {
+                        LogWarning(LOG_RF, P25_HDU_STR " denial, roaming voice requires a granted request, srcId = %u, dstId = %u", srcId, dstId);
+                        m_p25->m_rfLastDstId = 0U;
+                        m_p25->m_rfLastSrcId = 0U;
+                        m_p25->m_rfTGHang.stop();
+                        m_p25->m_rfState = RS_RF_REJECTED;
+                        return false;
+                    }
+
                     if (m_p25->m_legacyGroupGrnt) {
                         // are we auto-registering legacy radios to groups?
                         if (m_p25->m_legacyGroupReg && group) {
@@ -1455,7 +1467,7 @@ bool Voice::processNetwork(uint8_t* data, uint32_t len, lc::LC& control, data::L
             m_netLastDUID = duid;
 
             if (!m_p25->m_dedicatedControl) {
-                m_p25->m_affiliations->releaseGrant(m_netLC.getDstId(), false);
+                m_p25->releaseTerminatedGrant(m_netLC.getDstId());
             }
 
             if (m_p25->m_notifyCC) {
@@ -2011,7 +2023,12 @@ void Voice::writeNet_LDU1()
 
             const bool callGranted = (group) ? m_p25->m_affiliations->isGranted(dstId) : m_p25->m_affiliations->isU2UGranted(srcId, dstId);
             if (!callGranted) {
-                if (!m_p25->m_control->writeRF_TSDU_Grant(srcId, dstId, serviceOptions, group, true)) {
+                // a group homed in another system is granted through group call control, which records the group's
+                //  home for the grant as a dedicated control channel does for its voice channel
+                const bool granted = (group && m_p25->m_netDstGroup) ?
+                    m_p25->m_groupCall->processInboundVoice(srcId, dstId, m_p25->m_netDstGroupSgid, serviceOptions) :
+                    m_p25->m_control->writeRF_TSDU_Grant(srcId, dstId, serviceOptions, group, true);
+                if (!granted) {
                     if (!m_p25->m_hideRemoteGrantLog) {
                         LogError(LOG_NET, P25_HDU_STR " call rejected, network call not granted, dstId = %u", dstId);
                     }

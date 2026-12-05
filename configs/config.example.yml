@@ -313,7 +313,8 @@ protocols:
         inhibitUnauthorized: false
         # Flag indicating the fallback legacy group grant for radios that do not support group affiliation to 
         # have group grants transmitted. (Useful for alerting the FNE to affiliations to TGIDs for radios that
-        # do not properly support group affiliation.)
+        # do not properly support group affiliation.) Roaming voice without a grant (on a group homed in another
+        # system, to a unit of another system, or from a pool WUID with no roaming SU) is never legacy granted.
         legacyGroupGrnt: true
         # Flag indicating the fallback legacy group registration. (Same as above except for group affiliations.)
         legacyGroupReg: false

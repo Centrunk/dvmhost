@@ -1331,7 +1331,7 @@ void Control::clock()
                 // if the group is still granted at this point -- forcibly release it
                 if (m_affiliations->isGranted(m_netLastDstId)) {
                     if (!m_dedicatedControl) {
-                        m_affiliations->releaseGrant(m_netLastDstId, false);
+                        releaseTerminatedGrant(m_netLastDstId);
                         if (m_network != nullptr)
                             m_network->resetP25();
                     }
@@ -2227,6 +2227,18 @@ void Control::processNetwork()
         }
     }
 
+    // a host carrying its own control channel has no permit; the call it granted itself with the flagged talker
+    //  names the listener the same way (a unit-to-unit terminator carries no unit-to-unit flag)
+    if (m_authoritative && !m_netDstRoaming && m_netSourceRoaming && !m_netDstGroup &&
+        (unitToUnit || duid == DUID::TDU || duid == DUID::TDULC)) {
+        UnitParty listener;
+        if (m_unitCall->grantedListener(m_netSourceSuid, dstId, listener)) {
+            m_netDstRoaming = true;
+            m_netDstSuid = listener.suid;
+            dstId = listener.address;
+        }
+    }
+
     // if the netId or sysId is missing; default to our netId and sysId
     if (netId == 0U) {
         netId = lc::LC::getSiteData().netId();
@@ -2472,7 +2484,7 @@ void Control::processNetwork()
                         LogInfoEx(LOG_NET, P25_TDU_STR ", srcId = %u", srcId);
                     }
 
-                    m_affiliations->releaseGrant(dstId, false);
+                    releaseTerminatedGrant(dstId);
                 }
             }
 
@@ -3272,6 +3284,30 @@ void Control::releaseGrantFromVoiceChannel(uint32_t dstId)
     }
 
     m_affiliations->releaseGrant(grantOwner, false);
+}
+
+/* Releases the grant a network call terminator ends. */
+
+void Control::releaseTerminatedGrant(uint32_t dstId)
+{
+    uint32_t grantOwner = dstId;
+    if (!m_affiliations->isGranted(grantOwner)) {
+        grantOwner = m_affiliations->getU2UGrantOwner(dstId);
+    }
+
+    // a unit-to-unit call with another system is message trunked: its grant is held for the other party's reply
+    //  until the grant times out or the call is released
+    if (grantOwner != 0U && m_affiliations->isGranted(grantOwner) && !m_affiliations->isGroup(grantOwner) &&
+        m_unitCall->holdsGrant(grantOwner)) {
+        if (m_verbose) {
+            LogInfoEx(LOG_NET, P25_TDU_STR ", roaming unit-to-unit grant retained for call continuation, dstId = %u", grantOwner);
+        }
+
+        m_affiliations->touchGrant(grantOwner);
+        return;
+    }
+
+    m_affiliations->releaseGrant(dstId, false);
 }
 
 /* Helper to retrieve LLA AM1 parameters for a given source ID. */
@@ -4344,7 +4380,10 @@ bool Control::rfUnitVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& nami
         }
     }
     else if (!airUnitParty(srcId, src) || !airUnitParty(dstId, dst)) {
-        return false;
+        // a host carrying its own control channel has no permit; the call it granted itself names the parties
+        if (!m_authoritative || !m_unitCall->grantedParties(srcId, dstId, src, dst)) {
+            return false;
+        }
     }
 
     unitNaming(src, dst, naming);
@@ -4602,6 +4641,24 @@ bool Control::rfTerminatorNetworkNaming(lc::LC& netLC, uint8_t& controlByte) con
 bool Control::isRFVoiceNetworkAddressable(uint32_t srcId, uint32_t dstId, bool group) const
 {
     return !m_wuidLookup->isPoolWuid(srcId) && (group || !m_wuidLookup->isPoolWuid(dstId));
+}
+
+/* Tests whether voice from RF that holds no grant may be granted only on request through roaming call control. */
+
+bool Control::isRFRoamingGrantRequired(uint32_t srcId, uint32_t dstId, bool group) const
+{
+    // a pool WUID is a roaming SU only while it is registered here
+    network::roaming::SUID suid;
+    if (m_wuidLookup->isPoolWuid(srcId) && !roamingSource(srcId, suid)) {
+        return true;
+    }
+
+    if (group) {
+        network::roaming::SGID sgid;
+        return foreignGroupOf(srcId, dstId, sgid);
+    }
+
+    return m_wuidLookup->isPoolWuid(dstId) || isRFForeignUnitTarget(srcId, dstId);
 }
 
 /* Names a grant demand for voice from RF for the network. */
