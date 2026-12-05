@@ -2419,7 +2419,7 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
         if (active) {
             // a refused claim (a system another link holds, or one pinned to downstream peers) is logged by the service
             m_roaming->linkUp(link, true, true, peer->getMasterP25NetId(), peer->getMasterP25SysId(), peer->isMasterP25UnitCall(),
-                peer->getMasterP25Version());
+                peer->getMasterP25Version(), false, peer->isMasterP25ConfirmedGroup());
         }
         else {
             roamingLinkDown(link);
@@ -2550,6 +2550,14 @@ bool TrafficNetwork::RoamingHostAdapter::findHomeGroup(uint32_t groupId, roaming
     else if (tg.config().strapping() == lookups::TG_STRAPPING_CLEAR) {
         out.present |= roaming::ROAM_GSP_SEC;
         out.security = roaming::ROAM_GSP_SEC_CLEAR;
+    }
+
+    // a group listed in p25RoamingConfirmedGroups states its confirmed call setup time (g-ccsetupT); any other group
+    //  leaves it absent, which is 0 (unconfirmed)
+    const uint16_t setupTime = m_network->m_roamingConfig.confirmedSetupTime(groupId);
+    if (setupTime != 0U) {
+        out.present |= roaming::ROAM_GSP_CCSETUPT;
+        out.ccSetupTime = setupTime;
     }
 
     profile = out;

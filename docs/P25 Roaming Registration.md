@@ -56,6 +56,7 @@ lies inside the pool is refused.
 | `p25RoamingUnitSecure` | `false` | This system's roaming SUs can take protected unit-to-unit calls (u-sec). |
 | `p25RoamingInhibitSystems` | absent | Other systems allowed to inhibit, uninhibit, detach, regroup individually (and cancel) and monitor this system's SUs (not radio check): a list of `netId` and `sysId` (hexadecimal) (see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). Absent refuses every other system for those functions. An entry naming this system is accepted and has no effect. Read only while roaming is available; a malformed entry, a WACN ID or System ID of 0 or out of range, a WACN ID in BEE00 - BEEFF or a system listed twice stops the FNE from starting. |
 | `p25RoamingOperatorPeers` | absent | Peer IDs (decimal) of this system's site hosts allowed to send an operator's radio inhibit or uninhibit of a roaming SU to the SU's home (see [Operator inhibit and uninhibit of a roamer](#operator-inhibit-and-uninhibit-of-a-roamer)). Absent or empty refuses every such request. Read only while roaming is available; an entry that is not a peer ID of 1 - 999999999 or a peer listed twice stops the FNE from starting. |
+| `p25RoamingConfirmedGroups` | absent | Talkgroups of this system whose calls between systems are confirmed, each a map of `talkgroup` (decimal 1 - 65535) and `setupTime` (g-ccsetupT in tenths of a second, decimal 1 - 32767; 32767 waits without limit). The group home sends the value in the group service profile it gives a serving registration (see [Confirmed group calls](#confirmed-group-calls)). Absent, or a talkgroup not listed, is setup time 0: unconfirmed, as before. Read only while roaming is available; a malformed entry or a talkgroup listed twice stops the FNE from starting. |
 
 The three keys give three modes:
 
@@ -366,7 +367,10 @@ unchanged; only the copies are new.
   release, relays it once along the segment and retransmits its relay until acknowledged; a copy, or a
   release for a segment it no longer holds (from either end or any other link), is acknowledged and
   not relayed. A transit FNE answers a copy of a setup it relayed a failure for with that failure. PTT messages
-  are unchanged: a PTT request already repeats every 500 ms (Trequest) until answered or 1 s passes.
+  are unchanged: a PTT request already repeats every 500 ms (Trequest) until answered or 1 s passes. A
+  `GRP_CALL_MODIFY` of a confirmed call is acknowledged and retransmitted exactly as a release, with
+  `GRP_CALL_MODIFY_ACK` (`0x5B`) repeating its octets; only an acknowledgement from the link the
+  modification was sent on stops it (see [Confirmed group calls](#confirmed-group-calls)).
 - Supplementary data. The requesting host retransmits its `SD_REQ` on the T1/T2 schedule within its
   5 s request time until the `SD_RSP` arrives. An FNE with the transaction open sends each leg still
   waiting its own request again, unchanged; one that has answered answers again, from the
@@ -1242,20 +1246,29 @@ serving registration from another system is routed exactly as before.
 | `ROAM_GRP_PTT_START` | `0x54` | The home announces a talk spurt to the other segments. |
 | `ROAM_GRP_PTT_DENY` | `0x55` | The home refuses or takes back the floor. |
 | `ROAM_GRP_PTT_END` | `0x56` | A talk spurt ended. |
+| `ROAM_GRP_PTT_WAIT` | `0x57` | The home holds the floor request of a confirmed call until the servings' RF is known. |
 | `ROAM_GRP_CALL_RELEASE` | `0x58` | Ends one segment or the whole call. |
 | `ROAM_GRP_CALL_RELEASE_ACK` | `0x59` | Acknowledges a release at one hop; repeats its octets. |
+| `ROAM_GRP_CALL_MODIFY` | `0x5A` | A serving reports a change of its RF availability for a confirmed call. |
+| `ROAM_GRP_CALL_MODIFY_ACK` | `0x5B` | Acknowledges a modification at one hop; repeats its octets. |
+| `ROAM_GRP_HOST_RF_STATUS` | `0x5C` | Site host to its FNE only: whether the host can grant a voice channel. |
+| `ROAM_GRP_HOST_FLOOR_WAIT` | `0x5D` | FNE to a site host only: the group home holds that host's group grant request. |
 
-`0x57` is unassigned: the group home never holds a floor request back; it grants or denies it.
+`0x57`, `0x5A` and `0x5B` are sent only on links that negotiated the confirmed group call
+procedures, and `0x5C` and `0x5D` only between an FNE and its own control channel hosts that
+negotiated them; neither host message ever crosses an FNE link.
 
 Every message starts with version, hop count, segment ID, call ID, the full SGID and the serving
 RFSS identity (23 bytes). A setup and its result add the originating RFSS; a setup adds the
 confirmed and RF-available flags and the service options (emergency `0x80`, protected `0x40`,
 priority level in the low three bits). The PTT messages add the talker by full SUID and the
 stream ID that will carry its voice; a PTT start or end may name an all-zero talker when it is
-not known. A release adds its scope (segment `0`, call `1`) and a reason (`0` normal, `1` hang time,
+not known. A PTT wait has the PTT grant layout. A modification and its acknowledgement add the
+originating RFSS, the RF-available flag and a 16-bit sequence number. A result on a link with the
+confirmed procedures may also carry the confirmed flag. A release adds its scope (segment `0`, call `1`) and a reason (`0` normal, `1` hang time,
 `2` no response, `3` link down, `4` deregistered, `5` no members; an undefined reason is read as
 normal, while an undefined scope drops the message). Lengths are fixed per
-message (25 to 36 bytes); a message of any other length, a zero segment, call or Group ID, an
+message (25 to 36 bytes; the two host messages 7 and 21 bytes); a message of any other length, a zero segment, call or Group ID, an
 invalid identity or reserved service option bits is dropped. The octet layouts and the flag, result,
 deny reason and release values are in
 [TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md).
@@ -1269,7 +1282,8 @@ deny reason and release values are in
 - The first segment creates the call and the home invites every other registered serving,
   including servings that register while the call is up. A serving that answers
   `VCE_SG_UNKNOWN` is removed from the group's serving list.
-- The floor is granted at once to the first request. A busy floor is taken over by an emergency
+- The floor is granted at once to the first request (for a confirmed group, see
+  [Confirmed group calls](#confirmed-group-calls)). A busy floor is taken over by an emergency
   request over a non-emergency talker; otherwise g-intmode decides: `0` never interrupts, `1`
   interrupts only for a higher priority level, `2` always interrupts. A request g-sec, g-access or
   g-ecap does not allow is denied. On a grant every other segment receives a PTT start and the
@@ -1284,8 +1298,9 @@ deny reason and release values are in
 
 - A talker's first voice frame is not forwarded. The FNE checks that it holds the group's
   registration and applies g-access, g-ecap and g-sec, then sets up the segment toward the group
-  home (confirmed when g-ccsetupT is not zero, RF always reported available) and sends a PTT
-  request with the talker's full SUID.
+  home and sends a PTT request with the talker's full SUID. The setup is flagged confirmed when
+  g-ccsetupT is not zero; RF is reported available unless a confirmed call is set up on a link with
+  the confirmed procedures (see [Confirmed group calls](#confirmed-group-calls)).
 - The request is repeated every 500 ms until a grant or deny. With no answer after 1 s the talker is
   denied.
 - Voice is forwarded only after the grant. A deny, a home that cannot be reached, or a setup that
@@ -1308,7 +1323,64 @@ A transit FNE forwards the messages between the home link and the serving link, 
 hop count, and forwards voice only on the stream announced by the home's grant (toward the home)
 or PTT start (toward the serving). A setup toward a serving with no link is answered
 `VCE_SG_UNKNOWN`; a setup with no link toward the home is dropped. A link going down releases the
-segment on the other side.
+segment on the other side. The confirmed procedures pass a transit FNE unchanged between two links
+that negotiated them: a PTT wait toward the serving, and a modification hop by hop toward the home
+(acknowledged and retransmitted at each hop). Between a link with them and a link without them, the
+transit FNE drops the PTT wait and the modification, clears the confirmed flag of a result sent to
+the link without them, and sends a serving's new setup from a link without them toward the home
+with only the RF-available flag, so the home treats that serving as an unconfirmed participant.
+
+### Confirmed group calls
+
+A group whose group home lists it in `p25RoamingConfirmedGroups` has a g-ccsetupT that is not zero
+in the group service profile the home gives each serving registration. A serving honours the value
+it receives; it has no setting of its own. The procedures follow TIA-102.BACA-B 6.6 (6.6.1.3.1
+for the home's start decision), 3.8.1.7 (g-ccsetupT), 3.8.5.2 (c-resavail) and 7.9.3 to 7.10.2 (the
+PTT transmit wait and its timers). A group with setup time 0, or a link without the procedures, keeps
+the unconfirmed call byte for byte.
+
+| TIA-102.BACA-B | Here |
+| --- | --- |
+| g-ccsetupT (3.8.1.7) | Group service profile field, in tenths of a second; 32767 is no limit. |
+| c-resavail in the serving's INVITE or its 200 OK (3.8.5.2) | RF-available flag of the serving's `GRP_CALL_SETUP`, or of its successful `GRP_CALL_RESULT`, sent with the confirmed flag. |
+| Re-INVITE with a changed c-resavail (6.6.1.3.1, 6.6.3) | `GRP_CALL_MODIFY` from the serving, acknowledged hop by hop with `GRP_CALL_MODIFY_ACK`. |
+| Tgchstartconfirmed (6.6.1.3.1) | Started at the group home by the first PTT request it cannot grant at once, set to g-ccsetupT x 100 ms (none for 32767). |
+| PTT Transmit Wait (7.9.3) | `GRP_PTT_WAIT` to the requesting serving; one per request, and again for each repeat of it. |
+| WaitTimeout (7.9.5, 7.10.2, Annex B) | 5 s at the serving after a wait; the request is repeated when it expires, while Trequest and RequestTimeout are stopped. |
+| Queued response on air (TIA-102.AABD-B 7.1.2) | `QUE_RSP` with reason `$40` (resource not available) for the group voice service, aired by the requester's control channel host on `GRP_HOST_FLOOR_WAIT`. |
+
+Group home:
+
+- Every segment must be established, and every segment that negotiated the procedures and set the
+  confirmed flag must report RF available. A segment of a serving without the procedures counts as
+  ready once established.
+- At the first PTT request of a call: when every segment is ready, the floor is decided at once, as
+  for an unconfirmed call. Otherwise Tgchstartconfirmed starts and the requester receives
+  `GRP_PTT_WAIT`. When the last segment becomes ready (a result, a new setup or a modification), or
+  Tgchstartconfirmed expires, the waiting request with the highest precedence (emergency, then
+  priority level, then arrival) is decided as a first request would be and every other waiting
+  request is denied busy. A segment that leaves drops its waiting requests; a PTT end drops that
+  talker's.
+- Once a talk spurt has been granted the call has started and later requests are decided at once.
+- An emergency request, and a request from a serving without the procedures, are decided at once.
+- A modification is applied only from the segment's own link and only when its sequence is newer;
+  it is acknowledged either way.
+
+Serving FNE:
+
+- RF is available unless a control channel host holding the group last reported (with
+  `GRP_HOST_RF_STATUS`) that it cannot grant a voice channel. A host that never reported counts as
+  available.
+- A change while the segment is established is sent as `GRP_CALL_MODIFY` with the next sequence
+  number.
+- On `GRP_PTT_WAIT` the FNE stops repeating the request and starts WaitTimeout; when the request came
+  from a host's group grant request, that host receives `GRP_HOST_FLOOR_WAIT` naming the group and
+  the talker.
+
+Control channel host: the host sends `GRP_HOST_RF_STATUS` once the FNE confirmed the procedures, again
+on each change of voice channel availability, and every 10 s. On `GRP_HOST_FLOOR_WAIT` for a group
+grant request it is waiting on, it airs `QUE_RSP` and restarts its 12 s answer timer; the grant or
+denial follows as for an unconfirmed call.
 
 ### Voice on the network
 
@@ -1364,7 +1436,8 @@ registration and group service profile checks):
 
 1. The request is never granted locally, not even by an authoritative host. The host sends the
    group grant request above and waits for the FNE. A repeated request from the same unit waits on
-   the first; there is no queued response while waiting.
+   the first. A queued response is aired only when the group home holds the request of a confirmed
+   call (see [Confirmed group calls](#confirmed-group-calls)).
 2. The FNE's group voice grant puts the talker on a voice channel of the local talkgroup (the
    channel already serving the call when it is granted). The grant is not sent to the network, and
    its release sends no `GRANT_REL`, so the same-numbered talkgroup of this system is never granted
@@ -1461,8 +1534,12 @@ Limitations:
 | Heartbeat | 7.8.1, 7.9.10 | No heartbeat; segments idle for 40 s (four heartbeat periods) end. |
 | Mute and unmute | 7.9.8, 7.9.9 | Not supported. |
 | Losing audio | 7.9.1 | Voice before the grant is dropped, not kept. |
-| Tgchstartconfirmed | 6.6.1 | The confirmed flag is carried; confirmed calls are handled like unconfirmed ones. |
-| RF availability updates | 6.6 | RF is always reported available. |
+| Re-checking RF at later requests | 6.6.1.3.1 (4) | Once a confirmed call has granted a talk spurt, later requests are decided at once. |
+| Group home's own sites in the confirmed decision | 6.6.1.3.1 | Only segments of other systems are waited for; the home's own control channel hosts' RF is not. |
+| Home talker of a confirmed call | 6.6.1.1 | A talker at one of the group home's own sites is granted at its first voice, as before; it is not held. |
+| Re-INVITE from the home, crossing re-INVITEs | 6.6.3.2, 6.6.3.3 | Only the serving sends a modification; the sequence number orders crossing copies. |
+| Tgchconfirmsip | 6.6.4 | Not run; the 40 s idle timer ends segments. |
+| RF availability per group | 3.8.5.2 | A host reports whether it can grant any voice channel, not one per group. |
 | Vocoder modes | 7.7 | Not negotiated. |
 | Election time | 7.9.1 | Telection is 0; the first request is granted. |
 | TEndLoss, TFirstPacketTime | 7.9.7 | A granted talk spurt with no voice for 5 s, or 1 s after its last voice, ends. |
@@ -1954,6 +2031,11 @@ systems are not carried through it.
   ignore the key.
 - `"unitCall": 1` in the `p25Roaming` object offers unit and group call control; the FNE answers with
   bit `0x20` of the extended ACK (see TN.1000).
+- `"groupCallConfirmed": 1` in the `p25Roaming` object, sent with `"unitCall": 1`, offers the
+  confirmed group call procedures; the FNE answers with bit `0x08` of the extended ACK only to a peer
+  that offered it, and only together with bit `0x20`. A peer of an earlier revision of this branch
+  sends no offer and reads no bit: its segments, and its hosts' requests, run unconfirmed (see
+  [Confirmed group calls](#confirmed-group-calls)).
 - `"systemWuid": 1` with `wuidStart`/`wuidEnd` in the `p25Roaming` object offers to take the host's
   roaming WUIDs from the FNE; an FNE with a system WUID pool inside that range answers with bit `0x10`
   of the extended ACK (see "System WUIDs" and TN.1000).
@@ -2027,6 +2109,7 @@ it were one of this system's.
 | Current FNE with a system WUID pool, current host whose pool does not hold it | As before | The host assigns from its own pool; one warning at login |
 | Current FNE with a system WUID pool, older control channel host | As before | The host assigns from its own pool; give it a range outside the system pool |
 | Current FNE without a system WUID pool, or older FNE, current host | As before | The host assigns from its own pool, as before |
+| Current FNE, FNE or host of an earlier roaming revision, confirmed group | As before | That link runs the group's calls unconfirmed; its servings count as ready once their segment is up, and its hosts get no queued response |
 
 ### Upgrade order
 

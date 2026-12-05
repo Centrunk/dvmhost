@@ -101,6 +101,7 @@ Network::Network(const std::string& address, uint16_t port, uint16_t localPort, 
     m_masterP25SysId(0U),
     m_masterP25UnitCall(false),
     m_masterP25SystemWuid(false),
+    m_masterP25ConfirmedGroup(false),
     m_masterP25Version(roaming::ROAM_VERSION),
     m_masterP25Capable(false),
     m_p25RoamingCallback(nullptr)

@@ -422,7 +422,8 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         }
 
                         const bool roamingCapable = network->m_roaming->linkUp(roamingLink, roamingLogin == RoamingLogin::CAPABLE,
-                            neighborOffer, peerRoaming.netId, peerRoaming.sysId, peerRoaming.unitCall, peerRoaming.version, systemWuid);
+                            neighborOffer, peerRoaming.netId, peerRoaming.sysId, peerRoaming.unitCall, peerRoaming.version, systemWuid,
+                            peerRoaming.confirmedGroup);
                         systemWuid = systemWuid && roamingCapable && network->m_roaming->linkSystemWuid(roamingLink);
                         if (roamingLogin == RoamingLogin::CAPABLE && !roamingCapable && neighborOffer) {
                             roamingRefused = true;
@@ -438,7 +439,7 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         uint8_t buffer[roaming::CONFIG_ACK_ROAMING_LEN];
                         ::memset(buffer, 0x00U, sizeof(buffer));
                         uint32_t ackLength = roamingAware ? network->m_roamingConfig.buildConfigAck(buffer, sizeof(buffer), roamingRefused,
-                            peerRoaming.version, systemWuid) : 0U;
+                            peerRoaming.version, systemWuid, peerRoaming.confirmedGroup) : 0U;
                         if (ackLength == 0U) {
                             buffer[0U] = roaming::CONFIG_ACK_ALT_DIAG_PORT;
                             ackLength = 1U;

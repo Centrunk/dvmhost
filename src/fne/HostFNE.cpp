@@ -719,6 +719,9 @@ bool HostFNE::createMasterNetwork()
     case network::RoamingConfigLoad::INVALID_OPERATOR_PEERS:
         identityError = "system.p25RoamingOperatorPeers entries must be peer IDs (decimal, 1 - 999999999), each listed once";
         break;
+    case network::RoamingConfigLoad::INVALID_CONFIRMED_GROUPS:
+        identityError = "system.p25RoamingConfirmedGroups entries require talkgroup (decimal, 1 - 65535, listed once) and setupTime (decimal tenths of a second, 1 - 32767; 32767 is infinite)";
+        break;
     default:
         break;
     }

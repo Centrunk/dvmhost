@@ -53,6 +53,9 @@ namespace p25
     const uint32_t GROUP_CALL_ANSWER_TIMEOUT_MS = 12000U;
     /** @brief Most group grant requests on groups homed in other systems a host waits on at once. */
     const uint32_t GROUP_CALL_MAX_PENDING = 64U;
+    /** @brief Time after which a control channel host reports its unchanged RF resource state to its FNE again, in
+     *  milliseconds (the report is not answered, so a lost one is covered by the next). */
+    const uint32_t GROUP_CALL_RF_STATUS_REFRESH_MS = 10000U;
 
     /** @} */
 
@@ -152,6 +155,15 @@ namespace p25
          * @param ms Elapsed time in milliseconds.
          */
         void clock(uint32_t ms);
+        /**
+         * @brief Processes a group call message the FNE sends this host (GRP_HOST_FLOOR_WAIT): the group home holds the
+         *  floor request of a confirmed group call, so the pending request is answered on air with a queued response
+         *  and waits for the FNE's grant or denial again.
+         * @param subFunc ROAMING sub-function.
+         * @param[in] data Message bytes.
+         * @param length Message length in bytes.
+         */
+        void processNetwork(uint8_t subFunc, const uint8_t* data, uint32_t length);
 
     private:
         friend class ::HostTestHooks;
@@ -178,6 +190,12 @@ namespace p25
         std::unordered_map<uint32_t, network::roaming::SGID> m_grants;
         /** @brief Guards m_requests and m_grants; taken by every public method, never across an out-of-class call. */
         mutable std::mutex m_mutex;
+        /** @brief Flag indicating the RF resource state was reported to the FNE since the link came up (clock only). */
+        bool m_rfSent;
+        /** @brief RF resource state last reported to the FNE (clock only). */
+        bool m_rfReported;
+        /** @brief Time since the RF resource state was last reported, in milliseconds (clock only). */
+        uint32_t m_rfElapsedMs;
 
         /**
          * @brief Finds the pending request of a talker on a talkgroup (caller holds m_mutex).
@@ -193,6 +211,12 @@ namespace p25
          * @param reason Deny reason code.
          */
         void deny(uint32_t srcId, uint32_t wgid, uint8_t reason);
+        /**
+         * @brief Reports this control channel host's RF resource state to its FNE when it changed or the refresh time
+         *  passed, while the FNE negotiated the confirmed group call procedures (called from clock() without the mutex).
+         * @param ms Elapsed time in milliseconds.
+         */
+        void clockRfStatus(uint32_t ms);
     };
 } // namespace p25
 

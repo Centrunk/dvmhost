@@ -879,6 +879,11 @@ json::object P25Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfs
     if (roaming && unitCall) {
         uint32_t unitCallVersion = ROAM_CONFIG_UNIT_CALL_VERSION;
         roam["unitCall"].set<uint32_t>(unitCallVersion);
+
+        // this build always runs the confirmed group call procedures where it runs call control; absent means a peer
+        //  built before them, which behaves as for an unconfirmed group
+        uint32_t confirmedVersion = ROAM_CONFIG_CONFIRMED_GROUP_VERSION;
+        roam["groupCallConfirmed"].set<uint32_t>(confirmedVersion);
     }
 
     // absent means the host assigns its roaming WUIDs itself, so an object without it is unchanged for older masters; the
@@ -953,10 +958,17 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
         return false;
     }
 
+    // the confirmed group call procedures follow the same rule; they are offered only with unit call control
+    uint32_t confirmedGroup = 0U;
+    if (!readConfigNumber(roam, "groupCallConfirmed", false, confirmedGroup)) {
+        return false;
+    }
+
     peer.unitCall = offersRoaming && unitCall >= ROAM_CONFIG_UNIT_CALL_VERSION;
     peer.systemWuid = peer.unitCall && systemWuid >= ROAM_CONFIG_SYSTEM_WUID_VERSION && wuidStart != 0U && wuidEnd != 0U;
     peer.wuidStart = peer.systemWuid ? wuidStart : 0U;
     peer.wuidEnd = peer.systemWuid ? wuidEnd : 0U;
+    peer.confirmedGroup = peer.unitCall && confirmedGroup >= ROAM_CONFIG_CONFIRMED_GROUP_VERSION;
     peer.roaming = offersRoaming;
     peer.netId = netId;
     peer.sysId = sysId;
@@ -968,7 +980,7 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
 /* Encodes the RPTC ACK payload. */
 
 uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId, bool unitCall,
-    uint8_t version, bool systemWuid)
+    uint8_t version, bool systemWuid, bool confirmedGroup)
 {
     if (payload == nullptr || payloadLen < 1U) {
         return 0U;
@@ -986,8 +998,10 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
     // older peers read only bits 7 and 6 of byte 0, so the unit call control bit is invisible to them; a peer built
     //  before the version octet reads bytes 0 - 5 and ignores byte 6
     //  system WUIDs are assigned only on a link that also has unit call control
+    //  the confirmed group call procedures likewise run only with unit call control
     payload[0U] = CONFIG_ACK_ALT_DIAG_PORT | CONFIG_ACK_ROAMING_CAPABLE | (unitCall ? CONFIG_ACK_UNIT_CALL : 0U) |
-        ((unitCall && systemWuid) ? CONFIG_ACK_SYSTEM_WUID : 0U);                   // Flags
+        ((unitCall && systemWuid) ? CONFIG_ACK_SYSTEM_WUID : 0U) |
+        ((unitCall && confirmedGroup) ? CONFIG_ACK_CONFIRMED_GROUP : 0U);           // Flags
     SET_UINT24(netId, payload, 1U);                                                 // Master WACN ID
     SET_UINT16(sysId, payload, 4U);                                                 // Master System ID
     payload[6U] = version;                                                          // Negotiated Version
@@ -997,7 +1011,7 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
 /* Decodes the RPTC ACK payload. */
 
 bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
-    bool* unitCall, uint8_t* version, bool* systemWuid)
+    bool* unitCall, uint8_t* version, bool* systemWuid, bool* confirmedGroup)
 {
     if (payload == nullptr || length < 1U) {
         return false;
@@ -1010,6 +1024,9 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
         }
         if (systemWuid != nullptr) {
             *systemWuid = false;
+        }
+        if (confirmedGroup != nullptr) {
+            *confirmedGroup = false;
         }
         return true;
     }
@@ -1040,6 +1057,9 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
     }
     if (systemWuid != nullptr) {
         *systemWuid = (payload[0U] & (CONFIG_ACK_UNIT_CALL | CONFIG_ACK_SYSTEM_WUID)) == (CONFIG_ACK_UNIT_CALL | CONFIG_ACK_SYSTEM_WUID);
+    }
+    if (confirmedGroup != nullptr) {
+        *confirmedGroup = (payload[0U] & (CONFIG_ACK_UNIT_CALL | CONFIG_ACK_CONFIRMED_GROUP)) == (CONFIG_ACK_UNIT_CALL | CONFIG_ACK_CONFIRMED_GROUP);
     }
     if (version != nullptr) {
         *version = (masterVersion < ROAM_VERSION) ? masterVersion : ROAM_VERSION;

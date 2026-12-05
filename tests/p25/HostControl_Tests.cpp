@@ -1601,6 +1601,9 @@ public:
     /** @brief Marks the master as assigning this site's roaming WUIDs for the whole system. */
     void activateSystemWuidForTest() { m_masterP25SystemWuid = true; }
 
+    /** @brief Marks the confirmed group call procedures as confirmed by the master. */
+    void activateConfirmedGroupForTest() { m_masterP25ConfirmedGroup = true; }
+
     /**
      * @brief Sets the ROAMING protocol version the master negotiated, without the limit login puts on it.
      * @param version ROAMING protocol version.
@@ -9229,6 +9232,146 @@ TEST_CASE("P25 control channel host asks the FNE for group voice on a group home
         CHECK(harness.network()->lastVoiceControlByte() == 0x00U);
         CHECK(harness.network()->lastVoiceLC().getDstId() == 700U);
     }
+}
+
+/**
+ * @brief Delivers a group call message from the FNE to the host.
+ * @param harness Harness.
+ * @param msg Message.
+ */
+static void injectGroupCall(P25HostHarness& harness, const network::roaming::GroupCallMessage& msg)
+{
+    uint8_t buffer[network::roaming::MSG_ROAM_GRP_CALL_MAX_LEN];
+    const uint32_t length = network::roaming::P25RoamingGroupCall::encode(msg, buffer, sizeof(buffer));
+    REQUIRE(length > 0U);
+    harness.network()->injectRoamingForTest(msg.subFunc, std::vector<uint8_t>(buffer, buffer + length));
+}
+
+/**
+ * @brief Gets the host's RF resource reports to the FNE, in order.
+ * @param harness Harness.
+ * @returns std::vector<std::vector<uint8_t>> Encoded reports.
+ */
+static std::vector<std::vector<uint8_t>> hostRfReports(P25HostHarness& harness)
+{
+    std::vector<std::vector<uint8_t>> out;
+    for (const auto& write : harness.network()->roamingWrites()) {
+        if (write.subFunc == network::NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS)
+            out.push_back(write.data);
+    }
+    return out;
+}
+
+TEST_CASE("P25 control channel host queues a group voice request the group home holds for a confirmed call, then grants or denies",
+    "[p25][host][roaming][group][grpcall][confirmed]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+    REQUIRE(harness.m_chLookup.initializeRFCh(1U));
+    acceptHomedElsewhere(harness, GroupServiceProfile());
+    harness.network()->activateUnitCallForTest();
+    harness.network()->activateConfirmedGroupForTest();
+    harness.network()->clearTSDUWrites();
+
+    // own unit 1001 asks for talkgroup 600, which serves $BB800.$002.$01F4; the FNE names it by this system's identity
+    requestGroupVoice(harness, 1001U, 600U);
+    REQUIRE(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 1U);
+    GroupCallMessage wait;
+    wait.subFunc = network::NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT;
+    wait.sgid = GROUP_HOMED_ELSEWHERE;
+    wait.talker = SUID{ 0xBB800U, 0x001U, 1001U };
+
+    SECTION("Queued_Then_Granted") {
+        // most of the answer time passes before the group home holds the request
+        HostTestHooks::p25ClockU2U(*harness.m_control, 8000U);
+        drainTSBKs(*harness.m_control);
+        injectGroupCall(harness, wait);
+
+        // QUE_RSP: octet 2 service, octet 3 reason, octets 5-6 the talkgroup, octets 7-9 the requester
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* que = findTSBK(tsbks, TSBKO::OSP_QUE_RSP);
+        REQUIRE(que != nullptr);
+        CHECK(((*que)[2U] & 0x3FU) == TSBKO::IOSP_GRP_VCH);
+        CHECK(((*que)[2U] & 0x80U) != 0U);
+        CHECK((*que)[3U] == ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL);
+        CHECK((((uint32_t)(*que)[5U] << 8) | (*que)[6U]) == 600U);
+        CHECK(getUint24(que->data(), 7U) == 1001U);
+        CHECK(denyReasonOf(tsbks) == 0U);
+        CHECK(findGroupGrant(tsbks) == nullptr);
+        CHECK(networkGroupGrantCount(harness) == 0U);
+
+        // the answer timer started again: past the original 12 s nothing is denied
+        HostTestHooks::p25ClockU2U(*harness.m_control, 8000U);
+        CHECK(denyReasonOf(drainTSBKs(*harness.m_control)) == 0U);
+        REQUIRE(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 1U);
+
+        queueGroupFloorGrant(harness, 1001U, network::NET_CTRL_DST_SUID);
+        tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* grant = findGroupGrant(tsbks);
+        REQUIRE(grant != nullptr);
+        CHECK(grantGroupOf(*grant) == 600U);
+        CHECK(grantSourceOf(*grant) == 1001U);
+    }
+
+    SECTION("Queued_Then_Denied") {
+        injectGroupCall(harness, wait);
+        REQUIRE(findTSBK(drainTSBKs(*harness.m_control), TSBKO::OSP_QUE_RSP) != nullptr);
+        queueGroupFloorDenial(harness, 1001U, network::NET_CTRL_DST_SUID, GroupPttDeny::BUSY);
+        CHECK(denyReasonOf(drainTSBKs(*harness.m_control)) == ReasonCode::DENY_PTT_COLLIDE);
+        CHECK(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Queued_Then_Timed_Out") {
+        injectGroupCall(harness, wait);
+        drainTSBKs(*harness.m_control);
+        HostTestHooks::p25ClockU2U(*harness.m_control, p25::GROUP_CALL_ANSWER_TIMEOUT_MS + 100U);
+        CHECK(denyReasonOf(drainTSBKs(*harness.m_control)) == ReasonCode::DENY_CALL_TIMEOUT);
+    }
+
+    SECTION("Floor_Wait_For_No_Pending_Request_Airs_Nothing") {
+        // the same Unit ID named by the group's system is not this own unit's request
+        GroupCallMessage other = wait;
+        other.talker = SUID{ 0xBB800U, 0x002U, 1001U };
+        injectGroupCall(harness, other);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::OSP_QUE_RSP) == nullptr);
+        other = wait;
+        other.sgid.groupId = 0x01F5U;
+        injectGroupCall(harness, other);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::OSP_QUE_RSP) == nullptr);
+        CHECK(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 1U);
+    }
+}
+
+TEST_CASE("P25 control channel host reports its RF resource state only to an FNE that negotiated confirmed group calls",
+    "[p25][host][roaming][group][grpcall][confirmed]")
+{
+    using namespace network::roaming;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+    REQUIRE(harness.m_chLookup.initializeRFCh(1U));
+    harness.network()->activateUnitCallForTest();
+
+    // not negotiated: nothing is sent
+    HostTestHooks::p25ClockU2U(*harness.m_control, 100U);
+    CHECK(hostRfReports(harness).empty());
+
+    // negotiated: reported at once (a free voice channel), then only on change or after the refresh time
+    harness.network()->activateConfirmedGroupForTest();
+    HostTestHooks::p25ClockU2U(*harness.m_control, 100U);
+    REQUIRE(hostRfReports(harness).size() == 1U);
+    CHECK(hostRfReports(harness)[0U] == std::vector<uint8_t>({ 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U }));
+    HostTestHooks::p25ClockU2U(*harness.m_control, p25::GROUP_CALL_RF_STATUS_REFRESH_MS - 200U);
+    CHECK(hostRfReports(harness).size() == 1U);
+    HostTestHooks::p25ClockU2U(*harness.m_control, 200U);
+    CHECK(hostRfReports(harness).size() == 2U);
 }
 
 TEST_CASE("P25 group call control keeps its requests and grants consistent while the RF thread and the main loop run at once",

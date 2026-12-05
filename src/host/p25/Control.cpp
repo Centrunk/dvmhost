@@ -16,6 +16,7 @@
 #include "common/p25/P25Utils.h"
 #include "common/p25/Sync.h"
 #include "common/network/roaming/P25RoamingCall.h"
+#include "common/network/roaming/P25RoamingGroupCall.h"
 #include "common/network/roaming/P25RoamingSuppData.h"
 #include "common/AESCrypto.h"
 #include "common/Log.h"
@@ -3431,6 +3432,12 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
             // supplementary data between systems, and general responses rejecting it, go to supplementary data control
             if (network::roaming::P25RoamingSuppData::isSuppDataMessage(subFunc, data, length)) {
                 m_suppData->processNetwork(subFunc, data, length);
+                return;
+            }
+
+            // the confirmed group call floor wait goes to group call control
+            if (network::roaming::P25RoamingGroupCall::isHostSubFunc(subFunc)) {
+                m_groupCall->processNetwork(subFunc, data, length);
                 return;
             }
 
