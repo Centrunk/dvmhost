@@ -176,7 +176,8 @@ namespace p25
         /**
          * @brief Requests Serving Registration for a roaming SU.
          * @param suid Roaming SUID.
-         * @param confirmed True when triggered by a U_REG_REQ on air (presence Confirmed).
+         * @param confirmed True when triggered by a U_REG_REQ on air (presence Confirmed). A Confirmed request for an SU
+         *  whose Not Confirmed refresh or resync is pending supersedes it with a new transaction.
          * @returns RequestResult What was done.
          */
         RequestResult requestRegistration(const network::roaming::SUID& suid, bool confirmed);
