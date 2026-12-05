@@ -524,6 +524,165 @@ TEST_CASE("P25 roaming client refresh and link resynchronisation", "[p25][roamin
     }
 }
 
+TEST_CASE("P25 roaming client supersedes a pending Not Confirmed registration when the SU registers on air", "[p25][roaming][client][supersede]")
+{
+    ClientRig rig;
+    rig.registerRoamer();
+    rig.sends.clear();
+    rig.outcomes.clear();
+
+    // answers one transaction of the roamer
+    auto answer = [&rig](uint32_t txnId, uint8_t result) {
+        RoamingMessage rsp;
+        rsp.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+        rsp.txnId = txnId;
+        rsp.suid = ROAMER;
+        rsp.result = result;
+        rsp.expires = ROAM_DEFAULT_EXPIRES;
+        rsp.access = RoamAccess::FULL;
+        rig.deliver(rsp);
+    };
+
+    // the SU registers on air while a Not Confirmed request is pending: one Confirmed request in a new transaction
+    auto supersede = [&rig](uint32_t& oldTxnId, uint32_t& newTxnId) {
+        REQUIRE(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
+        const RoamingMessage old = rig.last(NET_SUBFUNC::ROAM_SERVING_REG);
+        REQUIRE(old.presence == RoamPresence::NOT_CONFIRMED);
+        oldTxnId = old.txnId;
+
+        REQUIRE(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::SENT);
+        REQUIRE(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
+        const RoamingMessage confirmed = rig.last(NET_SUBFUNC::ROAM_SERVING_REG);
+        CHECK(confirmed.presence == RoamPresence::CONFIRMED);
+        CHECK(confirmed.suid == ROAMER);
+        CHECK(confirmed.txnId != oldTxnId);
+        newTxnId = confirmed.txnId;
+        CHECK(rig.client.isPending(ROAMER));
+        CHECK(rig.outcomes.empty());
+
+        // a repeat of the SU's request while the Confirmed one is pending sends nothing more
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::PENDING);
+        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
+    };
+
+    uint32_t oldTxnId = 0U;
+    uint32_t newTxnId = 0U;
+
+    SECTION("Refresh_Home_Holds_The_SU_Elsewhere_The_SU_Is_Accepted") {
+        rig.client.clock(14400000U);
+        supersede(oldTxnId, newTxnId);
+
+        // the home's must-confirm answer to the superseded refresh changes nothing
+        answer(oldTxnId, RoamResult::MME_MUST_CONFIRM_SU_PRESENCE);
+        CHECK(rig.outcomes.empty());
+        CHECK(rig.client.isPending(ROAMER));
+        CHECK(rig.client.isRoamer(ROAMER));
+
+        answer(newTxnId, RoamResult::SUCCESS);
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::SUCCESS);
+        CHECK(rig.outcomes[0U].onAir);
+        CHECK(rig.client.isRoamer(ROAMER));
+
+        // a late answer to the superseded transaction, of either kind, changes nothing
+        answer(oldTxnId, RoamResult::SUCCESS);
+        answer(oldTxnId, RoamResult::MME_MUST_CONFIRM_SU_PRESENCE);
+        CHECK(rig.outcomes.size() == 1U);
+        CHECK(rig.client.isRoamer(ROAMER));
+        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
+        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_DEREG) == 0U);
+    }
+
+    SECTION("Link_Up_Resync_Home_Holds_The_SU_Elsewhere_The_SU_Is_Accepted") {
+        rig.capable = false;
+        rig.client.clock(1U);
+        rig.capable = true;
+        rig.client.clock(1U);
+        supersede(oldTxnId, newTxnId);
+
+        answer(oldTxnId, RoamResult::MME_MUST_CONFIRM_SU_PRESENCE);
+        CHECK(rig.outcomes.empty());
+
+        answer(newTxnId, RoamResult::SUCCESS);
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::SUCCESS);
+        CHECK(rig.outcomes[0U].onAir);
+        CHECK(rig.client.isRoamer(ROAMER));
+    }
+
+    SECTION("Only_The_Confirmed_Request_Is_Retransmitted") {
+        rig.client.clock(14400000U);
+        supersede(oldTxnId, newTxnId);
+        const std::vector<uint8_t> confirmedBytes = rig.sends.back().data;
+
+        // unanswered until the home timeout: every copy is the Confirmed request, then one on-air FAILED
+        for (uint32_t i = 0U; i < 50U; ++i) {
+            rig.client.clock(100U);
+        }
+
+        REQUIRE(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) > 2U);
+        for (size_t i = 1U; i < rig.sends.size(); ++i) {
+            if (rig.sends[i].subFunc == NET_SUBFUNC::ROAM_SERVING_REG) {
+                CHECK(rig.sends[i].data == confirmedBytes);
+            }
+        }
+
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::FAILED);
+        CHECK(rig.outcomes[0U].onAir);
+
+        // the RetryTime hold-off follows the FAILED outcome: a new SU request is held off, not superseded or sent
+        const size_t regs = rig.count(NET_SUBFUNC::ROAM_SERVING_REG);
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::HELD_OFF);
+        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == regs);
+    }
+
+    SECTION("A_Refusal_Of_The_Confirmed_Request_Still_Denies") {
+        rig.client.clock(14400000U);
+        supersede(oldTxnId, newTxnId);
+
+        answer(newTxnId, RoamResult::MME_SU_REG_DISALLOWED);
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::REJECTED);
+        CHECK(rig.outcomes[0U].onAir);
+        CHECK_FALSE(rig.client.isRoamer(ROAMER));
+        CHECK_FALSE(rig.client.isPending(ROAMER));
+    }
+
+    SECTION("Must_Confirm_To_The_Confirmed_Request_Denies_Once_Without_A_Loop") {
+        rig.client.clock(14400000U);
+        supersede(oldTxnId, newTxnId);
+
+        answer(newTxnId, RoamResult::MME_MUST_CONFIRM_SU_PRESENCE);
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::REJECTED);
+        CHECK(rig.outcomes[0U].onAir);
+        CHECK_FALSE(rig.client.isPending(ROAMER));
+
+        // nothing more is sent: no new request, retransmission or refresh
+        answer(oldTxnId, RoamResult::MME_MUST_CONFIRM_SU_PRESENCE);
+        for (uint32_t i = 0U; i < 300U; ++i) {
+            rig.client.clock(100U);
+        }
+        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 2U);
+        CHECK(rig.outcomes.size() == 1U);
+    }
+
+    SECTION("Without_A_Roaming_Link_The_Request_Joins_The_Pending_One") {
+        rig.client.clock(14400000U);
+        REQUIRE(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
+        rig.capable = false;
+        CHECK(rig.client.requestRegistration(ROAMER, true) == RoamingClient::RequestResult::PENDING);
+        CHECK(rig.count(NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
+
+        // the next clock fails the pending request, now carrying the SU's wait for an answer
+        rig.client.clock(1U);
+        REQUIRE(rig.outcomes.size() == 1U);
+        CHECK(rig.outcomes[0U].outcome == RoamingClient::Outcome::FAILED);
+        CHECK(rig.outcomes[0U].onAir);
+    }
+}
+
 TEST_CASE("P25 roaming client Home Deregistration, Query and Serving Deregistration", "[p25][roaming][client]")
 {
     ClientRig rig;

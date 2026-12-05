@@ -171,6 +171,15 @@ the roaming log.
    refresh that fails keeps the roamer and retries after RetryTime. A Not Confirmed refresh for an SU the
    home records at a different serving RFSS is answered `MME_MUST_CONFIRM_SU_PRESENCE` and the home keeps
    its record, so a site that missed a Home Deregistration releases the roamer instead of taking it back.
+   When the SU registers on air (U_REG_REQ or LOC_REG_REQ) while a Not Confirmed refresh or link-up
+   resynchronization is still waiting for its answer, that registration is a new registration trigger:
+   the site sends a Serving Registration with presence Confirmed in a new transaction at once
+   (BACA-B-2 5.5.1(1)(a)(i)) and stops retransmitting the Not Confirmed one. The radio is answered only
+   from the Confirmed transaction's outcome; an answer to the superseded transaction, including its
+   `MME_MUST_CONFIRM_SU_PRESENCE`, is dropped as stale. A refusal of the Confirmed request (including a
+   must-confirm answer to it) still denies, and nothing is sent again. Further retries while the
+   Confirmed request waits get ACK_RSP_FNE only, and an SU inside the RetryTime hold-off is not
+   superseded. Without a roaming link the retry joins the pending request, which then fails.
 
 An unreachable home produces no message on the wire: FAILED has no encoding. A host whose own FNE link
 did not negotiate roaming, or has no network, completes as FAILED immediately. Otherwise, when the

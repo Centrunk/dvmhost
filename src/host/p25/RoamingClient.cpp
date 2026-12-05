@@ -159,10 +159,22 @@ RoamingClient::RequestResult RoamingClient::requestRegistration(const SUID& suid
         // retries while pending are answered with ACK_RSP_FNE only
         auto pending = m_pending.find(key);
         if (pending != m_pending.end()) {
-            if (confirmed) {
-                pending->second.onAir = true;
+            // A registration from the SU is a new registration trigger: a Not Confirmed refresh or resync still pending
+            //  is superseded by a Confirmed request in a new transaction (BACA-B-2 5.5.1(1)(a)(i)), because the home
+            //  answers Not Confirmed with MME_MUST_CONFIRM_SU_PRESENCE when it records the SU elsewhere. Only the new
+            //  transaction's answer reaches the SU; an answer to the superseded one is then stale and changes nothing.
+            auto hold = m_holdOff.find(key);
+            const bool heldOff = (hold != m_holdOff.end() && !hold->second.deregistered);
+            if (!confirmed || pending->second.onAir || !capable || heldOff) {
+                if (confirmed) {
+                    pending->second.onAir = true;
+                }
+                return RequestResult::PENDING;
             }
-            return RequestResult::PENDING;
+
+            LogInfoEx(LOG_P25, "P25 ROAMING, SU registered while a Not Confirmed Serving Registration was pending, superseded, suid = $%05X.$%03X.$%06X, txnId = %08X",
+                suid.netId, suid.sysId, suid.unitId, pending->second.txnId);
+            m_pending.erase(pending);
         }
 
         // no new request within RetryTime of a FAILED outcome; the marker a deregistration leaves

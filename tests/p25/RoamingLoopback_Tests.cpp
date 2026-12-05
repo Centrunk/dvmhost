@@ -1238,3 +1238,84 @@ TEST_CASE("P25 roaming loopback: a roamer its home RID ACL disables is refused r
         CHECK(((uint32_t)ext[0U].pduData[2U] << 8 | ext[0U].pduData[3U]) == ExtendedFunctions::INHIBIT);
     }
 }
+
+TEST_CASE("P25 roaming loopback: a roamer registering on air while a Not Confirmed refresh is pending is accepted",
+    "[p25][roaming][roamloop][registration][supersede]")
+{
+    using namespace p25::defines;
+
+    // offsets in a traced datagram: the FNE function octets follow the RTP header, the ROAMING message follows the RTP,
+    //  RTP extension and FNE headers
+    const size_t functionOffset = RTP_HEADER_LENGTH_BYTES + 6U;
+    const size_t messageOffset = RTP_HEADER_LENGTH_BYTES + RTP_EXTENSION_HEADER_LENGTH_BYTES + RTP_FNE_HEADER_LENGTH_BYTES;
+    TwoSystems world;
+    const SUID roamer = { WACN, SYS_B, ROAMER };
+
+    // decodes every message of a sub-function that crossed one port since the trace was last cleared
+    auto messages = [&](uint16_t from, uint16_t to, uint8_t subFunc) {
+        std::vector<RoamingMessage> out;
+        for (const LoopbackFabric::Trace& datagram : world.fabric.trace) {
+            if (datagram.from != from || datagram.to != to || datagram.data.size() <= messageOffset ||
+                datagram.data[functionOffset] != network::NET_FUNC::ROAMING || datagram.data[functionOffset + 1U] != subFunc) {
+                continue;
+            }
+
+            RoamingMessage msg;
+            REQUIRE(P25Roaming::decode(subFunc, datagram.data.data() + messageOffset, (uint32_t)(datagram.data.size() - messageOffset),
+                msg) == RoamDecode::OK);
+            out.push_back(msg);
+        }
+        return out;
+    };
+
+    // the roamer registers at A, then at its home site B1: the home records it there and A lets it go
+    const uint32_t wuid = world.registerRoamerAtA();
+    REQUIRE(wuid != 0U);
+    REQUIRE(world.registerHomeUnitAtB(ROAMER));
+
+    // A sends the Not Confirmed refresh it would send for a roamer whose Home Deregistration was lost, and the radio
+    //  registers at A again before the home answers it
+    world.fabric.trace.clear();
+    world.hostA1.clearAir();
+    world.hostA1.select();
+    REQUIRE(HostTestHooks::p25RoamingClient(*world.hostA1.control)->requestRegistration(roamer, false) ==
+        p25::RoamingClient::RequestResult::SENT);
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+    unitRegRequest(WACN, SYS_B, ROAMER, raw);
+    REQUIRE(world.hostA1.rf(raw));
+    REQUIRE(world.fabric.pump());
+    world.hostA1.drainAir();
+
+    // one Not Confirmed and one Confirmed request left A in two transactions; the home answered the first with
+    //  must-confirm and accepted the second
+    const std::vector<RoamingMessage> regs = messages(HOST_A1_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_SERVING_REG);
+    REQUIRE(regs.size() == 2U);
+    CHECK(regs[0U].presence == RoamPresence::NOT_CONFIRMED);
+    CHECK(regs[1U].presence == RoamPresence::CONFIRMED);
+    CHECK(regs[0U].txnId != regs[1U].txnId);
+
+    const std::vector<RoamingMessage> rsps = messages(FNE_A_PORT, HOST_A1_PORT, network::NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+    REQUIRE(rsps.size() == 2U);
+    for (const RoamingMessage& rsp : rsps) {
+        if (rsp.txnId == regs[0U].txnId) {
+            CHECK(rsp.result == RoamResult::MME_MUST_CONFIRM_SU_PRESENCE);
+        }
+        else {
+            CHECK(rsp.txnId == regs[1U].txnId);
+            CHECK(rsp.result == RoamResult::SUCCESS);
+        }
+    }
+
+    // the radio is accepted and never denied
+    const std::vector<std::vector<uint8_t>> aired = world.hostA1.aired(TSBKO::IOSP_U_REG);
+    REQUIRE_FALSE(aired.empty());
+    for (const std::vector<uint8_t>& rsp : aired) {
+        CHECK(((rsp[2U] >> 4) & 0x03U) == ResponseCode::ACCEPT);
+    }
+
+    // the home records the roamer at A again
+    network::P25RoamingService::HomeRecord home;
+    REQUIRE(world.fneB.traffic.roaming()->homeRecord(roamer, home));
+    CHECK(home.serving.sysId == SYS_A);
+    CHECK(HostTestHooks::p25RoamingClient(*world.hostA1.control)->isRoamer(roamer));
+}
