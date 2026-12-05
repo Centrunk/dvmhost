@@ -381,10 +381,13 @@ namespace network
          * @param confirmedGroup Flag indicating the peer offered the confirmed group call procedures; this build runs
          *  them wherever it runs unit call control, and answers bit 3 only to a peer that offered them, so that an older
          *  peer gets the bytes it got before.
+         * @param talkerSuid Flag indicating the peer offered the talker SUID field ("p25TalkerSuid": true), which this
+         *  build carries whenever it answers capable; it answers bit 2 only to a peer that offered it.
          * @returns uint32_t Payload length (1 or roaming::CONFIG_ACK_ROAMING_LEN), or 0 on a short buffer.
          */
         uint32_t buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused = false,
-            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false) const;
+            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false,
+            bool talkerSuid = false) const;
 
         /**
          * @brief Parses a hexadecimal identity string (optional 0x prefix, hex digits only).

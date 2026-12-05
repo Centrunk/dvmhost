@@ -983,13 +983,14 @@ namespace p25
         /**
          * @brief Names group voice from RF for the network, as the FNE's group call control names it: a group homed in
          *  another system by its Group ID with its home system (NET_CTRL_DST_SUID), the talker by its home Unit ID
-         *  flagged when it is a roaming SU of that system, and by its Unit ID when it is an own unit.
+         *  flagged when it is a roaming SU of that system, and by its Unit ID when it is an own unit. A roaming SU of a
+         *  third system is source 0 unflagged, named in full in the talker SUID field, when the master carries it.
          * @param srcId On-air source address.
          * @param dstId Local talkgroup.
          * @param[out] naming Network identities and message header flags; untouched for a group of this system.
          * @param[out] foreign Flag indicating the talkgroup serves a group homed in another system.
-         * @returns bool True if the voice can be sent to the network; false for a talker of a third system or a pool
-         *  WUID without a roaming SU on a group homed in another system.
+         * @returns bool True if the voice can be sent to the network; false for a talker of a third system the master
+         *  cannot be told of, or a pool WUID without a roaming SU, on a group homed in another system.
          */
         bool rfGroupVoiceNaming(uint32_t srcId, uint32_t dstId, UnitNaming& naming, bool& foreign) const;
         /**
@@ -1052,9 +1053,11 @@ namespace p25
          * @param[in,out] netLC Link control for the network, a copy of the RF voice link control; rewritten in place.
          * @param[in,out] controlByte Network message control byte (0 on entry); the naming message header flags are added.
          * @param terminator Flag indicating the frame is a terminator, on which voice that is not sent is logged.
+         * @param[out] talker Optional talker of a third system to name in the talker SUID field; all zero when the frame
+         *  names its talker in the header.
          * @returns bool True if the voice can be sent to the network; otherwise, false.
          */
-        bool rfVoiceNetworkNaming(lc::LC& netLC, uint8_t& controlByte, bool terminator) const;
+        bool rfVoiceNetworkNaming(lc::LC& netLC, uint8_t& controlByte, bool terminator, network::roaming::SUID* talker = nullptr) const;
         /**
          * @brief Names a terminator with link control from RF for the network: a private call by each unit as the
          *  network knows it, any other by its source. A terminator that names no source is left as received.
@@ -1081,8 +1084,8 @@ namespace p25
          * @param group Flag indicating group voice.
          * @param[in,out] demandLC Link control of the grant demand; rewritten in place for a group homed elsewhere.
          * @param[in,out] controlByte Network message control byte; the naming message header flags are added.
-         * @returns bool True if the grant demand can be sent; false for a talker that cannot be named on a group homed
-         *  in another system.
+         * @returns bool True if the grant demand can be sent; false for a talker that cannot be named in the header on a
+         *  group homed in another system.
          */
         bool rfGrantDemandNaming(uint32_t srcId, uint32_t dstId, bool group, lc::LC& demandLC, uint8_t& controlByte) const;
         /**

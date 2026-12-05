@@ -234,6 +234,12 @@ namespace network
     };
 
     // ---------------------------------------------------------------------------
+    //  Class Prototypes
+    // ---------------------------------------------------------------------------
+
+    namespace roaming { struct SUID; }
+
+    // ---------------------------------------------------------------------------
     //  Class Declaration
     // ---------------------------------------------------------------------------
 
@@ -506,11 +512,15 @@ namespace network
          * @param srcSysId Home System ID in bytes 7-8 of the party named by its home identity (0 = own system).
          * @param roamFlags ROAM_GRANT_REQ_DST and ROAM_GRANT_REQ_SRC_OWN flags saying which party bytes 4-8 name;
          *  zero names the source only.
+         * @param talker Optional source named in full in bytes 24 - 31 (the talker SUID field): a unit of a third system
+         *  asking for a group homed in another system, sent only with ROAM_GRANT_REQ_DST alone and only when the master
+         *  carries the field on this link; nullptr sends the 24-byte request.
          * @returns bool True, if grant request was sent, otherwise false. 
          */
         bool writeGrantReq(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
             const uint8_t slot, const bool unitToUnit, const uint8_t serviceOptions,
-            const uint32_t srcNetId = 0U, const uint32_t srcSysId = 0U, const uint8_t roamFlags = 0U);
+            const uint32_t srcNetId = 0U, const uint32_t srcSysId = 0U, const uint8_t roamFlags = 0U,
+            const roaming::SUID* talker = nullptr);
 
         /**
          * @brief Writes a release for a grant previously assigned by the network.
@@ -920,6 +930,29 @@ namespace network
          * @returns P25_ROAMING_CONTENT::ENUM Roaming content; NONE for a message too short to carry any.
          */
         static P25_ROAMING_CONTENT::ENUM p25RoamingContent(FrameQueue::OpcodePair opcode, const uint8_t* data, uint32_t length);
+        /**
+         * @brief Gets where the talker SUID field of a P25 message lies: the packet pad that follows the P25 frame of an
+         *  LDU1, LDU2, TDU, TSDU or TDULC message.
+         * @param duid P25 DUID of the message.
+         * @returns uint32_t Byte offset of the field; 0 for a message that carries none.
+         */
+        static uint32_t p25TalkerSuidOffset(P25DEF::DUID::E duid);
+        /**
+         * @brief Reads the talker SUID field of a P25 message (the DUID in byte 22 places it).
+         * @param[in] message P25 message (24 byte message header first).
+         * @param length Message length in bytes.
+         * @param[out] talker Talker named by the field (written only on success).
+         * @returns bool True if the message holds the field and it names a talker; otherwise, false.
+         */
+        static bool readP25TalkerSuid(const uint8_t* message, uint32_t length, roaming::SUID& talker);
+        /**
+         * @brief Writes the talker SUID field of a P25 message (the DUID in byte 22 places it).
+         * @param[in,out] message P25 message (24 byte message header first).
+         * @param length Message length in bytes.
+         * @param talker Talker to name; one that is not a talker of an assigned system clears the field to zero.
+         * @returns bool True if a talker was written; false if the field was cleared or the message holds none.
+         */
+        static bool writeP25TalkerSuid(uint8_t* message, uint32_t length, const roaming::SUID& talker);
 
         // Digital Mobile Radio
         /**
@@ -999,6 +1032,20 @@ namespace network
          * @returns bool True, if message was sent, otherwise false.
          */
         virtual bool writeP25TDU(const p25::lc::LC& control, const p25::data::LowSpeedData& lsd, const uint8_t controlByte = 0U);
+        /**
+         * @brief Writes a P25 LDU1, LDU2 or TDU voice frame naming its talker in the talker SUID field, as writeP25LDU1(),
+         *  writeP25LDU2() and writeP25TDU() write it otherwise.
+         * @param duid P25 DUID (LDU1, LDU2 or TDU).
+         * @param[in] control Instance of p25::lc::LC containing link control data.
+         * @param[in] lsd Instance of p25::data::LowSpeedData containing low speed data.
+         * @param[in] data Buffer containing P25 LDU data to send (ignored for a TDU).
+         * @param frameType DVM P25 frame type (LDU1 only).
+         * @param controlByte DVM Network Control Byte.
+         * @param talker Talker named in the talker SUID field.
+         * @returns bool True, if message was sent, otherwise false.
+         */
+        virtual bool writeP25VoiceTalker(P25DEF::DUID::E duid, const p25::lc::LC& control, const p25::data::LowSpeedData& lsd, const uint8_t* data,
+            P25DEF::FrameType::E frameType, uint8_t controlByte, const roaming::SUID& talker);
         /**
          * @brief Writes P25 TSDU frame data to the network.
          * @param[in] control Instance of p25::lc::LC containing link control data.

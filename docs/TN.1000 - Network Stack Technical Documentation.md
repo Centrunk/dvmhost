@@ -844,6 +844,14 @@ Two further login keys belong to roaming:
   carries 4 zero bytes after the payload, so a peer reads a zero byte 6 (an FNE built before the version
   byte sent a 6-byte roaming payload) as version 1; version 0 is never sent. Both ends store the negotiated version per link and encode every ROAMING message they send on it in
   that version; decoders accept only versions they implement.
+- `"p25TalkerSuid": true` (top level of the RPTC configuration) is sent by every current host. It offers
+  the talker SUID field (see "Talker SUID field" under the P25 message). An FNE with P25 roaming
+  available sets RPTC ACK payload byte 0 bit 2 (`0x04`) with bit 6 for a peer that sent the key; the
+  field is exchanged on the link only when the host offered it and the ACK carries bits 6 and 2. It is
+  independent of bit 3 (confirmed group calls): a control channel that offers both is answered with
+  both (for example flags `0xEC` with unit call control). An
+  FNE's own upstream login does not offer it. Older peers ignore the key and bit 3, so an older host
+  or FNE keeps receiving a zero packet pad and 24-byte grant requests.
 
 **System identity of a downstream FNE.** The identity a downstream FNE offers is its own claim. A claim
 is refused (the login proceeds with the 1-byte `0x80` payload, the link carries no roaming, and one
@@ -1894,6 +1902,15 @@ A unit-to-unit request naming another system is not granted; such calls use unit
 out-of-range WACN ID or System ID is dropped. `GRANT_REL` uses bytes 4-8 the same way (no party flags)
 for a group grant made for a roaming source; see Grant request and release below.
 
+On a link that negotiated the talker SUID field, a group request flagged `0x40` alone may be 32 bytes:
+bytes 24-31 name the requester in full (WACN ID 3 bytes, System ID 2, Unit ID 3) when it is a roaming
+SU of a third system, neither the FNE's system nor the group's home in bytes 4-8; bytes 11-13 repeat its
+Unit ID. The FNE reads bytes 24-31 only from a host that negotiated the field and drops a request whose
+field names its own system or the group's home or a different Unit ID; from any other peer the request
+is read as its first 24 bytes. Example: roamer `$DEE00.$912` unit 77 (`$00004D`) asks for group `$0FA1`
+of `$DEE00.$911`:
+`00 00 00 00 0D EE 00 09 11 00 00 00 00 4D 00 00 0F A1 00 40 02 04 00 00 0D EE 00 09 12 00 00 4D`.
+
 #### In-Call Control (INCALL_CTRL)
 
 | Code | Name | Purpose |
@@ -2121,6 +2138,7 @@ The RPTC configuration uses a nested JSON structure with three main object group
   "conventionalPeer": false,     // Conventional (non-trunked) mode (optional)
   "software": "string",          // Software identifier (optional)
   "p25HomeIdentity": true,       // Understands parties named by P25 home identity (optional, every current host)
+  "p25TalkerSuid": true,         // Offers the P25 talker SUID field (optional, every current host)
   "p25Roaming": {                // P25 roaming identity (optional, see P25 Roaming Sub-Functions)
     "version": 1,
     "netId": 0, "sysId": 0, "rfssId": 0,
@@ -2469,6 +2487,28 @@ The P25 LDU1 message uses DFSI encoding to pack 9 IMBE voice frames with link co
 
 **Logical P25 LDU1 Size:** 193 bytes (`P25_LDU1_PACKET_LENGTH`); the FNE
 message length is 201 bytes after `PACKET_PAD`.
+
+**Talker SUID field.** On a link that negotiated it (RPTC key `p25TalkerSuid`, ACK bit `0x04`), the
+eight `PACKET_PAD` bytes that end a P25 message may name a talker in full: WACN ID (3 bytes), System ID
+(2 bytes) and Unit ID (3 bytes), the SUID field group of the ROAMING messages. All zero names no talker.
+The field starts where the P25 frame ends:
+
+| DUID | Field bytes |
+| --- | --- |
+| LDU1 | 193-200 |
+| LDU2 | 181-188 |
+| TDU | 24-31 |
+| TSDU | 69-76 |
+| TDULC | 78-85 |
+
+It is used only on group traffic flagged `NET_CTRL_DST_SUID` without `NET_CTRL_SRC_SUID` or
+`NET_CTRL_U2U`, with source 0 in bytes 5-7, for a talker of a third system (neither the receiver's
+system nor the group's home in the header). An FNE writes it only toward a host peer that negotiated
+it and reads it only from one; it never reads or relays a field that arrives on an FNE link, and
+clears the pad on every other write. A host ignores a field naming its own system or the group's home.
+Example: talker `$DEE00.$912` unit 77 (`$00004D`) in an LDU1 on group `$0FA1` of `$DEE00.$911`: header
+bytes 5-7 `00 00 00`, byte 14 `0x02`, and bytes 193-200 `0D EE 00 09 12 00 00 4D`. See
+`docs/P25 Roaming Registration.md` ("Talker of a third system").
 
 **DFSI Encoding Details:**
 

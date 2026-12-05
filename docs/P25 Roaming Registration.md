@@ -805,7 +805,10 @@ not accept from the peer, with a rate-limited warning.
   control takes the extended form (LCO 10) whose Source ID is the talker's home Unit ID (AABD-B
   7.3.7, AABF-D 7.3.29). This does not depend on `allowExplicitSourceId`, which only adds the
   extension for other network voice whose System ID differs from the site's. A third-system talker
-  the FNE sends as 0 on a group homed elsewhere has no known identity and is aired with S clear.
+  on a group homed elsewhere, which the header names as 0, is aired the same way when its FNE names
+  it in the talker SUID field (see "Talker of a third system"): S set, Source Address its WUID here or
+  0, and the Source ID Extension with its full home identity, on every LDU1 including late entry.
+  Toward a host that did not negotiate the field it is still aired as source 0 with S clear.
   RF voice of a roaming SU here is repeated with its own dual link control word: no signaling link
   control displaces the voice-user link control flagged S or the extension that follows it. The
   extension a roaming SU sends inbound (AABD-B 7.1.5, 7.3.7) names its home identity, never the
@@ -1391,7 +1394,45 @@ stream.
 | Path | Destination fields | Source fields |
 | --- | --- | --- |
 | Own group to own site | Local talkgroup, unflagged | Talker unflagged when a unit of this system; flagged `NET_CTRL_SRC_SUID` with its home identity otherwise |
-| Any group on an FNE link, or a group homed elsewhere | `NET_CTRL_DST_SUID` (`0x02`): talkgroup is the Group ID, header System ID and WACN ID are the group's home | Flagged with the talker's home identity when it is a unit of the group's system; an own unit unflagged; toward a site, a third-system talker is sent as source 0 |
+| Any group on an FNE link, or a group homed elsewhere | `NET_CTRL_DST_SUID` (`0x02`): talkgroup is the Group ID, header System ID and WACN ID are the group's home | Flagged with the talker's home identity when it is a unit of the group's system; an own unit unflagged; toward a site, a third-system talker is sent as source 0, named in full in the talker SUID field to a host that negotiated it |
+
+### Talker of a third system
+
+The message header holds one system. On a group homed elsewhere it names the group's home, so a
+talker of a third system (neither this system nor the group's home) has no place in it. Between FNEs
+nothing more is needed: the group home names the talker of every talk spurt in full in its PTT
+messages (TIA-102.BACA-B-2 4.3.4), on the segment's link. Between a site host and its FNE the talker
+SUID field carries it:
+
+- Layout: one SUID field group (WACN ID 3 octets, System ID 2, Unit ID 3, as in `ROAMING` messages)
+  in the 8-octet packet pad that ends every P25 message, and in bytes 24 - 31 of a 32-byte
+  `GRANT_REQ`; all zero names no talker. See TN.1000 for offsets and an example.
+- Use: only on group traffic flagged `NET_CTRL_DST_SUID` alone, with header source 0, for a talker of
+  a third system: the FNE's voice, grant and grant denial toward a site, and a site's voice and group
+  grant request toward its FNE.
+- Negotiation: a host sends `"p25TalkerSuid": true` in its RPTC; an FNE with P25 roaming answers with
+  bit `0x04` of the extended ACK. A host or FNE without it sends and receives today's bytes (a zero
+  pad, a 24-byte request).
+
+Whose claim it is, and what stops a forgery:
+
+- The talker of a talk spurt from another system is the group home's claim, made in its PTT message
+  on the established segment link; the serving FNE writes the field from that, never from the voice.
+  An FNE never reads or passes on a field that arrived on an FNE link, from an upstream FNE, or from a
+  peer that did not negotiate it; it clears the pad and writes its own field only toward hosts that
+  negotiated it.
+- The talker at a site is that site's claim. The FNE takes it only from a host that negotiated the
+  field and admits it only as a roamer that host serves (its serving record names that host's link),
+  as for any talker a host names; a claim for a unit served elsewhere is denied. A request whose field
+  names this system or the group's home, or whose Unit ID differs from bytes 11 - 13, is dropped.
+- A group home or a serving system can still name any display identity for a talk spurt it already
+  holds the floor for. The field grants nothing: it is display only, on a granted talk spurt, and a
+  receiving host ignores a field naming its own system or the group's home.
+
+Group voice for a group homed elsewhere travels only on segment and member hops, so bridge, patch,
+SysView and console peers never receive it with a field. At the group home a third-system talker is
+named in the header by its home identity (`NET_CTRL_SRC_SUID`) as before, and bridge and patch peers
+get the FNE address in local form.
 
 Hosts still send and receive group voice for a group of this system as the local talkgroup, with a
 roaming talker flagged `NET_CTRL_SRC_SUID`; that path is unchanged. A group homed in another system
@@ -1400,15 +1441,16 @@ is never sent by a host as the local talkgroup that serves it (see "Host behavio
 ### Group grant request
 
 A control channel host asks for a group homed in another system with the ordinary 24-byte
-`GRANT_REQ`, without new bytes:
+`GRANT_REQ`, and for a roaming SU of a third system with 32 bytes (see "Talker of a third system"):
 
 | Bytes | Content |
 | --- | --- |
 | 4 - 6, 7 - 8 | WACN ID and System ID of the group's home |
-| 11 - 13 | Requester: its home Unit ID when it is a roaming SU of the group's system, else its Unit ID |
+| 11 - 13 | Requester: its home Unit ID when it is a roaming SU of another system, else its Unit ID |
 | 15 - 17 | Group ID (16 bits) |
 | 19 | `0x40` (`ROAM_GRANT_REQ_DST`) without the unit-to-unit bit: the destination is a group of the system in bytes 4 - 8; `0x20` (`ROAM_GRANT_REQ_SRC_OWN`) when the requester is a unit of the serving system |
 | 20 - 21 | Mode (P25) and service options |
+| 24 - 31 | Only with `0x40` alone, on a link that negotiated the talker SUID field: the requester's full home identity when it is a roaming SU of a third system |
 
 Example: own unit `$001234` of `$DEE00.$13B` asks for group `$0FA1` of `$DEE00.$911`:
 `00 00 00 00 0D EE 00 09 11 00 00 00 12 34 00 00 0F A1 00 60 02 04 00 00`.
@@ -1456,7 +1498,7 @@ Denials:
 | --- | --- | --- |
 | Group not registered with its home (or unreachable), group service profile checks | `$53`, `$31`, `$F0`, `$F1` | Unchanged |
 | No FNE link with P25 roaming, or the network is not running | `DENY_NO_NET_RSRC_AVAIL` (`$53`) | Closest available |
-| A roaming SU of a third system asks | `DENY_SYS_UNSUPPORTED_SVC` (`$FF`) | Closest available; it cannot be named |
+| A roaming SU of a third system asks and the FNE did not negotiate the talker SUID field | `DENY_SYS_UNSUPPORTED_SVC` (`$FF`) | Closest available; it cannot be named |
 | A pool WUID with no roaming SU asks | `DENY_REQ_UNIT_NOT_VALID` (`$10`) | |
 | More than 64 requests waiting | `DENY_NO_NET_RSRC_AVAIL` (`$53`) | Closest available |
 | No answer from the FNE in 12 s | `DENY_CALL_TIMEOUT` (`$50`) | Longer than the FNE's own setup and wait bounds |
@@ -1475,15 +1517,19 @@ Network voice and grants naming such a group (`NET_CTRL_DST_SUID`, group LCO):
   voice channel on the first LDU1, as for network traffic, and remembers the grant for the group.
 - What is aired: a roaming SU registered here by its WUID, an own unit by its Unit ID, and any
   other talker (a roaming SU of the group's system not registered here, or a third-system talker
-  the FNE sends as 0) as source 0. A flagged talker of a Home system other than the site's is named
-  S with its home identity in the Source ID Extension, whatever `allowExplicitSourceId` says; a
-  talker the FNE sends as 0 has no identity to carry.
+  the FNE sends as 0) as source 0. A flagged talker of a Home system other than the site's, and a
+  third-system talker named in the talker SUID field, is named S with its home identity in the
+  Source ID Extension, whatever `allowExplicitSourceId` says. The field is read only when the FNE
+  negotiated it, only beside source 0 unflagged, and only when it names neither this system nor the
+  group's home; otherwise the talker stays source 0 with S clear.
 
 Voice from RF on such a talkgroup is sent with `NET_CTRL_DST_SUID`, talkgroup the Group ID and the
 group's home system in the header. The talker is flagged `NET_CTRL_SRC_SUID` with its home Unit ID
-only when it is a roaming SU of the group's system, and is unflagged when it is an own unit. Voice
-from a roaming SU of a third system, or a pool WUID with no roaming SU, is not sent: neither the
-header nor the grant request can name it.
+only when it is a roaming SU of the group's system, and is unflagged when it is an own unit. A
+roaming SU of a third system is source 0 unflagged with its full home identity in the talker SUID
+field, and its group voice request is a 32-byte grant request, both only when the FNE negotiated the
+field; otherwise its voice is not sent and its request is denied as before. Voice of a pool WUID with
+no roaming SU is not sent.
 
 A grant denial from the FNE ends the talker's pending request and, when this host carries the
 talker on RF, stops it as an in-call traffic reject does. The FNE sends the denial to the control
@@ -1986,9 +2032,11 @@ The sections above describe each limitation in context. In summary:
   system; there is no per-unit profile. u-upri is never stated.
 - Group priority (`g-pri`) and group hang time (`g-rfhangt`) are not applied (see "Groups homed in
   other systems"). A DVM group home states only `g-sec` in the group service profile.
-- A talker of a third system (neither this system nor the group's home) cannot be named in a header or
-  grant request: a third-system roamer's group voice request on a group homed elsewhere is denied and
-  its voice is not sent, and a third-system talker arriving from the network is aired as source 0.
+- A talker of a third system (neither this system nor the group's home) cannot be named in a header:
+  it is named only by the talker SUID field between a host and its FNE, which both must negotiate.
+  Toward or from a host without it, a third-system roamer's group voice request on a group homed
+  elsewhere is denied, its voice is not sent, and a third-system talker from the network is aired as
+  source 0. Emergency alarm blocks shown from another system still name such a source as Unit ID 0.
 - A failed voice channel grant after the FNE's group grant is not reported to the FNE; the floor at the
   group home ends when no voice follows within 5 s.
 - The FNE holds a group grant by talkgroup and the talker's Unit ID, not its home system. A grant
@@ -2039,6 +2087,9 @@ systems are not carried through it.
 - `"systemWuid": 1` with `wuidStart`/`wuidEnd` in the `p25Roaming` object offers to take the host's
   roaming WUIDs from the FNE; an FNE with a system WUID pool inside that range answers with bit `0x10`
   of the extended ACK (see "System WUIDs" and TN.1000).
+- `p25TalkerSuid` is a boolean login key that every current host sends. An FNE with P25 roaming
+  answers it with bit `0x04` of the extended ACK; only then do the two exchange the talker SUID field
+  (see "Talker of a third system"). Older FNEs ignore the key, and an older host never gets the field.
 - A host learns whether its FNE knows the control bits from the ACK's roaming capable bit. A
   1 byte ACK leaves it clear.
 

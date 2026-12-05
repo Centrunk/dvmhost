@@ -111,7 +111,7 @@ BaseNetwork::~BaseNetwork()
 
 bool BaseNetwork::writeGrantReq(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
     const uint8_t slot, const bool unitToUnit, const uint8_t serviceOptions, const uint32_t srcNetId, const uint32_t srcSysId,
-    const uint8_t roamFlags)
+    const uint8_t roamFlags, const roaming::SUID* talker)
 {
     if (m_status != NET_STAT_RUNNING && m_status != NET_STAT_MST_RUNNING)
         return false;
@@ -123,11 +123,23 @@ bool BaseNetwork::writeGrantReq(const uint8_t mode, const uint32_t srcId, const 
         return false;
     }
 
-    uint8_t buffer[MSG_HDR_SIZE];
-    ::memset(buffer, 0x00U, MSG_HDR_SIZE);
+    // a source named in full (a unit of a third system on a group of the system in bytes 4-8) needs the destination flag
+    //  alone, and is its own Unit ID in bytes 11-13
+    if (talker != nullptr && (roamFlags != roaming::ROAM_GRANT_REQ_DST || unitToUnit || talker->unitId != srcId)) {
+        return false;
+    }
+
+    uint8_t buffer[roaming::ROAM_GRANT_REQ_TALKER_LEN];
+    ::memset(buffer, 0x00U, sizeof(buffer));
+    const uint32_t length = (talker != nullptr) ? roaming::ROAM_GRANT_REQ_TALKER_LEN : MSG_HDR_SIZE;
 
     // bytes 4-8 carry the source radio's home WACN ID and System ID; zero means own system
     if (!roaming::P25Roaming::encodeGrantSource(buffer, MSG_HDR_SIZE, srcNetId, srcSysId)) {
+        return false;
+    }
+
+    // bytes 24-31 name the source in full
+    if (talker != nullptr && !roaming::P25Roaming::encodeTalkerSuid(buffer, length, MSG_HDR_SIZE, *talker)) {
         return false;
     }
 
@@ -143,7 +155,7 @@ bool BaseNetwork::writeGrantReq(const uint8_t mode, const uint32_t srcId, const 
     buffer[20U] = mode;                                                             // DVM Mode State
     buffer[21U] = serviceOptions;                                                   // Service Options
 
-    return writeMaster({ NET_FUNC::GRANT_REQ, NET_SUBFUNC::NOP }, buffer, MSG_HDR_SIZE, RTP_END_OF_CALL_SEQ, 0U);
+    return writeMaster({ NET_FUNC::GRANT_REQ, NET_SUBFUNC::NOP }, buffer, length, RTP_END_OF_CALL_SEQ, 0U);
 }
 
 /* Writes a grant release to the network. */
@@ -671,6 +683,61 @@ bool BaseNetwork::writeMaster(FrameQueue::OpcodePair opcode, const uint8_t* data
     return true;
 }
 
+/* Gets where the talker SUID field of a P25 message lies. */
+
+uint32_t BaseNetwork::p25TalkerSuidOffset(P25DEF::DUID::E duid)
+{
+    using namespace p25::defines;
+
+    // the field takes the packet pad that follows the P25 frame
+    switch (duid) {
+    case DUID::LDU1:
+        return P25_LDU1_PACKET_LENGTH;
+    case DUID::LDU2:
+        return P25_LDU2_PACKET_LENGTH;
+    case DUID::TDU:
+        return MSG_HDR_SIZE;
+    case DUID::TSDU:
+        return P25_TSDU_PACKET_LENGTH;
+    case DUID::TDULC:
+        return P25_TDULC_PACKET_LENGTH;
+    default:
+        return 0U;
+    }
+}
+
+/* Reads the talker SUID field of a P25 message. */
+
+bool BaseNetwork::readP25TalkerSuid(const uint8_t* message, uint32_t length, roaming::SUID& talker)
+{
+    if (message == nullptr || length < MSG_HDR_SIZE) {
+        return false;
+    }
+
+    const uint32_t offset = p25TalkerSuidOffset((P25DEF::DUID::E)message[22U]);
+    if (offset == 0U) {
+        return false;
+    }
+
+    return roaming::P25Roaming::decodeTalkerSuid(message, length, offset, talker);
+}
+
+/* Writes the talker SUID field of a P25 message. */
+
+bool BaseNetwork::writeP25TalkerSuid(uint8_t* message, uint32_t length, const roaming::SUID& talker)
+{
+    if (message == nullptr || length < MSG_HDR_SIZE) {
+        return false;
+    }
+
+    const uint32_t offset = p25TalkerSuidOffset((P25DEF::DUID::E)message[22U]);
+    if (offset == 0U) {
+        return false;
+    }
+
+    return roaming::P25Roaming::encodeTalkerSuid(message, length, offset, talker);
+}
+
 /* Classifies the P25 roaming content of a network message as it is written to a link. */
 
 P25_ROAMING_CONTENT::ENUM BaseNetwork::p25RoamingContent(FrameQueue::OpcodePair opcode, const uint8_t* data, uint32_t length)
@@ -1044,6 +1111,50 @@ bool BaseNetwork::writeP25TDU(const p25::lc::LC& control, const p25::data::LowSp
     }
 
     return writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength, RTP_END_OF_CALL_SEQ, m_p25StreamId);
+}
+
+/* Writes a P25 voice frame naming its talker in the talker SUID field. */
+
+bool BaseNetwork::writeP25VoiceTalker(P25DEF::DUID::E duid, const p25::lc::LC& control, const p25::data::LowSpeedData& lsd,
+    const uint8_t* data, P25DEF::FrameType::E frameType, uint8_t controlByte, const roaming::SUID& talker)
+{
+    using namespace p25::defines;
+    if (m_status != NET_STAT_RUNNING && m_status != NET_STAT_MST_RUNNING)
+        return false;
+
+    bool resetSeq = false;
+    if (m_p25StreamId == 0U) {
+        resetSeq = true;
+        m_p25StreamId = createStreamId();
+    }
+
+    uint32_t messageLength = 0U;
+    UInt8Array message;
+    switch (duid) {
+    case DUID::LDU1:
+        if (data == nullptr)
+            return false;
+        message = createP25_LDU1Message(messageLength, control, lsd, data, frameType, controlByte);
+        break;
+    case DUID::LDU2:
+        if (data == nullptr)
+            return false;
+        message = createP25_LDU2Message(messageLength, control, lsd, data, controlByte);
+        break;
+    case DUID::TDU:
+        message = createP25_TDUMessage(messageLength, control, lsd, controlByte);
+        break;
+    default:
+        return false;
+    }
+
+    if (message == nullptr || !writeP25TalkerSuid(message.get(), messageLength, talker)) {
+        return false;
+    }
+
+    // a terminator ends the call with the end-of-call sequence, as writeP25TDU() sends it
+    const uint16_t seq = (duid == DUID::TDU) ? RTP_END_OF_CALL_SEQ : pktSeq(resetSeq);
+    return writeMaster({ NET_FUNC::PROTOCOL, NET_SUBFUNC::PROTOCOL_SUBFUNC_P25 }, message.get(), messageLength, seq, m_p25StreamId);
 }
 
 /* Writes P25 TSDU frame data to the network. */

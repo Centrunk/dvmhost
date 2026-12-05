@@ -137,6 +137,13 @@ namespace network
         /** @brief GRANT_REQ byte 19 flag: the source is a unit of this system; set only with ROAM_GRANT_REQ_DST. Without
          *  it a flagged request's source is a unit of the system in bytes 4-8. */
         const uint8_t ROAM_GRANT_REQ_SRC_OWN = 0x20U;
+        /** @brief Length of the talker SUID field in bytes: an SUID field group (WACN ID 3, System ID 2, Unit ID 3) naming
+         *  a talker of a third system on a group homed in another system. It is carried only on a link whose RPTC ACK
+         *  carried CONFIG_ACK_TALKER_SUID: in the packet pad that follows a P25 message, and in GRANT_REQ bytes 24 - 31.
+         *  All eight bytes zero name no talker. */
+        const uint32_t ROAM_TALKER_SUID_LEN = 8U;
+        /** @brief Length of a GRANT_REQ whose source is named in full by the talker SUID field in bytes 24 - 31. */
+        const uint32_t ROAM_GRANT_REQ_TALKER_LEN = ROAM_GRANT_REQ_LEN + ROAM_TALKER_SUID_LEN;
 
         /** @brief Largest WACN ID (20-bit). */
         const uint32_t ROAM_MAX_WACN = 0xFFFFFU;
@@ -197,6 +204,10 @@ namespace network
         /** @brief Value of the RPTC p25Roaming "groupCallConfirmed" member this build offers with unit call control; any
          *  value of at least 1 offers the confirmed group call procedures. */
         const uint32_t ROAM_CONFIG_CONFIRMED_GROUP_VERSION = 1U;
+        /** @brief RPTC ACK payload byte 0 flag: the master writes and reads the talker SUID field (ROAM_TALKER_SUID_LEN) on
+         *  this link; meaningful only with CONFIG_ACK_ROAMING_CAPABLE, and set only toward a peer whose RPTC
+         *  configuration carried "p25TalkerSuid": true. */
+        const uint8_t CONFIG_ACK_TALKER_SUID = 0x04U;
         /** @brief Largest assignable working unit ID (TIA-102.AABD-B A.5.2.2 Table 18-5: assignable units $000001 -
          *  $FFFFFB); $FFFFFC and above are reserved addresses. */
         const uint32_t ROAM_MAX_WUID = 0xFFFFFBU;
@@ -861,11 +872,14 @@ namespace network
              *  when capable with unit call control).
              * @param confirmedGroup Flag indicating the master runs the confirmed group call procedures (sets
              *  CONFIG_ACK_CONFIRMED_GROUP when capable with unit call control).
+             * @param talkerSuid Flag indicating the master carries the talker SUID field on the link (sets
+             *  CONFIG_ACK_TALKER_SUID when capable).
              * @returns uint32_t 1 (not capable) or CONFIG_ACK_ROAMING_LEN (capable), or 0 on a short buffer, out-of-range
              *  identity or version.
              */
             static uint32_t encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId,
-                bool unitCall = false, uint8_t version = ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false);
+                bool unitCall = false, uint8_t version = ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false,
+                bool talkerSuid = false);
             /**
              * @brief Decodes the RPTC ACK payload. A capable payload of CONFIG_ACK_ROAMING_V1_LEN bytes, or one whose byte
              *  6 is zero (the ACK frame's trailing zero padding behind a master built before the version octet),
@@ -883,11 +897,14 @@ namespace network
              *  success; true only with the roaming capable and unit call control bits also set).
              * @param[out] confirmedGroup Optional flag indicating the master runs the confirmed group call procedures
              *  (written on success; true only with the roaming capable and unit call control bits also set).
+             * @param[out] talkerSuid Optional flag indicating the master carries the talker SUID field on the link
+             *  (written on success; true only with the roaming capable bit also set).
              * @returns bool True if the payload is well formed (capable or not); false if empty, truncated or out of
              *  range.
              */
             static bool decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
-                bool* unitCall = nullptr, uint8_t* version = nullptr, bool* systemWuid = nullptr, bool* confirmedGroup = nullptr);
+                bool* unitCall = nullptr, uint8_t* version = nullptr, bool* systemWuid = nullptr, bool* confirmedGroup = nullptr,
+                bool* talkerSuid = nullptr);
             /**
              * @brief Checks whether a ROAMING protocol version is one this build implements.
              * @param version Version from a message's common header.
@@ -927,6 +944,26 @@ namespace network
              * @returns bool True if read and in range; otherwise, false.
              */
             static bool decodeGrantSource(const uint8_t* buffer, uint32_t length, uint32_t& netId, uint32_t& sysId);
+            /**
+             * @brief Writes the talker SUID field (ROAM_TALKER_SUID_LEN bytes) at an offset of a message.
+             * @param[in,out] buffer Message buffer.
+             * @param length Buffer length in bytes.
+             * @param offset Byte offset of the field.
+             * @param talker Talker to name; a SUID that is not a talker of an assigned system clears the field to zero.
+             * @returns bool True if a talker was written; false if the field was cleared, or the buffer does not hold the
+             *  field (buffer unchanged).
+             */
+            static bool encodeTalkerSuid(uint8_t* buffer, uint32_t length, uint32_t offset, const SUID& talker);
+            /**
+             * @brief Reads the talker SUID field (ROAM_TALKER_SUID_LEN bytes) at an offset of a message.
+             * @param[in] buffer Message bytes.
+             * @param length Available length in bytes.
+             * @param offset Byte offset of the field.
+             * @param[out] talker Talker named by the field (written only on success).
+             * @returns bool True if the buffer holds the field and it names a talker: an assigned WACN ID and System ID
+             *  and a nonzero, in-range Unit ID; false for a short buffer, a zero field or an out-of-range one.
+             */
+            static bool decodeTalkerSuid(const uint8_t* buffer, uint32_t length, uint32_t offset, SUID& talker);
 
             /**
              * @brief Reads an untrusted JSON number as an exact unsigned 32-bit integer.

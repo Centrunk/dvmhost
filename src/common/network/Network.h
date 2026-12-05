@@ -243,11 +243,14 @@ namespace network
          * @param srcNetId Home WACN ID of the party named by its home identity (0 = own system).
          * @param srcSysId Home System ID of the party named by its home identity (0 = own system).
          * @param roamFlags ROAM_GRANT_REQ_DST and ROAM_GRANT_REQ_SRC_OWN flags; zero names the source only.
+         * @param talker Optional source named in full in bytes 24 - 31 (see BaseNetwork::writeGrantReq()); sent only
+         *  when the master carries the talker SUID field (isP25TalkerSuidActive()).
          * @return True if the request was written; otherwise false.
          */
         bool writeGrantReq(const uint8_t mode, const uint32_t srcId, const uint32_t dstId,
             const uint8_t slot, const bool unitToUnit, const uint8_t serviceOptions,
-            const uint32_t srcNetId = 0U, const uint32_t srcSysId = 0U, const uint8_t roamFlags = 0U);
+            const uint32_t srcNetId = 0U, const uint32_t srcSysId = 0U, const uint8_t roamFlags = 0U,
+            const roaming::SUID* talker = nullptr);
 
         /**
          * @brief Releases a grant previously assigned by the connected FNE.
@@ -520,6 +523,14 @@ namespace network
          */
         bool isMasterP25ConfirmedGroup() const { return m_masterP25ConfirmedGroup; }
         /**
+         * @brief Gets whether the master carries the talker SUID field on this link: a talker of a third system on a
+         *  group homed in another system is named in full in the packet pad of P25 messages and in GRANT_REQ bytes
+         *  24 - 31.
+         * @returns bool True if the RPTC ACK carried the P25 roaming capability and talker SUID bits (this peer always
+         *  offers the field) and the link is running; otherwise, false.
+         */
+        bool isP25TalkerSuidActive() const { return m_masterP25TalkerSuid && m_masterP25Capable && m_status == NET_STAT_RUNNING; }
+        /**
          * @brief Gets the ROAMING protocol version negotiated with the master (the version octet of its RPTC ACK; a
          *  6 byte roaming payload means version 1).
          * @returns uint8_t Negotiated version, valid while P25 roaming is active.
@@ -785,6 +796,8 @@ namespace network
          *  registrations. An older master never sets it.
          */
         std::atomic<bool> m_masterP25Capable;
+        /** @brief Flag indicating the RPTC ACK carried the talker SUID bit with the P25 roaming capability bit. */
+        std::atomic<bool> m_masterP25TalkerSuid;
 
         /**
          * @brief P25 Roaming Message Callback.
@@ -1102,6 +1115,9 @@ namespace network
          *
          *      "p25HomeIdentity": <Boolean flag, always true from this host, indicating it understands P25 parties named
          *          by their home identity (NET_CTRL_SRC_SUID / NET_CTRL_DST_SUID) and the extended RPTC ACK>,
+         *
+         *      "p25TalkerSuid": <Boolean flag, always true from this host, indicating it reads and writes the talker
+         *          SUID field naming a talker of a third system on a group homed in another system>,
          *  }
          * \endcode
          * @returns bool True, if configuration response was sent, otherwise false.
