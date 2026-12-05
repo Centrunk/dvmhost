@@ -10091,6 +10091,39 @@ TEST_CASE("P25 supplementary data delivered from the FNE is aired to the unit an
         CHECK(rsp.result == SuppDataResult::SUCCESS);
     }
 
+    SECTION("Radio_Inhibit_And_Uninhibit_Of_A_Roamer_Are_Recorded_In_Its_Profile") {
+        // the serving side records the condition as it airs the inhibit, acknowledged or not (TIA-102.AABD-B 13.3.1)
+        p25::RoamingClient* client = HostTestHooks::p25RoamingClient(*harness.m_control);
+        REQUIRE(client != nullptr);
+        p25::RoamingClient::Profile profile;
+        REQUIRE(client->roamerProfile(roamer, profile));
+        CHECK_FALSE(profile.inhibited);
+        injectSd(harness, sdDelivery(SuppDataFunction::RADIO_INHIBIT, own, roamer, 0x3U));
+        drainTSBKs(*harness.m_control);
+        REQUIRE(client->roamerProfile(roamer, profile));
+        CHECK(profile.inhibited);
+
+        // an uninhibit the unit does not acknowledge leaves it (TIA-102.AABD-B 13.4.1)
+        HostTestHooks::p25ClockU2U(*harness.m_control, 2500U);
+        injectSd(harness, sdDelivery(SuppDataFunction::RADIO_UNINHIBIT, own, roamer, 0x4U));
+        drainTSBKs(*harness.m_control);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 2500U);
+        CHECK(lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SDE_UNSUCCESSFUL_FWD);
+        REQUIRE(client->roamerProfile(roamer, profile));
+        CHECK(profile.inhibited);
+
+        // an acknowledged one clears it
+        injectSd(harness, sdDelivery(SuppDataFunction::RADIO_UNINHIBIT, own, roamer, 0x5U));
+        drainTSBKs(*harness.m_control);
+        buildExtFunctionResponse((uint16_t)ExtendedFunctions::UNINHIBIT_ACK, 1001U, 9000000U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        const SuppDataMessage rsp = lastSdWrite(harness, network::NET_SUBFUNC::ROAM_SD_RSP);
+        CHECK(rsp.txnId == 0x5U);
+        CHECK(rsp.result == SuppDataResult::SUCCESS);
+        REQUIRE(client->roamerProfile(roamer, profile));
+        CHECK_FALSE(profile.inhibited);
+    }
+
     SECTION("No_Acknowledgement_Repeated_Then_Unsuccessful") {
         injectSd(harness, sdDelivery(SuppDataFunction::CALL_ALERT, roamer, own));
         REQUIRE(airedAMBT(*harness.m_control, TSBKO::IOSP_CALL_ALRT));

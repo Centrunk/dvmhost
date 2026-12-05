@@ -301,6 +301,24 @@ bool RoamingClient::roamerProfile(const SUID& suid, Profile& profile) const
     return true;
 }
 
+/* Records the radio inhibited condition of a roamer registered here. */
+
+bool RoamingClient::setRoamerInhibited(const SUID& suid, bool inhibited)
+{
+    if (!suid.valid()) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_roamers.find(suid.pack());
+    if (it == m_roamers.end()) {
+        return false;
+    }
+
+    it->second.profile.inhibited = inhibited;
+    return true;
+}
+
 /* Gets every roamer registered here through its home. */
 
 std::vector<SUID> RoamingClient::roamers() const

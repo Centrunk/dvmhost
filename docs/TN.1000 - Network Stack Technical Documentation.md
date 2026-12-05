@@ -1011,7 +1011,9 @@ FNE with no route toward a home sends nothing to the requesting host (the host's
 `roamingHomeTimeout` then produces FAILED), and nothing to a neighboring FNE that relayed the request
 either: 0x21 and 0x22 mean that the answering system is not the home, so the originator times out instead
 (FAILED for a unit, unreachable for a group). A home answers a unit whose RID ACL entry is disabled with
-success and flags bit 7 (radio inhibited), not 0x22. Confirmed and Serving queries are answered ROAM_QUERY_RSP with 0x1C.
+0x18 (not authorized) and flags 0, and a unit missing from its RID ACL with 0x22; it sets flags bit 7
+(radio inhibited) on a success only for a unit it recorded radio inhibited after a Radio Inhibit was sent to
+it, until an acknowledged Radio Uninhibit (held in memory, lost on restart). Confirmed and Serving queries are answered ROAM_QUERY_RSP with 0x1C.
 
 **Octet layouts of the ROAMING messages.** The tables that follow give the octet layout of every ROAMING
 message. They are written from the codec in `src/common/network/roaming` (`P25Roaming`, `P25RoamingCall`,
@@ -1314,7 +1316,7 @@ and 0x0F, octet 9 of 0x15, octet 7 of 0x7F):
 | Code | Name | Purpose |
 |------|------|---------|
 | 0x00 | SUCCESS | success |
-| 0x18 | MME_SU_REG_DISALLOWED | the serving system is not permitted to serve the unit |
+| 0x18 | MME_SU_REG_DISALLOWED | the serving system is not permitted to serve the unit, or the home's RID ACL entry for the unit is disabled |
 | 0x1A | MME_SG_REG_DISALLOWED | the serving system is not authorized for the group |
 | 0x1B | MME_MUST_CONFIRM_SU_PRESENCE | the home requires a confirmed presence (Presence 1) |
 | 0x1C | GEN_PROC_UNSUPPORTED | procedure not supported |

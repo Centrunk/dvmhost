@@ -51,6 +51,7 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_localRegWatch(),
     m_linkRecordCap(ROAM_MAX_LINK_RECORDS),
     m_deregRetry(),
+    m_inhibitedUnits(),
     m_resync(),
     m_resyncHold(),
     m_rx(),
@@ -472,7 +473,7 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
 
     // home authorization and group directory lookups take their own locks, so they run before the service lock
     bool authorized = false;
-    bool inhibited = false;
+    bool known = false;
     uint32_t localPeer = 0U;
     bool watchingLocalReg = false;
     uint64_t localRegSerial = 0U;
@@ -496,7 +497,7 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
 
         if (own) {
             authorized = m_host->isHomeUnitAuthorized(msg.suid.unitId);
-            inhibited = m_host->isHomeUnitInhibited(msg.suid.unitId);
+            known = m_host->isHomeUnitKnown(msg.suid.unitId);
             localPeer = m_host->findLocalUnitPeer(msg.suid.unitId);
             unitProfile = m_host->homeUnitProfile(msg.suid.unitId);
         }
@@ -587,7 +588,7 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
                 m_rx.bytes.assign(data, data + length);
                 m_rx.nowMs = nowMs;
 
-                handleRequest(actions, ingress, msg, nowMs, authorized, inhibited, localPeer, groupHomed, groupProfile, unitProfile);
+                handleRequest(actions, ingress, msg, nowMs, authorized, known, localPeer, groupHomed, groupProfile, unitProfile);
 
                 m_rx.active = false;
                 m_rx.bytes.clear();
@@ -710,24 +711,19 @@ void P25RoamingService::clock(uint64_t nowMs)
     runActions(actions);
 }
 
-/* Sends Non-Roamed Home Deregistration for home records whose unit the RID ACL no longer lists or whose radio inhibited
-   state changed, and for group home records whose group left the group directory or whose serving system is no longer
-   allowed. */
+/* Sends Non-Roamed Home Deregistration for home records whose unit the RID ACL no longer authorizes, and for group home
+   records whose group left the group directory or whose serving system is no longer allowed. */
 
 void P25RoamingService::revalidateHomeRecords(uint64_t nowMs)
 {
     // RID ACL and talkgroup lookups take their own locks, so they are evaluated outside the service lock
-    // A unit the RID ACL no longer lists is removed. A unit whose inhibited state changed is removed as well, so that
-    //  the serving RFSS commands it to register again and the answer carries the new state (BACA 5.5.5(3), local
-    //  policy); one whose state is unchanged stays.
-    std::vector<std::pair<uint64_t, Revocation>> revoked;
+    // A unit the RID ACL no longer lists, or now disables, is no longer authorized and is deregistered at its serving
+    //  RFSS by local policy (BACA 5.5.5(3)); its next registration is refused. The flag records whether it is still
+    //  listed, for the log only.
+    std::vector<std::pair<uint64_t, bool>> revoked;
     for (const HomeRecord& rec : homeRecords()) {
-        const bool inhibited = m_host->isHomeUnitInhibited(rec.suid.unitId);
-        if (!m_host->isHomeUnitAuthorized(rec.suid.unitId) && !inhibited) {
-            revoked.push_back(std::make_pair(rec.suid.pack(), Revocation::NOT_LISTED));
-        }
-        else if (inhibited != rec.inhibited) {
-            revoked.push_back(std::make_pair(rec.suid.pack(), inhibited ? Revocation::INHIBITED : Revocation::UNINHIBITED));
+        if (!m_host->isHomeUnitAuthorized(rec.suid.unitId)) {
+            revoked.push_back(std::make_pair(rec.suid.pack(), m_host->isHomeUnitKnown(rec.suid.unitId)));
         }
     }
 
@@ -766,30 +762,59 @@ void P25RoamingService::revalidateHomeRecords(uint64_t nowMs)
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        for (const std::pair<uint64_t, Revocation>& revoke : revoked) {
+        for (const std::pair<uint64_t, bool>& revoke : revoked) {
             auto it = m_home.find(revoke.first);
             if (it == m_home.end()) {
                 continue;
             }
 
-            // a registration accepted since the lookup already carries the new state
-            if ((revoke.second == Revocation::INHIBITED && it->second.inhibited) ||
-                (revoke.second == Revocation::UNINHIBITED && !it->second.inhibited)) {
-                continue;
-            }
-
             const HomeRecord rec = it->second;
             m_home.erase(it);
-            LogWarning(LOG_MASTER, "P25 ROAMING, home unit %s, Non-Roamed Home Deregistration, suid = $%05X.$%03X.$%06X",
-                (revoke.second == Revocation::NOT_LISTED) ? "no longer authorized" :
-                (revoke.second == Revocation::INHIBITED) ? "radio inhibited" : "no longer radio inhibited",
-                rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
+            LogWarning(LOG_MASTER, "P25 ROAMING, home unit no longer authorized (%s), Non-Roamed Home Deregistration, suid = $%05X.$%03X.$%06X",
+                revoke.second ? "disabled in the RID ACL" : "not in the RID ACL", rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
             sendHomeDereg(actions, rec.link, rec.suid, RoamQualifier::NON_ROAMED, nowMs);
             m_host->eraseUnitRoute(rec.suid, rec.link);
         }
     }
 
     runActions(actions);
+}
+
+/* Records that a Radio Inhibit was sent to one of this system's units. */
+
+void P25RoamingService::recordRadioInhibit(uint32_t unitId)
+{
+    if (unitId == 0U || unitId > ROAM_MAX_UNIT_ID) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_netId == 0U || m_sysId == 0U) {
+        return;
+    }
+
+    // the condition holds from the command on, acknowledged or not (TIA-102.AABD-B 13.3)
+    if (m_inhibitedUnits.insert(unitId).second) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit radio inhibited, suid = $%05X.$%03X.$%06X", m_netId, m_sysId, unitId);
+    }
+}
+
+/* Records that one of this system's units acknowledged a Radio Uninhibit. */
+
+void P25RoamingService::recordRadioUninhibit(uint32_t unitId)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_inhibitedUnits.erase(unitId) > 0U) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit no longer radio inhibited, suid = $%05X.$%03X.$%06X", m_netId, m_sysId, unitId);
+    }
+}
+
+/* Gets whether the home considers one of its units radio inhibited. */
+
+bool P25RoamingService::isHomeUnitInhibited(uint32_t unitId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_inhibitedUnits.find(unitId) != m_inhibitedUnits.end();
 }
 
 /* Handles a home SU registering on one of this system's own sites. */
@@ -1591,7 +1616,7 @@ RoamingMessage P25RoamingService::successResponse(const RoamingMessage& request,
 /* Dispatches a decoded request. */
 
 void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
-    bool authorized, bool inhibited, uint32_t localPeer, bool groupHomed, const GroupServiceProfile& groupProfile, const UnitProfile& unitProfile)
+    bool authorized, bool known, uint32_t localPeer, bool groupHomed, const GroupServiceProfile& groupProfile, const UnitProfile& unitProfile)
 {
     // a group request from another FNE naming this system as its serving RFSS is a loop or a forgery
     if ((msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_REG || msg.subFunc == NET_SUBFUNC::ROAM_GRP_SERVING_DEREG) &&
@@ -1636,7 +1661,7 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
     switch (msg.subFunc) {
     case NET_SUBFUNC::ROAM_SERVING_REG:
         if (isOwnSystem(msg.suid.netId, msg.suid.sysId)) {
-            handleHomeServingReg(actions, ingress, msg, nowMs, authorized, inhibited, localPeer, unitProfile);
+            handleHomeServingReg(actions, ingress, msg, nowMs, authorized, known, localPeer, unitProfile);
         }
         else {
             forwardTowardHome(actions, ingress, msg, nowMs);
@@ -1728,10 +1753,13 @@ void P25RoamingService::handleRequest(ActionList& actions, const P25RoamingLink&
 /* Home handling of a Serving Registration. */
 
 void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg, uint64_t nowMs,
-    bool authorized, bool inhibited, uint32_t localPeer, const UnitProfile& profile)
+    bool authorized, bool known, uint32_t localPeer, const UnitProfile& profile)
 {
     const uint64_t key = msg.suid.pack();
     auto existing = m_home.find(key);
+
+    // radio inhibited is only what an inhibit command made the unit; the profile says so (BACA 3.8.2.15)
+    const bool inhibited = m_inhibitedUnits.find(msg.suid.unitId) != m_inhibitedUnits.end();
 
     // a duplicate of an accepted request gets the same answer and changes nothing
     if (existing != m_home.end() && existing->second.lastTxnId == msg.txnId && existing->second.link == ingress) {
@@ -1741,10 +1769,8 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
         return;
     }
 
-    // A unit the RID ACL disables is radio inhibited, not unknown: an inhibited SU keeps registering (TIA-102.AABD-B
-    //  13.3.1) and is accepted with its profile saying so (BACA-B-2 3.8.2.15), as its calls and supplementary data are
-    //  refused as inhibited; only a unit the RID ACL does not list is not a unit of this home (BACA-B-2 5.5 GR 3).
-    if (!authorized && !inhibited) {
+    // only a unit the RID ACL does not list at all is not a unit of this home (BACA 5.5 Gen Req 3)
+    if (!known) {
         LogWarning(LOG_MASTER, "P25 ROAMING, %s %u Serving Registration denied, home unit not in the RID ACL, suid = $%05X.$%03X.$%06X, txnId = %08X",
             linkName(ingress), ingress.peerId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
         queueReply(actions, ingress, msg, RoamResult::MME_SU_UNKNOWN);
@@ -1773,6 +1799,15 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
         return;
     }
 
+    // a unit the RID ACL lists but disables is not authorized: the home disallows its registration at any serving RFSS
+    //  (BACA 5.5.1(2b)(i)(3)), so it is registered nowhere and nothing is sent to it
+    if (!authorized) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u Serving Registration denied, home unit disabled in the RID ACL, suid = $%05X.$%03X.$%06X, txnId = %08X",
+            linkName(ingress), ingress.peerId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
+        queueReply(actions, ingress, msg, RoamResult::MME_SU_REG_DISALLOWED);
+        return;
+    }
+
     const bool hadPrevious = (existing != m_home.end());
     HomeRecord previous;
     if (hadPrevious) {
@@ -1786,7 +1821,6 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
     rec.expiresAtMs = nowMs + ((uint64_t)m_expires * 1000U);
     rec.lastTxnId = msg.txnId;
     rec.profile = profile;
-    rec.inhibited = inhibited;
     m_home[key] = rec;
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING, Serving Registration accepted, suid = $%05X.$%03X.$%06X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X, expires = %us%s",

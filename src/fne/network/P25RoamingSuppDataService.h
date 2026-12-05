@@ -351,12 +351,18 @@ namespace network
          */
         struct View {
             bool srcOwn = false;                        //!< Flag indicating the source is homed in this system.
-            bool srcAuthorized = false;                 //!< Flag indicating the source is in the RID ACL (own source).
-            bool srcInhibited = false;                  //!< Flag indicating the RID ACL disables the source (own source).
+            bool srcAuthorized = false;                 //!< Flag indicating the source is enabled in the RID ACL (own source).
+            bool srcKnown = false;                      //!< Flag indicating the RID ACL lists the source, enabled or not
+                                                        //!<  (own source).
+            bool srcInhibited = false;                  //!< Flag indicating the home records the source radio inhibited
+                                                        //!<  (own source).
             uint32_t srcPeer = 0U;                      //!< Host peer holding the source's home registration, or 0.
             bool dstOwn = false;                        //!< Flag indicating the destination is homed in this system.
-            bool dstAuthorized = false;                 //!< Flag indicating the destination unit is in the RID ACL.
-            bool dstInhibited = false;                  //!< Flag indicating the RID ACL disables the destination unit.
+            bool dstAuthorized = false;                 //!< Flag indicating the destination unit is enabled in the RID ACL.
+            bool dstKnown = false;                      //!< Flag indicating the RID ACL lists the destination unit, enabled
+                                                        //!<  or not.
+            bool dstInhibited = false;                  //!< Flag indicating the home records the destination unit radio
+                                                        //!<  inhibited.
             uint32_t dstPeer = 0U;                      //!< Host peer holding the destination unit's home registration, or 0.
             bool groupHomed = false;                    //!< Flag indicating the destination group is an active group here.
             std::vector<uint32_t> groupPeers;           //!< Host peers affiliated to the destination group (own group).

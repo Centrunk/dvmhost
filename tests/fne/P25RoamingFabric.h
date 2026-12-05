@@ -225,7 +225,7 @@ namespace roamfabric
             mobility(this),
             sd(&mobility, this, this),
             authorized(),
-            inhibited(),
+            disabled(),
             localPeers(),
             groups(),
             links(),
@@ -279,11 +279,11 @@ namespace roamfabric
          */
         bool isHomeUnitAuthorized(uint32_t unitId) override { return authorized.count(unitId) > 0U; }
         /**
-         * @brief Answers from the inhibited set (units the RID ACL lists but disables).
+         * @brief Answers from the authorized and disabled sets (every unit the RID ACL lists).
          * @param unitId Unit ID.
-         * @returns bool True if radio inhibited.
+         * @returns bool True if listed.
          */
-        bool isHomeUnitInhibited(uint32_t unitId) override { return inhibited.count(unitId) > 0U; }
+        bool isHomeUnitKnown(uint32_t unitId) override { return authorized.count(unitId) > 0U || disabled.count(unitId) > 0U; }
         /**
          * @brief Answers from the home-site registration map.
          * @param unitId Unit ID.
@@ -389,7 +389,7 @@ namespace roamfabric
         network::P25RoamingService mobility;            //!< Mobility service.
         network::P25RoamingSuppDataService sd;          //!< Supplementary data service.
         std::set<uint32_t> authorized;                  //!< Home RID ACL.
-        std::set<uint32_t> inhibited;                   //!< Home RID ACL entries that are disabled (radio inhibited).
+        std::set<uint32_t> disabled;                    //!< Home RID ACL entries that are present but disabled.
         std::unordered_map<uint32_t, uint32_t> localPeers;  //!< Home-site registrations.
         std::map<uint32_t, network::roaming::GroupServiceProfile> groups;   //!< Groups homed here.
         std::unordered_map<uint64_t, Delivery> links;   //!< Wired links by link key.

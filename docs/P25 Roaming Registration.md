@@ -147,9 +147,12 @@ the roaming log.
    through its FNE (`ROAM_SERVING_REG`, presence Confirmed). Retries while waiting get ACK_RSP_FNE only.
 3. FNEs route the request by (WACN, System ID); an unknown system goes to the roaming-capable upstream
    master, and a request is never forwarded back out the link it arrived on. The home FNE checks its RID
-   ACL (unit present and enabled), records where the SU is served, and answers with `expires`, access
-   and the radio inhibit flag. The DVM home FNE always answers access full and not inhibited; the host
-   honors the other access and inhibit values if a home returns them. The home then deregisters the
+   ACL: a unit not listed is answered `MME_SU_UNKNOWN`, a unit listed but disabled
+   `MME_SU_REG_DISALLOWED` (not authorized, never radio inhibited). It then records where the SU is
+   served, and answers with `expires`, access and the radio inhibit flag. The DVM home FNE always answers
+   access full; it sets the radio inhibit flag only for a unit it has recorded radio inhibited (see "Checks and
+   timers" under unit-to-unit calls). The host honors the other access values if a home returns them.
+   The home then deregisters the
    previous serving system (Roamed) and any P25 registration on its own sites. A P25 registration stays
    with the host the unit registered through: the unit's calls through a voice channel of that site or
    through another site's host neither move it nor untag it. A DMR or NXDN radio with the same unit
@@ -777,26 +780,42 @@ result, progress and release values are in
 ### Checks and timers
 
 The calling serving checks that it holds the calling SU's registration; the calling home checks
-registration, radio inhibit, that the called home is known, that the SU is known (RID ACL), and its
-u-ucall; the called home checks registration, radio inhibit, u-ucall and the RID ACL of the called
-SU and decides direct call, duplex and protection. Failures return to the calling host as the
+registration, radio inhibit, that the called home is known, that the SU is known and enabled (RID
+ACL), and its u-ucall; the called home checks registration, radio inhibit, u-ucall and the RID ACL
+entry (known and enabled) of the called SU and decides direct call, duplex and protection. Failures return to the calling host as the
 matching `VCE_*` code.
 
-A home reads a unit whose RID ACL entry is present but disabled as radio inhibited, the same way for
-registration, unit calls and supplementary data; a missing entry stays an unknown unit. The Serving
-Registration of an inhibited unit is accepted with the radio inhibit flag set in its answer (u-radinhib,
-BACA-B-2 3.8.2.15), since an inhibited SU goes on registering (TIA-102.AABD-B 13.3.1) and must stay
-reachable by an uninhibit; the serving site accepts it and inhibits it on air. Its calls are refused
-`VCE_CALLING_SU_INHIBITED` / `VCE_CALLED_SU_INHIBITED`, and its supplementary data
-`SDE_CALLING_INHIBITED` / `SDE_CALLED_INHIBITED` except radio uninhibit, radio check and radio detach,
-which still reach it. When an entry is disabled or enabled again for a unit the home has registered
-elsewhere, the next RID ACL check sends a Non-Roamed Home Deregistration (local policy, BACA 5.5.5(3));
-the serving site commands the SU to register again and the new answer carries the new state. That
-entry is the only per-unit state the FNE keeps for this: the inhibit and uninhibit commands it sends
-are tracked only as short-lived operations. A home that finds its party inhibited while the setup
-waits for its answer cancels the setup and fails it with the inhibited code; once the call has been
-answered, it releases the call (reason "policy"). The media resource check never fails, and one
-unit profile from the configuration applies to every home unit.
+**Not authorized.** A home unit whose RID ACL entry is present but disabled is not authorized; a missing
+entry stays an unknown unit. Its Serving Registration is refused `MME_SU_REG_DISALLOWED` (BACA
+5.5.1(2b)(i)(3)), with no radio inhibit flag, and nothing is aired to it. While it is still registered
+somewhere its calls are refused `VCE_CALLING_SU_NOT_AUTHOR` / `VCE_CALLED_SU_NOT_AUTHOR` and its
+supplementary data `SDE_CALLING_NOT_AUTH` / `SDE_CALLED_NOT_AUTH`; once it is registered nowhere they are
+refused as not registered (`VCE_*_SU_NOT_REG`, `SDE_*_NR`), the earlier check in the standard order. When
+an entry is disabled for a unit the home has registered elsewhere, the next RID ACL check sends a
+Non-Roamed Home Deregistration (local policy, BACA 5.5.5(3)). When it is enabled again nothing is sent:
+the unit registers again on its own.
+
+**Radio inhibited.** A home records one of its units radio inhibited when a Radio Inhibit is sent to it
+(TIA-102.AABD-B 13.3, 13.3.1: on sending, whether or not the unit acknowledges), and clears the record only
+on an acknowledged Radio Uninhibit (13.4.1); an uninhibit the unit does not acknowledge leaves it. The
+sources are an inhibit trunking block from one of its own sites or its own command (REST, subscriber
+operation), cleared by the unit's uninhibit acknowledgement on the same path, and a roaming r-inh / r-uinh
+through the home as destination home. The record belongs to the home, not to a registration, so it
+survives moves between serving systems: the Serving Registration of a recorded unit, at any serving
+system, is accepted with the radio inhibit flag (u-radinhib, BACA-B-2 3.8.2.15), and the serving site
+inhibits it on air. Its calls are refused `VCE_CALLING_SU_INHIBITED` / `VCE_CALLED_SU_INHIBITED`, and its
+supplementary data `SDE_CALLING_INHIBITED` / `SDE_CALLED_INHIBITED` except radio uninhibit, radio check
+and radio detach, which still reach it. A change of the record sends nothing to the serving side: the
+serving site that airs the command records the condition in its own profile of the roamer (13.3.1,
+13.4.1). The record is held in memory only and is lost when the FNE restarts (the radio itself stays
+inhibited, 13.3.2); an FNE without a P25 roaming identity records nothing. An uninhibit that was not
+acknowledged is not sent again when the unit next appears (13.4.1 leaves that to the home); the unit's
+next registration still carries the flag, so the serving site inhibits it again on air.
+
+A home that finds its party inhibited while the setup waits for its answer cancels the setup and fails it
+with the inhibited code; once the call has been answered, it releases the call (reason "policy"). The
+media resource check never fails, and one unit profile from the configuration applies to every home
+unit.
 
 | Timer | Value | Behavior |
 | --- | --- | --- |
@@ -1292,8 +1311,8 @@ these messages and of the interest messages, with the function, role and result 
 | Role | Checks (failure code) |
 | --- | --- |
 | Calling serving | Holds the source's registration: an own unit registered at the sending host, or a roamer whose served-roamer record names the sending host and its RFSS (`SDE_CALLING_NR`). Fills the affiliated group. |
-| Calling home | Source in the RID ACL (`SDE_CALLING_UNKNOWN`); registered over the arriving link from the tagged RFSS (`SDE_CALLING_NR`); RID ACL entry not disabled (`SDE_CALLING_INHIBITED`); destination home reachable (`SDE_HOME_RFSS_UNKNOWN`). |
-| Destination home (unit) | Unit in the RID ACL and not a General FNE address (`SDE_CALLED_UNKNOWN`); registered (`SDE_CALLED_NR`); RID ACL entry not disabled, except for radio uninhibit, radio check and radio detach (`SDE_CALLED_INHIBITED`). |
+| Calling home | Source in the RID ACL (`SDE_CALLING_UNKNOWN`); registered over the arriving link from the tagged RFSS (`SDE_CALLING_NR`); RID ACL entry not disabled (`SDE_CALLING_NOT_AUTH`); not recorded radio inhibited (`SDE_CALLING_INHIBITED`); destination home reachable (`SDE_HOME_RFSS_UNKNOWN`). |
+| Destination home (unit) | Unit in the RID ACL and not a General FNE address (`SDE_CALLED_UNKNOWN`); the radio inhibit policy below (`SDE_CALLED_NOT_AUTH`); registered (`SDE_CALLED_NR`); RID ACL entry not disabled (`SDE_CALLED_NOT_AUTH`); not recorded radio inhibited, except for radio uninhibit, radio check and radio detach (`SDE_CALLED_INHIBITED`). A radio inhibit that passes is recorded as it is sent on toward the unit, and an acknowledged radio uninhibit clears the record. |
 | Destination home (group) | Group active here (`SDE_GROUP_UNKNOWN`); at least one interested serving or own site holding the group (`SDE_NULL_TARGET`). |
 | Destination serving (unit) | Holds the unit's registration (`SDE_SU_NR_AT_SERVING`). |
 | Destination serving (group) | Holds a registered Group SD interest for the group (`SDE_GROUP_UNKNOWN`). |
@@ -1309,9 +1328,10 @@ its source therefore arrives from another FNE only asking for the calling home r
 system serving the unit. Responses and secondary responses are matched to the link of the leg or
 hop they answer and are not checked again.
 
-Radio inhibit (`SDE_*_INHIBITED`) is a RID ACL entry that is present but disabled, as for registration
-and unit calls. `SDE_CALLING_NOT_AUTH` has no source at the FNE and is never raised;
-`SDE_CALLED_NOT_AUTH` is raised only by the link rule above and the radio inhibit policy below. The destination home returns the first success and sends a secondary response
+Not authorized (`SDE_*_NOT_AUTH`) is a RID ACL entry that is present but disabled, and radio inhibited
+(`SDE_*_INHIBITED`) a unit the home recorded after a Radio Inhibit, as for registration and unit calls
+(see "Checks and timers" under unit-to-unit calls). `SDE_CALLED_NOT_AUTH` is also raised by the link rule
+above and the radio inhibit policy below. The destination home returns the first success and sends a secondary response
 to every other serving still waiting; when every serving answered unsuccessfully it returns the
 last unsuccessful response, and when none answered at all (every one refused or its link failed)
 `SDE_TRANSPORT_FAILURE` (some refused) or `SDE_DOWNSTREAM_TIMEOUT` (all failed).
@@ -1597,7 +1617,7 @@ Host limitations:
 | `SDE_PREVIOUS_RESPONDER` | 5.4.3(4c) | A later success is ignored, not answered (there is no response acknowledgement). |
 | `SDE_REQUEST_UNKNOWN` | 5.3.4 | An unmatched response is dropped and logged. |
 | SD_CalledHome_Timeout start | 5.4.3(3b iii) | Started when the request is forwarded (there is no 200 OK). |
-| Inhibit and authorization checks | 5.4.2, 5.4.3 | Not performed (no data source at the FNE), except the radio inhibit and uninhibit policy (`SDE_CALLED_NOT_AUTH`, see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). |
+| Inhibit and authorization checks | 5.4.2, 5.4.3 | Authorization is the RID ACL entry being enabled; radio inhibit is the home's in-memory record (see "Checks and timers" under unit-to-unit calls). Per-function authorization has no data source at the FNE, except the radio inhibit and uninhibit policy (`SDE_CALLED_NOT_AUTH`, see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). |
 | General FNE destinations | 2.1.1 item 3 | Refused with `SDE_CALLED_UNKNOWN`. |
 | Group short message and status update | Table 1 | Accepted on the group path like the emergency functions. |
 | Group SD interest Query, Home Deregistration | BACA 5.5 | Not used. |

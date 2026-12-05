@@ -1611,6 +1611,11 @@ void TagP25Data::write_TSDU_Ext_Func(uint32_t peerId, uint32_t func, uint32_t ar
     LogInfoEx(LOG_P25, P25_TSDU_STR ", %s, mfId = $%02X, op = $%02X, arg = %u, tgt = %u",
         iosp->toString().c_str(), iosp->getMFId(), iosp->getExtendedFunction(), iosp->getSrcId(), iosp->getDstId());
 
+    // the P25 roaming home reports the unit radio inhibited from the command on (no-op without roaming)
+    if (func == ExtendedFunctions::INHIBIT) {
+        m_network->m_roaming->recordRadioInhibit(dstId);
+    }
+
     write_TSDU(peerId, iosp.get());
 }
 
@@ -1939,6 +1944,9 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
                     case ExtendedFunctions::INHIBIT:
                         m_network->subscriberOperations().start(SubscriberOperationStore::Protocol::P25,
                             SubscriberOperationStore::Kind::INHIBIT, iosp->getDstId(), peerId);
+
+                        // the P25 roaming home reports the unit radio inhibited from the command on (no-op without roaming)
+                        m_network->m_roaming->recordRadioInhibit(iosp->getDstId());
                         break;
                     case ExtendedFunctions::UNINHIBIT:
                         m_network->subscriberOperations().start(SubscriberOperationStore::Protocol::P25,
@@ -1955,6 +1963,9 @@ bool TagP25Data::processTSDUFrom(uint8_t* buffer, uint32_t peerId, uint8_t duid)
                     case ExtendedFunctions::UNINHIBIT_ACK:
                         m_network->subscriberOperations().complete(SubscriberOperationStore::Protocol::P25,
                             SubscriberOperationStore::Kind::UNINHIBIT, iosp->getDstId(), peerId);
+
+                        // only an acknowledged uninhibit makes the unit a normal unit again (no-op without roaming)
+                        m_network->m_roaming->recordRadioUninhibit(iosp->getDstId());
                         break;
                     }
                 }

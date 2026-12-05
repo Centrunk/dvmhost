@@ -232,8 +232,10 @@ namespace network
         struct PartyView {
             bool own = false;                           //!< Flag indicating the party is a unit of this system.
             bool authorized = false;                    //!< Home RID ACL result (own parties only).
-            bool inhibited = false;                     //!< Flag indicating the home RID ACL lists the party as disabled,
-                                                        //!<  read as radio inhibited (own parties only).
+            bool known = false;                         //!< Flag indicating the home RID ACL lists the party, enabled or
+                                                        //!<  not (own parties only).
+            bool inhibited = false;                     //!< Flag indicating the home records the party radio inhibited
+                                                        //!<  after an inhibit command (own parties only).
             uint32_t localPeer = 0U;                    //!< Host peer holding the party's P25 registration (own parties only).
             roaming::UnitProfile profile;               //!< Unit service profile this home states (own parties only).
         };

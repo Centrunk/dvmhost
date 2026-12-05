@@ -2562,18 +2562,17 @@ roaming::UnitProfile TrafficNetwork::RoamingHostAdapter::homeUnitProfile(uint32_
     return m_network->m_roamingConfig.unitProfile();
 }
 
-/* Checks whether the RID ACL lists a home unit but disables it. */
+/* Checks whether the RID ACL lists a home unit, enabled or disabled. */
 
-bool TrafficNetwork::RoamingHostAdapter::isHomeUnitInhibited(uint32_t unitId)
+bool TrafficNetwork::RoamingHostAdapter::isHomeUnitKnown(uint32_t unitId)
 {
     if (m_network->m_ridLookup == nullptr) {
         return false;
     }
 
-    // a present but disabled entry is the only per-unit inhibited state the FNE keeps; a missing entry is an unknown
-    //  unit instead
+    // a missing entry reads radioDefault(); a present but disabled entry is a known unit that is not authorized
     lookups::RadioId rid = m_network->m_ridLookup->find(unitId);
-    return !rid.radioDefault() && !rid.radioEnabled();
+    return !rid.radioDefault();
 }
 
 /* Tells a host that its talker may not transmit (or must stop) on a group. */

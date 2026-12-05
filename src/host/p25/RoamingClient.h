@@ -211,6 +211,15 @@ namespace p25
          */
         bool roamerProfile(const network::roaming::SUID& suid, Profile& profile) const;
         /**
+         * @brief Records the radio inhibited condition of a roamer registered here after this site sent it a Radio
+         *  Inhibit (set) or received its Radio Uninhibit acknowledgement (cleared) (TIA-102.AABD-B 13.3.1, 13.4.1); its
+         *  next registration answer from its home replaces it.
+         * @param suid Roaming SUID.
+         * @param inhibited Flag indicating the roamer is radio inhibited.
+         * @returns bool True if held as a roamer; otherwise, false.
+         */
+        bool setRoamerInhibited(const network::roaming::SUID& suid, bool inhibited);
+        /**
          * @brief Gets every roamer registered here through its home.
          * @returns std::vector<network::roaming::SUID> Roamer SUIDs.
          */

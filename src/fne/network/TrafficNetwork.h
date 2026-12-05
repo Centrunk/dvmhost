@@ -579,12 +579,12 @@ namespace network
              */
             roaming::UnitProfile homeUnitProfile(uint32_t unitId) override;
             /**
-             * @brief Checks whether the RID ACL lists a home unit but disables it, which unit call control reads as radio
-             *  inhibited.
+             * @brief Checks whether the RID ACL lists a home unit, enabled or disabled; a disabled entry is a known unit
+             *  that is not authorized.
              * @param unitId Home Unit ID.
-             * @returns bool True if the unit has a RID ACL entry that is disabled; otherwise, false.
+             * @returns bool True if the unit has a RID ACL entry; otherwise, false.
              */
-            bool isHomeUnitInhibited(uint32_t unitId) override;
+            bool isHomeUnitKnown(uint32_t unitId) override;
             /**
              * @brief Rate-limits the warning for P25 roaming input from a peer that is refused (roamingIngressDropWarn()).
              * @param peerId Peer ID.

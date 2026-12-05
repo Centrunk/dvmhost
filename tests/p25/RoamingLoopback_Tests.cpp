@@ -1185,3 +1185,56 @@ TEST_CASE("P25 roaming loopback: a roaming call's answer request is not handed t
     // no endpoint wrote a legacy unit-to-unit trunking block to the network at any step of the call
     CHECK(world.legacyUnitBlocks() == std::vector<std::string>());
 }
+
+TEST_CASE("P25 roaming loopback: a roamer its home RID ACL disables is refused registration and never inhibited on air",
+    "[p25][roaming][roamloop][registration][inhibit]")
+{
+    using namespace p25::defines;
+
+    // offsets in a traced datagram: the FNE function octets follow the RTP header, the ROAMING message follows the RTP,
+    //  RTP extension and FNE headers; SERVING_REG_RSP octet 14 is the result, octet 20 the flags (TN.1000)
+    const size_t functionOffset = RTP_HEADER_LENGTH_BYTES + 6U;
+    const size_t messageOffset = RTP_HEADER_LENGTH_BYTES + RTP_EXTENSION_HEADER_LENGTH_BYTES + RTP_FNE_HEADER_LENGTH_BYTES;
+    TwoSystems world;
+    auto regResponsesToA = [&]() {
+        std::vector<std::vector<uint8_t>> rsp;
+        for (const LoopbackFabric::Trace& datagram : world.fabric.trace) {
+            if (datagram.to == HOST_A1_PORT && datagram.data.size() > messageOffset + 20U &&
+                datagram.data[functionOffset] == network::NET_FUNC::ROAMING &&
+                datagram.data[functionOffset + 1U] == network::NET_SUBFUNC::ROAM_SERVING_REG_RSP) {
+                rsp.push_back(std::vector<uint8_t>(datagram.data.begin() + messageOffset, datagram.data.end()));
+            }
+        }
+        return rsp;
+    };
+
+    SECTION("Disabled") {
+        // the home refuses it as registration disallowed ($18), with no radio inhibit flag; nothing is inhibited at A
+        world.fneB.radios.addEntry(ROAMER, false, "roamer");
+        world.fabric.trace.clear();
+        CHECK(world.registerRoamerAtA() == 0U);
+        const std::vector<std::vector<uint8_t>> rsp = regResponsesToA();
+        REQUIRE(rsp.size() == 1U);
+        CHECK(rsp[0U][14U] == 0x18U);
+        CHECK(rsp[0U][20U] == 0x00U);
+        CHECK(world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT).empty());
+        CHECK(world.hostA1.aired(TSBKO::IOSP_EXT_FNCT).empty());
+        CHECK_FALSE(world.fneB.traffic.roaming()->isHomeUnitInhibited(ROAMER));
+    }
+
+    SECTION("Inhibited") {
+        // positive control: a unit its home sent a radio inhibit is accepted with the flag and inhibited at A on air
+        world.fneB.traffic.roaming()->recordRadioInhibit(ROAMER);
+        world.fabric.trace.clear();
+        const uint32_t wuid = world.registerRoamerAtA();
+        CHECK(wuid != 0U);
+        const std::vector<std::vector<uint8_t>> rsp = regResponsesToA();
+        REQUIRE(rsp.size() == 1U);
+        CHECK(rsp[0U][14U] == 0x00U);
+        CHECK(rsp[0U][20U] == 0x80U);
+        const std::vector<AirFrame> ext = world.hostA1.airedAMBT(TSBKO::IOSP_EXT_FNCT);
+        REQUIRE(ext.size() == 1U);
+        CHECK(ext[0U].pduHeader.getLLId() == wuid);
+        CHECK(((uint32_t)ext[0U].pduData[2U] << 8 | ext[0U].pduData[3U]) == ExtendedFunctions::INHIBIT);
+    }
+}

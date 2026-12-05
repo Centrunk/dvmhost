@@ -425,7 +425,8 @@ P25RoamingSuppDataService::View P25RoamingSuppDataService::viewRequest(const Sup
     view.srcOwn = msg.source.netId == netId && msg.source.sysId == sysId;
     if (view.srcOwn) {
         view.srcAuthorized = m_host->isHomeUnitAuthorized(msg.source.unitId);
-        view.srcInhibited = m_host->isHomeUnitInhibited(msg.source.unitId);
+        view.srcKnown = m_host->isHomeUnitKnown(msg.source.unitId);
+        view.srcInhibited = m_roaming->isHomeUnitInhibited(msg.source.unitId);
         view.srcPeer = m_host->findLocalUnitPeer(msg.source.unitId);
     }
 
@@ -443,7 +444,8 @@ P25RoamingSuppDataService::View P25RoamingSuppDataService::viewRequest(const Sup
         view.dstOwn = msg.destUnit.netId == netId && msg.destUnit.sysId == sysId;
         if (view.dstOwn && msg.destUnit.unitId < SD_FIRST_FNE_UNIT_ID) {
             view.dstAuthorized = m_host->isHomeUnitAuthorized(msg.destUnit.unitId);
-            view.dstInhibited = m_host->isHomeUnitInhibited(msg.destUnit.unitId);
+            view.dstKnown = m_host->isHomeUnitKnown(msg.destUnit.unitId);
+            view.dstInhibited = m_roaming->isHomeUnitInhibited(msg.destUnit.unitId);
             view.dstPeer = m_host->findLocalUnitPeer(msg.destUnit.unitId);
         }
     }
@@ -651,8 +653,8 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
             }
 
             // calling home checks, in BACD 5.4.2(2) order; a unit the RID ACL does not list is unknown, one it disables
-            //  is radio inhibited, and the authorization check has no source at the FNE and never fails
-            if (!view.srcAuthorized && !view.srcInhibited) {
+            //  is not authorized, and radio inhibited is a unit recorded after an inhibit command
+            if (!view.srcKnown) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_UNKNOWN);
                 return;
             }
@@ -662,6 +664,11 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 (m_roaming->homeRecord(src, home) && home.link == ingress && home.serving == msg.tagRfss);
             if (!registered) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_NR);
+                return;
+            }
+
+            if (!view.srcAuthorized) {
+                queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLING_NOT_AUTH);
                 return;
             }
 
@@ -743,8 +750,9 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
             }
 
             // called home checks, in BACD 5.4.3(2) order; General FNE addresses are not served (BACD 2.1.1 item 3), a unit
-            //  the RID ACL does not list is unknown and one it disables is radio inhibited
-            if (msg.destUnit.unitId >= SD_FIRST_FNE_UNIT_ID || (!view.dstAuthorized && !view.dstInhibited)) {
+            //  the RID ACL does not list is unknown, one it disables is not authorized, and radio inhibited is a unit
+            //  recorded after an inhibit command
+            if (msg.destUnit.unitId >= SD_FIRST_FNE_UNIT_ID || !view.dstKnown) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLED_UNKNOWN);
                 return;
             }
@@ -789,11 +797,21 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 return;
             }
 
+            if (!view.dstAuthorized) {
+                queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLED_NOT_AUTH);
+                return;
+            }
+
             // a radio inhibited unit is refused everything except what is meant to reach an inhibited radio: uninhibit,
             //  radio check and radio detach (BACD 5.4.3(2)(e))
             if (view.dstInhibited && !reachesInhibited(msg.function)) {
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLED_INHIBITED);
                 return;
+            }
+
+            // the inhibited condition holds from the command on, acknowledged or not (TIA-102.AABD-B 13.3)
+            if (msg.function == SuppDataFunction::RADIO_INHIBIT) {
+                m_roaming->recordRadioInhibit(msg.destUnit.unitId);
             }
 
             planned = true;
@@ -974,6 +992,12 @@ void P25RoamingSuppDataService::handleResponse(ActionList& actions, const P25Roa
 
     const bool fanout = (txn.roles & (ROLE_DEST_HOME | ROLE_DEST_SERVING)) != 0U;
     if (result == SuppDataResult::SUCCESS) {
+        // the destination home's unit acknowledged its uninhibit and is a normal unit again (TIA-102.AABD-B 13.4.1)
+        if ((txn.roles & ROLE_DEST_HOME) != 0U && !txn.req.groupDest && txn.req.function == SuppDataFunction::RADIO_UNINHIBIT) {
+            m_roaming->recordRadioUninhibit(txn.req.destUnit.unitId);
+        }
+
+
         // the first success is returned, and every other leg still waiting is settled (BACD 5.4.3(4b))
         answer(actions, txn, SuppDataResult::SUCCESS, &msg, nowMs);
         if (fanout) {

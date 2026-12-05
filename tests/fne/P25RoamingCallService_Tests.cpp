@@ -74,7 +74,7 @@ namespace {
             mobility(this),
             calls(&mobility, this),
             authorized(),
-            inhibited(),
+            disabled(),
             localPeers(),
             profile(),
             profiles(),
@@ -119,11 +119,11 @@ namespace {
             return authorized.count(unitId) > 0U;
         }
         /**
-         * @brief Answers from the inhibited set.
+         * @brief Answers from the authorized and disabled sets (every unit the RID ACL lists), without the hook.
          * @param unitId Unit ID.
-         * @returns bool True if inhibited.
+         * @returns bool True if listed.
          */
-        bool isHomeUnitInhibited(uint32_t unitId) override { return inhibited.count(unitId) > 0U; }
+        bool isHomeUnitKnown(uint32_t unitId) override { return authorized.count(unitId) > 0U || disabled.count(unitId) > 0U; }
         /**
          * @brief Answers from the home-site registration map.
          * @param unitId Unit ID.
@@ -195,7 +195,7 @@ namespace {
         P25RoamingService mobility;
         P25RoamingCallService calls;
         std::set<uint32_t> authorized;
-        std::set<uint32_t> inhibited;
+        std::set<uint32_t> disabled;
         std::map<uint32_t, uint32_t> localPeers;
         UnitProfile profile;
         std::map<uint32_t, UnitProfile> profiles;
@@ -723,26 +723,45 @@ TEST_CASE("Roaming call control delivers each home check failure to the calling 
     }
 
     SECTION("Calling_SU_Inhibited") {
-        // a RID ACL entry that is disabled reads as radio inhibited, ahead of the unknown check it also fails
-        chain.h1.authorized.erase(X.unitId);
-        chain.h1.inhibited.insert(X.unitId);
+        // radio inhibited is what an inhibit command made the unit, recorded at its home
+        chain.h1.mobility.recordRadioInhibit(X.unitId);
         CHECK(attempt(X, Y, 0x69U) == CallResult::VCE_CALLING_SU_INHIBITED);
     }
 
     SECTION("Called_SU_Inhibited") {
         REQUIRE(chain.hostS2.registerRoamer(Y));
-        chain.h2.authorized.erase(Y.unitId);
-        chain.h2.inhibited.insert(Y.unitId);
+        chain.h2.mobility.recordRadioInhibit(Y.unitId);
         CHECK(attempt(X, Y, 0x6AU) == CallResult::VCE_CALLED_SU_INHIBITED);
+
+        // an acknowledged uninhibit makes it a normal unit again: the setup reaches its serving site
+        chain.h2.mobility.recordRadioUninhibit(Y.unitId);
+        chain.clear();
+        chain.hostS1.send(hostSetup(chain.hostS1, X, Y, 0U, 0x6CU));
+        CHECK(chain.hostS2.received(NET_SUBFUNC::ROAM_CALL_SETUP).size() == 1U);
+        CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_CALL_RESULT).empty());
     }
 
-    SECTION("Called_SU_Disabled_Before_It_Registers_Is_Inhibited") {
-        // its registration is accepted radio inhibited, as mobility and supplementary data answer it, so a call to it
-        //  is refused as inhibited and not as unregistered
-        chain.h2.authorized.erase(Y.unitId);
-        chain.h2.inhibited.insert(Y.unitId);
+    SECTION("Calling_SU_Disabled_While_Registered_Is_Not_Authorized") {
+        // a RID ACL entry that is disabled is a known unit that is not authorized, never radio inhibited
+        chain.h1.authorized.erase(X.unitId);
+        chain.h1.disabled.insert(X.unitId);
+        CHECK(attempt(X, Y, 0x6DU) == CallResult::VCE_CALLING_SU_NOT_AUTHOR);
+        CHECK_FALSE(chain.h1.mobility.isHomeUnitInhibited(X.unitId));
+    }
+
+    SECTION("Called_SU_Disabled_While_Registered_Is_Not_Authorized") {
         REQUIRE(chain.hostS2.registerRoamer(Y));
-        CHECK(attempt(X, Y, 0x6BU) == CallResult::VCE_CALLED_SU_INHIBITED);
+        chain.h2.authorized.erase(Y.unitId);
+        chain.h2.disabled.insert(Y.unitId);
+        CHECK(attempt(X, Y, 0x6EU) == CallResult::VCE_CALLED_SU_NOT_AUTHOR);
+    }
+
+    SECTION("Called_SU_Disabled_Before_It_Registers_Is_Not_Registered") {
+        // its home disallows its registration, so it is registered nowhere and a call to it is refused as such
+        chain.h2.authorized.erase(Y.unitId);
+        chain.h2.disabled.insert(Y.unitId);
+        REQUIRE_FALSE(chain.hostS2.registerRoamer(Y));
+        CHECK(attempt(X, Y, 0x6BU) == CallResult::VCE_CALLED_SU_NOT_REG);
     }
 }
 
@@ -752,7 +771,7 @@ TEST_CASE("Roaming homes act on a party found radio inhibited during a call", "[
         Chain chain;
         const CallMessage setup = hostSetup(chain.hostS1, X, Y);
         const CallMessage atCalled = reachCalled(chain, setup);
-        chain.h2.inhibited.insert(Y.unitId);
+        chain.h2.mobility.recordRadioInhibit(Y.unitId);
         g_now = 1000U;
         chain.clock();
 
@@ -770,7 +789,7 @@ TEST_CASE("Roaming homes act on a party found radio inhibited during a call", "[
         Chain chain;
         const CallMessage setup = hostSetup(chain.hostS1, X, Y);
         reachCalled(chain, setup);
-        chain.h1.inhibited.insert(X.unitId);
+        chain.h1.mobility.recordRadioInhibit(X.unitId);
         g_now = 1000U;
         chain.clock();
         CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::VCE_CALLING_SU_INHIBITED);
@@ -781,7 +800,7 @@ TEST_CASE("Roaming homes act on a party found radio inhibited during a call", "[
     SECTION("Inhibited_During_An_Established_Call") {
         Chain chain;
         establish(chain, hostSetup(chain.hostS1, X, Y));
-        chain.h2.inhibited.insert(Y.unitId);
+        chain.h2.mobility.recordRadioInhibit(Y.unitId);
         g_now = 1000U;
         chain.clock();
         CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::POLICY);
