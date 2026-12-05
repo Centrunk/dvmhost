@@ -932,6 +932,19 @@ public:
      */
     static bool processLoopbackFrame(network::TrafficNetwork& network, network::MetadataNetwork* metadata, bool metadataPort);
     /**
+     * @brief Sets whether a traffic network logs the calls its validation denies (the master's logDenials setting).
+     * @param network Traffic network.
+     * @param enabled Flag indicating denials are logged.
+     */
+    static void setLogDenials(network::TrafficNetwork& network, bool enabled);
+    /**
+     * @brief Sets whether the FNE host owning a traffic network accepts P25 traffic from its upstream peer links (the
+     *  master's allowP25Traffic setting).
+     * @param network Traffic network.
+     * @param enabled Flag indicating P25 traffic from upstream links is processed.
+     */
+    static void setHostP25Enabled(network::TrafficNetwork& network, bool enabled);
+    /**
      * @brief Registers an upstream peer link with the FNE host owning a traffic network and installs the P25 and
      *  roaming peer link callbacks HostFNE installs (not the in-call control one); encapsulated P25 frames are handed
      *  to the P25 call handler on the calling thread.

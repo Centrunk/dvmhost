@@ -1577,6 +1577,20 @@ bool FNETestHooks::processLoopbackFrame(TrafficNetwork& network, MetadataNetwork
     return true;
 }
 
+/* Sets whether a traffic network logs the calls its validation denies. */
+
+void FNETestHooks::setLogDenials(TrafficNetwork& network, bool enabled)
+{
+    network.m_logDenials = enabled;
+}
+
+/* Sets whether the FNE host owning a traffic network accepts P25 traffic from its upstream peer links. */
+
+void FNETestHooks::setHostP25Enabled(TrafficNetwork& network, bool enabled)
+{
+    network.m_host->m_p25Enabled = enabled;
+}
+
 /* Registers an upstream peer link with the FNE host owning a traffic network. */
 
 void FNETestHooks::attachUpstreamPeer(TrafficNetwork& network, uint32_t id, PeerNetwork* peer)

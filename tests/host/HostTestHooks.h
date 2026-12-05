@@ -271,6 +271,13 @@ public:
     static uint32_t p25NetKId(const p25::Control& control);
     static void p25NetMI(const p25::Control& control, uint8_t* mi);
     /**
+     * @brief Gets the air addresses of the two parties of a permitted unit-to-unit call on a voice channel host.
+     * @param control P25 controller.
+     * @param[out] srcAddress Address of the calling party.
+     * @param[out] dstAddress Address of the called party.
+     */
+    static void p25PermittedUnitAddresses(const p25::Control& control, uint32_t& srcAddress, uint32_t& dstAddress);
+    /**
      * @brief Gets the currently permitted P25 destination ID.
      * @param control P25 control instance.
      * @return uint32_t Permitted destination ID.
@@ -319,6 +326,13 @@ public:
      * @param enabled Flag indicating voice on the control channel is enabled.
      */
     static void p25SetVoiceOnControl(p25::Control& control, bool enabled);
+    /**
+     * @brief Gives a P25 voice channel host the control channel it reports to, as the host configuration does.
+     * @param control P25 control instance.
+     * @param controlCh Control channel data (RPC address and port).
+     * @param notifyCC Flag indicating the host notifies the control channel of call terminations and grant touches.
+     */
+    static void p25SetControlChannel(p25::Control& control, const ::lookups::VoiceChData& controlCh, bool notifyCC);
     /**
      * @brief Runs P25 network-voice admission for a test call.
      * @param control P25 control instance.
@@ -477,6 +491,12 @@ public:
      * @param control P25 controller.
      */
     static void p25InstallUnitDeregCallback(p25::Control& control);
+    /**
+     * @brief Installs the grant release callback normally installed by setOptions(), which releases the network grant
+     *  and clears the permit on the grant's remote voice channel host.
+     * @param control P25 controller.
+     */
+    static void p25InstallGrantReleaseCallback(p25::Control& control);
     /**
      * @brief Parses a roaming home System ID list as setOptions() does.
      * @param node roamingSysIds configuration node.
