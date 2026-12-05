@@ -299,6 +299,19 @@ namespace p25
              */
             void writeRF_PDU_Ack_Response(uint8_t ackClass, uint8_t ackType, uint8_t ackStatus, uint32_t llId, bool extendedAddress,
                 uint32_t srcLlId = 0U);
+            /**
+             * @brief Helper to write an SN-Context Activation Reject PDU (TIA-102.BAEB-C 6.3.3) to a unit.
+             * @param llId Logical Link ID of the unit the request came from.
+             * @param nsapi NSAPI of the refused request.
+             * @param rejectCode Reject code (SNDCPRejectReason).
+             */
+            void writeRF_SNDCP_Act_Reject(uint32_t llId, uint8_t nsapi, uint8_t rejectCode);
+            /**
+             * @brief Helper to write a Packet Data Registration Response - Denied PDU (TIA-102.BAEJ-A 4.2.3) to a unit.
+             * @param llId Logical Link ID of the unit the request came from.
+             * @param mfId Manufacturer ID of the request, echoed in the response.
+             */
+            void writeRF_ConvDataReg_Deny(uint32_t llId, uint8_t mfId);
         };
     } // namespace packet
 } // namespace p25

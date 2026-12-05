@@ -645,10 +645,18 @@ namespace network
          */
         static bool isInhibitFunction(uint8_t function);
         /**
-         * @brief Checks, at the destination home of one of this system's units, whether a radio inhibit or uninhibit
-         *  request is accepted: from a unit of this system only after the calling home role was taken here, and from a
-         *  unit of another system only when that system is listed in system.p25RoamingInhibitSystems and the request
-         *  arrived on the link toward it.
+         * @brief Checks whether a function is one a unit of another system may request of this system's units only
+         *  when its system is listed in system.p25RoamingInhibitSystems.
+         * @param function Function (SuppDataFunction::E).
+         * @returns bool True for RADIO_INHIBIT, RADIO_UNINHIBIT, RADIO_DETACH, INDIV_REGROUP, INDIV_REGROUP_CANCEL and
+         *  RADIO_UNIT_MONITOR; otherwise, false (RADIO_CHECK and the functions that need no such permission).
+         */
+        static bool isGatedFunction(uint8_t function);
+        /**
+         * @brief Checks, at the destination home of one of this system's units, whether a request for a gated function
+         *  (isGatedFunction()) is accepted: from a unit of this system only after the calling home role was taken here,
+         *  and from a unit of another system only when that system is listed in system.p25RoamingInhibitSystems and the
+         *  request arrived on the link toward it.
          * @param ingress Link the request arrived on.
          * @param ingressFne Flag indicating the arrival link is an FNE link.
          * @param msg Request.
@@ -659,7 +667,7 @@ namespace network
         bool inhibitRequestAccepted(const P25RoamingLink& ingress, bool ingressFne, const roaming::SuppDataMessage& msg, const View& view,
             uint8_t roles) const;
         /**
-         * @brief Queues the warning for a refused radio inhibit or uninhibit request, rate limited per arrival link with
+         * @brief Queues the warning for a refused request for a gated function, rate limited per arrival link with
          *  the FNE's other P25 roaming ingress refusals and logged after the lock is released.
          * @param actions Deferred sends.
          * @param ingress Link the request arrived on.

@@ -693,6 +693,25 @@ bool Voice::process(uint8_t* data, uint32_t len)
                     m_rfUndecodableLC++;
                 }
                 else {
+                    // the Source ID Extension of a roaming SU names its home identity, never the source address of
+                    //  the call: the call keeps the WUID this site knows the SU by and the identity held for it is
+                    //  the one aired and sent to the network (TIA-102.AABD-B 7.1.5, 7.3.7)
+                    if (m_rfLC.isStandardMFId() && m_rfLC.getLCO() == LCO::EXPLICIT_SOURCE_ID) {
+                        const network::roaming::SUID named = { m_rfLC.getNetId(), m_rfLC.getSysId(), m_rfLC.getSrcId() };
+                        const uint32_t wuid = m_rfLastLDU1.getSrcId();
+                        network::roaming::SUID held;
+                        if (wuid != 0U && m_p25->roamingSource(wuid, held)) {
+                            if (!(named == held)) {
+                                LogWarning(LOG_RF, P25_LDU1_STR ", Source ID Extension names $%05X.$%03X.%u, not the roaming unit $%05X.$%03X.%u held for srcId = %u, keeping the held identity",
+                                    named.netId, named.sysId, named.unitId, held.netId, held.sysId, held.unitId, wuid);
+                            }
+
+                            m_rfLC.setSrcId(wuid);
+                            m_rfLC.setNetId(held.netId);
+                            m_rfLC.setSysId(held.sysId);
+                        }
+                    }
+
                     // a P25 voice call does not change its srcId/dstId mid-transmission. Two independent
                     // corroboration checks guard against a marginal-RF miscorrection silently redirecting
                     // a call. Neither runs at call grant/establishment -- only once a call's identity is
@@ -756,6 +775,17 @@ bool Voice::process(uint8_t* data, uint32_t len)
             }
 
             lc::LC outboundLC(m_rfLC);
+
+            // the extension of a roaming SU is repeated naming the identity held for its WUID, the call's source address
+            if (outboundLC.isStandardMFId() && outboundLC.getLCO() == LCO::EXPLICIT_SOURCE_ID) {
+                network::roaming::SUID held;
+                if (m_p25->roamingSource(outboundLC.getSrcId(), held)) {
+                    outboundLC.setNetId(held.netId);
+                    outboundLC.setSysId(held.sysId);
+                    outboundLC.setSrcId(held.unitId);
+                }
+            }
+
             const bool trafficVoiceSlot = m_roamLDU1Count == 0U;
             const bool voiceUserLC = outboundLC.isStandardMFId() && (outboundLC.getLCO() == LCO::GROUP || outboundLC.getLCO() == LCO::PRIVATE);
             const bool signalingSlot = !trafficVoiceSlot;

@@ -836,9 +836,10 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 return;
             }
 
-            // local policy: radio inhibit and uninhibit of a unit of this system requested from another system are
-            //  refused unless that system is configured, before anything is sent toward the unit's serving system
-            if (isInhibitFunction(msg.function) && !inhibitRequestAccepted(ingress, ingressFne, msg, view, roles)) {
+            // local policy: radio inhibit, uninhibit, detach, individual regroup (and its cancel) and unit monitor of a
+            //  unit of this system requested from another system are refused unless that system is configured, before
+            //  anything is sent toward the unit's serving system
+            if (isGatedFunction(msg.function) && !inhibitRequestAccepted(ingress, ingressFne, msg, view, roles)) {
                 queueInhibitRefusal(actions, ingress, msg, SuppDataResult::SDE_CALLED_NOT_AUTH);
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_CALLED_NOT_AUTH);
                 return;
@@ -962,9 +963,9 @@ void P25RoamingSuppDataService::handleRequest(ActionList& actions, const P25Roam
                 return;
             }
 
-            // radio inhibit and uninhibit of a roamer are taken only from its home, on the link its Serving
-            //  Registration went out on; from any other link the roamer is not registered as far as that link is told
-            if (isInhibitFunction(msg.function) && rec.homeLink != ingress) {
+            // the gated functions for a roamer are taken only from its home, on the link its Serving Registration
+            //  went out on; from any other link the roamer is not registered as far as that link is told
+            if (isGatedFunction(msg.function) && rec.homeLink != ingress) {
                 queueInhibitRefusal(actions, ingress, msg, SuppDataResult::SDE_SU_NR_AT_SERVING);
                 queueReject(actions, ingress, msg, SuppDataResult::SDE_SU_NR_AT_SERVING);
                 return;
@@ -1818,7 +1819,16 @@ bool P25RoamingSuppDataService::isInhibitFunction(uint8_t function)
     return function == SuppDataFunction::RADIO_INHIBIT || function == SuppDataFunction::RADIO_UNINHIBIT;
 }
 
-/* Checks whether a radio inhibit or uninhibit request for one of this system's units is accepted. */
+/* Checks whether a function is one another system may request only when listed. */
+
+bool P25RoamingSuppDataService::isGatedFunction(uint8_t function)
+{
+    return isInhibitFunction(function) || function == SuppDataFunction::RADIO_DETACH ||
+        function == SuppDataFunction::INDIV_REGROUP || function == SuppDataFunction::INDIV_REGROUP_CANCEL ||
+        function == SuppDataFunction::RADIO_UNIT_MONITOR;
+}
+
+/* Checks whether a request for a gated function for one of this system's units is accepted. */
 
 bool P25RoamingSuppDataService::inhibitRequestAccepted(const P25RoamingLink& ingress, bool ingressFne, const SuppDataMessage& msg,
     const View& view, uint8_t roles) const
@@ -1859,7 +1869,7 @@ bool P25RoamingSuppDataService::operatorRequestAccepted(const P25RoamingLink& in
     return !msg.groupDest && isInhibitFunction(msg.function);
 }
 
-/* Queues the warning for a refused radio inhibit or uninhibit request. */
+/* Queues the warning for a refused request for a gated function. */
 
 void P25RoamingSuppDataService::queueInhibitRefusal(ActionList& actions, const P25RoamingLink& ingress, const SuppDataMessage& msg,
     uint8_t result) const

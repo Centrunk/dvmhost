@@ -903,7 +903,10 @@ transaction and the link its request went out on or arrived on, the home's and g
 the later call control messages are bound to the link of the registration or segment they belong to
 (above), and a call setup or group call setup at the home is accepted only for a registration that itself
 passed the rule. A supplementary data request is checked before the radio inhibit policy, which then
-applies its own link check to r-inh and r-uinh. A ROAM_SD_REQ whose source is this system's General FNE
+applies its own link check to r-inh (0x0B), r-uinh (0x0C), r-det (0x0A), i-rgrp (0x0D), i-rcan (0x0E)
+and r-um (0x08); a request for one of them from another system is accepted only when that system is
+listed in `p25RoamingInhibitSystems`, and otherwise answered SD_RSP 0x17 `SDE_CALLED_NOT_AUTH` (r-chk, 0x09,
+and the other functions are not covered). A ROAM_SD_REQ whose source is this system's General FNE
 address (Unit ID 0xFFFFFC) is an operator's request from a site host: in the calling serving role it is
 accepted only from a host link of this system listed in `p25RoamingOperatorPeers` and only for r-inh
 (0x0B) and r-uinh (0x0C), and in the calling home role only through this FNE's own calling serving role;

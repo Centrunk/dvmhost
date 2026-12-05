@@ -51,6 +51,35 @@ namespace {
     /** @brief Delivery function for one link direction. */
     typedef std::function<void(uint8_t, const uint8_t*, uint32_t)> Delivery;
 
+    /**
+     * @brief Gives a request the parameter octets its function requires: Individual Regroup the fully qualified
+     *  dynamic talkgroup (6 octets) and Radio Unit Monitor the basic form (1 octet); every other function none.
+     * @param[in,out] msg Request.
+     */
+    void setRequestParams(SuppDataMessage& msg)
+    {
+        if (msg.function == SuppDataFunction::INDIV_REGROUP) {
+            const uint8_t group[] = { 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x01U };
+            msg.paramLen = sizeof(group);
+            ::memcpy(msg.params, group, sizeof(group));
+        }
+        else if (msg.function == SuppDataFunction::RADIO_UNIT_MONITOR) {
+            msg.paramLen = 1U;
+            msg.params[0U] = 0x00U;
+        }
+    }
+
+    /**
+     * @brief Gets the parameter octets of a successful response to a request for a function.
+     * @param function Function.
+     * @returns std::vector<uint8_t> Response parameters (6 octets for Individual Regroup, otherwise none).
+     */
+    std::vector<uint8_t> successParams(uint8_t function)
+    {
+        return (function == SuppDataFunction::INDIV_REGROUP) ?
+            std::vector<uint8_t>{ 0x0DU, 0xEEU, 0x00U, 0x09U, 0x11U, 0x01U } : std::vector<uint8_t>();
+    }
+
     /** @brief WACN ID of every system in these tests. */
     const uint32_t WACN = 0xDEE00U;
     /** @brief Roaming SU X of system $911 (served at $13B). */
@@ -383,6 +412,7 @@ namespace {
             msg.destUnit = destUnit;
             msg.function = function;
             msg.targetRole = SuppDataRole::CALLING_SERVING;
+            setRequestParams(msg);
             return msg;
         }
         /**
@@ -506,6 +536,7 @@ namespace {
         msg.destUnit = destUnit;
         msg.function = function;
         msg.targetRole = role;
+        setRequestParams(msg);
 
         uint8_t buffer[MSG_ROAM_SD_MAX_LEN];
         const uint32_t len = P25RoamingSuppData::encode(msg, buffer, sizeof(buffer));
@@ -623,12 +654,17 @@ namespace {
 
     /** @brief Both functions the policy covers. */
     const uint8_t INHIBIT_FUNCTIONS[] = { SuppDataFunction::RADIO_INHIBIT, SuppDataFunction::RADIO_UNINHIBIT };
+
+    /** @brief Every function the p25RoamingInhibitSystems policy covers. */
+    const uint8_t GATED_FUNCTIONS[] = { SuppDataFunction::RADIO_INHIBIT, SuppDataFunction::RADIO_UNINHIBIT,
+        SuppDataFunction::RADIO_DETACH, SuppDataFunction::INDIV_REGROUP, SuppDataFunction::INDIV_REGROUP_CANCEL,
+        SuppDataFunction::RADIO_UNIT_MONITOR };
 } // namespace
 
 TEST_CASE("P25 roaming inhibit: a foreign system's inhibit and uninhibit of a home unit are refused by default and accepted when listed",
     "[p25][fne][roaming][sd][inhibit]")
 {
-    for (uint8_t function : INHIBIT_FUNCTIONS) {
+    for (uint8_t function : GATED_FUNCTIONS) {
         Chain chain;
 
         // default: X's home ($911) is not listed at Y's home ($222); refused there with SDE_CALLED_NOT_AUTH, nothing
@@ -653,7 +689,7 @@ TEST_CASE("P25 roaming inhibit: a foreign system's inhibit and uninhibit of a ho
         CHECK(delivered.source == X);
         CHECK(delivered.destUnit == Y);
         CHECK(chain.hostS1.received(NET_SUBFUNC::ROAM_SD_RSP).empty());
-        chain.hostS2.answer(delivered, SuppDataResult::SUCCESS);
+        chain.hostS2.answer(delivered, SuppDataResult::SUCCESS, successParams(function));
         CHECK(chain.hostS1.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
         CHECK(chain.h2.warnings == 1U);
     }
@@ -661,7 +697,7 @@ TEST_CASE("P25 roaming inhibit: a foreign system's inhibit and uninhibit of a ho
 
 TEST_CASE("P25 roaming inhibit: listing another system does not accept this one", "[p25][fne][roaming][sd][inhibit]")
 {
-    for (uint8_t function : INHIBIT_FUNCTIONS) {
+    for (uint8_t function : GATED_FUNCTIONS) {
         Chain chain;
 
         // $13B (X's serving system, reached over the same link) and $444 are listed, X's home $911 is not
@@ -686,7 +722,7 @@ TEST_CASE("P25 roaming inhibit: listing another system does not accept this one"
 
 TEST_CASE("P25 roaming inhibit: a listed system is accepted only on the link toward it", "[p25][fne][roaming][sd][inhibit]")
 {
-    for (uint8_t function : INHIBIT_FUNCTIONS) {
+    for (uint8_t function : GATED_FUNCTIONS) {
         Chain chain;
         chain.h2.sd.setInhibitSystems({ inhibitSystem(WACN, 0x911U) });
 
@@ -733,7 +769,7 @@ TEST_CASE("P25 roaming inhibit: a request naming a home unit as its source but s
 TEST_CASE("P25 roaming inhibit: an own unit's inhibit and uninhibit are unaffected with and without the list",
     "[p25][fne][roaming][sd][inhibit]")
 {
-    for (uint8_t function : INHIBIT_FUNCTIONS) {
+    for (uint8_t function : GATED_FUNCTIONS) {
         for (bool listed : { false, true }) {
             Chain chain;
             if (listed) {
@@ -745,7 +781,7 @@ TEST_CASE("P25 roaming inhibit: an own unit's inhibit and uninhibit are unaffect
             const SuppDataMessage delivered = chain.hostS2.only(NET_SUBFUNC::ROAM_SD_REQ);
             CHECK(delivered.function == function);
             CHECK(delivered.source == Z);
-            chain.hostS2.answer(delivered, SuppDataResult::SUCCESS);
+            chain.hostS2.answer(delivered, SuppDataResult::SUCCESS, successParams(function));
             CHECK(chain.hostH2.only(NET_SUBFUNC::ROAM_SD_RSP).result == SuppDataResult::SUCCESS);
             CHECK(chain.h2.warnings == 0U);
         }
@@ -789,7 +825,7 @@ TEST_CASE("P25 roaming inhibit: other unit functions from a foreign system are u
 TEST_CASE("P25 roaming inhibit: the serving system delivers a roamer's inhibit and uninhibit only from its home",
     "[p25][fne][roaming][sd][inhibit]")
 {
-    for (uint8_t function : INHIBIT_FUNCTIONS) {
+    for (uint8_t function : GATED_FUNCTIONS) {
         Chain chain;
 
         // a link of system $911 (not Y's home) asks S2 for the destination serving role of Y

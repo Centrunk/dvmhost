@@ -956,10 +956,16 @@ bool Data::processConvDataReg(const uint8_t* pduUserData, uint32_t length)
         return false;
     }
 
-    // packet data is not served to a roaming SU; data registration is FNE-owned
+    // packet data is not served to a roaming SU; data registration is FNE-owned. A connect request is answered with the
+    //  denied response (TIA-102.BAEJ-A 3.1.2, 3.2.2.2.1); a disconnect is unconfirmed and expects no response
     if (m_p25->m_roamingUnit->isPacketDataRefused(registration.llId)) {
         LogWarning(LOG_RF, P25_PDU_STR ", CONV_DATA_REG (Conventional Data Registration) denial, roaming unit packet data not supported, llId = %u",
             registration.llId);
+
+        if (registration.type == PDURegType::CONNECT) {
+            writeRF_ConvDataReg_Deny(registration.llId, m_rfAssembler->dataHeader.getMFId());
+        }
+
         return false;
     }
 
@@ -984,10 +990,24 @@ bool Data::processSNDCPControl(const uint8_t* pduUserData, uint32_t length)
 
     uint32_t llId = m_rfAssembler->dataHeader.getLLId();
 
-    // packet data is not served to a roaming SU; no SNDCP state is created for one
+    // packet data is not served to a roaming SU; no SNDCP state is created for one. A context activation request that
+    //  cannot be accepted is answered with a reject giving the reason (TIA-102.BAEB-C 5.2.5.3, 6.3.3), here because
+    //  nothing about the request goes to the network; no other SNDCP PDU from an SU has an SNDCP response (5.2.6.2)
     if (m_p25->m_roamingUnit->isPacketDataRefused(llId)) {
         LogWarning(LOG_RF, P25_PDU_STR ", SNDCP_CTRL_DATA (SNDCP Control Data) denial, roaming unit packet data not supported, llId = %u",
             llId);
+
+        if (packet->getPDUType() == SNDCP_PDUType::ACT_TDS_CTX) {
+            const SNDCPCtxActRequest* isp = static_cast<SNDCPCtxActRequest*>(packet.get());
+
+            // the confirmed request is acknowledged on its own; the reject that follows is a separate PDU
+            if (m_rfAssembler->dataHeader.getFormat() == PDUFormatType::CONFIRMED) {
+                writeRF_PDU_Ack_Response(PDUAckClass::ACK, PDUAckType::ACK, m_rfAssembler->dataHeader.getNs(), llId, false);
+            }
+
+            writeRF_SNDCP_Act_Reject(llId, isp->getNSAPI(), SNDCPRejectReason::SU_NOT_PROVISIONED);
+        }
+
         return false;
     }
 
@@ -1245,4 +1265,63 @@ void Data::writeRF_PDU_Ack_Response(uint8_t ackClass, uint8_t ackType, uint8_t a
     }
 
     queueRF_PDU(data, bitLength);
+}
+
+/* Helper to write an SN-Context Activation Reject PDU to a unit. */
+
+void Data::writeRF_SNDCP_Act_Reject(uint32_t llId, uint8_t nsapi, uint8_t rejectCode)
+{
+    uint8_t pduUserData[P25_PDU_CONFIRMED_LENGTH_BYTES];
+    ::memset(pduUserData, 0x00U, sizeof(pduUserData));
+
+    SNDCPCtxActReject osp;
+    osp.setNSAPI(nsapi);
+    osp.setRejectCode(rejectCode);
+    osp.encode(pduUserData);
+
+    // a confirmed PDU of one data block holding the two reject octets, as the FNE sends it
+    DataHeader rspHeader;
+    rspHeader.setFormat(PDUFormatType::CONFIRMED);
+    rspHeader.setMFId(MFG_STANDARD);
+    rspHeader.setAckNeeded(true);
+    rspHeader.setOutbound(true);
+    rspHeader.setSAP(PDUSAP::SNDCP_CTRL_DATA);
+    rspHeader.setLLId(llId);
+    rspHeader.setBlocksToFollow(1U);
+    rspHeader.calculateLength(2U);
+
+    if (m_verbose) {
+        LogInfoEx(LOG_RF, P25_PDU_STR ", OSP, SNDCP context activation reject, llId = %u, nsapi = %u, rejectCode = %u", llId, nsapi, rejectCode);
+    }
+
+    writeRF_PDU_User(rspHeader, false, false, pduUserData);
+}
+
+/* Helper to write a Packet Data Registration Response - Denied PDU to a unit. */
+
+void Data::writeRF_ConvDataReg_Deny(uint32_t llId, uint8_t mfId)
+{
+    ConventionalRegistration response;
+    response.type = PDURegType::DENY;
+    response.llId = llId;
+
+    uint8_t pduUserData[ConventionalRegistration::LENGTH];
+    if (!response.encode(pduUserData, sizeof(pduUserData))) {
+        return;
+    }
+
+    DataHeader rspHeader;
+    rspHeader.setFormat(PDUFormatType::CONFIRMED);
+    rspHeader.setMFId(mfId);
+    rspHeader.setAckNeeded(true);
+    rspHeader.setOutbound(true);
+    rspHeader.setSAP(PDUSAP::CONV_DATA_REG);
+    rspHeader.setLLId(llId);
+    rspHeader.calculateLength(sizeof(pduUserData));
+
+    if (m_verbose) {
+        LogInfoEx(LOG_RF, P25_PDU_STR ", OSP, packet data registration denied, llId = %u", llId);
+    }
+
+    writeRF_PDU_User(rspHeader, false, false, pduUserData);
 }

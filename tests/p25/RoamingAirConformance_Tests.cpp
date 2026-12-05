@@ -38,6 +38,8 @@
 #include "common/p25/NID.h"
 #include "common/p25/P25Defines.h"
 #include "common/p25/P25Utils.h"
+#include "common/p25/data/ConventionalRegistration.h"
+#include "common/p25/data/DataHeader.h"
 #include "common/p25/data/LowSpeedData.h"
 #include "common/p25/lc/LC.h"
 #include "common/p25/lc/TSBK.h"
@@ -192,11 +194,22 @@ namespace {
     class AirNetwork final : public network::Network {
     public:
         /**
+         * @brief Represents an LDU1 the host wrote to the network.
+         * @ingroup host_p25
+         */
+        struct LDU1Write {
+            p25::lc::LC lc;                     //!< Link control as named for the network.
+            uint8_t controlByte;                //!< Message header control byte.
+        };
+
+        /**
          * @brief Initializes a new instance of the AirNetwork class (peer 1).
          */
         AirNetwork() : network::Network("127.0.0.1", 1U, 0U, 1U, "test", true, false, true, true, true, true,
                 true, true, false, false, false, false, false),
-            m_sinkFd(-1)
+            m_sinkFd(-1),
+            m_ldu1Writes(),
+            m_pduWrites(0U)
         {
             m_dmrEnabled = false;
             m_p25Enabled = true;
@@ -278,8 +291,54 @@ namespace {
             m_rxP25Data.addData(message.get(), length);
         }
 
+        /**
+         * @brief Records a P25 LDU1 write before sending it.
+         * @param control Link control for the LDU1.
+         * @param lsd Low speed data.
+         * @param data Encoded LDU1 data.
+         * @param frameType Frame type.
+         * @param controlByte Network control byte.
+         * @returns bool True, if the frame was sent; otherwise, false.
+         */
+        bool writeP25LDU1(const p25::lc::LC& control, const p25::data::LowSpeedData& lsd, const uint8_t* data,
+            p25::defines::FrameType::E frameType, uint8_t controlByte = 0U) override
+        {
+            m_ldu1Writes.push_back(LDU1Write{ control, controlByte });
+            return network::Network::writeP25LDU1(control, lsd, data, frameType, controlByte);
+        }
+
+        /**
+         * @brief Counts a P25 PDU block written to the network before sending it.
+         * @param header PDU data header.
+         * @param currentBlock Current block index.
+         * @param data PDU block data.
+         * @param len Length of PDU block data.
+         * @param lastBlock Flag indicating whether this is the last block of PDU data.
+         * @returns bool True, if the block was sent; otherwise, false.
+         */
+        bool writeP25PDU(const p25::data::DataHeader& header, const uint8_t currentBlock, const uint8_t* data,
+            const uint32_t len, bool lastBlock) override
+        {
+            m_pduWrites++;
+            return network::Network::writeP25PDU(header, currentBlock, data, len, lastBlock);
+        }
+
+        /**
+         * @brief Gets the number of PDU blocks the host wrote to the network.
+         * @returns uint32_t Number of PDU blocks.
+         */
+        uint32_t pduWrites() const { return m_pduWrites; }
+
+        /**
+         * @brief Gets the LDU1s the host wrote to the network, in order.
+         * @returns const std::vector<LDU1Write>& Recorded writes.
+         */
+        const std::vector<LDU1Write>& ldu1Writes() const { return m_ldu1Writes; }
+
     private:
         int m_sinkFd;                           //!< Loopback sink socket (never read).
+        std::vector<LDU1Write> m_ldu1Writes;    //!< LDU1s written to the network.
+        uint32_t m_pduWrites;                   //!< PDU blocks written to the network.
     };
 
     // ---------------------------------------------------------------------------
@@ -613,6 +672,99 @@ namespace {
         ::memcpy(frame + 2U, CAL_LDU2, p25::defines::P25_LDU_FRAME_LENGTH_BYTES);
         HostTestHooks::p25StampRFFrameNID(*harness.m_control, frame, p25::defines::DUID::LDU2);
     }
+    /**
+     * @brief Flips two bits of the link control codewords of an RF LDU1 so that the Hamming (10,6,3) decode
+     *  miscorrects one codeword and RS(24,12,13) has to repair the word, leaving the decoded link control as built
+     *  with a nonzero FEC error count.
+     * @param[in,out] frame Frame with the leading tag and control byte (P25_LDU_FRAME_LENGTH_BYTES + 2 octets).
+     * @returns bool True if a corrupting bit pair was found; otherwise, false.
+     */
+    bool corruptLDU1LC(uint8_t* frame)
+    {
+        uint8_t trial[p25::defines::P25_LDU_FRAME_LENGTH_BYTES];
+        for (uint32_t bit = 412U; bit < 428U; bit++) {
+            ::memcpy(trial, frame + 2U, sizeof(trial));
+            for (const uint32_t flip : { bit, bit + 1U }) {
+                const bool value = READ_BIT(trial, flip) != 0U;
+                WRITE_BIT(trial, flip, !value);
+            }
+
+            p25::lc::LC probe;
+            if (probe.decodeLDU1(trial) && probe.getFECErrs() > 0) {
+                ::memcpy(frame + 2U, trial, sizeof(trial));
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @brief Represents a data PDU as aired: its header block and data blocks.
+     * @ingroup host_p25
+     */
+    struct AirPDU {
+        std::vector<uint8_t> header;                    //!< Header block (12 octets with the CRC).
+        std::vector<std::vector<uint8_t>> blocks;       //!< Data blocks (18 octets each, rate 3/4 trellis).
+    };
+
+    /**
+     * @brief Drains queued RF frames and returns every data PDU, as sent.
+     * @param control P25 controller.
+     * @returns std::vector<AirPDU> Data PDUs in queue order.
+     */
+    std::vector<AirPDU> drainDataPDUs(p25::Control& control)
+    {
+        using namespace p25::defines;
+        std::vector<AirPDU> pdus;
+        uint8_t frame[P25_PDU_FRAME_LENGTH_BYTES + 2U];
+        uint32_t len = 0U;
+
+        // a native modem holds back every PDU after the first until the pacing guard runs out; clock it so each one is aired
+        for (uint32_t pass = 0U; pass < 16U; pass++) {
+            while ((len = control.getFrame(frame)) > 0U) {
+                if (frame[0U] == modem::TAG_EOT || len == P25_TSDU_FRAME_LENGTH_BYTES + 2U) {
+                    continue;
+                }
+
+                uint8_t pdu[P25_PDU_FRAME_LENGTH_BYTES];
+                ::memset(pdu, 0x00U, sizeof(pdu));
+                const uint32_t bits = p25::P25Utils::decode(frame + 2U, pdu, 0U, (len - 2U) * 8U);
+                if (bits < P25_PREAMBLE_LENGTH_BITS + P25_PDU_FEC_LENGTH_BITS) {
+                    continue;
+                }
+
+                AirPDU aired;
+                edac::Trellis trellis;
+                const uint32_t blocks = (bits - P25_PREAMBLE_LENGTH_BITS) / P25_PDU_FEC_LENGTH_BITS;
+                for (uint32_t block = 0U; block < blocks; block++) {
+                    uint8_t fec[P25_PDU_FEC_LENGTH_BYTES];
+                    ::memset(fec, 0x00U, sizeof(fec));
+                    Utils::getBitRange(pdu, fec, P25_PREAMBLE_LENGTH_BITS + (block * P25_PDU_FEC_LENGTH_BITS), P25_PDU_FEC_LENGTH_BITS);
+                    uint8_t raw[P25_PDU_CONFIRMED_LENGTH_BYTES];
+                    ::memset(raw, 0x00U, sizeof(raw));
+                    if (block == 0U) {
+                        REQUIRE(trellis.decode12(fec, raw));
+                        aired.header.assign(raw, raw + P25_PDU_UNCONFIRMED_LENGTH_BYTES);
+                    }
+                    else {
+                        REQUIRE(trellis.decode34(fec, raw));
+                        aired.blocks.push_back(std::vector<uint8_t>(raw, raw + P25_PDU_CONFIRMED_LENGTH_BYTES));
+                    }
+                }
+
+                pdus.push_back(aired);
+            }
+            if (!HostTestHooks::p25RFPDUPaced(control)) {
+                break;
+            }
+
+            HostTestHooks::p25ClockData(control, 1000U);
+        }
+
+        return pdus;
+    }
+
 } // namespace
 
 TEST_CASE("P25 independent RS(24,12,13) parity reproduces the 1011 Hz test pattern LDU1", "[p25][roaming][air][conformance]")
@@ -991,6 +1143,357 @@ TEST_CASE("P25 RF voice repeats a roaming talker's dual link control word withou
         }
     }
 }
+
+TEST_CASE("P25 RF voice of a roaming talker keeps its WUID as the call's source and names it by its home identity on the network",
+    "[p25][host][roaming][air][conformance][voice][explicit-source][rf]")
+{
+    using namespace p25::defines;
+
+    const AirSiteDataGuard siteDataGuard;
+
+    // one LDU1 of a received sequence: its link control and whether a corrected frame carries it
+    struct RFLDU1 {
+        p25::lc::LC* lc;
+        bool corrupt;
+    };
+
+    // feeds one superframe per LDU1 and returns the link control words aired
+    auto play = [](AirP25Harness& harness, const std::vector<RFLDU1>& sequence) {
+        uint8_t ldu1[P25_LDU_FRAME_LENGTH_BYTES + 2U];
+        uint8_t ldu2[P25_LDU_FRAME_LENGTH_BYTES + 2U];
+        buildRFLDU2(harness, ldu2);
+        std::vector<std::vector<uint8_t>> words;
+        for (const RFLDU1& item : sequence) {
+            buildRFLDU1(harness, *item.lc, ldu1);
+            if (item.corrupt) {
+                REQUIRE(corruptLDU1LC(ldu1));
+            }
+
+            harness.m_control->processFrame(ldu1, sizeof(ldu1));
+            harness.m_control->processFrame(ldu2, sizeof(ldu2));
+
+            const std::vector<std::vector<uint8_t>> aired = drainLDU1Words(*harness.m_control);
+            words.insert(words.end(), aired.begin(), aired.end());
+        }
+
+        return words;
+    };
+
+    // a control channel carrying voice, the roamer BB800.002.1001 served as WUID $E00000
+    auto setup = [](AirP25Harness& harness) {
+        HostTestHooks::p25SetVoiceOnControl(*harness.m_control, true);
+        harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+        REQUIRE(harness.m_chLookup.initializeRFCh(1U));
+        REQUIRE(harness.serveRoamer(0xBB800U, 0x002U, 1001U) == POOL_START);
+        HostTestHooks::p25RegisterUnit(*harness.m_control, POOL_START);
+        harness.m_control->affiliations()->groupAff(POOL_START, TALKGROUP);
+    };
+
+    auto extension = [](uint32_t sysId, uint32_t unitId) {
+        p25::lc::LC ext;
+        ext.setLCO(LCO::EXPLICIT_SOURCE_ID);
+        ext.setMFId(MFG_STANDARD);
+        ext.setNetId(0xBB800U);
+        ext.setSysId(sysId);
+        ext.setSrcId(unitId);
+        return ext;
+    };
+
+    auto groupUser = []() {
+        p25::lc::LC user;
+        user.setLCO(LCO::GROUP);
+        user.setMFId(MFG_STANDARD);
+        user.setGroup(true);
+        user.setPriority(4U);
+        user.setExplicitId(true);
+        user.setSrcId(POOL_START);
+        user.setDstId(TALKGROUP);
+        return user;
+    };
+
+    // the network names the roamer by its home identity, flagged, in every LDU1 of the call
+    auto checkNetwork = [](const AirP25Harness& harness, size_t count, bool unitToUnit, uint32_t dstId) {
+        const std::vector<AirNetwork::LDU1Write>& writes = harness.m_network.ldu1Writes();
+        REQUIRE(writes.size() == count);
+        for (size_t i = 0U; i < writes.size(); i++) {
+            INFO("network LDU1 " << (i + 1U));
+            CHECK(writes[i].lc.getSrcId() == 1001U);
+            CHECK(writes[i].lc.getNetId() == 0xBB800U);
+            CHECK(writes[i].lc.getSysId() == 0x002U);
+            CHECK(writes[i].lc.getDstId() == dstId);
+            const uint8_t expected = network::NET_CTRL_SRC_SUID | (unitToUnit ? network::NET_CTRL_U2U : 0U);
+            CHECK(writes[i].controlByte == expected);
+        }
+    };
+
+    SECTION("Group_Voice") {
+        // LCO 0 (S = 1, source WUID) then LCO 9 alternate; the aired and network source never becomes the home Unit ID
+        AirP25Harness harness(true);
+        setup(harness);
+        p25::lc::LC user = groupUser();
+        p25::lc::LC ext = extension(0x002U, 1001U);
+
+        const std::vector<std::vector<uint8_t>> words = play(harness,
+            { { &user, false }, { &ext, false }, { &user, false }, { &ext, false }, { &user, false }, { &ext, false } });
+        REQUIRE(words.size() == 6U);
+        for (size_t i = 0U; i < words.size(); i++) {
+            INFO("LDU1 " << (i + 1U));
+            CHECK(words[i] == (((i & 1U) == 0U) ? GROUP_USER_S_WUID : EXT_BB800_002_1001));
+        }
+
+        checkNetwork(harness, 6U, false, TALKGROUP);
+    }
+
+    SECTION("Group_Voice_With_Corrected_Frames") {
+        // the voice-user LC needing RS correction after the extension was received is not taken for a source change
+        AirP25Harness harness(true);
+        setup(harness);
+        p25::lc::LC user = groupUser();
+        p25::lc::LC ext = extension(0x002U, 1001U);
+
+        const std::vector<std::vector<uint8_t>> words = play(harness,
+            { { &user, false }, { &ext, false }, { &user, true }, { &ext, true }, { &user, true }, { &ext, false } });
+        REQUIRE(words.size() == 6U);
+        for (size_t i = 0U; i < words.size(); i++) {
+            INFO("LDU1 " << (i + 1U));
+            CHECK(words[i] == (((i & 1U) == 0U) ? GROUP_USER_S_WUID : EXT_BB800_002_1001));
+        }
+
+        checkNetwork(harness, 6U, false, TALKGROUP);
+    }
+
+    SECTION("Extension_Naming_Another_Roamer_Is_Not_Taken_For_The_Talker") {
+        // a second roamer BB800.002.1002 holds $E00001; an extension naming it inside the call of the first does not
+        //  change the call's source: the identity held for the WUID is aired and named on the network
+        AirP25Harness harness(true);
+        setup(harness);
+        REQUIRE(harness.serveRoamer(0xBB800U, 0x002U, 1002U) == POOL_START + 1U);
+        p25::lc::LC user = groupUser();
+        p25::lc::LC other = extension(0x002U, 1002U);
+
+        const std::vector<std::vector<uint8_t>> words = play(harness,
+            { { &user, false }, { &other, false }, { &user, false }, { &other, true }, { &user, true } });
+        REQUIRE(words.size() == 5U);
+        CHECK(words[0U] == GROUP_USER_S_WUID);
+        CHECK(words[1U] == EXT_BB800_002_1001);
+        CHECK(words[2U] == GROUP_USER_S_WUID);
+        CHECK(words[3U] == EXT_BB800_002_1001);
+        CHECK(words[4U] == GROUP_USER_S_WUID);
+
+        checkNetwork(harness, 5U, false, TALKGROUP);
+    }
+
+    SECTION("Own_Unit_Is_Unchanged") {
+        // an own unit's voice is aired as received and named on the network unflagged
+        AirP25Harness harness(true);
+        setup(harness);
+        HostTestHooks::p25RegisterUnit(*harness.m_control, 2001U);
+        harness.m_control->affiliations()->groupAff(2001U, TALKGROUP);
+        p25::lc::LC user = groupUser();
+        user.setExplicitId(false);
+        user.setSrcId(2001U);
+
+        const std::vector<std::vector<uint8_t>> words = play(harness, { { &user, false }, { &user, true }, { &user, false } });
+        REQUIRE(words.size() == 3U);
+        for (const std::vector<uint8_t>& word : words) {
+            CHECK(word == GROUP_USER_HOME_2001);
+        }
+
+        const std::vector<AirNetwork::LDU1Write>& writes = harness.m_network.ldu1Writes();
+        REQUIRE(writes.size() == 3U);
+        for (const AirNetwork::LDU1Write& write : writes) {
+            CHECK(write.lc.getSrcId() == 2001U);
+            CHECK(write.controlByte == 0U);
+        }
+    }
+
+    SECTION("Unit_To_Unit_Voice") {
+        // LCO 10 (Source ID the roamer's WUID, S = 1) then LCO 9 alternate (AABD-B 7.3.7)
+        AirP25Harness harness(true);
+        setup(harness);
+        HostTestHooks::p25RegisterUnit(*harness.m_control, 1002U);
+        p25::lc::LC ext = extension(0x002U, 1001U);
+        p25::lc::LC user;
+        user.setLCO(LCO::PRIVATE_EXT);
+        user.setMFId(MFG_STANDARD);
+        user.setGroup(false);
+        user.setPriority(4U);
+        user.setExplicitId(true);
+        user.setSrcId(POOL_START);
+        user.setDstId(1002U);
+
+        // LCO 10: target 1002 (00 03 EA), Source ID $E00000: 4A 01 04 00 03 EA E0 00 00
+        const std::vector<uint8_t> userOctets = { 0x4AU, 0x01U, 0x04U, 0x00U, 0x03U, 0xEAU, 0xE0U, 0x00U, 0x00U };
+
+        const std::vector<std::vector<uint8_t>> words = play(harness,
+            { { &user, false }, { &ext, false }, { &user, true }, { &ext, true }, { &user, false }, { &ext, false } });
+        REQUIRE(words.size() == 6U);
+        for (size_t i = 0U; i < words.size(); i++) {
+            INFO("LDU1 " << (i + 1U));
+            const std::vector<uint8_t> expected = ((i & 1U) == 0U) ? userOctets :
+                std::vector<uint8_t>(EXT_BB800_002_1001.begin(), EXT_BB800_002_1001.begin() + 9);
+            CHECK(std::vector<uint8_t>(words[i].begin(), words[i].begin() + 9) == expected);
+        }
+
+        checkNetwork(harness, 6U, true, 1002U);
+    }
+}
+
+TEST_CASE("P25 roaming SU's packet data requests are answered as the data standards require and go nowhere else",
+    "[p25][host][roaming][air][conformance][data]")
+{
+    using namespace p25::defines;
+
+    const AirSiteDataGuard siteDataGuard;
+    AirP25Harness harness(true);
+    HostTestHooks::p25SetSNDCPSupport(*harness.m_control, true);
+    harness.drainFrames();
+
+    // an SN-Context Activation Request (TIA-102.BAEB-C 6.3.1 layout as the decoder reads it): PDU type 0 with the SNDCP
+    //  version in octet 0, NSAPI 1 and the dynamic address type in octet 1, no address, no options
+    uint8_t request[P25_PDU_CONFIRMED_LENGTH_BYTES];
+    ::memset(request, 0x00U, sizeof(request));
+    request[0U] = 0x01U;
+    request[1U] = 0x10U | SNDCPNAT::IPV4_DYN_ADDR;
+
+    // header CRC of every expected header block
+    auto headerCrcOk = [](const std::vector<uint8_t>& header) {
+        return header.size() == P25_PDU_UNCONFIRMED_LENGTH_BYTES && edac::CRC::checkCCITT162(header.data(), header.size());
+    };
+
+    SECTION("Roamer_Context_Activation_Is_Acknowledged_And_Rejected") {
+        p25::data::DataHeader header;
+        header.setFormat(PDUFormatType::CONFIRMED);
+        header.setSAP(PDUSAP::SNDCP_CTRL_DATA);
+        header.setLLId(POOL_START);
+        header.setNs(3U);
+
+        CHECK_FALSE(HostTestHooks::p25ProcessSNDCPControl(*harness.m_control, header, request, sizeof(request)));
+        CHECK_FALSE(HostTestHooks::p25IsSNDCPInitialized(*harness.m_control, POOL_START));
+
+        const std::vector<AirPDU> pdus = drainDataPDUs(*harness.m_control);
+        REQUIRE(pdus.size() == 2U);
+
+        // the request's own acknowledgement (BAAA-B 5.5, Figure 21): I/O 1, format %00011; class %00 type %001 status
+        //  N(R) = 3; MFID 0; LLID $E00000; X = 1, no blocks; Source LLID null
+        const std::vector<uint8_t> ack = { 0x23U, 0x0BU, 0x00U, 0xE0U, 0x00U, 0x00U, 0x80U, 0x00U, 0x00U, 0x00U };
+        CHECK(std::vector<uint8_t>(pdus[0U].header.begin(), pdus[0U].header.begin() + 10) == ack);
+        CHECK(headerCrcOk(pdus[0U].header));
+        CHECK(pdus[0U].blocks.empty());
+
+        // the SN-Context Activation Reject (BAEB-C Figure 22, Table 10, Table 27): octet 0 PDU type 3 and NSAPI 1,
+        //  octet 1 reject code 1 (SU Not Provisioned for PDS), as a confirmed data packet (BAAA-B Figure 18) of one
+        //  block to the SU's WUID: A/N 1, I/O 1, format %10110; SAP $06; MFID 0; LLID; F 1, one block to follow; pad
+        //  of 16 - 4 - 2 = 10 octets; S 0, N(S) 0, FSNF %1000 (a single fragment); header offset 0
+        const std::vector<uint8_t> reject = { 0x76U, 0xC6U, 0x00U, 0xE0U, 0x00U, 0x00U, 0x81U, 0x0AU, 0x08U, 0x00U };
+        CHECK(std::vector<uint8_t>(pdus[1U].header.begin(), pdus[1U].header.begin() + 10) == reject);
+        CHECK(headerCrcOk(pdus[1U].header));
+        REQUIRE(pdus[1U].blocks.size() == 1U);
+        const std::vector<uint8_t>& block = pdus[1U].blocks[0U];
+        CHECK((block[0U] >> 1) == 0U);                  // data block serial number 0
+        CHECK(block[2U] == 0x31U);
+        CHECK(block[3U] == 0x01U);
+        for (size_t i = 4U; i < 14U; i++) {
+            CHECK(block[i] == 0x00U);                   // pad octets
+        }
+
+        // nothing about the request goes to the network
+        CHECK(harness.m_network.pduWrites() == 0U);
+    }
+
+    SECTION("Roamer_Unacknowledged_Request_Is_Rejected_Without_An_Acknowledgement") {
+        p25::data::DataHeader header;
+        header.setFormat(PDUFormatType::UNCONFIRMED);
+        header.setSAP(PDUSAP::SNDCP_CTRL_DATA);
+        header.setLLId(POOL_START);
+
+        CHECK_FALSE(HostTestHooks::p25ProcessSNDCPControl(*harness.m_control, header, request, sizeof(request)));
+        const std::vector<AirPDU> pdus = drainDataPDUs(*harness.m_control);
+        REQUIRE(pdus.size() == 1U);
+        CHECK(pdus[0U].header[0U] == 0x76U);
+        REQUIRE(pdus[0U].blocks.size() == 1U);
+        CHECK(pdus[0U].blocks[0U][2U] == 0x31U);
+        CHECK(pdus[0U].blocks[0U][3U] == 0x01U);
+    }
+
+    SECTION("Roamer_Context_Deactivation_Gets_No_SNDCP_Response") {
+        // a deactivation request has no SNDCP layer response (BAEB-C 5.2.6.2): PDU type 2, NSAPI 1, deactivate all
+        uint8_t deactivation[P25_PDU_CONFIRMED_LENGTH_BYTES];
+        ::memset(deactivation, 0x00U, sizeof(deactivation));
+        deactivation[0U] = 0x21U;
+        deactivation[1U] = 0x00U;
+
+        p25::data::DataHeader header;
+        header.setFormat(PDUFormatType::CONFIRMED);
+        header.setSAP(PDUSAP::SNDCP_CTRL_DATA);
+        header.setLLId(POOL_START);
+
+        CHECK_FALSE(HostTestHooks::p25ProcessSNDCPControl(*harness.m_control, header, deactivation, sizeof(deactivation)));
+        CHECK(drainDataPDUs(*harness.m_control).empty());
+        CHECK(harness.m_network.pduWrites() == 0U);
+    }
+
+    SECTION("Own_Unit_Context_Activation_Is_Left_To_The_FNE") {
+        p25::data::DataHeader header;
+        header.setFormat(PDUFormatType::CONFIRMED);
+        header.setSAP(PDUSAP::SNDCP_CTRL_DATA);
+        header.setLLId(1001U);
+
+        CHECK(HostTestHooks::p25ProcessSNDCPControl(*harness.m_control, header, request, sizeof(request)));
+        CHECK(HostTestHooks::p25IsSNDCPInitialized(*harness.m_control, 1001U));
+        CHECK(drainDataPDUs(*harness.m_control).empty());
+    }
+
+    SECTION("Roamer_Conventional_Registration_Is_Denied") {
+        // Packet Data Registration Request - Connect (BAEJ-A 4.2.1): RT %0000, RO 0, LLID $E00000
+        uint8_t connect[p25::data::ConventionalRegistration::LENGTH];
+        ::memset(connect, 0x00U, sizeof(connect));
+        SET_UINT24(POOL_START, connect, 1U);
+
+        p25::data::DataHeader header;
+        header.setFormat(PDUFormatType::CONFIRMED);
+        header.setSAP(PDUSAP::CONV_DATA_REG);
+        header.setLLId(POOL_START);
+
+        CHECK_FALSE(HostTestHooks::p25ProcessConvDataReg(*harness.m_control, header, false, connect, sizeof(connect)));
+        const std::vector<AirPDU> pdus = drainDataPDUs(*harness.m_control);
+        REQUIRE(pdus.size() == 1U);
+
+        // Packet Data Registration Response - Denied (BAEJ-A 4.2.3, Table 3 RT %0101, Figure 6): RT and RO $50, LLID,
+        //  reserved and IP address zero; a confirmed packet to the SU's WUID, SAP $20, one block holding 12 + 4 octets
+        const std::vector<uint8_t> denied = { 0x76U, 0xE0U, 0x00U, 0xE0U, 0x00U, 0x00U, 0x81U, 0x00U, 0x08U, 0x00U };
+        CHECK(std::vector<uint8_t>(pdus[0U].header.begin(), pdus[0U].header.begin() + 10) == denied);
+        CHECK(headerCrcOk(pdus[0U].header));
+        REQUIRE(pdus[0U].blocks.size() == 1U);
+        const std::vector<uint8_t> payload = { 0x50U, 0xE0U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+        CHECK(std::vector<uint8_t>(pdus[0U].blocks[0U].begin() + 2, pdus[0U].blocks[0U].begin() + 14) == payload);
+        CHECK(harness.m_network.pduWrites() == 0U);
+
+        // a disconnect is unconfirmed and gets no response
+        uint8_t disconnect[p25::data::ConventionalRegistration::DISCONNECT_LENGTH];
+        ::memset(disconnect, 0x00U, sizeof(disconnect));
+        disconnect[0U] = static_cast<uint8_t>(PDURegType::DISCONNECT << 4U);
+        SET_UINT24(POOL_START, disconnect, 1U);
+        header.setFormat(PDUFormatType::UNCONFIRMED);
+        CHECK_FALSE(HostTestHooks::p25ProcessConvDataReg(*harness.m_control, header, false, disconnect, sizeof(disconnect)));
+        CHECK(drainDataPDUs(*harness.m_control).empty());
+    }
+
+    SECTION("Own_Unit_Conventional_Registration_Is_Left_To_The_FNE") {
+        uint8_t connect[p25::data::ConventionalRegistration::LENGTH];
+        ::memset(connect, 0x00U, sizeof(connect));
+        SET_UINT24(1001U, connect, 1U);
+
+        p25::data::DataHeader header;
+        header.setFormat(PDUFormatType::CONFIRMED);
+        header.setSAP(PDUSAP::CONV_DATA_REG);
+        header.setLLId(1001U);
+
+        CHECK(HostTestHooks::p25ProcessConvDataReg(*harness.m_control, header, false, connect, sizeof(connect)));
+        CHECK(drainDataPDUs(*harness.m_control).empty());
+    }
+}
+
 
 TEST_CASE("P25 roaming SU's answer to a group affiliation query is compared with the affiliation held for its WUID",
     "[p25][host][roaming][air][conformance][group][affq]")
