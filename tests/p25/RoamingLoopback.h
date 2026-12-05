@@ -469,13 +469,17 @@ namespace roamloop
          * @brief Configures the host as a roaming control channel with unit call control, as a host configured with
          *  allowRoaming, a roaming WUID pool and unit-to-unit availability checks runs.
          * @param sysIds Permitted home System IDs (empty permits any in the WACN).
+         * @param wuidStart First WUID of the host's roaming WUID pool (several hosts on one FNE may be given pools of
+         *  their own).
+         * @param wuidEnd Last WUID of the host's roaming WUID pool.
          */
-        void configureRoamingControl(const std::vector<uint32_t>& sysIds = {})
+        void configureRoamingControl(const std::vector<uint32_t>& sysIds = {}, uint32_t wuidStart = WUID_START,
+            uint32_t wuidEnd = WUID_END)
         {
             select();
             chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
             chLookup.initializeRFCh(1U);
-            HostTestHooks::p25ConfigureRoaming(*control, true, sysIds, WUID_START, WUID_END);
+            HostTestHooks::p25ConfigureRoaming(*control, true, sysIds, wuidStart, wuidEnd);
             HostTestHooks::p25SetRoamingAllowUnverified(*control, false);
             HostTestHooks::p25InstallUnitDeregCallback(*control);
             HostTestHooks::p25ConfigureU2U(*control, true);

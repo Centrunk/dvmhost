@@ -269,7 +269,18 @@ uint32_t P25Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t
         return 0U;
     }
 
-    const uint32_t length = withProfile ? MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN : messageLength(msg.subFunc);
+    // the system WUID is carried only by a Serving Registration and a successful Serving Registration Response
+    const bool withWuid = msg.hasWuid && (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG || msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+    if (msg.hasWuid && (!withWuid || msg.wuid > ROAM_MAX_WUID ||
+        (msg.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP && msg.result != RoamResult::SUCCESS))) {
+        return 0U;
+    }
+
+    uint32_t length = withProfile ? MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN : messageLength(msg.subFunc);
+    if (withWuid) {
+        length += 3U;
+    }
+
     if (buffer == nullptr || length == 0U || bufferLen < length || !knownVersion(msg.version)) {
         return 0U;
     }
@@ -374,6 +385,9 @@ uint32_t P25Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t
     case NET_SUBFUNC::ROAM_SERVING_REG:
         writeRfss(msg.serving, buffer, 14U);
         buffer[20U] = msg.presence;                                                 // Presence
+        if (withWuid) {
+            SET_UINT24(msg.wuid, buffer, 21U);                                      // WUID held
+        }
         break;
     case NET_SUBFUNC::ROAM_SERVING_REG_RSP:
         buffer[14U] = msg.result;                                                   // Result
@@ -387,6 +401,9 @@ uint32_t P25Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t
             buffer[24U] = msg.unitProfile.secure ? 1U : 0U;                         // u-sec
             buffer[25U] = msg.unitProfile.availCheck;                               // u-availcheck
             buffer[26U] = msg.unitProfile.prefSetup;                                // u-prefsetup
+        }
+        if (withWuid) {
+            SET_UINT24(msg.wuid, buffer, length - 3U);                              // System WUID assigned
         }
         break;
     case NET_SUBFUNC::ROAM_SERVING_DEREG:
@@ -422,9 +439,13 @@ RoamDecode::E P25Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t 
         return RoamDecode::UNKNOWN_SUBFUNC;
     }
 
-    // a Serving Registration Response may also come in its form carrying the unit service profile
-    const bool withProfile = subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP && length == MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN;
-    if (data == nullptr || (length != expected && !withProfile)) {
+    // a Serving Registration Response may also come in its form carrying the unit service profile; a Serving
+    //  Registration and its response between a site host and its own FNE may also carry the system WUID
+    const bool rsp = subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+    const bool withProfile = rsp && (length == MSG_ROAM_SERVING_REG_RSP_PROFILE_LEN || length == MSG_ROAM_SERVING_REG_RSP_PROFILE_WUID_LEN);
+    const bool withWuid = (subFunc == NET_SUBFUNC::ROAM_SERVING_REG && length == MSG_ROAM_SERVING_REG_WUID_LEN) ||
+        (rsp && (length == MSG_ROAM_SERVING_REG_RSP_WUID_LEN || length == MSG_ROAM_SERVING_REG_RSP_PROFILE_WUID_LEN));
+    if (data == nullptr || (length != expected && !withProfile && !withWuid)) {
         return RoamDecode::MALFORMED_LENGTH;
     }
 
@@ -532,6 +553,15 @@ RoamDecode::E P25Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t 
         if (out.presence > RoamPresence::CONFIRMED) {
             return RoamDecode::OUT_OF_RANGE;
         }
+
+        // the WUID the host holds is 0 (none) or an assignable WUID
+        if (withWuid) {
+            out.hasWuid = true;
+            out.wuid = GET_UINT24(data, 21U);
+            if (out.wuid > ROAM_MAX_WUID) {
+                return RoamDecode::OUT_OF_RANGE;
+            }
+        }
         break;
     case NET_SUBFUNC::ROAM_SERVING_REG_RSP:
         out.result = data[14U];
@@ -554,6 +584,15 @@ RoamDecode::E P25Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t 
             out.unitProfile.availCheck = data[25U];
             out.unitProfile.prefSetup = data[26U];
             if (out.result != RoamResult::SUCCESS || data[23U] > 1U || data[24U] > 1U || !out.unitProfile.valid()) {
+                return RoamDecode::OUT_OF_RANGE;
+            }
+        }
+
+        // only a success carries the system WUID, last in the message: 0 (none available) or an assignable WUID
+        if (withWuid) {
+            out.hasWuid = true;
+            out.wuid = GET_UINT24(data, length - 3U);
+            if (out.result != RoamResult::SUCCESS || out.wuid > ROAM_MAX_WUID) {
                 return RoamDecode::OUT_OF_RANGE;
             }
         }
@@ -745,7 +784,8 @@ bool P25Roaming::decodeSuidBulk(uint8_t subFunc, const uint8_t* data, uint32_t l
 
 /* Builds the RPTC p25Roaming JSON object. */
 
-json::object P25Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming, bool unitCall)
+json::object P25Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming, bool unitCall, bool systemWuid,
+    uint32_t wuidStart, uint32_t wuidEnd)
 {
     uint32_t version = ROAM_CONFIG_VERSION;
     uint32_t rfss = rfssId;
@@ -766,6 +806,15 @@ json::object P25Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfs
     if (roaming && unitCall) {
         uint32_t unitCallVersion = ROAM_CONFIG_UNIT_CALL_VERSION;
         roam["unitCall"].set<uint32_t>(unitCallVersion);
+    }
+
+    // absent means the host assigns its roaming WUIDs itself, so an object without it is unchanged for older masters; the
+    //  host's own pool lets the master check that every WUID it assigns lies inside it
+    if (roaming && unitCall && systemWuid) {
+        uint32_t systemWuidVersion = ROAM_CONFIG_SYSTEM_WUID_VERSION;
+        roam["systemWuid"].set<uint32_t>(systemWuidVersion);
+        roam["wuidStart"].set<uint32_t>(wuidStart);
+        roam["wuidEnd"].set<uint32_t>(wuidEnd);
     }
 
     return roam;
@@ -822,7 +871,19 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
         return false;
     }
 
+    // system WUIDs follow the same rule; they are offered only with unit call control and the host's own pool
+    uint32_t systemWuid = 0U;
+    uint32_t wuidStart = 0U;
+    uint32_t wuidEnd = 0U;
+    if (!readConfigNumber(roam, "systemWuid", false, systemWuid) || !readConfigNumber(roam, "wuidStart", false, wuidStart) ||
+        !readConfigNumber(roam, "wuidEnd", false, wuidEnd)) {
+        return false;
+    }
+
     peer.unitCall = offersRoaming && unitCall >= ROAM_CONFIG_UNIT_CALL_VERSION;
+    peer.systemWuid = peer.unitCall && systemWuid >= ROAM_CONFIG_SYSTEM_WUID_VERSION && wuidStart != 0U && wuidEnd != 0U;
+    peer.wuidStart = peer.systemWuid ? wuidStart : 0U;
+    peer.wuidEnd = peer.systemWuid ? wuidEnd : 0U;
     peer.roaming = offersRoaming;
     peer.netId = netId;
     peer.sysId = sysId;
@@ -834,7 +895,7 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
 /* Encodes the RPTC ACK payload. */
 
 uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId, bool unitCall,
-    uint8_t version)
+    uint8_t version, bool systemWuid)
 {
     if (payload == nullptr || payloadLen < 1U) {
         return 0U;
@@ -851,7 +912,9 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
 
     // older peers read only bits 7 and 6 of byte 0, so the unit call control bit is invisible to them; a peer built
     //  before the version octet reads bytes 0 - 5 and ignores byte 6
-    payload[0U] = CONFIG_ACK_ALT_DIAG_PORT | CONFIG_ACK_ROAMING_CAPABLE | (unitCall ? CONFIG_ACK_UNIT_CALL : 0U); // Flags
+    //  system WUIDs are assigned only on a link that also has unit call control
+    payload[0U] = CONFIG_ACK_ALT_DIAG_PORT | CONFIG_ACK_ROAMING_CAPABLE | (unitCall ? CONFIG_ACK_UNIT_CALL : 0U) |
+        ((unitCall && systemWuid) ? CONFIG_ACK_SYSTEM_WUID : 0U);                   // Flags
     SET_UINT24(netId, payload, 1U);                                                 // Master WACN ID
     SET_UINT16(sysId, payload, 4U);                                                 // Master System ID
     payload[6U] = version;                                                          // Negotiated Version
@@ -861,7 +924,7 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
 /* Decodes the RPTC ACK payload. */
 
 bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
-    bool* unitCall, uint8_t* version)
+    bool* unitCall, uint8_t* version, bool* systemWuid)
 {
     if (payload == nullptr || length < 1U) {
         return false;
@@ -871,6 +934,9 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
         capable = false;
         if (unitCall != nullptr) {
             *unitCall = false;
+        }
+        if (systemWuid != nullptr) {
+            *systemWuid = false;
         }
         return true;
     }
@@ -898,6 +964,9 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
     sysId = masterSysId;
     if (unitCall != nullptr) {
         *unitCall = (payload[0U] & CONFIG_ACK_UNIT_CALL) != 0x00U;
+    }
+    if (systemWuid != nullptr) {
+        *systemWuid = (payload[0U] & (CONFIG_ACK_UNIT_CALL | CONFIG_ACK_SYSTEM_WUID)) == (CONFIG_ACK_UNIT_CALL | CONFIG_ACK_SYSTEM_WUID);
     }
     if (version != nullptr) {
         *version = (masterVersion < ROAM_VERSION) ? masterVersion : ROAM_VERSION;

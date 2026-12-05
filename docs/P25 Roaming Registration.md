@@ -13,7 +13,9 @@ a locally significant Working Unit ID (WUID):
 
 - A Home SU (same WACN ID and System ID as the site) uses its Unit ID as its WUID.
 - A roaming SU (same WACN ID, different System ID) receives a WUID from the configured
-  roaming pool (TIA-102.AABD-B 6.2).
+  roaming pool (TIA-102.AABD-B 6.2). When the FNE has a system WUID pool (see "System WUIDs"
+  below) the FNE chooses that WUID for every site of the system; otherwise each site chooses
+  from its own pool.
 - An SU from a different WACN is denied with the extended-format Unit Registration Response
   (TIA-102.AABC-D 6.2.21.2).
 
@@ -394,6 +396,72 @@ de-registering are never released and the pool can be exhausted; a warning is lo
 A forced de-registration (for example over REST) that runs between WUID allocation and unit
 registration of the same roaming SU can leave the SU registered without a WUID mapping. The window
 is small, and the next request from the SU is answered with a Unit Registration Command.
+
+### System WUIDs
+
+Every site broadcasts location registration area 0, so the whole system is one registration area and
+a radio that moves between sites keeps its WUID and expects it to still name it (TIA-102.AABD-B 6.2,
+6.5.1.2). A WUID must therefore name one roaming SU at a time across all sites of the system. Sites
+that each choose from their own pool do not know each other's choices: two roamers at two sites can be
+given the same WUID, and a radio arriving at the other site under that WUID would be served as the
+other unit. The FNE therefore assigns the WUIDs of roaming SUs for the whole system when it has a system
+WUID pool:
+
+| Key (`system`) | Default | Meaning |
+| --- | --- | --- |
+| `p25RoamingWuidStart` | `0` | First WUID of the system WUID pool (decimal, inclusive). |
+| `p25RoamingWuidEnd` | `0` | Last WUID of the system WUID pool (decimal, inclusive, at most 16777211). |
+
+Both 0 (or absent) means no system pool: every site assigns from its own pool exactly as before. Any
+other pair must satisfy `1 <= p25RoamingWuidStart <= p25RoamingWuidEnd <= 16777211`, otherwise the FNE
+does not start. The keys are read only while P25 roaming is available on the FNE.
+
+- A control channel host with roaming offers at login to take its roaming WUIDs from the FNE, stating its
+  own pool. The FNE accepts only when its system pool lies wholly inside that host's
+  `roamingWuidStart`/`roamingWuidEnd`, so that every WUID it assigns is a pool WUID at that site and at
+  the site's voice channels. A host whose pool does not hold the system pool, and a host built before
+  this feature, keep assigning from their own pool; the FNE logs one warning naming the peer.
+- When the FNE assigns them, the host sends with each Serving Registration the WUID it holds for the
+  unit, otherwise the WUID it would take. The FNE answers the success with the WUID to use: the one the
+  unit already holds anywhere in the system, otherwise the one the host offered when no other unit holds
+  it, otherwise the lowest free one. The host answers the radio REG_ACCEPT with that WUID. The home
+  never sees it.
+- No two SUIDs ever hold one WUID at the FNE, and no SUID holds two. A roamer registering at a second
+  site is answered with the WUID it already holds, and the first site is deregistered as before.
+- The WUID is freed when the serving host deregisters the unit (the unit's deregistration or the host's
+  WUID timer, which stays the one expiry authority), when the host answers a Home Deregistration, when
+  the home refuses a registration of the unit, and when the unit is next served by a site that assigns
+  its own WUIDs. A freed WUID is assigned again only after that.
+- A pool with no free WUID is answered as a site's own exhausted pool was: REG_DENY ("roaming WUID pool
+  exhausted"), and the home is told the unit is not served.
+- When a host link goes down or the host logs in again, the WUIDs of its units stay reserved for those
+  units for 4 hours. A host that comes back sends its roamers again (see "Delivery") with the WUIDs it
+  holds and gets the same WUIDs back; a unit that registers anywhere in the system meanwhile gets its
+  WUID back.
+- An FNE that restarts holds no assignments and learns them again from the hosts' resynchronisation:
+  each host offers the WUID it holds and keeps it when no other unit claimed it first. A host told
+  another WUID in a refresh moves the unit to it and sends Unit Registration Command to the old WUID, so
+  the radio registers again and learns the new one; a host given no usable WUID ends the unit's
+  registration and commands it to register again.
+- While its FNE link is down a host whose FNE assigns its WUIDs never takes a WUID from its own pool:
+  roamers it already holds keep theirs, and a new roamer is answered REG_DENY, even with
+  `roamingAllowUnverified` (REG_FAIL needs a WUID no other site holds).
+
+**Operator guidance.** Give the FNE one system pool and give every control channel host of the system the
+same `roamingWuidStart`/`roamingWuidEnd` as that pool (a larger host pool also works). In a mixed upgrade,
+a host built before this feature keeps choosing from its own pool, so give it a range outside the system
+pool; a roamer arriving from such a site with a WUID outside the receiving site's pool is not a pool WUID
+there, and is answered as an unknown unit. With `inhibitUnauthorized` on, that unknown unit can be
+inhibited if the WUID is outside the RID ACL; keep `inhibitUnauthorized` off until every control channel
+host takes system WUIDs, or keep every site's pool identical.
+
+**Remaining gap.** A radio arriving at a second site under its WUID is still answered with Unit
+Registration Command and registers again in full (it then receives the same WUID); answering its
+abbreviated Location Registration directly is not implemented. Two roamers can still be given one WUID
+in two cases: a site cut off from the FNE for longer than the 4 hour reservation while still serving its
+roamers, and, after an FNE restart, a new registration at one site that takes a WUID another site still
+holds before that site's resynchronisation reaches the FNE (the later site's unit is then moved to
+another WUID).
 
 ## Groups homed in other systems
 
@@ -1520,6 +1588,9 @@ systems are not carried through it.
   ignore the key.
 - `"unitCall": 1` in the `p25Roaming` object offers unit and group call control; the FNE answers with
   bit `0x20` of the extended ACK (see TN.1000).
+- `"systemWuid": 1` with `wuidStart`/`wuidEnd` in the `p25Roaming` object offers to take the host's
+  roaming WUIDs from the FNE; an FNE with a system WUID pool inside that range answers with bit `0x10`
+  of the extended ACK (see "System WUIDs" and TN.1000).
 - A host learns whether its FNE knows the control bits from the ACK's roaming capable bit. A
   1 byte ACK leaves it clear.
 
@@ -1586,6 +1657,10 @@ it were one of this system's.
 | Current FNE, older downstream FNE | As before | Absent; nothing flagged reaches it |
 | Current FNE, older upstream FNE | As before | Absent; dropped at the current FNE |
 | Current FNE, current host or FNE, roaming off | As before (byte-identical) | Absent |
+| Current FNE with a system WUID pool, current control channel host whose pool holds it | As before | The FNE assigns the host's roaming WUIDs |
+| Current FNE with a system WUID pool, current host whose pool does not hold it | As before | The host assigns from its own pool; one warning at login |
+| Current FNE with a system WUID pool, older control channel host | As before | The host assigns from its own pool; give it a range outside the system pool |
+| Current FNE without a system WUID pool, or older FNE, current host | As before | The host assigns from its own pool, as before |
 
 ### Upgrade order
 

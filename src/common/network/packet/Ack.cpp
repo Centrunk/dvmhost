@@ -61,16 +61,18 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
             network->m_masterP25NetId = 0U;
             network->m_masterP25SysId = 0U;
             network->m_masterP25UnitCall = false;
+            network->m_masterP25SystemWuid = false;
             network->m_masterP25Version = roaming::ROAM_VERSION;
             network->m_masterP25Capable = false;
             if (length > 6) {
                 bool capable = false;
                 bool unitCall = false;
+                bool systemWuid = false;
                 uint32_t masterNetId = 0U;
                 uint32_t masterSysId = 0U;
                 uint8_t masterVersion = roaming::ROAM_VERSION;
                 const bool decoded = roaming::P25Roaming::decodeConfigAck(buffer + 6U, static_cast<uint32_t>(length - 6), capable, masterNetId, masterSysId,
-                    &unitCall, &masterVersion);
+                    &unitCall, &masterVersion, &systemWuid);
 
                 // a master that answers capable understands parties named by home identity and the protocol tag of a
                 //  unit registration, whether or not this peer offered roaming; an older master never sets the bit
@@ -81,10 +83,11 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
                     network->m_masterP25NetId = masterNetId;
                     network->m_masterP25SysId = masterSysId;
                     network->m_masterP25UnitCall = unitCall && network->m_p25RoamingUnitCall;
+                    network->m_masterP25SystemWuid = systemWuid && network->m_masterP25UnitCall && network->m_p25RoamingSystemWuid;
                     network->m_masterP25Version = masterVersion;
                     network->m_p25RoamingActive = true;
-                    LogInfoEx(LOG_NET, "PEER %u RPTC ACK, P25 roaming negotiated, master netId = $%05X, sysId = $%03X, version = %u", network->m_peerId,
-                        masterNetId, masterSysId, (uint32_t)masterVersion);
+                    LogInfoEx(LOG_NET, "PEER %u RPTC ACK, P25 roaming negotiated, master netId = $%05X, sysId = $%03X, version = %u, systemWuid = %u",
+                        network->m_peerId, masterNetId, masterSysId, (uint32_t)masterVersion, network->m_masterP25SystemWuid ? 1U : 0U);
                 }
                 else if (network->m_p25RoamingOffered && !decoded) {
                     LogWarning(LOG_NET, "PEER %u RPTC ACK, malformed P25 roaming payload, roaming not negotiated", network->m_peerId);

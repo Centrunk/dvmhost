@@ -396,8 +396,34 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         P25RoamingLink roamingLink;
                         roamingLink.peerId = peerId;
                         roamingLink.upstream = false;
+
+                        // this FNE assigns a site host's roaming WUIDs only when the host offered it and its own pool
+                        //  holds the whole system pool; any other host keeps assigning from its own pool
+                        bool systemWuid = false;
+                        if (!neighborOffer && roamingLogin == RoamingLogin::CAPABLE) {
+                            switch (network->m_roamingConfig.evaluateSystemWuid(peerRoaming)) {
+                            case RoamingWuidLogin::ASSIGNED:
+                                systemWuid = true;
+                                break;
+                            case RoamingWuidLogin::OUTSIDE_HOST_POOL:
+                                LogWarning(LOG_MASTER, "PEER %u roaming WUID pool %u - %u does not hold the system WUID pool %u - %u, the site assigns roaming WUIDs from its own pool and two roamers may share a WUID across sites",
+                                    peerId, peerRoaming.wuidStart, peerRoaming.wuidEnd, network->m_roamingConfig.wuidStart(), network->m_roamingConfig.wuidEnd());
+                                break;
+                            case RoamingWuidLogin::NOT_OFFERED:
+                                if (peerRoaming.unitCall && network->m_roamingConfig.wuidStart() != 0U) {
+                                    LogWarning(LOG_MASTER, "PEER %u does not take system WUIDs, the site assigns roaming WUIDs from its own pool; give it a pool outside the system WUID pool %u - %u",
+                                        peerId, network->m_roamingConfig.wuidStart(), network->m_roamingConfig.wuidEnd());
+                                }
+                                break;
+                            case RoamingWuidLogin::NO_POOL:
+                            default:
+                                break;
+                            }
+                        }
+
                         const bool roamingCapable = network->m_roaming->linkUp(roamingLink, roamingLogin == RoamingLogin::CAPABLE,
-                            neighborOffer, peerRoaming.netId, peerRoaming.sysId, peerRoaming.unitCall, peerRoaming.version);
+                            neighborOffer, peerRoaming.netId, peerRoaming.sysId, peerRoaming.unitCall, peerRoaming.version, systemWuid);
+                        systemWuid = systemWuid && roamingCapable && network->m_roaming->linkSystemWuid(roamingLink);
                         if (roamingLogin == RoamingLogin::CAPABLE && !roamingCapable && neighborOffer) {
                             roamingRefused = true;
                         }
@@ -412,7 +438,7 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         uint8_t buffer[roaming::CONFIG_ACK_ROAMING_LEN];
                         ::memset(buffer, 0x00U, sizeof(buffer));
                         uint32_t ackLength = roamingAware ? network->m_roamingConfig.buildConfigAck(buffer, sizeof(buffer), roamingRefused,
-                            peerRoaming.version) : 0U;
+                            peerRoaming.version, systemWuid) : 0U;
                         if (ackLength == 0U) {
                             buffer[0U] = roaming::CONFIG_ACK_ALT_DIAG_PORT;
                             ackLength = 1U;

@@ -101,6 +101,21 @@ namespace p25
              */
             uint32_t allocate(const SUID& suid);
             /**
+             * @brief Assigns a WUID chosen elsewhere (the system WUID the FNE assigned) to a roaming SU. An SU holding
+             *  another WUID moves to the new one.
+             * @param suid SUID of the registering SU.
+             * @param wuid WUID to assign.
+             * @param[out] previous WUID the SU held before when it moved; 0 otherwise.
+             * @returns bool True if the SU holds the WUID; false if the WUID lies outside the pool or another SU holds it.
+             */
+            bool assign(const SUID& suid, uint32_t wuid, uint32_t& previous);
+            /**
+             * @brief Gets the WUID an SU would be assigned, without assigning it.
+             * @param suid SUID to check.
+             * @returns uint32_t The SU's existing WUID, the lowest free pool WUID, or 0 if the pool is exhausted or disabled.
+             */
+            uint32_t candidate(const SUID& suid) const;
+            /**
              * @brief Releases an assigned WUID.
              * @param wuid WUID to release.
              * @returns bool True if an assignment was removed; otherwise, false.
@@ -153,6 +168,11 @@ namespace p25
              * @returns uint64_t Packed key (WACN ID, System ID, Unit ID).
              */
             static uint64_t key(const SUID& suid);
+            /**
+             * @brief Finds the lowest pool WUID no SU holds (caller holds m_mutex).
+             * @returns uint32_t Lowest free WUID, or 0 if the pool is exhausted or disabled.
+             */
+            uint32_t lowestFree() const;
         };
     } // namespace lookups
 } // namespace p25

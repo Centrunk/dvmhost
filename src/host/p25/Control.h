@@ -768,6 +768,19 @@ namespace p25
          */
         uint8_t roamingVersion() const;
         /**
+         * @brief Gets whether the FNE assigns this site's roaming WUIDs (system WUIDs negotiated at the last login).
+         * @returns bool True if the FNE assigns them; otherwise, false (the site assigns from its own pool).
+         */
+        bool roamingSystemWuid() const;
+        /**
+         * @brief Gets the WUID a Serving Registration offers the FNE for a roaming SU when the FNE assigns this site's
+         *  roaming WUIDs.
+         * @param suid Roaming SUID.
+         * @param[out] wuid WUID this site holds for the SU, otherwise the lowest free pool WUID (0 for none).
+         * @returns bool True if the FNE assigns this site's roaming WUIDs; otherwise, false.
+         */
+        bool roamingWuidOffer(const network::roaming::SUID& suid, uint32_t& wuid) const;
+        /**
          * @brief Finds the registration identity an on-air unit's group affiliation is reported to the FNE by: the
          *  home identity of a roaming SU, or this system's identity and the unit's address for any other unit.
          * @param srcId On-air unit address.

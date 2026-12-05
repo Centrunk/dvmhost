@@ -30,14 +30,17 @@ P25RoamingConfig::P25RoamingConfig() :
     m_groupSystems(),
     m_unitProfile(),
     m_peerSystems(),
-    m_inhibitSystems()
+    m_inhibitSystems(),
+    m_wuidStart(0U),
+    m_wuidEnd(0U)
 {
     /* stub */
 }
 
 /* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId, system.p25RoamingExpires,
    system.p25RoamingUnitCall, system.p25RoamingUnitSecure, system.p25RoamingGroupSystems and
-   system.p25RoamingPeerSystems; and system.p25RoamingInhibitSystems. */
+   system.p25RoamingPeerSystems; and system.p25RoamingInhibitSystems, system.p25RoamingWuidStart and
+   system.p25RoamingWuidEnd. */
 
 RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
 {
@@ -48,6 +51,8 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
     m_groupSystems.clear();
     m_peerSystems.clear();
     m_inhibitSystems.clear();
+    m_wuidStart = 0U;
+    m_wuidEnd = 0U;
     m_expires = systemConf["p25RoamingExpires"].as<uint32_t>(ROAM_DEFAULT_EXPIRES);
 
     // BACA gives no permissive default for u-ucall (3.8.2.5: absent means no unit-to-unit permission), so the home
@@ -124,6 +129,15 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
         return RoamingConfigLoad::INVALID_INHIBIT_SYSTEMS;
     }
 
+    // an invalid range fails startup rather than silently leaving every site to assign WUIDs on its own
+    const uint32_t wuidStart = systemConf["p25RoamingWuidStart"].as<uint32_t>(0U);
+    const uint32_t wuidEnd = systemConf["p25RoamingWuidEnd"].as<uint32_t>(0U);
+    if (!validWuidPool(wuidStart, wuidEnd)) {
+        return RoamingConfigLoad::INVALID_WUID_POOL;
+    }
+
+    m_wuidStart = wuidStart;
+    m_wuidEnd = wuidEnd;
     m_groupSystems = groupSystems;
     m_peerSystems = peerSystems;
     m_inhibitSystems = inhibitSystems;
@@ -294,10 +308,55 @@ RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, 
 
 /* Builds the RPTC ACK payload. */
 
-uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused, uint8_t version) const
+uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused, uint8_t version, bool systemWuid) const
 {
     const bool capable = m_enabled && !refused;
-    return P25Roaming::encodeConfigAck(payload, payloadLen, capable, m_netId, m_sysId, capable, version);
+    return P25Roaming::encodeConfigAck(payload, payloadLen, capable, m_netId, m_sysId, capable, version, capable && systemWuid);
+}
+
+/* Sets the system WUID pool directly. */
+
+bool P25RoamingConfig::setWuidPool(uint32_t start, uint32_t end)
+{
+    if (!validWuidPool(start, end)) {
+        return false;
+    }
+
+    m_wuidStart = start;
+    m_wuidEnd = end;
+    return true;
+}
+
+/* Validates a system WUID pool range. */
+
+bool P25RoamingConfig::validWuidPool(uint32_t start, uint32_t end)
+{
+    // both 0 is no pool; $000000 is "No one" and $FFFFFC and above are reserved addresses (TIA-102.AABD-B A.5.2.2)
+    if (start == 0U && end == 0U) {
+        return true;
+    }
+
+    return start > 0U && start <= end && end <= ROAM_MAX_WUID;
+}
+
+/* Decides whether this FNE assigns the roaming WUIDs of a site host that logs in. */
+
+RoamingWuidLogin::E P25RoamingConfig::evaluateSystemWuid(const RoamingPeerConfig& peer) const
+{
+    if (!peer.roaming || !peer.unitCall || !peer.systemWuid) {
+        return RoamingWuidLogin::NOT_OFFERED;
+    }
+
+    if (!m_enabled || m_wuidStart == 0U) {
+        return RoamingWuidLogin::NO_POOL;
+    }
+
+    // every WUID assigned must lie inside the pool the host and its voice channels treat as roaming WUIDs
+    if (m_wuidStart < peer.wuidStart || m_wuidEnd > peer.wuidEnd) {
+        return RoamingWuidLogin::OUTSIDE_HOST_POOL;
+    }
+
+    return RoamingWuidLogin::ASSIGNED;
 }
 
 /* Parses a hexadecimal identity string. */

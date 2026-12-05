@@ -332,6 +332,7 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
         return m_network != nullptr && m_network->writeRoaming((network::NET_SUBFUNC::ENUM)subFunc, data, length);
     });
     m_roamingClient->setVersionProvider([this]() { return roamingVersion(); });
+    m_roamingClient->setWuidProvider([this](const network::roaming::SUID& suid, uint32_t& wuid) { return roamingWuidOffer(suid, wuid); });
     m_roamingClient->setOutcomeCallback([this](const network::roaming::SUID& suid, RoamingClient::Outcome outcome,
         const RoamingClient::Profile& profile, bool onAir) {
         return m_roamingUnit->processOutcome(suid, outcome, profile, onAir);
@@ -3303,6 +3304,7 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
 
         m_network->setP25RoamingCallback(nullptr);
         m_network->setP25RoamingUnitCall(false);
+        m_network->setP25RoamingSystemWuid(false, 0U, 0U);
     }
 
     m_unitCall->reset();
@@ -3365,6 +3367,9 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
         // a control channel also offers unit call control, so units roaming here or of other systems can take part in
         //  unit-to-unit calls
         m_network->setP25RoamingUnitCall(m_enableControl);
+        // a control channel also offers to take its roaming WUIDs from the FNE, so that no two sites of the system
+        //  give one WUID to two roaming units; an FNE without a system WUID pool leaves the site to its own pool
+        m_network->setP25RoamingSystemWuid(m_enableControl, wuidStart, wuidEnd);
         m_network->setP25RoamingCallback([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
             // unit-to-unit call control messages, and general responses rejecting them, go to unit call control
             if (network::roaming::P25RoamingCall::isCallMessage(subFunc, data, length)) {
@@ -3583,6 +3588,29 @@ uint8_t Control::roamingVersion() const
 
     const uint8_t version = m_network->getMasterP25Version();
     return network::roaming::P25Roaming::knownVersion(version) ? version : network::roaming::ROAM_VERSION;
+}
+
+/* Gets whether the FNE assigns this site's roaming WUIDs. */
+
+bool Control::roamingSystemWuid() const
+{
+    // the answer of the last login holds while the link is down, so a site cut off from its FNE never assigns a WUID
+    //  of the system pool on its own
+    return m_network != nullptr && m_network->isMasterP25SystemWuid();
+}
+
+/* Gets the WUID a Serving Registration offers the FNE for a roaming SU. */
+
+bool Control::roamingWuidOffer(const network::roaming::SUID& suid, uint32_t& wuid) const
+{
+    if (!roamingSystemWuid()) {
+        return false;
+    }
+
+    // the WUID this site holds for the SU, otherwise the one it would take; the FNE keeps it when no other SU holds it
+    const lookups::P25WuidLookup::SUID wsuid = { suid.netId, suid.sysId, suid.unitId };
+    wuid = m_wuidLookup->candidate(wsuid);
+    return true;
 }
 
 /* Applies a Home Deregistration. */

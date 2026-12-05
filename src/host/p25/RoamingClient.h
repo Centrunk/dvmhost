@@ -86,6 +86,8 @@ namespace p25
             uint32_t expires = 0U;                  //!< Home registration lifetime in seconds.
             bool hasUnitProfile = false;            //!< Flag indicating the home returned a unit service profile.
             network::roaming::UnitProfile unitProfile; //!< Unit service profile (valid when hasUnitProfile is set).
+            bool hasWuid = false;                   //!< Flag indicating the FNE assigned the system WUID with the success.
+            uint32_t wuid = 0U;                     //!< System WUID the FNE assigned (with hasWuid; 0 when none was free).
         };
 
         /**
@@ -132,6 +134,14 @@ namespace p25
          *  or no provider, selects network::roaming::ROAM_VERSION.
          */
         void setVersionProvider(std::function<uint8_t()>&& provider);
+        /**
+         * @brief Sets the callback that tells whether the FNE assigns this site's roaming WUIDs and, when it does, gets
+         *  the WUID a Serving Registration offers for the SU: the one the site holds for it, otherwise the one the site
+         *  would take.
+         * @param provider Returns true when the FNE assigns the WUIDs (the Serving Registration then carries the WUID
+         *  field), writing the offered WUID (0 for none) to its second argument; no provider never carries the field.
+         */
+        void setWuidProvider(std::function<bool(const network::roaming::SUID&, uint32_t&)>&& provider);
         /**
          * @brief Sets the callback that applies a Serving Registration outcome on air.
          * @param callback Receives the SUID, outcome, profile and on-air flag; returns true if the SU is admitted.
@@ -270,6 +280,7 @@ namespace p25
         std::function<bool(network::roaming::RfssIdentity&)> m_provider;
         std::function<bool(uint8_t, const uint8_t*, uint32_t)> m_sender;
         std::function<uint8_t()> m_versionProvider;
+        std::function<bool(const network::roaming::SUID&, uint32_t&)> m_wuidProvider;
         std::function<bool(const network::roaming::SUID&, Outcome, const Profile&, bool)> m_outcome;
         std::function<bool(const network::roaming::SUID&, uint8_t)> m_homeDereg;
         std::function<bool(const network::roaming::SUID&)> m_regCmd;

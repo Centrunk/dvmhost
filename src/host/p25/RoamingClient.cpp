@@ -38,6 +38,7 @@ RoamingClient::RoamingClient(uint32_t homeTimeoutMs) :
     m_provider(nullptr),
     m_sender(nullptr),
     m_versionProvider(nullptr),
+    m_wuidProvider(nullptr),
     m_outcome(nullptr),
     m_homeDereg(nullptr),
     m_regCmd(nullptr),
@@ -82,6 +83,13 @@ void RoamingClient::setSender(std::function<bool(uint8_t, const uint8_t*, uint32
 void RoamingClient::setVersionProvider(std::function<uint8_t()>&& provider)
 {
     m_versionProvider = provider;
+}
+
+/* Sets the callback that gets the WUID a Serving Registration offers when the FNE assigns this site's roaming WUIDs. */
+
+void RoamingClient::setWuidProvider(std::function<bool(const SUID&, uint32_t&)>&& provider)
+{
+    m_wuidProvider = provider;
 }
 
 /* Sets the callback that applies a Serving Registration outcome on air. */
@@ -180,6 +188,9 @@ RoamingClient::RequestResult RoamingClient::requestRegistration(const SUID& suid
         msg.suid = suid;
         msg.serving = serving;
         msg.presence = confirmed ? RoamPresence::CONFIRMED : RoamPresence::NOT_CONFIRMED;
+
+        // when the FNE assigns this site's WUIDs it is told the WUID the site holds or would take
+        msg.hasWuid = (m_wuidProvider != nullptr) && m_wuidProvider(suid, msg.wuid);
         LogInfoEx(LOG_P25, "P25 ROAMING, Serving Registration to home, suid = $%05X.$%03X.$%06X, txnId = %08X, presence = %u",
             suid.netId, suid.sysId, suid.unitId, entry.txnId, msg.presence);
         queueRequest(actions, msg, entry);
@@ -645,6 +656,7 @@ void RoamingClient::startRefresh(ActionList& actions, Roamer& roamer, const Rfss
     msg.suid = roamer.suid;
     msg.serving = serving;
     msg.presence = RoamPresence::NOT_CONFIRMED;
+    msg.hasWuid = (m_wuidProvider != nullptr) && m_wuidProvider(roamer.suid, msg.wuid);
     LogInfoEx(LOG_P25, "P25 ROAMING, Serving Registration refresh, suid = $%05X.$%03X.$%06X, txnId = %08X", roamer.suid.netId,
         roamer.suid.sysId, roamer.suid.unitId, entry.txnId);
     queueRequest(actions, msg, entry);
@@ -806,6 +818,8 @@ void RoamingClient::handleRegResponse(const RoamingMessage& msg, bool general)
             profile.expires = msg.expires;
             profile.hasUnitProfile = msg.hasUnitProfile;
             profile.unitProfile = msg.unitProfile;
+            profile.hasWuid = msg.hasWuid;
+            profile.wuid = msg.wuid;
             break;
         case RoamResult::MME_SU_REG_DISALLOWED:
         case RoamResult::MME_MUST_CONFIRM_SU_PRESENCE:

@@ -103,24 +103,57 @@ uint32_t P25WuidLookup::allocate(const SUID& suid)
         return existing->second;
     }
 
-    // walk the ordered assignments for the lowest gap in the pool
-    uint32_t candidate = m_start;
-    for (const auto& entry : m_byWuid) {
-        if (entry.first == candidate) {
-            candidate++;
-        }
-        else if (entry.first > candidate) {
-            break;
-        }
-    }
-
-    if (candidate > m_end) {
+    const uint32_t candidate = lowestFree();
+    if (candidate == 0U) {
         return 0U;
     }
 
     m_bySuid[key(suid)] = candidate;
     m_byWuid[candidate] = suid;
     return candidate;
+}
+
+/* Assigns a WUID chosen elsewhere to a roaming SU. */
+
+bool P25WuidLookup::assign(const SUID& suid, uint32_t wuid, uint32_t& previous)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    previous = 0U;
+
+    if (m_start == 0U || wuid < m_start || wuid > m_end) {
+        return false;
+    }
+
+    // a WUID names one SU at a time
+    auto holder = m_byWuid.find(wuid);
+    if (holder != m_byWuid.end()) {
+        return key(holder->second) == key(suid);
+    }
+
+    // an SU holds one WUID at a time
+    auto existing = m_bySuid.find(key(suid));
+    if (existing != m_bySuid.end()) {
+        previous = existing->second;
+        m_byWuid.erase(existing->second);
+    }
+
+    m_bySuid[key(suid)] = wuid;
+    m_byWuid[wuid] = suid;
+    return true;
+}
+
+/* Gets the WUID an SU would be assigned. */
+
+uint32_t P25WuidLookup::candidate(const SUID& suid) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    auto existing = m_bySuid.find(key(suid));
+    if (existing != m_bySuid.end()) {
+        return existing->second;
+    }
+
+    return lowestFree();
 }
 
 /* Releases an assigned WUID. */
@@ -213,4 +246,26 @@ uint64_t P25WuidLookup::key(const SUID& suid)
     return ((uint64_t)(suid.netId & 0xFFFFFU) << 36) +
         ((uint64_t)(suid.sysId & 0xFFFU) << 24) +
         (uint64_t)(suid.unitId & 0xFFFFFFU);
+}
+
+/* Finds the lowest pool WUID no SU holds. */
+
+uint32_t P25WuidLookup::lowestFree() const
+{
+    if (m_start == 0U) {
+        return 0U;
+    }
+
+    // walk the ordered assignments for the lowest gap in the pool
+    uint32_t candidate = m_start;
+    for (const auto& entry : m_byWuid) {
+        if (entry.first == candidate) {
+            candidate++;
+        }
+        else if (entry.first > candidate) {
+            break;
+        }
+    }
+
+    return (candidate > m_end) ? 0U : candidate;
 }

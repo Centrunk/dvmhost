@@ -196,8 +196,9 @@ void RoamingUnitControl::processRegistration(const lookups::P25WuidLookup::SUID&
         std::find(m_p25->m_roamingSysIds.begin(), m_p25->m_roamingSysIds.end(), suid.sysId) == m_p25->m_roamingSysIds.end()) {
         reason = "home System ID not permitted";
     }
-    else if (!m_p25->m_wuidLookup->canAllocate(suid)) {
-        // no WUID can be assigned, so REG_FAIL is not possible; REG_DENY lets the SU try another site
+    else if (!m_p25->roamingSystemWuid() && !m_p25->m_wuidLookup->canAllocate(suid)) {
+        // no WUID can be assigned, so REG_FAIL is not possible; REG_DENY lets the SU try another site (when the FNE
+        //  assigns the WUIDs it decides, with the home's answer)
         reason = "roaming WUID pool exhausted";
     }
 
@@ -389,8 +390,12 @@ bool RoamingUnitControl::processOutcome(const network::roaming::SUID& roamSuid, 
     const bool granted = (profile.access == network::roaming::RoamAccess::FULL) ||
         (profile.access == network::roaming::RoamAccess::EMERGENCY_ONLY);
     if (outcome == RoamingClient::Outcome::SUCCESS && granted) {
-        // a timer refresh changes nothing on air
+        // a timer refresh changes nothing on air, unless the FNE now assigns the roamer another WUID
         if (!onAir) {
+            if (m_p25->roamingSystemWuid() && profile.hasWuid) {
+                refreshWuid(suid, profile.wuid);
+            }
+
             return true;
         }
 
@@ -470,7 +475,7 @@ void RoamingUnitControl::release(const lookups::P25WuidLookup::SUID& suid)
 
 uint32_t RoamingUnitControl::accept(const lookups::P25WuidLookup::SUID& suid, const RoamingClient::Profile& profile)
 {
-    const uint32_t wuid = admit(suid);
+    const uint32_t wuid = admit(suid, &profile);
     if (wuid == 0U) {
         return 0U;
     }
@@ -504,11 +509,36 @@ uint32_t RoamingUnitControl::accept(const lookups::P25WuidLookup::SUID& suid, co
 
 /* Assigns (or reuses) a roaming SU's WUID and records its unit registration. */
 
-uint32_t RoamingUnitControl::admit(const lookups::P25WuidLookup::SUID& suid)
+uint32_t RoamingUnitControl::admit(const lookups::P25WuidLookup::SUID& suid, const RoamingClient::Profile* profile)
 {
-    const uint32_t wuid = m_p25->m_wuidLookup->allocate(suid);
-    if (wuid == 0U) {
-        return 0U;
+    uint32_t wuid = 0U;
+    if (m_p25->roamingSystemWuid()) {
+        // the FNE assigns the WUID for every site of the system (TIA-102.AABD-B 6.2); without its assignment only a WUID
+        //  the SU already holds here is kept, since a WUID taken from this site's pool alone may be held at another site
+        uint32_t held = 0U;
+        m_p25->m_wuidLookup->findBySuid(suid, held);
+        wuid = (profile != nullptr && profile->hasWuid) ? profile->wuid : held;
+        if (wuid == 0U) {
+            return 0U;
+        }
+
+        uint32_t previous = 0U;
+        if (!m_p25->m_wuidLookup->assign(suid, wuid, previous)) {
+            LogWarning(LOG_RF, P25_TSDU_STR ", system WUID %u not usable here (outside the pool or held by another unit), suid = $%05X.$%03X.$%06X",
+                wuid, suid.netId, suid.sysId, suid.unitId);
+            return 0U;
+        }
+
+        // the SU moved to the WUID the FNE assigned; the WUID it held here is no longer registered
+        if (previous != 0U && m_p25->m_affiliations->isUnitReg(previous)) {
+            m_p25->m_affiliations->unitDereg(previous, false);
+        }
+    }
+    else {
+        wuid = m_p25->m_wuidLookup->allocate(suid);
+        if (wuid == 0U) {
+            return 0U;
+        }
     }
 
     if (m_p25->m_affiliations->isUnitReg(wuid)) {
@@ -519,4 +549,36 @@ uint32_t RoamingUnitControl::admit(const lookups::P25WuidLookup::SUID& suid)
     }
 
     return wuid;
+}
+
+/* Applies the system WUID the FNE gave with a refresh of a roamer held here. */
+
+void RoamingUnitControl::refreshWuid(const lookups::P25WuidLookup::SUID& suid, uint32_t wuid)
+{
+    uint32_t held = 0U;
+    if (!m_p25->m_wuidLookup->findBySuid(suid, held) || held == wuid) {
+        return;
+    }
+
+    uint32_t previous = 0U;
+    if (wuid != 0U && m_p25->m_wuidLookup->assign(suid, wuid, previous)) {
+        // the unit still uses the WUID it was given here; it registers again and is answered with the new one
+        LogWarning(LOG_RF, P25_TSDU_STR ", FNE moved roaming SU to system WUID %u, suid = $%05X.$%03X.$%06X, wuid = %u, commanding re-registration",
+            wuid, suid.netId, suid.sysId, suid.unitId, held);
+        if (m_p25->m_affiliations->isUnitReg(held)) {
+            m_p25->m_affiliations->unitDereg(held, false);
+        }
+
+        m_p25->m_affiliations->unitReg(wuid);
+        if (m_p25->m_enableControl) {
+            m_p25->m_control->writeRF_TSDU_U_Reg_Cmd(held, true);
+        }
+        return;
+    }
+
+    // the FNE could not give the unit a WUID no other site holds: its registration here ends, the home is told, and
+    //  the unit is commanded to register again
+    LogWarning(LOG_RF, P25_TSDU_STR ", FNE gave roaming SU no usable system WUID, suid = $%05X.$%03X.$%06X, wuid = %u, commanding re-registration",
+        suid.netId, suid.sysId, suid.unitId, held);
+    m_p25->m_affiliations->unitDereg(held, true);
 }

@@ -346,6 +346,10 @@ protocols:
         roamingSysIds: []
         # First WUID of the inclusive pool assigned to roaming SUs (decimal, 1 - 16777211). Must not
         #   overlap any home unit ID; requires roamingWuidEnd. Roaming is disabled while the pool is invalid.
+        #   When the FNE has a system WUID pool (system.p25RoamingWuidStart/p25RoamingWuidEnd in
+        #   fne-config.example.yml) lying inside this pool, the FNE chooses each roamer's WUID for every site of
+        #   the system and this host uses that WUID; give every control channel host of the system the same
+        #   pool as the FNE. Otherwise this host chooses from this pool on its own.
         roamingWuidStart: 0
         # Last WUID of the inclusive pool assigned to roaming SUs (decimal, roamingWuidStart - 16777211;
         #   higher WUIDs are reserved). The pool size limits the number of simultaneously registered roaming SUs.

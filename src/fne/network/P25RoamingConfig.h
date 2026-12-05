@@ -51,8 +51,26 @@ namespace network
             UNIT_CALL_INVALID = 6U,                     //!< p25RoamingUnitCall outside 0 - 3; startup must fail
             INVALID_PEER_SYSTEMS = 7U,                  //!< P25 roaming enabled with a malformed p25RoamingPeerSystems entry;
                                                         //!<  startup must fail
-            INVALID_INHIBIT_SYSTEMS = 8U                //!< P25 roaming enabled with a malformed p25RoamingInhibitSystems
+            INVALID_INHIBIT_SYSTEMS = 8U,               //!< P25 roaming enabled with a malformed p25RoamingInhibitSystems
                                                         //!<  entry; startup must fail
+            INVALID_WUID_POOL = 9U                      //!< P25 roaming enabled with p25RoamingWuidStart and
+                                                        //!<  p25RoamingWuidEnd not both 0 and not a valid range; startup must
+                                                        //!<  fail
+        };
+    }
+
+    /**
+     * @brief Result of evaluating whether this FNE assigns the roaming WUIDs of a site host that logs in.
+     * @ingroup fne_network
+     */
+    namespace RoamingWuidLogin {
+        /** @brief WUID Login Result */
+        enum E : uint8_t {
+            NOT_OFFERED = 0U,                           //!< The host did not offer system WUIDs; it assigns from its own pool
+            NO_POOL = 1U,                               //!< This FNE has no system WUID pool; the host assigns from its own pool
+            OUTSIDE_HOST_POOL = 2U,                     //!< The system WUID pool does not lie inside the host's own pool; the
+                                                        //!<  host assigns from its own pool
+            ASSIGNED = 3U                               //!< This FNE assigns the host's roaming WUIDs from the system pool
         };
     }
 
@@ -144,7 +162,8 @@ namespace network
          * @brief Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId,
          *  system.p25RoamingExpires, system.p25RoamingUnitCall, system.p25RoamingUnitSecure and, while roaming is
          *  enabled, system.p25RoamingGroupSystems and system.p25RoamingPeerSystems.
-         *  While roaming is enabled it also loads system.p25RoamingInhibitSystems.
+         *  While roaming is enabled it also loads system.p25RoamingInhibitSystems, system.p25RoamingWuidStart and
+         *  system.p25RoamingWuidEnd.
          * @param systemConf FNE system configuration node.
          * @returns RoamingConfigLoad::E Load result; roaming is enabled only on OK with enforcement on and a
          *  non-zero System ID.
@@ -254,6 +273,41 @@ namespace network
         bool inhibitSystemAllowed(uint32_t netId, uint32_t sysId) const;
 
         /**
+         * @brief Gets the first WUID of the system WUID pool this FNE assigns roaming units from.
+         * @returns uint32_t First WUID, or 0 when this FNE assigns no WUIDs.
+         */
+        uint32_t wuidStart() const { return m_wuidStart; }
+        /**
+         * @brief Gets the last WUID of the system WUID pool this FNE assigns roaming units from.
+         * @returns uint32_t Last WUID, or 0 when this FNE assigns no WUIDs.
+         */
+        uint32_t wuidEnd() const { return m_wuidEnd; }
+        /**
+         * @brief Sets the system WUID pool directly (used by tests and harnesses); applies the same validation as load().
+         * @param start First WUID (0 with end 0 removes the pool).
+         * @param end Last WUID.
+         * @returns bool True if the pool was taken (or removed); false if the range is invalid (the pool is left
+         *  unchanged).
+         */
+        bool setWuidPool(uint32_t start, uint32_t end);
+        /**
+         * @brief Validates a system WUID pool range.
+         * @param start First WUID.
+         * @param end Last WUID.
+         * @returns bool True if both are 0 (no pool) or 0 < start <= end <= roaming::ROAM_MAX_WUID; otherwise, false.
+         */
+        static bool validWuidPool(uint32_t start, uint32_t end);
+        /**
+         * @brief Decides whether this FNE assigns the roaming WUIDs of a site host that logs in: the host must offer
+         *  system WUIDs (which it does only with unit call control) and its own roaming WUID pool must contain the
+         *  whole system pool, so that every WUID assigned lies inside the pool the host and its voice channels treat
+         *  as roaming WUIDs.
+         * @param peer Identity and offer from the host's RPTC p25Roaming object.
+         * @returns RoamingWuidLogin::E Decision.
+         */
+        RoamingWuidLogin::E evaluateSystemWuid(const roaming::RoamingPeerConfig& peer) const;
+
+        /**
          * @brief Evaluates the p25Roaming object of an RPTC configuration.
          * @param peerConfig RPTC configuration JSON.
          * @param neighbor Flag indicating the peer is a downstream FNE (expected to be another system; one offering this
@@ -272,10 +326,11 @@ namespace network
          * @param refused Flag indicating the link's roaming was refused (pin or duplicate claim); the payload is then the
          *  1 byte form a peer without roaming gets.
          * @param version ROAMING protocol version negotiated for the link.
+         * @param systemWuid Flag indicating this FNE assigns the host's roaming WUIDs (see evaluateSystemWuid()).
          * @returns uint32_t Payload length (1 or roaming::CONFIG_ACK_ROAMING_LEN), or 0 on a short buffer.
          */
         uint32_t buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused = false,
-            uint8_t version = roaming::ROAM_VERSION) const;
+            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false) const;
 
         /**
          * @brief Parses a hexadecimal identity string (optional 0x prefix, hex digits only).
@@ -296,6 +351,8 @@ namespace network
         roaming::UnitProfile m_unitProfile;
         std::vector<P25RoamingPeerSystem> m_peerSystems;   //!< Downstream FNE peers pinned to one system each.
         std::vector<P25RoamingInhibitSystem> m_inhibitSystems; //!< Systems whose inhibit and uninhibit requests are accepted.
+        uint32_t m_wuidStart;                           //!< First WUID of the system WUID pool (0 for none).
+        uint32_t m_wuidEnd;                             //!< Last WUID of the system WUID pool (0 for none).
 
         /**
          * @brief Parses system.p25RoamingGroupSystems: a sequence of entries, each with netId and sysId (hexadecimal
