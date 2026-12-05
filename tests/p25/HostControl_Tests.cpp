@@ -9540,6 +9540,106 @@ TEST_CASE("P25 control channel host reports its RF resource state only to an FNE
     CHECK(hostRfReports(harness).size() == 2U);
 }
 
+TEST_CASE("P25 control channel host queues a group voice request on its own system's talkgroup that its FNE holds for a confirmed call",
+    "[p25][host][roaming][group][grpcall][confirmed]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+    REQUIRE(harness.m_chLookup.initializeRFCh(1U));
+    harness.network()->activateUnitCallForTest();
+    harness.network()->activateConfirmedGroupForTest();
+    drainTSBKs(*harness.m_control);
+
+    // talkgroup 2001 of this system ($BB800.$001); the FNE names the own unit by this system's identity, as the plain
+    //  GRANT_REQ carried it
+    GroupCallMessage wait;
+    wait.subFunc = network::NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT;
+    wait.sgid = SGID{ 0xBB800U, 0x001U, 2001U };
+    wait.talker = SUID{ 0xBB800U, 0x001U, 1001U };
+
+    SECTION("Own_Unit_Queued") {
+        injectGroupCall(harness, wait);
+
+        // QUE_RSP: octet 2 service, octet 3 reason, octets 5-6 the talkgroup, octets 7-9 the requester
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* que = findTSBK(tsbks, TSBKO::OSP_QUE_RSP);
+        REQUIRE(que != nullptr);
+        CHECK(((*que)[2U] & 0x3FU) == TSBKO::IOSP_GRP_VCH);
+        CHECK(((*que)[2U] & 0x80U) != 0U);
+        CHECK((*que)[3U] == ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL);
+        CHECK((((uint32_t)(*que)[5U] << 8) | (*que)[6U]) == 2001U);
+        CHECK(getUint24(que->data(), 7U) == 1001U);
+        CHECK(denyReasonOf(tsbks) == 0U);
+        CHECK(findGroupGrant(tsbks) == nullptr);
+        CHECK(HostTestHooks::p25GroupCallRequestCount(*harness.m_control) == 0U);
+    }
+
+    SECTION("Roamer_Not_Registered_Here_Airs_Nothing") {
+        // a roaming unit is named by its home identity, and only its WUID may go on air
+        wait.talker = SUID{ 0xBB800U, 0x002U, 1001U };
+        injectGroupCall(harness, wait);
+        CHECK(findTSBK(drainTSBKs(*harness.m_control), TSBKO::OSP_QUE_RSP) == nullptr);
+    }
+}
+
+TEST_CASE("P25 control channel host reports RF unavailable while its one RF channel carries traffic when it is not a dedicated control channel",
+    "[p25][host][roaming][group][grpcall][confirmed]")
+{
+    using namespace network::roaming;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareGroupMobility(harness);
+    harness.m_chLookup.setRFChData(1U, lookups::VoiceChData(1U, 1U, "", 0U, ""));
+    REQUIRE(harness.m_chLookup.initializeRFCh(1U));
+    harness.network()->activateUnitCallForTest();
+    harness.network()->activateConfirmedGroupForTest();
+
+    const std::vector<uint8_t> AVAILABLE = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U };
+    const std::vector<uint8_t> UNAVAILABLE = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+
+    SECTION("Single_Host") {
+        HostTestHooks::p25ConfigureRFGrantSteering(*harness.m_control, false, false);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 100U);
+        REQUIRE(hostRfReports(harness).size() == 1U);
+        CHECK(hostRfReports(harness).back() == AVAILABLE);
+
+        // an RF call on the host's one channel: no voice channel can be granted
+        HostTestHooks::p25SetRFCall(*harness.m_control, 1001U, 2001U);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 100U);
+        REQUIRE(hostRfReports(harness).size() == 2U);
+        CHECK(hostRfReports(harness).back() == UNAVAILABLE);
+
+        HostTestHooks::p25ClearRFCall(*harness.m_control);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 100U);
+        REQUIRE(hostRfReports(harness).size() == 3U);
+        CHECK(hostRfReports(harness).back() == AVAILABLE);
+
+        // network traffic on it as well
+        HostTestHooks::p25SetNetState(*harness.m_control, RS_NET_AUDIO, 1002U, 2002U);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 100U);
+        REQUIRE(hostRfReports(harness).size() == 4U);
+        CHECK(hostRfReports(harness).back() == UNAVAILABLE);
+        HostTestHooks::p25SetNetState(*harness.m_control, RS_NET_IDLE, 0U, 0U);
+    }
+
+    SECTION("Dedicated_Control_Channel") {
+        // a dedicated control channel grants from its voice channel pool whatever its own RF state
+        HostTestHooks::p25ConfigureRFGrantSteering(*harness.m_control, false, true);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 100U);
+        HostTestHooks::p25SetRFCall(*harness.m_control, 1001U, 2001U);
+        HostTestHooks::p25ClockU2U(*harness.m_control, 100U);
+        REQUIRE(hostRfReports(harness).size() == 1U);
+        CHECK(hostRfReports(harness).back() == AVAILABLE);
+        HostTestHooks::p25ClearRFCall(*harness.m_control);
+    }
+}
+
 TEST_CASE("P25 group call control keeps its requests and grants consistent while the RF thread and the main loop run at once",
     "[p25][host][roaming][group][grpcall][concurrency]")
 {

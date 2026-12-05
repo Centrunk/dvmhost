@@ -179,6 +179,8 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
         GroupServiceProfile profile;
         const bool known = m_host->findHomeGroup(msg.sgid.groupId, profile) && profile.valid();
         const std::vector<P25RoamingService::GroupHomeRecord> registered = m_roaming->groupServingLinks(msg.sgid);
+        const std::vector<uint32_t> homeSites = (known && profile.ccSetupTime != 0U) ? m_callHost->groupHomeSites(msg.sgid.groupId) :
+            std::vector<uint32_t>();
 
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!ingressCapable(ingress, subFunc)) {
@@ -189,13 +191,13 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
         m_received.assign(data, data + length);
         m_receivedSubFunc = subFunc;
         if (!answeredBefore(actions, ingress, subFunc)) {
-            handleHome(actions, ingress, msg, known, profile, registered, nowMs);
+            handleHome(actions, ingress, msg, known, profile, registered, homeSites, nowMs);
             acknowledgeHop(actions, ingress);
 
             // a confirmed call may start once the message changed its RF resources or held requests
             auto call = m_homeCalls.find(msg.sgid.pack());
             if (known && call != m_homeCalls.end()) {
-                homeConfirmCheck(actions, call->second, profile, nowMs);
+                homeConfirmCheck(actions, call->second, profile, homeSites, nowMs);
             }
         }
         m_received.clear();
@@ -274,9 +276,14 @@ void P25RoamingGroupCallService::linkDown(const P25RoamingLink& link)
                 homeDropSegment(actions, call, key, false, GroupReleaseReason::LINK_DOWN);
             }
 
-            // a site of the home holding the floor went away
-            if (call.floorBusy && call.floorLocal && !link.upstream && call.floorPeerId == link.peerId) {
-                homeEndFloor(actions, call);
+            // a site of the home holding the floor, or holding a request of a confirmed call, went away
+            if (!link.upstream) {
+                if (call.floorBusy && call.floorLocal && call.floorPeerId == link.peerId) {
+                    homeEndFloor(actions, call);
+                }
+
+                const uint32_t peerId = link.peerId;
+                homeDropWaiters(call, [peerId](const ConfirmWaiter& w) { return w.local && w.peerId == peerId; });
             }
         }
 
@@ -344,10 +351,14 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
 
     // collect the groups under the lock, then make the mobility and group lookups without it
     std::vector<SGID> homeGroups, servingGroups;
+    std::set<uint64_t> confirmPending;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         for (const auto& entry : m_homeCalls) {
             homeGroups.push_back(entry.second.sgid);
+            if (entry.second.confirmWaiting) {
+                confirmPending.insert(entry.first);
+            }
         }
         for (const auto& entry : m_serving) {
             servingGroups.push_back(entry.second.sgid);
@@ -356,11 +367,17 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
 
     std::map<uint64_t, std::vector<P25RoamingService::GroupHomeRecord>> registered;
     std::map<uint64_t, GroupServiceProfile> profiles;
+    std::map<uint64_t, std::vector<uint32_t>> homeSites;
     for (const SGID& sgid : homeGroups) {
         registered[sgid.pack()] = m_roaming->groupServingLinks(sgid);
         GroupServiceProfile profile;
         if (m_host->findHomeGroup(sgid.groupId, profile) && profile.valid()) {
             profiles[sgid.pack()] = profile;
+        }
+
+        // the own sites a held confirmed call waits for
+        if (confirmPending.count(sgid.pack()) != 0U) {
+            homeSites[sgid.pack()] = m_callHost->groupHomeSites(sgid.groupId);
         }
     }
 
@@ -381,7 +398,8 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
         std::vector<uint64_t> hungUp;
         for (auto& entry : m_homeCalls) {
             HomeCall& call = entry.second;
-            if (nowMs >= call.hangDeadlineMs) {
+            // a confirmed call waiting to start does not hang up under its held requests; Tgchstartconfirmed decides
+            if (nowMs >= call.hangDeadlineMs && !call.confirmWaiting) {
                 hungUp.push_back(entry.first);
                 continue;
             }
@@ -424,10 +442,14 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
 
             auto profile = profiles.find(entry.first);
             if (profile != profiles.end()) {
-                homeInvite(actions, call, regs, profile->second, nowMs);
+                homeInvite(actions, call, regs, nowMs);
 
-                // Tgchstartconfirmed expiry, or RF resources made sufficient by a segment that went away
-                homeConfirmCheck(actions, call, profile->second, nowMs);
+                // Tgchstartconfirmed expiry, or RF resources made sufficient by a segment that went away or a site
+                //  host's report; a call that began to wait after the own sites were looked up waits for the next clock
+                auto sites = homeSites.find(entry.first);
+                if (sites != homeSites.end()) {
+                    homeConfirmCheck(actions, call, profile->second, sites->second, nowMs);
+                }
             }
         }
 
@@ -616,8 +638,18 @@ GroupVoiceRoute::E P25RoamingGroupCallService::routeVoice(const GroupVoiceFrame&
             return GroupVoiceRoute::NOT_CONTROLLED;
         }
 
+        // the own sites a confirmed call waits for are looked up only for a talker at one of them that does not hold
+        //  the floor, so a talk spurt in progress costs no lookup per frame
+        bool needSites = !frame.ingressFne && !frame.terminator && profile.ccSetupTime != 0U;
+        if (needSites) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            auto it = m_homeCalls.find(frame.sgid.pack());
+            needSites = it == m_homeCalls.end() || (it->second.confirmed && !it->second.started);
+        }
+        const std::vector<uint32_t> homeSites = needSites ? m_callHost->groupHomeSites(frame.sgid.groupId) : std::vector<uint32_t>();
+
         std::lock_guard<std::mutex> lock(m_mutex);
-        route = homeVoice(frame, profile, registered, ownRfss(netId, sysId), nowMs, decision, actions);
+        route = homeVoice(frame, profile, registered, homeSites, ownRfss(netId, sysId), nowMs, decision, actions);
     }
     else {
         P25RoamingService::GroupServingRecord reg;
@@ -719,6 +751,77 @@ bool P25RoamingGroupCallService::grantRequest(uint32_t peerId, const SGID& sgid,
 
     runActions(actions);
     return taken;
+}
+
+/* Takes a grant request of one of the group home's own sites on a confirmed group homed here. */
+
+bool P25RoamingGroupCallService::homeGrantRequest(uint32_t peerId, const SGID& sgid, const SUID& talker, uint8_t serviceOptions, uint64_t nowMs)
+{
+    uint32_t netId = 0U, sysId = 0U;
+    if (!m_roaming->identity(netId, sysId) || sgid.netId != netId || sgid.sysId != sysId || sgid.groupId == 0U) {
+        return false;
+    }
+
+    // only a confirmed group has a start to decide; any other group's request is granted as before
+    GroupServiceProfile profile;
+    if (!m_host->findHomeGroup(sgid.groupId, profile) || !profile.valid() || profile.ccSetupTime == 0U) {
+        return false;
+    }
+
+    const std::vector<P25RoamingService::GroupHomeRecord> registered = m_roaming->groupServingLinks(sgid);
+    const std::vector<uint32_t> homeSites = m_callHost->groupHomeSites(sgid.groupId);
+
+    ActionList actions;
+    bool answered = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_homeCalls.find(sgid.pack());
+        if (it == m_homeCalls.end()) {
+            // with no serving RFSS elsewhere the group is left to ordinary talkgroup routing
+            if (registered.empty()) {
+                return false;
+            }
+
+            // the home originates the call and invites every registered serving RFSS (BACA 6.6.1.3); for an emergency
+            //  talk spurt it elects an unconfirmed call (BACA-B-1 6.6.1.1, 3.8.5.6)
+            homeCreate(sgid, allocateId(), ownRfss(netId, sysId), serviceOptions, nowMs);
+            it = m_homeCalls.find(sgid.pack());
+            it->second.confirmed = (serviceOptions & ROAM_GRP_SVC_EMERGENCY) == 0U;
+            homeInvite(actions, it->second, registered, nowMs);
+        }
+
+        HomeCall& call = it->second;
+        if (call.confirmed && !call.started) {
+            ConfirmWaiter waiter;
+            waiter.local = true;
+            waiter.peerId = peerId;
+            waiter.grantRequest = true;
+            waiter.request.talker = talker;
+            waiter.request.serviceOptions = serviceOptions;
+            waiter.request.lastVoiceMs = nowMs;
+
+            // a request already held keeps its stream ID
+            ConfirmWaiter* held = findWaiter(call, waiter);
+            waiter.request.streamId = (held != nullptr) ? held->request.streamId : allocateId();
+            if (homeConfirmHold(actions, call, waiter, true, profile, homeSites, nowMs)) {
+                answered = true;
+            }
+            else {
+                // RF resources sufficient at the first request: the floor is granted at once (BACA 6.6.1.3.1(2)) and the
+                //  talk spurt's voice is matched by its talker when it arrives; a refusal is answered here
+                const uint8_t reason = homeArbitrate(actions, call, waiter.request, true, peerId, 0U, profile, nowMs);
+                if (reason != 0U) {
+                    LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, PEER %u grant request denied, reason = %u, sgid = $%05X.$%03X.$%04X, srcId = %u",
+                        peerId, reason, sgid.netId, sgid.sysId, sgid.groupId, talker.unitId);
+                    queueDenied(actions, peerId, sgid, talker, reason);
+                    answered = true;
+                }
+            }
+        }
+    }
+
+    runActions(actions);
+    return answered;
 }
 
 /* Gets the number of calls this FNE holds as group home. */
@@ -1105,7 +1208,8 @@ GroupCallMessage P25RoamingGroupCallService::buildServing(const ServingSegment& 
 /* Handles a message for a group homed here. */
 
 void P25RoamingGroupCallService::handleHome(ActionList& actions, const P25RoamingLink& ingress, const GroupCallMessage& msg, bool known,
-    const GroupServiceProfile& profile, const std::vector<P25RoamingService::GroupHomeRecord>& registered, uint64_t nowMs)
+    const GroupServiceProfile& profile, const std::vector<P25RoamingService::GroupHomeRecord>& registered, const std::vector<uint32_t>& homeSites,
+    uint64_t nowMs)
 {
     if (msg.subFunc == NET_SUBFUNC::ROAM_GRP_CALL_SETUP) {
         if (!known) {
@@ -1199,7 +1303,10 @@ void P25RoamingGroupCallService::handleHome(ActionList& actions, const P25Roamin
         req.lastVoiceMs = nowMs;
 
         // a confirmed call that has not started holds the request while RF resources are insufficient
-        if (homeConfirmHold(actions, call, *seg, servingKey, req, profile, nowMs)) {
+        ConfirmWaiter waiter;
+        waiter.serving = servingKey;
+        waiter.request = req;
+        if (homeConfirmHold(actions, call, waiter, seg->confirmedCapable, profile, homeSites, nowMs)) {
             return;
         }
 
@@ -1213,18 +1320,18 @@ void P25RoamingGroupCallService::handleHome(ActionList& actions, const P25Roamin
     }
     break;
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
+    {
         if (call.floorBusy && !call.floorLocal && call.floorServing == servingKey && call.floor.streamId == msg.streamId) {
             homeEndFloor(actions, call);
         }
 
         // a held request whose talker let go is no longer held
-        for (auto w = call.waiters.begin(); w != call.waiters.end();) {
-            w = (w->serving == servingKey && w->request.streamId == msg.streamId) ? call.waiters.erase(w) : std::next(w);
-        }
-        if (call.confirmWaiting && call.waiters.empty()) {
-            call.confirmWaiting = false;
-        }
-        break;
+        const uint32_t streamId = msg.streamId;
+        homeDropWaiters(call, [servingKey, streamId](const ConfirmWaiter& w) {
+            return !w.local && w.serving == servingKey && w.request.streamId == streamId;
+        });
+    }
+    break;
     case NET_SUBFUNC::ROAM_GRP_CALL_MODIFY:
     {
         // a newer RF resource state of the segment (re-INVITE, BACA 6.6.2(4)); a copy or an older one changes nothing
@@ -1306,6 +1413,13 @@ void P25RoamingGroupCallService::handleHomeSetup(ActionList& actions, const P25R
     else {
         homeCreate(msg.sgid, msg.callId, msg.origin, msg.serviceOptions, nowMs);
         it = m_homeCalls.find(msg.sgid.pack());
+
+        // A serving RFSS that runs the confirmed procedures and sets an emergency call up without the confirmed flag
+        //  elected an unconfirmed call; the group home processes it as one (BACA-B-1 6.6.1.2.2(8), 3.8.5.6). A setup
+        //  without the procedures on its link leaves the call confirmed for the servings that run them.
+        const bool electedUnconfirmed = m_roaming->linkConfirmedGroup(ingress) && (msg.flags & ROAM_GRP_CALL_FLAG_CONFIRMED) == 0U &&
+            (msg.serviceOptions & ROAM_GRP_SVC_EMERGENCY) != 0U;
+        it->second.confirmed = profile.ccSetupTime != 0U && !electedUnconfirmed;
     }
 
     HomeCall& call = it->second;
@@ -1328,7 +1442,7 @@ void P25RoamingGroupCallService::handleHomeSetup(ActionList& actions, const P25R
     queueResult(actions, ingress, msg, GroupCallResult::SUCCESS, okFlags);
 
     // the other registered serving RFSSs are invited (BACA 6.6.1.2.2), and a talk spurt in progress is announced
-    homeInvite(actions, call, registered, profile, nowMs);
+    homeInvite(actions, call, registered, nowMs);
     if (call.floorBusy) {
         GroupCallMessage start = buildHome(call, call.segments[servingKey], NET_SUBFUNC::ROAM_GRP_PTT_START);
         start.talker = call.floor.talker;
@@ -1360,7 +1474,7 @@ P25RoamingGroupCallService::HomeCall& P25RoamingGroupCallService::homeCreate(con
 /* Invites every registered serving RFSS that has no segment and is not held off. */
 
 void P25RoamingGroupCallService::homeInvite(ActionList& actions, HomeCall& call, const std::vector<P25RoamingService::GroupHomeRecord>& registered,
-    const GroupServiceProfile& profile, uint64_t nowMs)
+    uint64_t nowMs)
 {
     for (const P25RoamingService::GroupHomeRecord& rec : registered) {
         const uint64_t key = rfssKey(rec.serving);
@@ -1388,8 +1502,9 @@ void P25RoamingGroupCallService::homeInvite(ActionList& actions, HomeCall& call,
         seg.deadlineMs = nowMs + ROAM_GRP_CALL_SETUP_TIMEOUT_MS;
         call.segments[key] = seg;
 
+        // c-groupcalltype follows the call: confirmed unless it was set up unconfirmed for an emergency (BACA-B-1 3.8.5.6)
         GroupCallMessage setup = buildHome(call, seg, NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
-        setup.flags = (profile.ccSetupTime != 0U) ? ROAM_GRP_CALL_FLAG_CONFIRMED : 0U;
+        setup.flags = call.confirmed ? ROAM_GRP_CALL_FLAG_CONFIRMED : 0U;
         setup.serviceOptions = call.serviceOptions;
         LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, inviting serving RFSS $%05X.$%03X RFSS $%02X over %s %u, sgid = $%05X.$%03X.$%04X, segmentId = %08X",
             rec.serving.netId, rec.serving.sysId, rec.serving.rfssId, linkName(rec.link), rec.link.peerId, call.sgid.netId, call.sgid.sysId,
@@ -1442,7 +1557,9 @@ uint8_t P25RoamingGroupCallService::homeArbitrate(ActionList& actions, HomeCall&
         // the interrupted talker is told; the other segments hear the old talk spurt end
         if (call.floorLocal) {
             queueDenied(actions, call.floorPeerId, call.sgid, call.floor.talker, GroupPttDeny::PREEMPTED);
-            m_denied[std::make_pair((uint64_t)call.floorPeerId, call.floor.streamId)] = nowMs;
+            if (call.floor.voiceStreamId != 0U) {
+                m_denied[std::make_pair((uint64_t)call.floorPeerId, call.floor.voiceStreamId)] = nowMs;
+            }
         }
         else {
             auto holder = call.segments.find(call.floorServing);
@@ -1515,9 +1632,9 @@ uint8_t P25RoamingGroupCallService::homeAdmission(const Spurt& request, const Gr
     return 0U;
 }
 
-/* Gets whether every segment of a confirmed call is established with RF resources available. */
+/* Gets whether RF resources are sufficient for a confirmed call. */
 
-bool P25RoamingGroupCallService::homeReady(const HomeCall& call)
+bool P25RoamingGroupCallService::homeReady(const HomeCall& call, const std::vector<uint32_t>& homeSites) const
 {
     // DVM policy for "a sufficient number of RFSSs" (BACA 6.6.1.3.1(1)): every serving RFSS invited or set up; a
     //  segment whose serving RFSS does not run the confirmed procedures never reports a change, so it counts as ready
@@ -1532,39 +1649,98 @@ bool P25RoamingGroupCallService::homeReady(const HomeCall& call)
         }
     }
 
+    // the group home's own sites take part as a co-located serving RFSS: each site holding a member of the group must
+    //  be able to grant a voice channel, by its host's last report; a site with no member holds nothing, and a host
+    //  that never reported counts as available, as at a serving FNE
+    for (uint32_t peerId : homeSites) {
+        auto it = m_hostRf.find(peerId);
+        if (it != m_hostRf.end() && !it->second) {
+            return false;
+        }
+    }
+
     return true;
 }
 
-/* Holds a PTT request of a confirmed call that has not started while RF resources are insufficient. */
+/* Finds the held request a new copy of a request repeats. */
 
-bool P25RoamingGroupCallService::homeConfirmHold(ActionList& actions, HomeCall& call, const HomeSegment& seg, uint64_t servingKey,
-    const Spurt& request, const GroupServiceProfile& profile, uint64_t nowMs)
+P25RoamingGroupCallService::ConfirmWaiter* P25RoamingGroupCallService::findWaiter(HomeCall& call, const ConfirmWaiter& waiter)
 {
-    if (profile.ccSetupTime == 0U || call.started) {
+    for (ConfirmWaiter& w : call.waiters) {
+        if (w.local != waiter.local) {
+            continue;
+        }
+
+        if (waiter.local ? (w.peerId == waiter.peerId && w.request.talker == waiter.request.talker) :
+            (w.serving == waiter.serving && w.request.streamId == waiter.request.streamId)) {
+            return &w;
+        }
+    }
+
+    return nullptr;
+}
+
+/* Tells a held requester that the decision is deferred. */
+
+void P25RoamingGroupCallService::homeWaitAnswer(ActionList& actions, const HomeCall& call, const ConfirmWaiter& waiter) const
+{
+    if (!waiter.local) {
+        // a single PTT Transmit Wait defers the decision (BACA 7.9.1(4))
+        auto seg = call.segments.find(waiter.serving);
+        if (seg != call.segments.end()) {
+            GroupCallMessage wait = buildHome(call, seg->second, NET_SUBFUNC::ROAM_GRP_PTT_WAIT);
+            wait.talker = waiter.request.talker;
+            wait.streamId = waiter.request.streamId;
+            queueSend(actions, seg->second.link, wait);
+        }
+        return;
+    }
+
+    // the site's control channel host queues its unit's request on air until the grant or denial (BACA 7.9.5 as the
+    //  group home applies it to its own site)
+    P25RoamingLink hostLink;
+    hostLink.peerId = waiter.peerId;
+    hostLink.upstream = false;
+    if (waiter.grantRequest && m_roaming->linkConfirmedGroup(hostLink)) {
+        GroupCallMessage wait;
+        wait.subFunc = NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT;
+        wait.sgid = call.sgid;
+        wait.talker = waiter.request.talker;
+        queueSend(actions, hostLink, wait);
+    }
+}
+
+/* Holds a floor request of a confirmed call that has not started while RF resources are insufficient. */
+
+bool P25RoamingGroupCallService::homeConfirmHold(ActionList& actions, HomeCall& call, const ConfirmWaiter& waiter, bool confirmedRequester,
+    const GroupServiceProfile& profile, const std::vector<uint32_t>& homeSites, uint64_t nowMs)
+{
+    // a call with no serving RFSS in it is the group's own sites only, with nothing to confirm
+    if (!call.confirmed || call.started || call.segments.empty()) {
         return false;
     }
 
-    // a request already held is answered with the same decision (BACA 7.9.1(3))
-    for (const ConfirmWaiter& w : call.waiters) {
-        if (w.serving == servingKey && w.request.streamId == request.streamId) {
-            GroupCallMessage wait = buildHome(call, seg, NET_SUBFUNC::ROAM_GRP_PTT_WAIT);
-            wait.talker = request.talker;
-            wait.streamId = request.streamId;
-            queueSend(actions, seg.link, wait);
-            return true;
+    // a request already held is answered with the same decision (BACA 7.9.1(3)); a talk spurt an own site's voice
+    //  started follows the voice stream its talker now sends
+    ConfirmWaiter* held = findWaiter(call, waiter);
+    if (held != nullptr) {
+        if (waiter.local && !waiter.grantRequest) {
+            held->request.voiceStreamId = waiter.request.voiceStreamId;
         }
+        homeWaitAnswer(actions, call, *held);
+        return true;
     }
 
     // A request the group would refuse is denied at once. A serving RFSS without the confirmed procedures would take
     //  no PTT_WAIT (it denies its own request on RequestTimeout), so its request is arbitrated as for an unconfirmed
-    //  group. An emergency request proceeds unconfirmed (BACA-B-1 3.8.5.6 lets either end set c-groupcalltype 0).
-    const bool emergency = (request.serviceOptions & ROAM_GRP_SVC_EMERGENCY) != 0U;
-    if (homeAdmission(request, profile) != 0U || !seg.confirmedCapable || emergency) {
+    //  group. An emergency request on a call set up confirmed is held like any other and preferred when the call
+    //  starts (BACA-B-1 6.6.1.2.2(8a), 7.9.1); only a call set up unconfirmed lets it proceed at once.
+    if (homeAdmission(waiter.request, profile) != 0U || !confirmedRequester) {
         return false;
     }
 
     // RF resources sufficient at the first request: granted at once (BACA 6.6.1.3.1(2))
-    if (!call.confirmWaiting && homeReady(call)) {
+    if (!call.confirmWaiting && homeReady(call, homeSites)) {
         return false;
     }
 
@@ -1577,29 +1753,41 @@ bool P25RoamingGroupCallService::homeConfirmHold(ActionList& actions, HomeCall& 
             (profile.ccSetupTime >= ROAM_GRP_CCSETUPT_INFINITE) ? 0U : (uint32_t)profile.ccSetupTime * ROAM_GRP_CCSETUPT_UNIT_MS);
     }
 
-    ConfirmWaiter waiter;
-    waiter.serving = servingKey;
-    waiter.request = request;
-    call.waiters.push_back(waiter);
+    if (waiter.local) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, PEER %u %s held for RF resources, sgid = $%05X.$%03X.$%04X, srcId = %u", waiter.peerId,
+            waiter.grantRequest ? "grant request" : "talk spurt", call.sgid.netId, call.sgid.sysId, call.sgid.groupId, waiter.request.talker.unitId);
+    }
 
-    // a single PTT Transmit Wait defers the decision (BACA 7.9.3(4))
-    GroupCallMessage wait = buildHome(call, seg, NET_SUBFUNC::ROAM_GRP_PTT_WAIT);
-    wait.talker = request.talker;
-    wait.streamId = request.streamId;
-    queueSend(actions, seg.link, wait);
+    call.waiters.push_back(waiter);
+    homeWaitAnswer(actions, call, waiter);
     return true;
+}
+
+/* Drops held requests and stops Tgchstartconfirmed once no request is held. */
+
+void P25RoamingGroupCallService::homeDropWaiters(HomeCall& call, const std::function<bool(const ConfirmWaiter&)>& match)
+{
+    for (auto w = call.waiters.begin(); w != call.waiters.end();) {
+        w = match(*w) ? call.waiters.erase(w) : std::next(w);
+    }
+
+    if (call.confirmWaiting && call.waiters.empty()) {
+        call.confirmWaiting = false;
+        call.confirmDeadlineMs = 0U;
+    }
 }
 
 /* Starts a confirmed call whose held requests may now be decided. */
 
-void P25RoamingGroupCallService::homeConfirmCheck(ActionList& actions, HomeCall& call, const GroupServiceProfile& profile, uint64_t nowMs)
+void P25RoamingGroupCallService::homeConfirmCheck(ActionList& actions, HomeCall& call, const GroupServiceProfile& profile,
+    const std::vector<uint32_t>& homeSites, uint64_t nowMs)
 {
     if (!call.confirmWaiting) {
         return;
     }
 
     const bool expired = call.confirmDeadlineMs != 0U && nowMs >= call.confirmDeadlineMs;
-    const bool ready = homeReady(call);
+    const bool ready = homeReady(call, homeSites);
     if (!ready && !expired && !call.started) {
         return;
     }
@@ -1617,7 +1805,7 @@ void P25RoamingGroupCallService::homeConfirmCheck(ActionList& actions, HomeCall&
     //  grants it as well (BACA 6.6.1.3.1(3b))
     size_t best = waiters.size();
     for (size_t i = 0U; i < waiters.size(); i++) {
-        if (call.segments.find(waiters[i].serving) == call.segments.end()) {
+        if (!waiters[i].local && call.segments.find(waiters[i].serving) == call.segments.end()) {
             continue;
         }
         if (best == waiters.size() || precedence(waiters[i].request.serviceOptions, waiters[best].request.serviceOptions) > 0) {
@@ -1626,16 +1814,43 @@ void P25RoamingGroupCallService::homeConfirmCheck(ActionList& actions, HomeCall&
     }
 
     for (size_t i = 0U; i < waiters.size(); i++) {
-        auto seg = call.segments.find(waiters[i].serving);
+        const ConfirmWaiter& w = waiters[i];
+        if (w.local) {
+            const uint8_t reason = (i == best) ? homeArbitrate(actions, call, w.request, true, w.peerId, 0U, profile, nowMs) :
+                (uint8_t)GroupPttDeny::BUSY;
+            if (reason != 0U) {
+                // the site denies its unit; a talk spurt its voice started is dropped from now on
+                LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, PEER %u held request denied, reason = %u, sgid = $%05X.$%03X.$%04X, srcId = %u",
+                    w.peerId, reason, call.sgid.netId, call.sgid.sysId, call.sgid.groupId, w.request.talker.unitId);
+                queueDenied(actions, w.peerId, call.sgid, w.request.talker, reason);
+                if (!w.grantRequest) {
+                    m_denied[std::make_pair((uint64_t)w.peerId, w.request.voiceStreamId)] = nowMs;
+                }
+            }
+            else if (w.grantRequest) {
+                // the site's grant request is granted now as it would have been at once
+                P25RoamingGroupCallHost* callHost = m_callHost;
+                const uint32_t peerId = w.peerId;
+                const SGID sgid = call.sgid;
+                const SUID talker = w.request.talker;
+                const uint8_t svc = w.request.serviceOptions;
+                actions.push_back([callHost, peerId, sgid, talker, svc]() {
+                    callHost->groupHomeRequestGranted(peerId, sgid, talker, svc);
+                });
+            }
+            continue;
+        }
+
+        auto seg = call.segments.find(w.serving);
         if (seg == call.segments.end()) {
             continue;
         }
 
-        const uint8_t reason = (i == best) ? homeArbitrate(actions, call, waiters[i].request, false, 0U, waiters[i].serving, profile, nowMs) :
+        const uint8_t reason = (i == best) ? homeArbitrate(actions, call, w.request, false, 0U, w.serving, profile, nowMs) :
             (uint8_t)GroupPttDeny::BUSY;
         GroupCallMessage rsp = buildHome(call, seg->second, (reason == 0U) ? NET_SUBFUNC::ROAM_GRP_PTT_GRANT : NET_SUBFUNC::ROAM_GRP_PTT_DENY);
-        rsp.talker = waiters[i].request.talker;
-        rsp.streamId = waiters[i].request.streamId;
+        rsp.talker = w.request.talker;
+        rsp.streamId = w.request.streamId;
         rsp.reason = reason;
         queueSend(actions, seg->second.link, rsp);
     }
@@ -1688,12 +1903,7 @@ void P25RoamingGroupCallService::homeDropSegment(ActionList& actions, HomeCall& 
     }
 
     // a request held for the segment goes with it
-    for (auto w = call.waiters.begin(); w != call.waiters.end();) {
-        w = (w->serving == servingKey) ? call.waiters.erase(w) : std::next(w);
-    }
-    if (call.confirmWaiting && call.waiters.empty()) {
-        call.confirmWaiting = false;
-    }
+    homeDropWaiters(call, [servingKey](const ConfirmWaiter& w) { return !w.local && w.serving == servingKey; });
 
     call.segments.erase(it);
 }
@@ -1853,8 +2063,10 @@ void P25RoamingGroupCallService::handleServing(ActionList& actions, const P25Roa
         break;
     case NET_SUBFUNC::ROAM_GRP_PTT_WAIT:
         // The group home deferred its decision: no more requests and no RequestTimeout, but WaitTimeout (BACA 7.9.5).
-        //  A grant request's host is told, so that it holds its unit's request queued.
-        if (seg.confirmed && req.active && req.sent && !req.granted && req.streamId == msg.streamId) {
+        //  A grant request's host is told, so that it holds its unit's request queued. Any segment over a link with the
+        //  confirmed procedures takes it, including one this FNE set up unconfirmed for an emergency, which a group
+        //  home may still process as confirmed (BACA-B-1 6.6.1.2.2(8a)).
+        if (m_roaming->linkConfirmedGroup(ingress) && req.active && req.sent && !req.granted && req.streamId == msg.streamId) {
             if (!req.waiting) {
                 LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, PTT request held by the group home, sgid = $%05X.$%03X.$%04X, srcId = %u",
                     seg.sgid.netId, seg.sgid.sysId, seg.sgid.groupId, req.talker.unitId);
@@ -1991,11 +2203,16 @@ bool P25RoamingGroupCallService::servingStart(ActionList& actions, const SGID& s
 
         // g-ccsetupT gives the confirmed flag (BACA 3.8.5.6). Over a link that negotiated the confirmed procedures the
         //  setup carries the real RF resource state of this FNE's hosts (BACA 6.6.1.2.1(4)); otherwise RF is always
-        //  reported available.
-        seg.confirmed = reg.profile.ccSetupTime != 0U && m_roaming->linkConfirmedGroup(homeLink);
+        //  reported available. DVM keeps no group emergency state, so an emergency request stands for the group's
+        //  active emergency condition: over such a link this FNE then elects an unconfirmed call, so that the
+        //  emergency proceeds without waiting (BACA-B-1 6.6.1.1, 6.6.1.2.1(2), 3.8.5.6).
+        const bool confirmedGroup = reg.profile.ccSetupTime != 0U;
+        const bool negotiated = m_roaming->linkConfirmedGroup(homeLink);
+        const bool electUnconfirmed = confirmedGroup && negotiated && (request.serviceOptions & ROAM_GRP_SVC_EMERGENCY) != 0U;
+        seg.confirmed = confirmedGroup && negotiated && !electUnconfirmed;
         seg.rfReported = seg.confirmed ? servingRfAvailable(reg) : true;
         GroupCallMessage setup = buildServing(seg, serving, NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
-        setup.flags = (seg.rfReported ? ROAM_GRP_CALL_FLAG_RF_AVAILABLE : 0U) | ((reg.profile.ccSetupTime != 0U) ? ROAM_GRP_CALL_FLAG_CONFIRMED : 0U);
+        setup.flags = (seg.rfReported ? ROAM_GRP_CALL_FLAG_RF_AVAILABLE : 0U) | ((confirmedGroup && !electUnconfirmed) ? ROAM_GRP_CALL_FLAG_CONFIRMED : 0U);
         setup.serviceOptions = request.serviceOptions;
         LogInfoEx(LOG_MASTER, "P25 ROAMING GROUP CALL, segment setup to %s %u, sgid = $%05X.$%03X.$%04X, segmentId = %08X, srcId = %u",
             linkName(homeLink), homeLink.peerId, sgid.netId, sgid.sysId, sgid.groupId, seg.segmentId, request.talker.unitId);
@@ -2264,8 +2481,8 @@ void P25RoamingGroupCallService::handleRejected(ActionList& actions, const P25Ro
 /* Maps a voice frame of a group homed here. */
 
 GroupVoiceRoute::E P25RoamingGroupCallService::homeVoice(const GroupVoiceFrame& frame, const GroupServiceProfile& profile,
-    const std::vector<P25RoamingService::GroupHomeRecord>& registered, const RfssIdentity& own, uint64_t nowMs, GroupVoiceDecision& decision,
-    ActionList& actions)
+    const std::vector<P25RoamingService::GroupHomeRecord>& registered, const std::vector<uint32_t>& homeSites, const RfssIdentity& own,
+    uint64_t nowMs, GroupVoiceDecision& decision, ActionList& actions)
 {
     const uint64_t key = frame.sgid.pack();
     auto it = m_homeCalls.find(key);
@@ -2312,16 +2529,33 @@ GroupVoiceRoute::E P25RoamingGroupCallService::homeVoice(const GroupVoiceFrame& 
             return GroupVoiceRoute::FORWARD;
         }
 
+        // the home originates the call; for an emergency talk spurt it elects an unconfirmed call (BACA-B-1 6.6.1.1)
         homeCreate(frame.sgid, allocateId(), own, frame.serviceOptions, nowMs);
         it = m_homeCalls.find(key);
-        homeInvite(actions, it->second, registered, profile, nowMs);
+        it->second.confirmed = profile.ccSetupTime != 0U && (frame.serviceOptions & ROAM_GRP_SVC_EMERGENCY) == 0U;
+        homeInvite(actions, it->second, registered, nowMs);
     }
 
+    // The talk spurt a site's grant request started holds the floor under a stream ID allocated here, and its voice is
+    //  matched by its talker until the first frame names the host's own stream. A talk spurt the voice started keeps
+    //  the voice stream ID as before.
     HomeCall& call = it->second;
     const std::pair<uint64_t, uint32_t> deniedKey((uint64_t)frame.ingress.peerId, frame.streamId);
-    const bool holding = call.floorBusy && call.floorLocal && call.floorPeerId == frame.ingress.peerId && call.floor.streamId == frame.streamId;
+    const bool holding = call.floorBusy && call.floorLocal && call.floorPeerId == frame.ingress.peerId &&
+        ((call.floor.voiceStreamId == 0U) ? call.floor.talker == frame.talker : call.floor.voiceStreamId == frame.streamId);
+    if (holding && call.floor.voiceStreamId == 0U) {
+        call.floor.voiceStreamId = frame.streamId;
+    }
+
     if (!holding) {
         if (frame.terminator) {
+            // a talk spurt held for a confirmed call that ends before the start is no longer held
+            const uint32_t peerId = frame.ingress.peerId;
+            const uint32_t streamId = frame.streamId;
+            homeDropWaiters(call, [peerId, streamId](const ConfirmWaiter& w) {
+                return w.local && !w.grantRequest && w.peerId == peerId && w.request.voiceStreamId == streamId;
+            });
+
             // the end of a talk spurt that never held the floor reaches only the home's own sites
             decision.deliverLocal = !call.floorBusy;
             return decision.deliverLocal ? GroupVoiceRoute::FORWARD : GroupVoiceRoute::DROP;
@@ -2334,8 +2568,21 @@ GroupVoiceRoute::E P25RoamingGroupCallService::homeVoice(const GroupVoiceFrame& 
         Spurt req;
         req.talker = frame.talker;
         req.streamId = frame.streamId;
+        req.voiceStreamId = frame.streamId;
         req.serviceOptions = frame.serviceOptions;
         req.lastVoiceMs = nowMs;
+
+        // A talker at one of the home's own sites is held as one at a serving RFSS while a confirmed call waits for RF
+        //  resources (BACA 6.6.1.1); its voice is dropped until the call starts. A site's own control channel granted
+        //  it without the group home, so the site is told only if the talk spurt is denied.
+        ConfirmWaiter waiter;
+        waiter.local = true;
+        waiter.peerId = frame.ingress.peerId;
+        waiter.request = req;
+        if (homeConfirmHold(actions, call, waiter, true, profile, homeSites, nowMs)) {
+            return GroupVoiceRoute::DROP;
+        }
+
         const uint8_t reason = homeArbitrate(actions, call, req, true, frame.ingress.peerId, 0U, profile, nowMs);
         if (reason != 0U) {
             LogWarning(LOG_MASTER, "P25 ROAMING GROUP CALL, PEER %u talk spurt denied, reason = %u, sgid = $%05X.$%03X.$%04X, srcId = %u",
@@ -2356,7 +2603,7 @@ GroupVoiceRoute::E P25RoamingGroupCallService::homeVoice(const GroupVoiceFrame& 
             GroupVoiceHop hop;
             hop.link = seg.second.link;
             hop.linkIsFne = true;
-            hop.streamId = frame.streamId;
+            hop.streamId = call.floor.streamId;
             decision.hops.push_back(hop);
         }
     }

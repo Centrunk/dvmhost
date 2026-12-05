@@ -1333,6 +1333,34 @@ bool TagP25Data::processGrantReq(uint32_t srcId, uint32_t dstId, bool unitToUnit
         }
     }
 
+    // A confirmed group homed here holds the first grant request of a call until RF resources are sufficient
+    //  (BACA 6.6.1.1); group call control then grants it (writeGroupHomeRequestGranted()) or denies it. A request that
+    //  finds the group granted, or no confirmed call to start, is granted here as before.
+    if (!unitToUnit && m_network->m_roamingConfig.enabled() && m_network->m_roamingGroupCall != nullptr &&
+        !m_network->m_globalAff->isGranted(dstId)) {
+        roaming::SGID sgid;
+        sgid.netId = m_network->m_roamingConfig.netId();
+        sgid.sysId = m_network->m_roamingConfig.sysId();
+        sgid.groupId = dstId;
+
+        roaming::SUID requester;
+        requester.netId = roamingSrc ? netId : sgid.netId;
+        requester.sysId = roamingSrc ? sysId : sgid.sysId;
+        requester.unitId = srcId;
+
+        uint32_t ccPeerId = peerId;
+        TrafficNetwork::PeerConnectionPtr connection = m_network->findPeer(peerId);
+        if (connection != nullptr && connection->ccPeerId() > 0U)
+            ccPeerId = connection->ccPeerId();
+
+        const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const uint8_t groupOptions = serviceOptions & (roaming::ROAM_GRP_SVC_EMERGENCY | roaming::ROAM_GRP_SVC_PROTECTED |
+            roaming::ROAM_GRP_SVC_PRIORITY_MASK);
+        if (m_network->m_roamingGroupCall->homeGrantRequest(ccPeerId, sgid, requester, groupOptions, now)) {
+            return true;
+        }
+    }
+
     // a private call remains one grant when either participant retries or
     // becomes the next talker; group calls retain destination-only ownership
     uint32_t grantOwner = dstId;

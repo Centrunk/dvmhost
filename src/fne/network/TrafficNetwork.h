@@ -636,6 +636,22 @@ namespace network
              * @param serviceOptions Service options of the talk spurt.
              */
             void groupHomeFloorGranted(const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions) override;
+            /**
+             * @brief Grants a grant request of one of this system's sites on a group homed here that group call control
+             *  held for a confirmed call, as the request would have been granted at once.
+             * @param peerId Host peer ID of the site (its control channel host).
+             * @param sgid Group homed in this system.
+             * @param talker Talker.
+             * @param serviceOptions Service options of the request.
+             */
+            void groupHomeRequestGranted(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions) override;
+            /**
+             * @brief Gets the host peers of this system's sites (never neighbor FNEs or links to another system) holding
+             *  at least one affiliation to a group homed here, by a unit of this system or a roamer.
+             * @param groupId Group ID of a group homed in this system.
+             * @returns std::vector<uint32_t> Host peer IDs.
+             */
+            std::vector<uint32_t> groupHomeSites(uint32_t groupId) override;
 
         private:
             TrafficNetwork* m_network;

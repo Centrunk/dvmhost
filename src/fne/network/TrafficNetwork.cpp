@@ -2613,6 +2613,51 @@ void TrafficNetwork::RoamingGroupCallAdapter::groupHomeFloorGranted(const roamin
     }
 }
 
+/* Grants a grant request of one of this system's sites that group call control held for a confirmed call. */
+
+void TrafficNetwork::RoamingGroupCallAdapter::groupHomeRequestGranted(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker,
+    uint8_t serviceOptions)
+{
+    if (m_network->m_tagP25 != nullptr) {
+        m_network->m_tagP25->writeGroupHomeRequestGranted(peerId, sgid, talker, serviceOptions);
+    }
+}
+
+/* Gets the host peers of this system's sites holding at least one affiliation to a group homed here. */
+
+std::vector<uint32_t> TrafficNetwork::RoamingGroupCallAdapter::groupHomeSites(uint32_t groupId)
+{
+    std::set<uint32_t> sites;
+    for (const auto& peer : m_network->peersSnapshot()) {
+        if (peer.second == nullptr || peer.second->peerClass() == PEER_CONN_CLASS_NEIGHBOR) {
+            continue;
+        }
+
+        // a link to another system takes part in the call as a segment, not as a site
+        P25RoamingLink link;
+        link.peerId = peer.first;
+        link.upstream = false;
+        uint32_t netId = 0U, sysId = 0U;
+        if (m_network->m_roaming != nullptr && m_network->m_roaming->foreignSystem(link, netId, sysId)) {
+            continue;
+        }
+
+        std::shared_ptr<fne_lookups::AffiliationLookup> aff = m_network->getPeerAffiliations(peer.first);
+        if (aff != nullptr && aff->hasGroupAff(groupId)) {
+            sites.insert(peer.first);
+        }
+    }
+
+    // a roamer's affiliation is held with its SUID registration
+    for (const fne_lookups::P25ForeignAffiliationLookup::Entry& entry : m_network->m_foreignAffiliations.snapshot()) {
+        if (entry.registered && entry.talkgroup == groupId && entry.peerId != 0U) {
+            sites.insert(entry.peerId);
+        }
+    }
+
+    return std::vector<uint32_t>(sites.begin(), sites.end());
+}
+
 /* Gets the local talkgroup a unit at a host is affiliated to. */
 
 uint32_t TrafficNetwork::RoamingSuppDataAdapter::localGroupAffiliation(uint32_t peerId, const roaming::SUID& suid, bool own)

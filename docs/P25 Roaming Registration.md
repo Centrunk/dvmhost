@@ -1414,42 +1414,82 @@ with only the RF-available flag, so the home treats that serving as an unconfirm
 A group whose group home lists it in `p25RoamingConfirmedGroups` has a g-ccsetupT that is not zero
 in the group service profile the home gives each serving registration. A serving honours the value
 it receives; it has no setting of its own. The procedures follow TIA-102.BACA-B 6.6 (6.6.1.3.1
-for the home's start decision), 3.8.1.7 (g-ccsetupT), 3.8.5.2 (c-resavail) and 7.9.3 to 7.10.2 (the
-PTT transmit wait and its timers). A group with setup time 0, or a link without the procedures, keeps
-the unconfirmed call byte for byte.
+for the home's start decision), 3.8.5.2 (c-resavail) and 7.9.1 to 7.10.2 (the PTT transmit wait and
+its timers), TIA-102.BACA-B-1 6.6.1.1, 6.6.1.2 and 3.8.5.6 (the confirmed call, its emergency
+exception and c-groupcalltype), and TIA-102.BACA-B-2 3.8.1.7 (g-ccsetupT). A group with setup time 0,
+or a link without the procedures, keeps the unconfirmed call byte for byte.
 
 | TIA-102.BACA-B | Here |
 | --- | --- |
-| g-ccsetupT (3.8.1.7) | Group service profile field, in tenths of a second; 32767 is no limit. |
+| g-ccsetupT (BACA-B-2 3.8.1.7) | Group service profile field: 0 unconfirmed, 1 - 32766 the setup time in tenths of a second, 32767 confirmed with no limit. A larger value is refused in configuration and on the wire. |
+| c-groupcalltype (BACA-B-1 3.8.5.6) | Confirmed flag of `GRP_CALL_SETUP`. The group home's flag decides the call; either end may clear it for an emergency talk spurt (see below). |
 | c-resavail in the serving's INVITE or its 200 OK (3.8.5.2) | RF-available flag of the serving's `GRP_CALL_SETUP`, or of its successful `GRP_CALL_RESULT`, sent with the confirmed flag. |
 | Re-INVITE with a changed c-resavail (6.6.1.3.1, 6.6.3) | `GRP_CALL_MODIFY` from the serving, acknowledged hop by hop with `GRP_CALL_MODIFY_ACK`. |
-| Tgchstartconfirmed (6.6.1.3.1) | Started at the group home by the first PTT request it cannot grant at once, set to g-ccsetupT x 100 ms (none for 32767). |
-| PTT Transmit Wait (7.9.3) | `GRP_PTT_WAIT` to the requesting serving; one per request, and again for each repeat of it. |
+| Tgchstartconfirmed (6.6.1.3.1) | Started at the group home by the first floor request it cannot grant at once, set to g-ccsetupT x 100 ms (none for 32767). |
+| PTT Transmit Wait (7.9.1) | `GRP_PTT_WAIT` to the requesting serving; one per request, and again for each repeat of it. A grant request at one of the home's own sites gets `GRP_HOST_FLOOR_WAIT` instead. |
 | WaitTimeout (7.9.5, 7.10.2, Annex B) | 5 s at the serving after a wait; the request is repeated when it expires, while Trequest and RequestTimeout are stopped. |
 | Queued response on air (TIA-102.AABD-B 7.1.2) | `QUE_RSP` with reason `$40` (resource not available) for the group voice service, aired by the requester's control channel host on `GRP_HOST_FLOOR_WAIT`. |
 
 Group home:
 
-- Every segment must be established, and every segment that negotiated the procedures and set the
-  confirmed flag must report RF available. A segment of a serving without the procedures counts as
-  ready once established.
-- At the first PTT request of a call: when every segment is ready, the floor is decided at once, as
-  for an unconfirmed call. Otherwise Tgchstartconfirmed starts and the requester receives
-  `GRP_PTT_WAIT`. When the last segment becomes ready (a result, a new setup or a modification), or
-  Tgchstartconfirmed expires, the waiting request with the highest precedence (emergency, then
-  priority level, then arrival) is decided as a first request would be and every other waiting
-  request is denied busy. A segment that leaves drops its waiting requests; a PTT end drops that
-  talker's.
-- Once a talk spurt has been granted the call has started and later requests are decided at once.
-- An emergency request, and a request from a serving without the procedures, are decided at once.
+- RF resources are sufficient ("a sufficient number of RFSSs", 6.6.1.3.1 (1)) when every segment is
+  established, every segment that negotiated the procedures and set the confirmed flag reports RF
+  available, and every one of the home's own sites that holds a member of the group (a unit of this
+  system or a roamer affiliated there) can grant a voice channel by its host's last
+  `GRP_HOST_RF_STATUS`. A segment of a serving without the procedures counts as ready once
+  established; a site that holds no member is not counted; a host that never reported counts as
+  available, as at a serving FNE. A call with no segment (no serving registered elsewhere) is the
+  group's own sites only and is not held.
+- The home's own sites take part as a serving RFSS co-located with the home, and a talker there is
+  held like a talker at a serving (6.6.1.1, where the originating RFSS may be the home). A grant
+  request from a site whose control channel asks the FNE (a non-authoritative control channel)
+  sets the call up and invites every registered serving; while RF resources are insufficient the
+  request is held and the site's host receives `GRP_HOST_FLOOR_WAIT` naming the group and the talker
+  (an own unit by this system's identity, a roamer by its home identity), and airs `QUE_RSP`. When
+  the call starts the request is granted as it would have been at once (the group voice grant to
+  every peer); if another request is preferred it is denied busy and the host denies its unit. A
+  site whose control channel grants on its own (authoritative) has no request at the FNE: its
+  talker is held at its first voice, the voice is dropped until the call starts, and a denial ends
+  the talker on RF.
+- At the first floor request of a call: when RF resources are sufficient, the floor is decided at
+  once, as for an unconfirmed call. Otherwise Tgchstartconfirmed starts and the requester is told to
+  wait. When RF resources become sufficient (a result, a new setup, a modification, a site host's
+  report, or a segment leaving), or Tgchstartconfirmed expires (the home then grants, 6.6.1.3.1 (3b)),
+  the waiting request with the highest precedence (emergency, then priority level, then arrival) is
+  decided as a first request would be and every other waiting request is denied busy (7.9.1). A
+  later request while the call is held is held as well, and a repeat of a held request is told to
+  wait again. A segment that leaves drops its waiting requests, a site host that leaves drops its
+  own, and a PTT end or a terminator drops that talker's. A call that waits does not hang up.
+- Once a talk spurt has been granted the call has started and later requests are decided at once:
+  DVM takes the option of 6.6.1.3.1 (4) not to re-check RF resources.
+- A request from a serving without the procedures is decided at once.
 - A modification is applied only from the segment's own link and only when its sequence is newer;
   it is acknowledged either way.
 
+Emergency (TIA-102.BACA-B-1 6.6.1.1, 6.6.1.2.1 (2), 6.6.1.2.2 (8), 3.8.5.6): DVM keeps no group
+emergency state, so a talk spurt with the emergency service option stands for the group's active
+emergency condition, and DVM takes the permitted choice to set such a call up unconfirmed so that the
+emergency proceeds without waiting:
+
+- A serving FNE whose emergency talk spurt starts a new segment over a link with the procedures
+  clears the confirmed flag in its `GRP_CALL_SETUP` and does not hold. Over a link without the
+  procedures the setup keeps its bytes as before.
+- A group home that receives such a setup, or whose own site's emergency talk spurt starts the call,
+  sets the call up unconfirmed: its setups to every other serving carry no confirmed flag, and no
+  request of the call is held.
+- An emergency request on a call already set up confirmed and still waiting is held like any other
+  and preferred when the call starts.
+- A serving FNE takes `GRP_PTT_WAIT` on any segment over a link with the procedures, including one it
+  set up unconfirmed, since a group home may still process the call as confirmed (6.6.1.2.2 (8)(a)).
+
 Serving FNE:
 
-- RF is available unless a control channel host holding the group last reported (with
-  `GRP_HOST_RF_STATUS`) that it cannot grant a voice channel. A host that never reported counts as
-  available.
+- RF is available unless a control channel host holding a member of the group last reported (with
+  `GRP_HOST_RF_STATUS`) that it cannot grant a voice channel. A host without a member of the group
+  is not counted, so a busy site elsewhere does not hold the call; a host that never reported counts
+  as available. When some sites holding members have a channel and others do not (partial
+  availability), the FNE reports RF unavailable: the call waits until every such site can carry it
+  or Tgchstartconfirmed expires.
 - A change while the segment is established is sent as `GRP_CALL_MODIFY` with the next sequence
   number.
 - On `GRP_PTT_WAIT` the FNE stops repeating the request and starts WaitTimeout; when the request came
@@ -1457,9 +1497,18 @@ Serving FNE:
   the talker.
 
 Control channel host: the host sends `GRP_HOST_RF_STATUS` once the FNE confirmed the procedures, again
-on each change of voice channel availability, and every 10 s. On `GRP_HOST_FLOOR_WAIT` for a group
-grant request it is waiting on, it airs `QUE_RSP` and restarts its 12 s answer timer; the grant or
-denial follows as for an unconfirmed call.
+on each change of voice channel availability, and every 10 s. A dedicated control channel reports a
+free voice channel in its pool. A control channel host that also carries voice on its one RF channel
+(not dedicated) reports available only while that channel also carries no RF or network traffic, as
+it would refuse a grant then; the talkgroup hang is not counted, since it refuses only another group.
+On `GRP_HOST_FLOOR_WAIT` for a group grant request it is waiting on, it airs `QUE_RSP` and restarts
+its 12 s answer timer; the grant or denial follows as for an unconfirmed call. On
+`GRP_HOST_FLOOR_WAIT` naming a talkgroup of its own system, which its FNE holds as the group home, it
+airs `QUE_RSP` for that unit (a roamer by its WUID; a roamer not registered here is not aired); the
+grant or denial follows as for any own talkgroup.
+
+A conventional host does not offer unit call control at login, so it cannot negotiate the confirmed
+procedures and sends no `GRP_HOST_RF_STATUS`; its site counts as available.
 
 ### Voice on the network
 
@@ -1665,12 +1714,12 @@ Limitations:
 | Heartbeat | 7.8.1, 7.9.10 | No heartbeat; segments idle for 40 s (four heartbeat periods) end. |
 | Mute and unmute | 7.9.8, 7.9.9 | Not supported. |
 | Losing audio | 7.9.1 | Voice before the grant is dropped, not kept. |
-| Re-checking RF at later requests | 6.6.1.3.1 (4) | Once a confirmed call has granted a talk spurt, later requests are decided at once. |
-| Group home's own sites in the confirmed decision | 6.6.1.3.1 | Only segments of other systems are waited for; the home's own control channel hosts' RF is not. |
-| Home talker of a confirmed call | 6.6.1.1 | A talker at one of the group home's own sites is granted at its first voice, as before; it is not held. |
-| Re-INVITE from the home, crossing re-INVITEs | 6.6.3.2, 6.6.3.3 | Only the serving sends a modification; the sequence number orders crossing copies. |
-| Tgchconfirmsip | 6.6.4 | Not run; the 40 s idle timer ends segments. |
-| RF availability per group | 3.8.5.2 | A host reports whether it can grant any voice channel, not one per group. |
+| Re-checking RF at later requests | 6.6.1.3.1 (4) | A permitted choice: once a confirmed call has granted a talk spurt, later requests are decided at once. |
+| Queued response at an authoritative home site | 6.6.1.1 | A control channel that grants on its own grants before the FNE sees the talker; the talker is held at the FNE with its voice dropped, but no `QUE_RSP` is aired. |
+| Re-INVITE from the home, crossing re-INVITEs | 6.6.3.2, 6.6.3.3 | SIP dialog mechanics: only the serving sends a modification, and the sequence number orders crossing copies; the home never modifies, so the 491 backoff and the INVITE-over-re-INVITE rule have nothing to act on. |
+| Tgchconfirmsip | 6.6.4 | SIP and RTP session mechanics (a Type 2 SDP when no RTP session exists); not run, and the 40 s idle timer ends segments. |
+| RF availability per group from a host | 3.8.5.2 | A host reports whether it can grant any voice channel; the FNE makes it per group by counting only hosts with a member of the group. |
+| Conventional site RF status | 6.6.1.2.1 (4) | A conventional host cannot negotiate the procedures and reports nothing; its site counts as available. |
 | Vocoder modes | 7.7 | Not negotiated. |
 | Election time | 7.9.1 | Telection is 0; the first request is granted. |
 | TEndLoss, TFirstPacketTime | 7.9.7 | A granted talk spurt with no voice for 5 s, or 1 s after its last voice, ends. |
