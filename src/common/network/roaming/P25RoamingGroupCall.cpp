@@ -72,6 +72,8 @@ uint32_t P25RoamingGroupCall::messageLength(uint8_t subFunc)
         return MSG_ROAM_GRP_PTT_END_LEN;
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE:
         return MSG_ROAM_GRP_CALL_RELEASE_LEN;
+    case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK:
+        return MSG_ROAM_GRP_CALL_RELEASE_ACK_LEN;
     default:
         return 0U;
     }
@@ -127,6 +129,7 @@ uint32_t P25RoamingGroupCall::encode(const GroupCallMessage& msg, uint8_t* buffe
     }
     break;
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE:
+    case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK:
         buffer[23U] = msg.scope;                                                    // Scope
         buffer[24U] = msg.reason;                                                   // Reason
         break;
@@ -201,6 +204,7 @@ RoamDecode::E P25RoamingGroupCall::decode(uint8_t subFunc, const uint8_t* data, 
         }
         break;
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE:
+    case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK:
         // the scope selects what ends and stays strict; the reason is informational, so an undefined one still ends
         //  the segment or call
         out.scope = data[23U];
@@ -279,6 +283,7 @@ bool P25RoamingGroupCall::validate(const GroupCallMessage& msg)
     case NET_SUBFUNC::ROAM_GRP_PTT_END:
         return (zeroTalker || P25Roaming::validParty(msg.talker)) && msg.streamId != 0U;
     case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE:
+    case NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK:
         return msg.scope <= GroupReleaseScope::CALL && msg.reason <= GroupReleaseReason::NO_MEMBERS;
     default:
         return false;

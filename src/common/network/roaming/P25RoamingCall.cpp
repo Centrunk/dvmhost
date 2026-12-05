@@ -66,6 +66,8 @@ uint32_t P25RoamingCall::messageLength(uint8_t subFunc)
         return MSG_ROAM_CALL_CONFIRM_LEN;
     case NET_SUBFUNC::ROAM_CALL_RELEASE:
         return MSG_ROAM_CALL_RELEASE_LEN;
+    case NET_SUBFUNC::ROAM_CALL_RELEASE_ACK:
+        return MSG_ROAM_CALL_RELEASE_ACK_LEN;
     default:
         return 0U;
     }
@@ -110,6 +112,7 @@ uint32_t P25RoamingCall::encode(const CallMessage& msg, uint8_t* buffer, uint32_
         buffer[32U] = msg.flags;                                                    // Flags
         break;
     case NET_SUBFUNC::ROAM_CALL_RELEASE:
+    case NET_SUBFUNC::ROAM_CALL_RELEASE_ACK:
         buffer[32U] = msg.direction;                                                // Direction
         buffer[33U] = msg.reason;                                                   // Reason
         break;
@@ -173,6 +176,7 @@ RoamDecode::E P25RoamingCall::decode(uint8_t subFunc, const uint8_t* data, uint3
         out.flags = data[32U];
         break;
     case NET_SUBFUNC::ROAM_CALL_RELEASE:
+    case NET_SUBFUNC::ROAM_CALL_RELEASE_ACK:
         // the direction selects the side the release tears down and stays strict; the reason is informational, so an
         //  undefined one still ends the call
         out.direction = data[32U];
@@ -255,6 +259,7 @@ bool P25RoamingCall::validate(const CallMessage& msg)
     case NET_SUBFUNC::ROAM_CALL_CONFIRM:
         return (msg.flags & ~CONFIRM_FLAGS_DEFINED) == 0U;
     case NET_SUBFUNC::ROAM_CALL_RELEASE:
+    case NET_SUBFUNC::ROAM_CALL_RELEASE_ACK:
         return msg.direction <= CallReleaseDir::TOWARD_CALLING && msg.reason <= CallReleaseReason::ROAMED;
     default:
         return false;

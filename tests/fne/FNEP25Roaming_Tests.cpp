@@ -2748,9 +2748,11 @@ TEST_CASE("FNE forwards unit-to-unit voice of a roaming call only along the call
     release.direction = CallReleaseDir::TOWARD_CALLED;
     release.reason = CallReleaseReason::NORMAL;
     out = control(siteB, release);
-    REQUIRE(out.size() == 1U);
-    CHECK(out[0U].peerId == U2U_LINK_911);
-    CHECK(out[0U].subFunction == NET_SUBFUNC::ROAM_CALL_RELEASE);
+    REQUIRE(out.size() == 2U);
+    CHECK(out[0U].peerId == siteB.peerId);
+    CHECK(out[0U].subFunction == NET_SUBFUNC::ROAM_CALL_RELEASE_ACK);
+    CHECK(out[1U].peerId == U2U_LINK_911);
+    CHECK(out[1U].subFunction == NET_SUBFUNC::ROAM_CALL_RELEASE);
     CHECK(harness.traffic.roamingCall()->callCount() == 0U);
     CHECK(voice(privateLdu1(U2U_OWN, U2U_OWN_2, 0U, 0U, 0x00U), U2U_SITE_B, 0x3005U).empty());
 

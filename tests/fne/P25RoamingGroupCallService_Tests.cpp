@@ -1246,7 +1246,7 @@ TEST_CASE("Group home retransmits a lost invitation, and gives up as before when
     }
 }
 
-TEST_CASE("Group call release lost behind a transit FNE is repeated along the same route; a copy from another link is refused",
+TEST_CASE("Group call release lost behind a transit FNE is retransmitted hop by hop until acknowledged; a copy from another link is not relayed",
     "[p25][fne][roaming][grpcall][transit][retransmit]")
 {
     Net net;
@@ -1293,14 +1293,22 @@ TEST_CASE("Group call release lost behind a transit FNE is repeated along the sa
     CHECK(FNETestHooks::groupCallTransitSegmentCount(transit.calls) == 0U);
     CHECK(s1.calls.servingSegmentCount() == 1U);
 
-    // the group home's repeat is relayed again with the bytes of the first relay, and the serving FNE ends its segment
+    // the transit FNE acknowledged the group home's release, so the group home sends no copy
+    const P25RoamingLink s1Up = { 2101U, true };
+    CHECK(count(home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, homeToTransit) == 1U);
+    CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, transitUp) == 1U);
+    CHECK(sends(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, transitUp)[0U] == sends(home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, homeToTransit)[0U]);
+
+    // the transit FNE retransmits its own relay with the same bytes; the serving FNE ends its segment and acknowledges
     advance(net, ROAM_RETRANSMIT_T1_MS);
     CHECK(s1.calls.servingSegmentCount() == 0U);
     const std::vector<std::vector<uint8_t>> relayed = sends(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, transitToS1);
     REQUIRE(relayed.size() == 2U);
     CHECK(relayed[1U] == relayed[0U]);
+    REQUIRE(count(s1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, s1Up) == 1U);
+    CHECK(sends(s1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, s1Up)[0U] == relayed[1U]);
 
-    // the same release arriving at the transit FNE on a third link is not relayed
+    // the same release arriving at the transit FNE on a third link is acknowledged there and not relayed
     const P25RoamingLink other = { 2999U, false };
     transit.mobility.linkUp(other, true, true, WACN, 0x777U, true);
     const std::vector<std::vector<uint8_t>> fromHome = sends(home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, homeToTransit);
@@ -1309,12 +1317,142 @@ TEST_CASE("Group call release lost behind a transit FNE is repeated along the sa
     transit.calls.process(other, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, fromHome[0U].data(), (uint32_t)fromHome[0U].size(), net.now);
     net.pump();
     CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) == before);
+    CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, other) == 1U);
 
-    // the repeats end with the window, every one relayed unchanged and none of them acted on twice
+    // acknowledged at every hop: no further copy is sent within or after the window
     advance(net, 2U * ROAM_FNE_PENDING_TIMEOUT_MS);
-    const size_t settled = count(home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, homeToTransit);
-    CHECK(settled <= 5U);
-    CHECK(sends(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, transitToS1).size() == settled);
-    advance(net, ROAM_FNE_PENDING_TIMEOUT_MS);
-    CHECK(count(home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, homeToTransit) == settled);
+    CHECK(count(home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, homeToTransit) == 1U);
+    CHECK(count(transit, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, transitToS1) == 2U);
+    CHECK(count(s1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) == 0U);
+}
+
+TEST_CASE("Group call release is retransmitted until the serving FNE acknowledges it, only from its link", "[p25][fne][roaming][grpcall][retransmit]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+    const uint32_t stream = star.s1Talks();
+    voice(star.net, star.s1, P25RoamingLink{ TALKER_PEER, false }, false, stream, star.s1.unit(0x7D1U), 0U, true);
+    REQUIRE(star.home.calls.homeSegmentCount(SG) == 2U);
+    const auto hangUp = [&]() {
+        star.net.clock(ROAM_GRP_CALL_HANG_TIME_MS + 100U);
+        REQUIRE(star.home.calls.homeCallCount() == 0U);
+    };
+
+    SECTION("Lost_Release_Sent_Again_And_Acknowledged_Then_No_Copy_Follows") {
+        star.net.lose[std::make_tuple(&star.home, star.homeToS1.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_RELEASE)] = 1U;
+        hangUp();
+        CHECK(star.s1.calls.servingSegmentCount() == 1U);
+        CHECK(star.s2.calls.servingSegmentCount() == 0U);
+
+        advance(star.net, ROAM_RETRANSMIT_T1_MS);
+        CHECK(star.s1.calls.servingSegmentCount() == 0U);
+        const std::vector<std::vector<uint8_t>> copies = sends(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS1);
+        REQUIRE(copies.size() == 2U);
+        CHECK(copies[1U] == copies[0U]);
+        const std::vector<std::vector<uint8_t>> acks = sends(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.s1Up);
+        REQUIRE(acks.size() == 1U);
+        CHECK(acks[0U] == copies[0U]);
+
+        advance(star.net, 2U * ROAM_FNE_PENDING_TIMEOUT_MS);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS1) == 2U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS2) == 1U);
+        CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.s2Up) == 1U);
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) == 0U);
+    }
+
+    SECTION("Lost_Acknowledgement_Gets_The_Copy_Acknowledged_Again_And_Acted_On_Once") {
+        star.net.lose[std::make_tuple(&star.s1, star.s1Up.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK)] = 1U;
+        hangUp();
+        CHECK(star.s1.calls.servingSegmentCount() == 0U);
+
+        advance(star.net, 2U * ROAM_FNE_PENDING_TIMEOUT_MS);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS1) == 2U);
+        const std::vector<std::vector<uint8_t>> acks = sends(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.s1Up);
+        REQUIRE(acks.size() == 2U);
+        CHECK(acks[1U] == acks[0U]);
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) == 0U);
+    }
+
+    SECTION("Never_Acknowledged_Ends_As_Before_After_The_Window") {
+        // a serving FNE of the previous revision never acknowledges: copies at 0.5, 1.5, 3.5 and 7.5 s, then no more
+        star.net.lose[std::make_tuple(&star.s1, star.s1Up.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK)] = 100U;
+        hangUp();
+        CHECK(star.s1.calls.servingSegmentCount() == 0U);
+        advance(star.net, 2U * ROAM_FNE_PENDING_TIMEOUT_MS);
+        const std::vector<std::vector<uint8_t>> copies = sends(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS1);
+        REQUIRE(copies.size() == 5U);
+        for (const std::vector<uint8_t>& copy : copies) {
+            CHECK(copy == copies[0U]);
+        }
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.s1Up) == 5U);
+        advance(star.net, ROAM_FNE_PENDING_TIMEOUT_MS);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS1) == 5U);
+        CHECK(star.home.calls.homeCallCount() == 0U);
+    }
+
+    SECTION("Acknowledgement_From_Another_Link_Is_Ignored") {
+        star.net.lose[std::make_tuple(&star.s1, star.s1Up.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK)] = 100U;
+        hangUp();
+        const std::vector<uint8_t> bytes = sends(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS1)[0U];
+        star.home.calls.process(star.homeToS2, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, bytes.data(), (uint32_t)bytes.size(), star.net.now);
+        advance(star.net, ROAM_RETRANSMIT_T1_MS);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS1) == 2U);
+
+        star.home.calls.process(star.homeToS1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, bytes.data(), (uint32_t)bytes.size(), star.net.now);
+        advance(star.net, 2U * ROAM_FNE_PENDING_TIMEOUT_MS);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS1) == 2U);
+    }
+}
+
+TEST_CASE("Group call release for no segment is acknowledged, and crossing releases settle", "[p25][fne][roaming][grpcall][retransmit]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+
+    SECTION("No_Segment") {
+        GroupCallMessage rel;
+        rel.subFunc = NET_SUBFUNC::ROAM_GRP_CALL_RELEASE;
+        rel.segmentId = 0x00ABCDEFU;
+        rel.callId = 0x00C0FFEEU;
+        rel.sgid = SG;
+        rel.serving = RfssIdentity{ WACN, SYS_S1, 0x00U };
+        rel.scope = GroupReleaseScope::SEGMENT;
+        rel.reason = GroupReleaseReason::NORMAL;
+        uint8_t buffer[MSG_ROAM_GRP_CALL_MAX_LEN];
+        const uint32_t len = P25RoamingGroupCall::encode(rel, buffer, sizeof(buffer));
+        REQUIRE(len == MSG_ROAM_GRP_CALL_RELEASE_LEN);
+
+        // at the group home, and at the serving FNE
+        inject(star.net, star.home, star.homeToS1, rel);
+        REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.homeToS1) == 1U);
+        CHECK(sends(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.homeToS1)[0U] == std::vector<uint8_t>(buffer, buffer + len));
+        inject(star.net, star.s1, star.s1Up, rel);
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.s1Up) == 1U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) == 0U);
+        CHECK(count(star.s1, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE) == 0U);
+    }
+
+    SECTION("Crossing_Releases") {
+        const uint32_t stream = star.s1Talks();
+        voice(star.net, star.s1, P25RoamingLink{ TALKER_PEER, false }, false, stream, star.s1.unit(0x7D1U), 0U, true);
+        REQUIRE(star.home.calls.homeSegmentCount(SG) == 2U);
+
+        // S2 releases its segment while the group home releases the whole call; S2's release is delayed
+        star.net.lose[std::make_tuple(&star.s2, star.s2Up.key(), (uint8_t)NET_SUBFUNC::ROAM_GRP_CALL_RELEASE)] = 1U;
+        star.net.clock(ROAM_GRP_CALL_HANG_TIME_MS - 100U);
+        REQUIRE(star.s2.mobility.groupDeaffiliation(SG, TALKER_PEER, 0x0007D1U, star.net.now));
+        REQUIRE(star.s2.mobility.groupDeaffiliation(SG, LISTENER_PEER, 0x0007D2U, star.net.now));
+        star.net.clock(200U);
+        CHECK(star.home.calls.homeCallCount() == 0U);
+        CHECK(star.s2.calls.servingSegmentCount() == 0U);
+
+        // each side acknowledges the other's release and both stop
+        advance(star.net, 2U * ROAM_FNE_PENDING_TIMEOUT_MS);
+        CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.s2Up) == 2U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE, star.homeToS2) == 1U);
+        CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.homeToS2) == 1U);
+        CHECK(count(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RELEASE_ACK, star.s2Up) == 1U);
+    }
 }

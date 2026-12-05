@@ -44,7 +44,7 @@ P25RoamingCallService::P25RoamingCallService(P25RoamingService* roaming, P25Roam
     m_voiceWarned(),
     m_lastWatchMs(0U),
     m_answers(ROAM_FNE_ANSWER_CACHE_MAX),
-    m_repeats(ROAM_FNE_ANSWER_CACHE_MAX),
+    m_acks(ROAM_FNE_ANSWER_CACHE_MAX),
     m_request(),
     m_requestLink(),
     m_requestSegment(0U),
@@ -162,16 +162,30 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
 
         m_nowMs = nowMs;
 
-        // A retransmitted CALL_SETUP whose record is gone gets the answer the first copy got, or nothing when the call
-        //  has ended since, and a retransmitted CALL_RELEASE is dropped: neither changes anything a second time. The
-        //  key is the arrival link, so a copy from another link is handled, and checked, as a new message.
+        // An acknowledgement stops the retransmission it answers, and only from the link the message was sent on: a
+        //  CALL_RELEASE_ACK repeats the release it acknowledges, and a CALL_CONFIRM naming the segment and call of a
+        //  failure this FNE retransmits acknowledges that failure (BACA 6.4.4.1.2, and the ACK of a final failure
+        //  response under the INVITE rule BACA invokes). Any other CALL_CONFIRM confirms a success.
         uint8_t rspSubFunc = 0U;
         std::vector<uint8_t> rsp;
-        if ((subFunc == NET_SUBFUNC::ROAM_CALL_SETUP || subFunc == NET_SUBFUNC::ROAM_CALL_RELEASE) &&
+        if (subFunc == NET_SUBFUNC::ROAM_CALL_RELEASE_ACK) {
+            m_acks.acknowledge(ingress.key(), NET_SUBFUNC::ROAM_CALL_RELEASE, data, length, ROAM_ACK_MATCH_FIRST, length);
+        }
+        else if (subFunc == NET_SUBFUNC::ROAM_CALL_CONFIRM &&
+            m_acks.acknowledge(ingress.key(), NET_SUBFUNC::ROAM_CALL_RESULT, data, length, ROAM_ACK_MATCH_FIRST, MSG_ROAM_CALL_IDENTITY_LEN)) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u failure acknowledged, segmentId = %08X, callId = %08X", linkName(ingress),
+                ingress.peerId, msg.segmentId, msg.callId);
+        }
+        // A retransmitted CALL_SETUP whose record is gone gets the answer the first copy got, or nothing when the call
+        //  has ended since, and a retransmitted CALL_RELEASE gets its acknowledgement again: neither changes anything a
+        //  second time. The key is the arrival link, so a copy from another link is handled, and checked, as a new
+        //  message.
+        else if ((subFunc == NET_SUBFUNC::ROAM_CALL_SETUP || subFunc == NET_SUBFUNC::ROAM_CALL_RELEASE) &&
             m_answers.find(ingress.key(), subFunc, data, length, nowMs, rspSubFunc, rsp)) {
             if (!rsp.empty()) {
-                LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u retransmitted setup, segmentId = %08X, callId = %08X, answered again",
-                    linkName(ingress), ingress.peerId, msg.segmentId, msg.callId);
+                LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, %s %u retransmitted %s, segmentId = %08X, callId = %08X, answered again",
+                    linkName(ingress), ingress.peerId, (subFunc == NET_SUBFUNC::ROAM_CALL_SETUP) ? "setup" : "release", msg.segmentId,
+                    msg.callId);
                 queueRoamingSend(actions, m_host, ingress, rspSubFunc, rsp.data(), (uint32_t)rsp.size());
             }
         }
@@ -191,13 +205,28 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
                 break;
             case NET_SUBFUNC::ROAM_CALL_RESULT:
                 handleResult(actions, ingress, msg, nowMs);
+
+                // every copy of a failure is acknowledged with the same CALL_CONFIRM, whether or not it still names a
+                //  call here; a success is confirmed by the calling side instead
+                if (msg.result != CallResult::SUCCESS) {
+                    CallMessage ack = msg;
+                    ack.subFunc = NET_SUBFUNC::ROAM_CALL_CONFIRM;
+                    ack.hopCount = ROAM_DEFAULT_HOP_COUNT;
+                    ack.flags = 0U;
+                    queueSend(actions, ingress, ack);
+                }
                 break;
             case NET_SUBFUNC::ROAM_CALL_CONFIRM:
                 handleConfirm(actions, ingress, msg, nowMs);
                 break;
             case NET_SUBFUNC::ROAM_CALL_RELEASE:
+                // A release is acknowledged with its own octets, and so is one that names no call here (as the 481
+                //  answer to a BYE outside any dialog, BACA Annex A): either way the sender stops repeating it. A copy
+                //  gets the same acknowledgement from the answer cache.
+                queueRoamingSend(actions, m_host, ingress, NET_SUBFUNC::ROAM_CALL_RELEASE_ACK, data, length);
                 handleRelease(actions, ingress, msg, calling, called, nowMs);
-                m_answers.store(ingress.key(), subFunc, std::vector<uint8_t>(data, data + length), 0U, nullptr, 0U, nowMs);
+                m_answers.store(ingress.key(), subFunc, std::vector<uint8_t>(data, data + length), NET_SUBFUNC::ROAM_CALL_RELEASE_ACK, data,
+                    length, nowMs);
                 break;
             default:
                 break;
@@ -244,7 +273,7 @@ void P25RoamingCallService::linkDown(const P25RoamingLink& link)
         }
 
         m_answers.eraseLink(link.key());
-        m_repeats.eraseLink(link.key());
+        m_acks.eraseLink(link.key());
     }
 
     runActions(actions);
@@ -312,8 +341,8 @@ void P25RoamingCallService::clock(uint64_t nowMs)
         }
 
         // an in-call roaming setup this FNE originated is retransmitted unchanged until answered or timed out (the
-        //  INVITE rule BACA invokes); a release, and a failure that followed a provisional answer, are repeated within
-        //  the FNE transaction time, since nothing answers them
+        //  INVITE rule BACA invokes); a release, and a failure that followed a provisional answer, are retransmitted
+        //  until acknowledged, within the FNE transaction time
         for (auto& entry : m_calls) {
             Hop& roam = entry.second.roam;
             if (roam.link.valid() && !roam.setup.empty() && roam.resend.due(nowMs)) {
@@ -321,7 +350,7 @@ void P25RoamingCallService::clock(uint64_t nowMs)
             }
         }
 
-        for (const P25RoamingRepeatList::Repeat& repeat : m_repeats.due(nowMs)) {
+        for (const P25RoamingAckList::Repeat& repeat : m_acks.due(nowMs)) {
             const P25RoamingLink link = linkOfKey(repeat.linkKey);
             bool fne = false;
             if (m_roaming->linkCallControl(link, fne)) {
@@ -1010,12 +1039,12 @@ void P25RoamingCallService::answerFailure(ActionList& actions, const Hop& in, co
     }
 
     // A retransmission of the setup gets this failure again. After a provisional answer the calling side no longer
-    //  retransmits its setup, and nothing acknowledges a failure, so the failure itself is repeated.
+    //  retransmits its setup, so the failure itself is retransmitted until a CALL_CONFIRM acknowledges it.
     if (!in.setup.empty()) {
         m_answers.store(in.link.key(), NET_SUBFUNC::ROAM_CALL_SETUP, in.setup, rsp.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs);
     }
     if (in.answerSubFunc == NET_SUBFUNC::ROAM_CALL_PROGRESS) {
-        m_repeats.add(in.link.key(), rsp.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_FNE_PENDING_TIMEOUT_MS);
+        m_acks.add(in.link.key(), rsp.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_FNE_PENDING_TIMEOUT_MS);
     }
 
     queueRoamingSend(actions, m_host, in.link, rsp.subFunc, bytes.data(), (uint32_t)bytes.size());
@@ -1053,8 +1082,8 @@ void P25RoamingCallService::queueRelease(ActionList& actions, const Call& call, 
         return;
     }
 
-    // nothing answers a release, so it is repeated within the FNE transaction time; the receiver drops a copy
-    m_repeats.add(hop.link.key(), msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_FNE_PENDING_TIMEOUT_MS);
+    // a release is retransmitted until its CALL_RELEASE_ACK arrives, within the FNE transaction time (BACA 6.4.4.1.1)
+    m_acks.add(hop.link.key(), msg.subFunc, bytes.data(), (uint32_t)bytes.size(), m_nowMs, ROAM_FNE_PENDING_TIMEOUT_MS);
     queueRoamingSend(actions, m_host, hop.link, msg.subFunc, bytes.data(), (uint32_t)bytes.size());
 }
 
