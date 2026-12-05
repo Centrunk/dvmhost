@@ -40,6 +40,7 @@
 #include "common/p25/data/LowSpeedData.h"
 #include "common/p25/lc/LC.h"
 #include "common/p25/lc/TSBK.h"
+#include "common/p25/lc/tsbk/TSBKFactory.h"
 #include "common/Utils.h"
 #include "host/p25/lookups/P25WuidLookup.h"
 #include "host/modem/Modem.h"
@@ -456,13 +457,15 @@ namespace {
     }
 
     /**
-     * @brief Drains queued RF frames and returns the header block and two data blocks of the first multiple block
-     *  packet carrying the given alternate trunking opcode, as sent (36 octets with the header and packet CRCs).
+     * @brief Drains queued RF frames and returns the header block and data blocks of the first multiple block packet
+     *  carrying the given alternate trunking opcode, as sent (with the header and packet CRCs).
      * @param control P25 controller.
      * @param opcode Alternate multiple block trunking opcode (header octet 7, b5-b0).
-     * @returns std::vector<uint8_t> The 36 octets, or empty when no such packet was aired.
+     * @param dataBlocks Number of data blocks the packet carries.
+     * @returns std::vector<uint8_t> The header and data block octets (12 per block), or empty when no such packet was
+     *  aired.
      */
-    std::vector<uint8_t> drainAMBT(p25::Control& control, uint8_t opcode)
+    std::vector<uint8_t> drainAMBT(p25::Control& control, uint8_t opcode, uint32_t dataBlocks = 2U)
     {
         using namespace p25::defines;
 
@@ -477,13 +480,13 @@ namespace {
             uint8_t pdu[P25_PDU_FRAME_LENGTH_BYTES];
             ::memset(pdu, 0x00U, sizeof(pdu));
             const uint32_t bits = p25::P25Utils::decode(frame + 2U, pdu, 0U, (len - 2U) * 8U);
-            if (bits < P25_PREAMBLE_LENGTH_BITS + (3U * P25_PDU_FEC_LENGTH_BITS)) {
+            if (bits < P25_PREAMBLE_LENGTH_BITS + ((dataBlocks + 1U) * P25_PDU_FEC_LENGTH_BITS)) {
                 continue;
             }
 
             std::vector<uint8_t> octets;
             edac::Trellis trellis;
-            for (uint32_t block = 0U; block < 3U; block++) {
+            for (uint32_t block = 0U; block < dataBlocks + 1U; block++) {
                 uint8_t fec[P25_PDU_FEC_LENGTH_BYTES];
                 ::memset(fec, 0x00U, sizeof(fec));
                 Utils::getBitRange(pdu, fec, P25_PREAMBLE_LENGTH_BITS + (block * P25_PDU_FEC_LENGTH_BITS), P25_PDU_FEC_LENGTH_BITS);
@@ -1081,5 +1084,218 @@ TEST_CASE("P25 roaming SU's answer to a group affiliation query is compared with
         const std::vector<uint8_t>* aired = findTSBK(tsbks, TSBKO::IOSP_ACK_RSP);
         REQUIRE(aired != nullptr);
         CHECK(*aired == ack);
+    }
+}
+
+/*
+** Extended format OSPs of the supplementary services (AABC-E 6.2.1.2, 6.2.4.2, 6.2.10.2, 6.2.17.2, 6.2.18.2), written
+**  out by hand. Header block: octet 0 = %0 AN=0 IO=1 %10111 = $37; octet 1 = %11 SAP 61 = $FD; octet 2 MFID $00;
+**  octets 3-5 Target Address; octet 6 = %1 blocks to follow 2 = $82; octet 7 opcode; octets 8-9 Source WACN ID
+**  b19-b4; octets 10-11 header CRC. First data block: octet 0 Source WACN ID b3-b0 and System ID b11-b8; octet 1
+**  System ID b7-b0; octets 2-4 Source ID; octets 5-9 message specific (ACK_RSP_FNE: octet 9 b5-b0 Service Type;
+**  MSG_UPDT octets 5-6 Message; STS_UPDT octets 5-6 Status; otherwise reserved); octets 10-11 Source Address
+**  b23-b8. Last data block: octet 0 Source Address b7-b0; octets 1-2 Target WACN ID b19-b4; octet 3 WACN ID b3-b0
+**  and System ID b11-b8; octet 4 System ID b7-b0; octets 5-7 Target ID; octets 8-11 packet CRC over the 20 data
+**  octets. The CRCs were computed independently of the encoder (CRC-CCITT and CRC-32 of AAAA-B).
+*/
+TEST_CASE("P25 extended supplementary service OSPs name both parties by their full identities as TIA-102.AABC-E lays them out",
+    "[p25][host][roaming][air][conformance][sd]")
+{
+    using namespace p25::defines;
+    using namespace p25::lc::tsbk;
+
+    const AirSiteDataGuard siteDataGuard;
+    AirP25Harness harness(true);
+    harness.drainFrames();
+
+    SECTION("Acknowledge_Response_FNE") {
+        // own unit 1001 ($0003E9) accepted the call alert of roamer $BB800.$002.2002 ($0007D2), WUID $E00000
+        MBT_IOSP_ACK_RSP osp;
+        osp.setService(TSBKO::IOSP_CALL_ALRT);
+        osp.setSrcId(1001U);
+        osp.setSrcIdentity(0xBB800U, 0x001U, 1001U);
+        osp.setDstId(POOL_START);
+        osp.setDstIdentity(0xBB800U, 0x002U, 2002U);
+        HostTestHooks::p25WriteAMBT(*harness.m_control, &osp);
+
+        const std::vector<uint8_t> expected = {
+            0x37U, 0xFDU, 0x00U, 0xE0U, 0x00U, 0x00U, 0x82U, 0x20U, 0xBBU, 0x80U, 0xF9U, 0xCEU,
+            0x00U, 0x01U, 0x00U, 0x03U, 0xE9U, 0x00U, 0x00U, 0x00U, 0x00U, 0x1FU, 0x00U, 0x03U,
+            0xE9U, 0xBBU, 0x80U, 0x00U, 0x02U, 0x00U, 0x07U, 0xD2U, 0x33U, 0x18U, 0x95U, 0x72U };
+        CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_ACK_RSP) == expected);
+    }
+
+    SECTION("Call_Alert") {
+        // roamer $BB800.$002.2002 (WUID $E00000) alerts own unit 1001
+        MBT_IOSP_CALL_ALRT osp;
+        osp.setSrcId(POOL_START);
+        osp.setSrcIdentity(0xBB800U, 0x002U, 2002U);
+        osp.setDstId(1001U);
+        osp.setDstIdentity(0xBB800U, 0x001U, 1001U);
+        HostTestHooks::p25WriteAMBT(*harness.m_control, &osp);
+
+        const std::vector<uint8_t> expected = {
+            0x37U, 0xFDU, 0x00U, 0x00U, 0x03U, 0xE9U, 0x82U, 0x1FU, 0xBBU, 0x80U, 0x55U, 0x29U,
+            0x00U, 0x02U, 0x00U, 0x07U, 0xD2U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0xE0U, 0x00U,
+            0x00U, 0xBBU, 0x80U, 0x00U, 0x01U, 0x00U, 0x03U, 0xE9U, 0xBDU, 0xF9U, 0xE6U, 0x25U };
+        CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_CALL_ALRT) == expected);
+    }
+
+    SECTION("Message_Update") {
+        // own unit 1001 sends message $1234 to the roamer
+        MBT_IOSP_MSG_UPDT osp;
+        osp.setMessage(0x1234U);
+        osp.setSrcId(1001U);
+        osp.setSrcIdentity(0xBB800U, 0x001U, 1001U);
+        osp.setDstId(POOL_START);
+        osp.setDstIdentity(0xBB800U, 0x002U, 2002U);
+        HostTestHooks::p25WriteAMBT(*harness.m_control, &osp);
+
+        const std::vector<uint8_t> expected = {
+            0x37U, 0xFDU, 0x00U, 0xE0U, 0x00U, 0x00U, 0x82U, 0x1CU, 0xBBU, 0x80U, 0x49U, 0x0AU,
+            0x00U, 0x01U, 0x00U, 0x03U, 0xE9U, 0x12U, 0x34U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U,
+            0xE9U, 0xBBU, 0x80U, 0x00U, 0x02U, 0x00U, 0x07U, 0xD2U, 0x57U, 0x03U, 0x52U, 0xF9U };
+        CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_MSG_UPDT) == expected);
+    }
+
+    SECTION("Status_Update_From_A_Unit_With_No_Address_Here") {
+        // unit $BB801.$123.$0ABCDE, with no address here (Source Address "No unit", $000000), sends status $A55A to
+        //  own unit 1001; the WACN ID b3-b0 ($1) and System ID b11-b8 ($1) share octet 0 of the first data block
+        MBT_IOSP_STS_UPDT osp;
+        osp.setStatus(0xA55AU);
+        osp.setSrcId(0U);
+        osp.setSrcIdentity(0xBB801U, 0x123U, 0x0ABCDEU);
+        osp.setDstId(1001U);
+        osp.setDstIdentity(0xBB800U, 0x001U, 1001U);
+        HostTestHooks::p25WriteAMBT(*harness.m_control, &osp);
+
+        const std::vector<uint8_t> expected = {
+            0x37U, 0xFDU, 0x00U, 0x00U, 0x03U, 0xE9U, 0x82U, 0x18U, 0xBBU, 0x80U, 0xD0U, 0xB9U,
+            0x11U, 0x23U, 0x0AU, 0xBCU, 0xDEU, 0xA5U, 0x5AU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+            0x00U, 0xBBU, 0x80U, 0x00U, 0x01U, 0x00U, 0x03U, 0xE9U, 0x15U, 0xDAU, 0x40U, 0x22U };
+        CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_STS_UPDT) == expected);
+    }
+
+    SECTION("Status_Query") {
+        // own unit 1001 queries the roamer's status
+        MBT_OSP_STS_Q osp;
+        osp.setSrcId(1001U);
+        osp.setSrcIdentity(0xBB800U, 0x001U, 1001U);
+        osp.setDstId(POOL_START);
+        osp.setDstIdentity(0xBB800U, 0x002U, 2002U);
+        HostTestHooks::p25WriteAMBT(*harness.m_control, &osp);
+
+        const std::vector<uint8_t> expected = {
+            0x37U, 0xFDU, 0x00U, 0xE0U, 0x00U, 0x00U, 0x82U, 0x1AU, 0xBBU, 0x80U, 0xFBU, 0xAAU,
+            0x00U, 0x01U, 0x00U, 0x03U, 0xE9U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x03U,
+            0xE9U, 0xBBU, 0x80U, 0x00U, 0x02U, 0x00U, 0x07U, 0xD2U, 0xA7U, 0x79U, 0x95U, 0xBEU };
+        CHECK(drainAMBT(*harness.m_control, TSBKO::OSP_STS_Q) == expected);
+    }
+
+    /*
+    ** EXT_FNCT_CMD extended (AABC-E 6.2.6.2): header octet 6 = %1 blocks to follow 1 = $81; octet 7 opcode $24;
+    **  octets 8-9 Source WACN ID b19-b4. Data block: octet 0 WACN ID b3-b0 and System ID b11-b8; octet 1 System ID
+    **  b7-b0; octets 2-6 Extended Function (class $00, operand $7F inhibit, argument the FNE reserved address
+    **  $FFFFFC); octet 7 reserved; octets 8-11 packet CRC over the 8 data octets.
+    */
+    SECTION("Extended_Function_Command") {
+        MBT_IOSP_EXT_FNCT osp;
+        osp.setExtendedFunction(ExtendedFunctions::INHIBIT);
+        osp.setSrcId(WUID_FNE);
+        osp.setSrcSystem(0xBB800U, 0x001U);
+        osp.setDstId(POOL_START);
+        HostTestHooks::p25WriteAMBT(*harness.m_control, &osp);
+
+        const std::vector<uint8_t> expected = {
+            0x37U, 0xFDU, 0x00U, 0xE0U, 0x00U, 0x00U, 0x81U, 0x24U, 0xBBU, 0x80U, 0xBEU, 0xD2U,
+            0x00U, 0x01U, 0x00U, 0x7FU, 0xFFU, 0xFFU, 0xFCU, 0x00U, 0x88U, 0xC7U, 0x75U, 0x1DU };
+        CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_EXT_FNCT, 1U) == expected);
+    }
+}
+
+TEST_CASE("P25 extended inbound status query response decodes the target identity as TIA-102.AABC-E lays it out",
+    "[p25][roaming][air][conformance][sd]")
+{
+    using namespace p25::defines;
+
+    // STS_Q_RSP extended (AABC-E 6.1.14.2): header LLID Source Address 1001; octets 8-9 the status $4321; data octets
+    //  0-3 target WACN ID $BB801 and System ID $123, 4-6 Target ID $0ABCDE, 7 reserved
+    p25::data::DataHeader header;
+    header.setFormat(PDUFormatType::AMBT);
+    header.setSAP(PDUSAP::TRUNK_CTRL);
+    header.setMFId(MFG_STANDARD);
+    header.setOutbound(false);
+    header.setLLId(1001U);
+    header.setBlocksToFollow(1U);
+    header.setAMBTOpcode(TSBKO::ISP_STS_Q_RSP);
+    header.setAMBTField8(0x43U);
+    header.setAMBTField9(0x21U);
+
+    uint8_t raw[P25_PDU_UNCONFIRMED_LENGTH_BYTES] = { 0xBBU, 0x80U, 0x11U, 0x23U, 0x0AU, 0xBCU, 0xDEU, 0x00U };
+    p25::data::DataBlock blocks[1U];
+    blocks[0U].setFormat(header);
+    blocks[0U].setData(raw);
+
+    std::unique_ptr<p25::lc::AMBT> ambt = p25::lc::tsbk::TSBKFactory::createAMBT(header, blocks);
+    REQUIRE(ambt != nullptr);
+    p25::lc::tsbk::MBT_ISP_STS_Q_RSP* rsp = dynamic_cast<p25::lc::tsbk::MBT_ISP_STS_Q_RSP*>(ambt.get());
+    REQUIRE(rsp != nullptr);
+    CHECK(rsp->getLCO() == TSBKO::ISP_STS_Q_RSP);
+    CHECK(rsp->getSrcId() == 1001U);
+    CHECK(rsp->getStatus() == 0x4321U);
+    CHECK(rsp->getNetId() == 0xBB801U);
+    CHECK(rsp->getSysId() == 0x123U);
+    CHECK(rsp->getDstId() == 0x0ABCDEU);
+}
+
+TEST_CASE("P25 unit-to-unit answer request takes the extended format whenever a party is away from its home",
+    "[p25][host][roaming][air][conformance][u2u]")
+{
+    using namespace p25::defines;
+
+    const AirSiteDataGuard siteDataGuard;
+    AirP25Harness harness(true);
+    const uint32_t wuid = harness.serveRoamer(0xBB800U, 0x002U, 2002U);
+    REQUIRE(wuid == POOL_START);
+    HostTestHooks::p25RegisterUnit(*harness.m_control, 1001U);
+    HostTestHooks::p25RegisterUnit(*harness.m_control, 1002U);
+    HostTestHooks::p25RegisterUnit(*harness.m_control, wuid);
+    harness.drainFrames();
+
+    p25::UnitParty own;
+    own.address = 1001U;
+    own.suid = network::roaming::SUID{ 0xBB800U, 0x001U, 1001U };
+    p25::UnitParty ownCaller;
+    ownCaller.address = 1002U;
+    ownCaller.suid = network::roaming::SUID{ 0xBB800U, 0x001U, 1002U };
+    p25::UnitParty roamer;
+    roamer.address = wuid;
+    roamer.wuid = true;
+    roamer.foreign = true;
+    roamer.suid = network::roaming::SUID{ 0xBB800U, 0x002U, 2002U };
+
+    SECTION("Two_Units_At_Their_Common_Home_Take_The_Abbreviated_Format") {
+        HostTestHooks::p25WriteUUAnsReq(*harness.m_control, ownCaller, own, 0x04U);
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* req = findTSBK(tsbks, TSBKO::IOSP_UU_ANS);
+        REQUIRE(req != nullptr);
+        // octets 4-6 Target Address, 7-9 Source Address
+        CHECK((((uint32_t)(*req)[4U] << 16) | ((uint32_t)(*req)[5U] << 8) | (*req)[6U]) == 1001U);
+        CHECK((((uint32_t)(*req)[7U] << 16) | ((uint32_t)(*req)[8U] << 8) | (*req)[9U]) == 1002U);
+        CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_UU_ANS, 1U).empty());
+    }
+
+    /*
+    ** UU_ANS_REQ extended (AABC-E 4.2.4.2), service options $04: header octet 6 = $81; octet 7 opcode $05; octets 3-5
+    **  Target Address 1001; octet 8 service options; octet 9 reserved. Data block: octet 0 reserved; octets 1-4
+    **  Source WACN ID $BB800 and System ID $002; octets 5-7 Source ID 2002 ($0007D2); octets 8-11 packet CRC.
+    */
+    SECTION("Roamer_Holding_A_WUID_Is_Named_By_Its_Full_Identity") {
+        // before the fix a calling roamer with a WUID here was named by the abbreviated request's Source Address
+        HostTestHooks::p25WriteUUAnsReq(*harness.m_control, roamer, own, 0x04U);
+        const std::vector<uint8_t> expected = {
+            0x37U, 0xFDU, 0x00U, 0x00U, 0x03U, 0xE9U, 0x81U, 0x05U, 0x04U, 0x00U, 0xD5U, 0xECU,
+            0x00U, 0xBBU, 0x80U, 0x00U, 0x02U, 0x00U, 0x07U, 0xD2U, 0x68U, 0xBEU, 0xCBU, 0x5BU };
+        CHECK(drainAMBT(*harness.m_control, TSBKO::IOSP_UU_ANS, 1U) == expected);
     }
 }

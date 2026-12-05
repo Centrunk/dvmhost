@@ -60,6 +60,35 @@ namespace {
     }
 
     /**
+     * @brief Checks the identities of an aired extended format two block OSP (ACK_RSP_FNE, CALL_ALRT, MSG_UPDT,
+     *  STS_UPDT, STS_Q): header target address and source WACN ID b19-b4; data octets 0-1 source WACN ID b3-b0 and
+     *  System ID, 2-4 Source ID, 10-12 Source Address, 13-16 target WACN ID and System ID, 17-19 Target ID.
+     * @param air_ Aired frame.
+     * @param targetAddress Expected Target Address.
+     * @param srcSysId Expected source System ID (WACN ID is WACN).
+     * @param srcUnitId Expected Source ID.
+     * @param srcAddress Expected Source Address (0 for "No unit").
+     * @param dstSysId Expected target System ID (WACN ID is WACN).
+     * @param dstUnitId Expected Target ID.
+     */
+    void checkExtendedOSP(const AirFrame& air_, uint32_t targetAddress, uint32_t srcSysId, uint32_t srcUnitId, uint32_t srcAddress,
+        uint32_t dstSysId, uint32_t dstUnitId)
+    {
+        const std::vector<uint8_t>& d = air_.pduData;
+        REQUIRE(d.size() >= 20U);
+        CHECK(air_.pduHeader.getOutbound());
+        CHECK(air_.pduHeader.getBlocksToFollow() == 2U);
+        CHECK(air_.pduHeader.getLLId() == targetAddress);
+        CHECK(((uint32_t)air_.pduHeader.getAMBTField8() << 12 | (uint32_t)air_.pduHeader.getAMBTField9() << 4 | (d[0U] >> 4)) == WACN);
+        CHECK((((uint32_t)(d[0U] & 0x0FU) << 8) | d[1U]) == srcSysId);
+        CHECK(get24(d, 2U) == srcUnitId);
+        CHECK(get24(d, 10U) == srcAddress);
+        CHECK((get24(d, 13U) >> 4) == WACN);
+        CHECK((get24(d, 14U) & 0xFFFU) == dstSysId);
+        CHECK(get24(d, 17U) == dstUnitId);
+    }
+
+    /**
      * @brief Builds an independently encoded U_REG_REQ ISP trunking block (TIA-102.AABC-D 6.1.16).
      * @param netId SUID WACN ID.
      * @param sysId SUID System ID.
@@ -729,18 +758,18 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         CHECK(get24(alert.back(), 4U) == HOME_UNIT_B);
         CHECK(get24(alert.back(), 7U) == ROAMER);
 
-        // the unit acknowledges at B: the roamer hears the acceptance at A, sourced by the FNE (the target has no
-        //  address at A)
+        // the unit acknowledges at B: the roamer hears the acceptance at A in the extended ACK_RSP_FNE, which names
+        //  the alerted unit by its full identity ("No unit" as its address at A)
         world.hostA1.clearAir();
         unitAck(HOME_UNIT_B, ROAMER, TSBKO::IOSP_CALL_ALRT, raw);
         REQUIRE(world.hostB1.rf(raw));
         REQUIRE(world.fabric.pump());
         world.hostA1.drainAir();
-        ack = world.hostA1.aired(TSBKO::IOSP_ACK_RSP);
-        REQUIRE_FALSE(ack.empty());
-        CHECK((ack.back()[2U] & 0x3FU) == TSBKO::IOSP_CALL_ALRT);
-        CHECK(get24(ack.back(), 4U) == WUID_SYSTEM);
-        CHECK(get24(ack.back(), 7U) == wuid);
+        CHECK(world.hostA1.aired(TSBKO::IOSP_ACK_RSP).empty());
+        const std::vector<AirFrame> extAck = world.hostA1.airedAMBT(TSBKO::IOSP_ACK_RSP);
+        REQUIRE_FALSE(extAck.empty());
+        checkExtendedOSP(extAck.back(), wuid, SYS_B, HOME_UNIT_B, 0U, SYS_B, ROAMER);
+        CHECK((extAck.back().pduData[9U] & 0x3FU) == TSBKO::IOSP_CALL_ALRT);
         CHECK(world.hostA1.aired(TSBKO::OSP_DENY_RSP).empty());
     }
 
@@ -750,23 +779,24 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         REQUIRE(world.hostA1.rf(raw));
         REQUIRE(world.fabric.pump());
         world.hostA1.drainAir();
-        const std::vector<std::vector<uint8_t>> msg = world.hostA1.aired(TSBKO::IOSP_MSG_UPDT);
+        // the roamer is away from its home: the extended MSG_UPDT names both units by their full identities
+        CHECK(world.hostA1.aired(TSBKO::IOSP_MSG_UPDT).empty());
+        const std::vector<AirFrame> msg = world.hostA1.airedAMBT(TSBKO::IOSP_MSG_UPDT);
         REQUIRE_FALSE(msg.empty());
-        CHECK(msg.back()[2U] == 0x12U);                                            // message
-        CHECK(msg.back()[3U] == 0x34U);
-        CHECK(get24(msg.back(), 4U) == wuid);
-        CHECK(get24(msg.back(), 7U) == OWN_A);
+        checkExtendedOSP(msg.back(), wuid, SYS_A, OWN_A, OWN_A, SYS_B, ROAMER);
+        CHECK(msg.back().pduData[5U] == 0x12U);                                    // message
+        CHECK(msg.back().pduData[6U] == 0x34U);
 
         world.hostA1.clearAir();
         unitAck(wuid, OWN_A, TSBKO::IOSP_MSG_UPDT, raw);
         REQUIRE(world.hostA1.rf(raw));
         REQUIRE(world.fabric.pump());
         world.hostA1.drainAir();
-        const std::vector<std::vector<uint8_t>> ack = world.hostA1.aired(TSBKO::IOSP_ACK_RSP);
+        CHECK(world.hostA1.aired(TSBKO::IOSP_ACK_RSP).empty());
+        const std::vector<AirFrame> ack = world.hostA1.airedAMBT(TSBKO::IOSP_ACK_RSP);
         REQUIRE_FALSE(ack.empty());
-        CHECK((ack.back()[2U] & 0x3FU) == TSBKO::IOSP_MSG_UPDT);
-        CHECK(get24(ack.back(), 4U) == wuid);
-        CHECK(get24(ack.back(), 7U) == OWN_A);
+        checkExtendedOSP(ack.back(), OWN_A, SYS_B, ROAMER, wuid, SYS_A, OWN_A);
+        CHECK((ack.back().pduData[9U] & 0x3FU) == TSBKO::IOSP_MSG_UPDT);
     }
 
     SECTION("Status_Update_From_The_Roamer_To_An_Own_Unit_Through_Its_Home") {
@@ -774,23 +804,24 @@ TEST_CASE("P25 roaming loopback: supplementary data crosses both systems and is 
         REQUIRE(world.hostA1.rf(raw));
         REQUIRE(world.fabric.pump());
         world.hostA1.drainAir();
-        const std::vector<std::vector<uint8_t>> sts = world.hostA1.aired(TSBKO::IOSP_STS_UPDT);
+        // the source's home is not the own unit's: the extended STS_UPDT names both units by their full identities
+        CHECK(world.hostA1.aired(TSBKO::IOSP_STS_UPDT).empty());
+        const std::vector<AirFrame> sts = world.hostA1.airedAMBT(TSBKO::IOSP_STS_UPDT);
         REQUIRE_FALSE(sts.empty());
-        CHECK(sts.back()[2U] == 0xA5U);                                            // user status
-        CHECK(sts.back()[3U] == 0x5AU);                                            // unit status
-        CHECK(get24(sts.back(), 4U) == OWN_A);
-        CHECK(get24(sts.back(), 7U) == wuid);
+        checkExtendedOSP(sts.back(), OWN_A, SYS_B, ROAMER, wuid, SYS_A, OWN_A);
+        CHECK(sts.back().pduData[5U] == 0xA5U);                                    // user status
+        CHECK(sts.back().pduData[6U] == 0x5AU);                                    // unit status
 
         world.hostA1.clearAir();
         unitAck(OWN_A, wuid, TSBKO::IOSP_STS_UPDT, raw);
         REQUIRE(world.hostA1.rf(raw));
         REQUIRE(world.fabric.pump());
         world.hostA1.drainAir();
-        const std::vector<std::vector<uint8_t>> ack = world.hostA1.aired(TSBKO::IOSP_ACK_RSP);
+        CHECK(world.hostA1.aired(TSBKO::IOSP_ACK_RSP).empty());
+        const std::vector<AirFrame> ack = world.hostA1.airedAMBT(TSBKO::IOSP_ACK_RSP);
         REQUIRE_FALSE(ack.empty());
-        CHECK((ack.back()[2U] & 0x3FU) == TSBKO::IOSP_STS_UPDT);
-        CHECK(get24(ack.back(), 4U) == OWN_A);
-        CHECK(get24(ack.back(), 7U) == wuid);
+        checkExtendedOSP(ack.back(), wuid, SYS_A, OWN_A, OWN_A, SYS_B, ROAMER);
+        CHECK((ack.back().pduData[9U] & 0x3FU) == TSBKO::IOSP_STS_UPDT);
     }
 
     SECTION("Unacknowledged_Delivery_Times_Out_As_A_Deny") {

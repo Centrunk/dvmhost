@@ -644,7 +644,10 @@ void RoamingUnitControl::announceAdmission(const lookups::P25WuidLookup::SUID& s
                 suid.netId, suid.sysId, suid.unitId, wuid);
         }
 
-        m_p25->m_control->writeRF_TSDU_Ext_Func(ExtendedFunctions::INHIBIT, WUID_FNE, wuid, true);
+        // a roaming SU is away from its home, so the command takes the extended format (TIA-102.AABC-E 6.2.6), from
+        //  the FNE reserved source address of this system
+        m_p25->m_control->writeRF_TSDU_Ext_Func_Extended(ExtendedFunctions::INHIBIT, WUID_FNE, m_p25->m_siteData.netId(),
+            m_p25->m_siteData.sysId(), wuid);
     }
 
     // a roamer appears on the network only by its SUID

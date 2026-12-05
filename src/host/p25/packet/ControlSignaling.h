@@ -433,8 +433,9 @@ namespace p25
             bool writeRF_TSDU_SNDCP_Grant(uint32_t srcId, bool skip = false, uint32_t chNo = 0U, uint8_t dataServiceOptions = 0U);
             /**
              * @brief Helper to write a unit to unit answer request packet.
-             *  The request is aired when the called unit has an address here, in the extended form when the calling
-             *  unit has none; only a request between two own units named by their addresses, for a call not set up
+             *  The request is aired when the called unit has an address here, in the extended form naming the calling
+             *  unit by its full identity unless both units are own units named by their addresses (TIA-102.AABC-E
+             *  4.2.4); only a request between two own units named by their addresses, for a call not set up
              *  by unit call control, goes to the network.
              * @param caller Calling unit.
              * @param called Called unit.
@@ -465,6 +466,17 @@ namespace p25
              * @param noNetwork Flag indicating the acknowledgement must not be forwarded to the network.
              */
             void writeRF_TSDU_ACK_FNE_WUID(uint32_t srcId, uint32_t service, bool noNetwork);
+            /**
+             * @brief Helper to write an extended function command in the extended format, which names the system of
+             *  the source whose Source ID the argument carries. The command uses the standard MFID and is not
+             *  forwarded to the network.
+             * @param func Extended Function Operation.
+             * @param arg Function Argument (the Source ID for the radio check, inhibit and uninhibit commands).
+             * @param srcNetId WACN ID of the source's home system.
+             * @param srcSysId System ID of the source's home system.
+             * @param dstId Target Address (the target SU's address at this site).
+             */
+            void writeRF_TSDU_Ext_Func_Extended(uint32_t func, uint32_t arg, uint32_t srcNetId, uint32_t srcSysId, uint32_t dstId);
 
             /**
              * @brief Emits a group-affiliation query without changing transaction state.

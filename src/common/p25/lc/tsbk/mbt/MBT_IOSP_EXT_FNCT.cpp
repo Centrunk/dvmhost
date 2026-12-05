@@ -24,7 +24,10 @@ using namespace p25::lc::tsbk;
 /* Initializes a new instance of the MBT_IOSP_EXT_FNCT class. */
 
 MBT_IOSP_EXT_FNCT::MBT_IOSP_EXT_FNCT() : AMBT(),
-    m_extendedFunction(ExtendedFunctions::CHECK)
+    m_extendedFunction(ExtendedFunctions::CHECK),
+    m_srcSystem(false),
+    m_srcNetId(0U),
+    m_srcSysId(0U)
 {
     m_lco = TSBKO::IOSP_EXT_FNCT;
 }
@@ -81,9 +84,25 @@ void MBT_IOSP_EXT_FNCT::encodeMBT(data::DataHeader& dataHeader, uint8_t* pduUser
 {
     assert(pduUserData != nullptr);
 
-    /* stub */
+    // TIA-102.AABC-E 6.2.6.2: the (source) WACN ID and System ID qualify the Source ID the argument carries
+    const uint32_t srcNetId = (m_srcSystem) ? m_srcNetId : s_siteData.netId();
+    const uint32_t srcSysId = (m_srcSystem) ? m_srcSysId : s_siteData.sysId();
 
-    return;
+    dataHeader.setBlocksToFollow(1U);
+    dataHeader.setAMBTField8((srcNetId >> 12) & 0xFFU);                             // Source Network ID (b19-b12)
+    dataHeader.setAMBTField9((srcNetId >> 4) & 0xFFU);                              // Source Network ID (b11-b4)
+
+    /** Block 1 */
+    pduUserData[0U] = ((srcNetId & 0x0FU) << 4) +                                   // Source Network ID (b3-b0)
+        ((srcSysId >> 8) & 0x0FU);                                                  // Source System ID (b11-b8)
+    pduUserData[1U] = (srcSysId & 0xFFU);                                           // Source System ID (b7-b0)
+    SET_UINT16((uint16_t)(m_extendedFunction & 0xFFFFU), pduUserData, 2U);          // Extended Function
+    SET_UINT24(m_srcId, pduUserData, 4U);                                           // Argument
+
+    AMBT::encode(dataHeader, pduUserData);
+
+    // the header carries the Target Address; AMBT::encode() always places the source ID there
+    dataHeader.setLLId(m_dstId);                                                    // Target Radio Address
 }
 
 /* Returns a string that represents the current TSBK. */
@@ -92,6 +111,15 @@ std::string MBT_IOSP_EXT_FNCT::toString(bool isp)
 {
     return (isp) ? std::string("TSBKO, IOSP_EXT_FNCT (Extended Function Response)") :
         std::string("TSBKO, IOSP_EXT_FNCT (Extended Function Command)");
+}
+
+/* Names the system of the source, whose Source ID the argument carries. */
+
+void MBT_IOSP_EXT_FNCT::setSrcSystem(uint32_t netId, uint32_t sysId)
+{
+    m_srcSystem = true;
+    m_srcNetId = netId & 0xFFFFFU;
+    m_srcSysId = sysId & 0xFFFU;
 }
 
 // ---------------------------------------------------------------------------
@@ -105,4 +133,7 @@ void MBT_IOSP_EXT_FNCT::copy(const MBT_IOSP_EXT_FNCT& data)
     TSBK::copy(data);
 
     m_extendedFunction = data.m_extendedFunction;
+    m_srcSystem = data.m_srcSystem;
+    m_srcNetId = data.m_srcNetId;
+    m_srcSysId = data.m_srcSysId;
 }

@@ -23,7 +23,15 @@ using namespace p25::lc::tsbk;
 
 /* Initializes a new instance of the MBT_IOSP_CALL_ALRT class. */
 
-MBT_IOSP_CALL_ALRT::MBT_IOSP_CALL_ALRT() : AMBT()
+MBT_IOSP_CALL_ALRT::MBT_IOSP_CALL_ALRT() : AMBT(),
+    m_srcIdentity(false),
+    m_srcNetId(0U),
+    m_srcSysId(0U),
+    m_srcUnitId(0U),
+    m_dstIdentity(false),
+    m_dstNetId(0U),
+    m_dstSysId(0U),
+    m_dstUnitId(0U)
 {
     m_lco = TSBKO::IOSP_CALL_ALRT;
 }
@@ -56,9 +64,17 @@ void MBT_IOSP_CALL_ALRT::encodeMBT(data::DataHeader& dataHeader, uint8_t* pduUse
 {
     assert(pduUserData != nullptr);
 
-    /* stub */
+    // TIA-102.AABC-E 6.2.4.2: first data block octets 5 - 9 are reserved
+    encodeExtendedIdentities(dataHeader, pduUserData,
+        (m_srcIdentity) ? m_srcNetId : s_siteData.netId(), (m_srcIdentity) ? m_srcSysId : s_siteData.sysId(),
+        (m_srcIdentity) ? m_srcUnitId : m_srcId, m_srcId,
+        (m_dstIdentity) ? m_dstNetId : s_siteData.netId(), (m_dstIdentity) ? m_dstSysId : s_siteData.sysId(),
+        (m_dstIdentity) ? m_dstUnitId : m_dstId);
 
-    return;
+    AMBT::encode(dataHeader, pduUserData);
+
+    // the header carries the Target Address; AMBT::encode() always places the source ID there
+    dataHeader.setLLId(m_dstId);                                                    // Target Radio Address
 }
 
 /* Returns a string that represents the current TSBK. */
@@ -67,4 +83,24 @@ std::string MBT_IOSP_CALL_ALRT::toString(bool isp)
 {
     return (isp) ? std::string("TSBKO, IOSP_CALL_ALRT (Call Alert Request)") :
         std::string("TSBKO, IOSP_CALL_ALRT (Call Alert)");
+}
+
+/* Names the source SU by a full identity other than this site's system and Source Address. */
+
+void MBT_IOSP_CALL_ALRT::setSrcIdentity(uint32_t netId, uint32_t sysId, uint32_t unitId)
+{
+    m_srcIdentity = true;
+    m_srcNetId = netId & 0xFFFFFU;
+    m_srcSysId = sysId & 0xFFFU;
+    m_srcUnitId = unitId & 0xFFFFFFU;
+}
+
+/* Names the target SU by a full identity other than this site's system and Target Address. */
+
+void MBT_IOSP_CALL_ALRT::setDstIdentity(uint32_t netId, uint32_t sysId, uint32_t unitId)
+{
+    m_dstIdentity = true;
+    m_dstNetId = netId & 0xFFFFFU;
+    m_dstSysId = sysId & 0xFFFU;
+    m_dstUnitId = unitId & 0xFFFFFFU;
 }

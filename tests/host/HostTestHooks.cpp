@@ -551,6 +551,21 @@ bool HostTestHooks::p25WriteUnitGrant(p25::Control& control, const p25::UnitPart
         0U, &src, &dst);
 }
 
+/* Airs an alternate multiple block trunking packet immediately. */
+
+void HostTestHooks::p25WriteAMBT(p25::Control& control, p25::lc::AMBT* ambt)
+{
+    control.m_control->writeRF_TSDU_AMBT(ambt, true);
+}
+
+/* Airs a P25 unit-to-unit answer request for a call set up by unit call control. */
+
+void HostTestHooks::p25WriteUUAnsReq(p25::Control& control, const p25::UnitParty& caller, const p25::UnitParty& called,
+    uint8_t serviceOptions)
+{
+    control.m_control->writeRF_TSDU_UU_Ans_Req(caller, called, serviceOptions, true);
+}
+
 /* Configures P25 unit-to-unit call-procedure policy for a test. */
 
 void HostTestHooks::p25ConfigureU2U(p25::Control& control, bool availabilityCheck)
