@@ -994,7 +994,7 @@ TEST_CASE("P25RoamingService serving FNE deregisters a previous serving RFSS beh
     serving.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     serving.linkUp(U_TO_H, true, true, 0xDEE00U, 0x911U);
     serving.linkUp(HOST_A, true, false, 0xDEE00U, 0x13BU);
-    serving.linkUp(HOST_B, true, false, 0xDEE00U, 0x13BU);
+    serving.linkUp(HOST_B, true, false, 0xDEE00U, 0x13BU, false, ROAM_VERSION, false, false, RFSS_B.rfssId);
 
     // the roamer registers through host A
     deliver(serving, HOST_A, servingReg(ROAMER, RFSS_A, 0x5001U), 0U);
@@ -1048,7 +1048,7 @@ TEST_CASE("P25RoamingService serving FNE keeps the later of two in-flight Servin
     serving.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     serving.linkUp(U_TO_H, true, true, 0xDEE00U, 0x911U);
     serving.linkUp(HOST_A, true, false, 0xDEE00U, 0x13BU);
-    serving.linkUp(HOST_B, true, false, 0xDEE00U, 0x13BU);
+    serving.linkUp(HOST_B, true, false, 0xDEE00U, 0x13BU, false, ROAM_VERSION, false, false, RFSS_B.rfssId);
 
     deliver(serving, HOST_A, servingReg(ROAMER, RFSS_A, 0x5001U), 0U);
     deliver(serving, HOST_B, servingReg(ROAMER, RFSS_B, 0x5002U), 10U);
@@ -1166,7 +1166,7 @@ TEST_CASE("P25RoamingService late Home Deregistration Response does not release 
     service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
     service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x911U);
     service.linkUp(HOST_A, true, false, 0xDEE00U, 0x13BU);
-    service.linkUp(HOST_B, true, false, 0xDEE00U, 0x13BU);
+    service.linkUp(HOST_B, true, false, 0xDEE00U, 0x13BU, false, ROAM_VERSION, false, false, RFSS_B.rfssId);
 
     deliver(service, HOST_A, servingReg(ROAMER, RFSS_A, 0x6001U), 0U);
     deliver(service, UPSTREAM, simple(NET_SUBFUNC::ROAM_SERVING_REG_RSP, ROAMER, 0x6001U, RoamResult::SUCCESS), 0U);

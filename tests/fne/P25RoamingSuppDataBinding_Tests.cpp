@@ -840,3 +840,25 @@ TEST_CASE("P25 roaming SD binding: supplementary data relayed through a middle F
         }
     }
 }
+
+TEST_CASE("P25 roaming SD binding: a site host tags a request only with the RFSS it logged in as",
+    "[p25][fne][roaming][sd][binding][rfssbind]")
+{
+    // the site host logged in as RFSS $01 (linkUp()'s default); its tag keys the request at every FNE it reaches
+    Node node;
+
+    SuppDataMessage forged = Node::unitRequest(SuppDataFunction::CALL_ALERT, SuppDataRole::CALLING_SERVING, Z2, Y);
+    forged.tagRfss = { WACN, NODE_SYS, 2U };
+    node.host.send(forged);
+    CHECK(node.host.rx.empty());
+    CHECK(node.h2.rx.empty());
+    CHECK(node.transactions() == 0U);
+    CHECK(node.fne.warnings == 1U);
+
+    // positive control, differing only in the RFSS ID of the tag
+    SuppDataMessage own = Node::unitRequest(SuppDataFunction::CALL_ALERT, SuppDataRole::CALLING_SERVING, Z2, Y);
+    own.tagRfss = { WACN, NODE_SYS, 1U };
+    node.host.send(own);
+    REQUIRE(node.h2.received(NET_SUBFUNC::ROAM_SD_REQ).size() == 1U);
+    CHECK(node.h2.received(NET_SUBFUNC::ROAM_SD_REQ)[0U].tagRfss == own.tagRfss);
+}

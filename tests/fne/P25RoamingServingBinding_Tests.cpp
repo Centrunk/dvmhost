@@ -931,3 +931,133 @@ TEST_CASE("p25RoamingPeerSystems loads the upstream flag and the behind list", "
     REQUIRE(config.peerSystems().size() == 1U);
     CHECK(config.peerSystems()[0U].behind.size() == 1U);
 }
+
+TEST_CASE("A site host names only the RFSS it logged in as in the messages it originates", "[p25][fne][roaming][identity][rfssbind]")
+{
+    // serving FNE $13B; its site host logged in as RFSS $02 of $13B, the home of SU_911 on FNE_911
+    const RfssIdentity own = { WACN, 0x13BU, 0x02U };
+    const RfssIdentity otherSite = { WACN, 0x13BU, 0x01U };
+    const RfssIdentity groupServing = { WACN, 0x13BU, 0x00U };
+    ServingNode node(0x13BU);
+    REQUIRE(node.mobility.linkUp(HOST, true, false, WACN, 0x13BU, true, ROAM_VERSION, false, false, own.rfssId));
+    REQUIRE(node.mobility.linkUp(FNE_911, true, true, WACN, 0x911U, true));
+
+    SECTION("unit Serving Registration: another site's RFSS or the group serving RFSS is disallowed, nothing is relayed")
+    {
+        deliver(node, HOST, request(NET_SUBFUNC::ROAM_SERVING_REG, otherSite, 0x5001U));
+        CHECK(lastSent(node, HOST, NET_SUBFUNC::ROAM_SERVING_REG_RSP).result == RoamResult::MME_SU_REG_DISALLOWED);
+        deliver(node, HOST, request(NET_SUBFUNC::ROAM_SERVING_REG, groupServing, 0x5002U));
+        CHECK(lastSent(node, HOST, NET_SUBFUNC::ROAM_SERVING_REG_RSP).result == RoamResult::MME_SU_REG_DISALLOWED);
+        CHECK(countSent(node, FNE_911, NET_SUBFUNC::ROAM_SERVING_REG) == 0U);
+        CHECK(node.mobility.pendingCount() == 0U);
+        P25RoamingService::ServingRecord rec;
+        CHECK_FALSE(node.mobility.servingRecord(SU_911, rec));
+
+        // positive control: its own RFSS is relayed toward the home unchanged
+        deliver(node, HOST, request(NET_SUBFUNC::ROAM_SERVING_REG, own, 0x5003U));
+        REQUIRE(countSent(node, FNE_911, NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
+        CHECK(lastSent(node, FNE_911, NET_SUBFUNC::ROAM_SERVING_REG).serving == own);
+    }
+
+    SECTION("unit Serving Deregistration: another site's RFSS is answered as not registered there, the roamer stays")
+    {
+        deliver(node, HOST, request(NET_SUBFUNC::ROAM_SERVING_REG, own, 0x5101U));
+        RoamingMessage rsp;
+        rsp.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+        rsp.txnId = 0x5101U;
+        rsp.suid = SU_911;
+        rsp.result = RoamResult::SUCCESS;
+        rsp.expires = ROAM_DEFAULT_EXPIRES;
+        rsp.access = RoamAccess::FULL;
+        deliver(node, FNE_911, rsp);
+        P25RoamingService::ServingRecord rec;
+        REQUIRE(node.mobility.servingRecord(SU_911, rec));
+        node.sent.clear();
+
+        deliver(node, HOST, request(NET_SUBFUNC::ROAM_SERVING_DEREG, otherSite, 0x5102U));
+        CHECK(lastSent(node, HOST, NET_SUBFUNC::ROAM_SERVING_DEREG_RSP).result == RoamResult::MME_OBJ_NOT_REG_AT_SERV);
+        CHECK(countSent(node, FNE_911, NET_SUBFUNC::ROAM_SERVING_DEREG) == 0U);
+        REQUIRE(node.mobility.servingRecord(SU_911, rec));
+        CHECK(rec.serving == own);
+
+        // positive control
+        deliver(node, HOST, request(NET_SUBFUNC::ROAM_SERVING_DEREG, own, 0x5103U));
+        CHECK(countSent(node, FNE_911, NET_SUBFUNC::ROAM_SERVING_DEREG) == 1U);
+        CHECK_FALSE(node.mobility.servingRecord(SU_911, rec));
+    }
+
+    SECTION("unit call setup: another site's RFSS as origin (half of the call key) is unsupported, no call is created")
+    {
+        deliver(node, HOST, request(NET_SUBFUNC::ROAM_SERVING_REG, own, 0x5201U));
+        RoamingMessage rsp;
+        rsp.subFunc = NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+        rsp.txnId = 0x5201U;
+        rsp.suid = SU_911;
+        rsp.result = RoamResult::SUCCESS;
+        rsp.expires = ROAM_DEFAULT_EXPIRES;
+        rsp.access = RoamAccess::FULL;
+        deliver(node, FNE_911, rsp);
+        node.sent.clear();
+
+        // without the binding this would fail later as calling SU not registered; the RFSS check answers first
+        deliverUnitCall(node, HOST, unitSetup(CallRole::CALLING_SERVING, otherSite, SU_911, SU_222, 0x0501U));
+        CHECK(lastUnitCall(node, HOST, NET_SUBFUNC::ROAM_CALL_RESULT).result == CallResult::GEN_PROC_UNSUPPORTED);
+        CHECK(countSent(node, FNE_911, NET_SUBFUNC::ROAM_CALL_SETUP) == 0U);
+        CHECK(node.unitCalls.callCount() == 0U);
+
+        // positive control: its own RFSS sets the call up toward the calling home
+        deliverUnitCall(node, HOST, unitSetup(CallRole::CALLING_SERVING, own, SU_911, SU_222, 0x0502U));
+        CHECK(countSent(node, HOST, NET_SUBFUNC::ROAM_CALL_RESULT) == 1U);
+        CHECK(countSent(node, FNE_911, NET_SUBFUNC::ROAM_CALL_SETUP) == 1U);
+        CHECK(node.unitCalls.callCount() == 1U);
+    }
+}
+
+TEST_CASE("A host logged in with the default RFSS ID is held to it as well", "[p25][fne][roaming][identity][rfssbind]")
+{
+    // linkUp() without an RFSS ID records RFSS $01, a host's configuration default
+    ServingNode node(0x13BU);
+    REQUIRE(node.mobility.linkUp(HOST, true, false, WACN, 0x13BU, true));
+    REQUIRE(node.mobility.linkUp(FNE_911, true, true, WACN, 0x911U, true));
+
+    deliver(node, HOST, request(NET_SUBFUNC::ROAM_SERVING_REG, RfssIdentity{ WACN, 0x13BU, 0x02U }, 0x5301U));
+    CHECK(lastSent(node, HOST, NET_SUBFUNC::ROAM_SERVING_REG_RSP).result == RoamResult::MME_SU_REG_DISALLOWED);
+    deliver(node, HOST, request(NET_SUBFUNC::ROAM_SERVING_REG, RFSS_13B, 0x5302U));
+    CHECK(countSent(node, FNE_911, NET_SUBFUNC::ROAM_SERVING_REG) == 1U);
+}
+
+TEST_CASE("Another system's FNE speaks for every RFSS of its system and of the systems behind it", "[p25][fne][roaming][identity][rfssbind]")
+{
+    // home $911: $13B is a multi-RFSS system on FNE_13B; $222 relays $500 (behind) and logged in naming an RFSS ID
+    //  of its own, which binds nothing on an FNE link
+    ServingNode node(0x911U);
+    homeNode(node);
+    node.mobility.setPinnedSystems({ entry(FNE_222, 0x222U, { 0x500U }) });
+    REQUIRE(node.mobility.linkUp(FNE_13B, true, true, WACN, 0x13BU, true));
+    REQUIRE(node.mobility.linkUp(FNE_222, true, true, WACN, 0x222U, true, ROAM_VERSION, false, false, 0x07U));
+
+    // the unit moves between RFSSs of $13B, every one accepted with the default configuration
+    for (uint8_t rfssId : { 0x01U, 0x05U, 0xFEU }) {
+        const RfssIdentity serving = { WACN, 0x13BU, rfssId };
+        deliver(node, FNE_13B, request(NET_SUBFUNC::ROAM_SERVING_REG, serving, 0x5400U | rfssId));
+        CHECK(lastSent(node, FNE_13B, NET_SUBFUNC::ROAM_SERVING_REG_RSP).result == RoamResult::SUCCESS);
+        P25RoamingService::HomeRecord rec;
+        REQUIRE(node.mobility.homeRecord(SU_911, rec));
+        CHECK(rec.serving == serving);
+    }
+
+    // its group serving function (RFSS ID 0) registers the group
+    deliver(node, FNE_13B, request(NET_SUBFUNC::ROAM_GRP_SERVING_REG, RfssIdentity{ WACN, 0x13BU, 0x00U }, 0x5410U));
+    CHECK(lastSent(node, FNE_13B, NET_SUBFUNC::ROAM_GRP_SERVING_REG_RSP).result == RoamResult::SUCCESS);
+
+    // a unit call setup from the RFSS the unit is registered at is taken
+    deliverUnitCall(node, FNE_13B, unitSetup(CallRole::CALLING_HOME, RfssIdentity{ WACN, 0x13BU, 0xFEU }, SU_911, SU_222, 0x0601U));
+    CHECK(countSent(node, FNE_13B, NET_SUBFUNC::ROAM_CALL_RESULT) == 0U);
+    CHECK(node.unitCalls.callCount() == 1U);
+
+    // a transit FNE relays any RFSS of a system behind it, and of its own, whatever RFSS ID it logged in with
+    deliver(node, FNE_222, request(NET_SUBFUNC::ROAM_SERVING_REG, RfssIdentity{ WACN, 0x500U, 0x09U }, 0x5420U));
+    CHECK(lastSent(node, FNE_222, NET_SUBFUNC::ROAM_SERVING_REG_RSP).result == RoamResult::SUCCESS);
+    deliver(node, FNE_222, request(NET_SUBFUNC::ROAM_SERVING_REG, RfssIdentity{ WACN, 0x222U, 0x03U }, 0x5421U));
+    CHECK(lastSent(node, FNE_222, NET_SUBFUNC::ROAM_SERVING_REG_RSP).result == RoamResult::SUCCESS);
+}

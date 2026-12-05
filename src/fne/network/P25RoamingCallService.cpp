@@ -1206,6 +1206,12 @@ void P25RoamingCallService::handleSetup(ActionList& actions, const P25RoamingLin
         return;
     }
 
+    // the origin with the call ID is the call's key, so a host names the RFSS it logged in as, refused as above otherwise
+    if (!ingressFne && !m_roaming->admitRfssClaim(actions, ingress, msg.subFunc, msg.origin)) {
+        queueFailure(actions, ingress, msg.segmentId, msg, CallResult::GEN_PROC_UNSUPPORTED);
+        return;
+    }
+
     // An FNE sends a setup on behalf of one system: the calling serving RFSS (the origin) toward the calling home, the
     //  calling home toward the called home, a home toward the serving RFSS of its own SU. That system must be the one
     //  the link presented at login or one configured behind it; the setup is refused as a foreign origin from a host is,

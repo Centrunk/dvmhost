@@ -427,11 +427,14 @@ namespace network
          *  reserved for ROAM_WUID_ORPHAN_HOLD_MS.
          * @param confirmedGroup Flag indicating the confirmed group call procedures were negotiated on the link (with
          *  unit call control only).
+         * @param rfssId RFSS ID a host link offered at login (its rfssConfig RFSS ID; 1 is the host's default), the
+         *  only RFSS ID the host may name as its own in the messages it originates (see admitRfssClaim()); not used
+         *  for an FNE link.
          * @returns bool True if the link was recorded roaming capable; false if it was not offered, or was refused (an
          *  FNE carrying this system's identity, a system already held, or a pinned system).
          */
         bool linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall = false,
-            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false);
+            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false, uint8_t rfssId = 1U);
         /**
          * @brief Removes a link; its pending transactions complete as FAILED (a group Serving Registration as a
          *  timeout), its served and transit records are dropped, and the group affiliations of a host link are removed.
@@ -681,6 +684,20 @@ namespace network
          */
         bool admitLinkClaim(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, uint32_t netId, uint32_t sysId) const;
         /**
+         * @brief Applies admitLinkClaim() to an RFSS a message names as its own sender (the serving RFSS of a unit
+         *  Serving Registration or Deregistration, the origin of a unit call setup, the RFSS of a supplementary data
+         *  tag) and, on a site host link, also requires the RFSS ID the host offered at login: a host originates
+         *  messages only as the one RFSS it is. Another system's FNE fronts every RFSS of its system (and relays for
+         *  the systems behind it), so its RFSS ID is not bound. Changes no state; when refused, queues the same
+         *  rate-limited warning as admitLinkClaim(), naming the RFSS too, and the caller answers or drops.
+         * @param actions Deferred actions; the warning runs with them, after every service lock is released.
+         * @param link Link the message arrived on.
+         * @param subFunc ROAMING sub-function of the message.
+         * @param rfss RFSS identity the message names as its sender.
+         * @returns bool True if the link may speak for the RFSS; otherwise, false.
+         */
+        bool admitRfssClaim(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, const roaming::RfssIdentity& rfss) const;
+        /**
          * @brief Sets the per-link record cap (tests only; the default is ROAM_MAX_LINK_RECORDS).
          * @param cap Records one link may hold in each table.
          */
@@ -797,6 +814,7 @@ namespace network
             bool systemWuid = false;                    //!< This FNE assigns the roaming WUIDs of the host behind the link.
             bool confirmedGroup = false;                //!< Confirmed group call procedures negotiated (with unit call
                                                         //!<  control only).
+            uint8_t rfssId = 0U;                        //!< RFSS ID a host link offered at login (host links only).
         };
 
         /**
@@ -1112,6 +1130,15 @@ namespace network
          * @returns bool True if the link may speak for the system; otherwise, false.
          */
         bool admitLinkClaimLocked(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, uint32_t netId, uint32_t sysId) const;
+        /**
+         * @brief admitRfssClaim() for a caller that holds m_mutex.
+         * @param actions Action list.
+         * @param link Link the message arrived on.
+         * @param subFunc ROAMING sub-function of the message.
+         * @param rfss RFSS identity the message names as its sender.
+         * @returns bool True if the link may speak for the RFSS; otherwise, false.
+         */
+        bool admitRfssClaimLocked(ActionList& actions, const P25RoamingLink& link, uint8_t subFunc, const roaming::RfssIdentity& rfss) const;
         /**
          * @brief Encodes a message in the link's negotiated version and queues its send (caller holds m_mutex).
          * @param actions Action list.

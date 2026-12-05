@@ -429,7 +429,7 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
 
                         const bool roamingCapable = network->m_roaming->linkUp(roamingLink, roamingLogin == RoamingLogin::CAPABLE,
                             neighborOffer, peerRoaming.netId, peerRoaming.sysId, peerRoaming.unitCall, peerRoaming.version, systemWuid,
-                            peerRoaming.confirmedGroup);
+                            peerRoaming.confirmedGroup, peerRoaming.rfssId);
                         systemWuid = systemWuid && roamingCapable && network->m_roaming->linkSystemWuid(roamingLink);
                         if (roamingLogin == RoamingLogin::CAPABLE && !roamingCapable && neighborOffer) {
                             roamingRefused = true;
