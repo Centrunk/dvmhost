@@ -154,6 +154,16 @@ namespace {
         {
             (void)peerId; (void)sgid; (void)talker; (void)serviceOptions;
         }
+        /**
+         * @brief Ignored.
+         * @param sgid Group.
+         * @param talker Talker.
+         * @param serviceOptions Service options.
+         */
+        void groupHomeFloorGranted(const SGID& sgid, const SUID& talker, uint8_t serviceOptions) override
+        {
+            (void)sgid; (void)talker; (void)serviceOptions;
+        }
 
         std::vector<ServingSent> sent;          //!< Captured sends.
         std::map<uint32_t, GroupServiceProfile> groups;     //!< Groups homed at this node.

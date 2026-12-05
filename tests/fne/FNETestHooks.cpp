@@ -1596,6 +1596,13 @@ void FNETestHooks::setLogDenials(TrafficNetwork& network, bool enabled)
     network.m_logDenials = enabled;
 }
 
+/* Sets whether a traffic network refuses P25 radio monitor blocks. */
+
+void FNETestHooks::setDisallowRadioMonitor(TrafficNetwork& network, bool disallowed)
+{
+    network.m_disallowRadioMonitor = disallowed;
+}
+
 /* Sets whether the FNE host owning a traffic network accepts P25 traffic from its upstream peer links. */
 
 void FNETestHooks::setHostP25Enabled(TrafficNetwork& network, bool enabled)

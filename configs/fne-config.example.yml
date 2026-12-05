@@ -540,7 +540,8 @@ system:
     # Other P25 systems allowed to inhibit, uninhibit, detach, regroup individually (and cancel the regroup)
     #   and monitor this system's SUs (the radio inhibit, radio uninhibit, radio detach, individual regroup,
     #   individual regroup cancel and radio unit monitor supplementary data functions; radio check is not
-    #   covered, and inhibit and uninhibit trunking blocks across a P25 roaming link follow the list too). Each
+    #   covered; the trunking blocks across a P25 roaming link that inhibit, uninhibit, detach, regroup or
+    #   monitor a radio follow the list too, radio check and acknowledgements do not). Each
     #   entry names one system by netId (hexadecimal string, 1 - FFFFF, outside BEE00 - BEEFF) and sysId
     #   (hexadecimal string, 1 - FFF), each system listed once; an entry naming this system is accepted but has
     #   no effect. A request is accepted only when it arrives on the link toward the listed system. Absent (the

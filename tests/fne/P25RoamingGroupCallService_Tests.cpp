@@ -170,6 +170,17 @@ namespace {
             (void)serviceOptions;
             grants.push_back(FloorAnswer{ peerId, talker });
         }
+        /**
+         * @brief Records a grant given to the group home's own sites for a talker elsewhere.
+         * @param sgid Group.
+         * @param talker Talker.
+         * @param serviceOptions Service options.
+         */
+        void groupHomeFloorGranted(const SGID& sgid, const SUID& talker, uint8_t serviceOptions) override
+        {
+            (void)serviceOptions;
+            homeGrants.push_back(std::make_pair(sgid, talker));
+        }
 
         /**
          * @brief Gets an own unit of this node's system.
@@ -186,6 +197,7 @@ namespace {
         std::vector<Sent> sent;
         std::vector<FloorAnswer> denials;
         std::vector<FloorAnswer> grants;
+        std::vector<std::pair<SGID, SUID>> homeGrants;
         //! Called with the Group ID from findHomeGroup(), which group call control calls without its lock.
         std::function<void(uint32_t)> inFindGroup;
     };
@@ -888,6 +900,37 @@ TEST_CASE("Group home's own sites take part in the call as talker and as listene
     REQUIRE(out.route == GroupVoiceRoute::FORWARD);
     CHECK(out.decision.deliverLocal);
     CHECK(out.decision.talker == star.s2.unit(0x7D1U));
+}
+
+TEST_CASE("Group home gives its own sites the grant for a talker at a serving elsewhere, never for its own sites' talker",
+    "[p25][fne][roaming][grpcall]")
+{
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+
+    // a home site talker's own grant request already reached the home's sites: nothing more is given
+    voice(star.net, star.home, P25RoamingLink{ HOME_SITE, false }, false, 0x7100U, star.home.unit(0x0BB8U));
+    CHECK(star.home.homeGrants.empty());
+    voice(star.net, star.home, P25RoamingLink{ HOME_SITE, false }, false, 0x7100U, star.home.unit(0x0BB8U), 0U, true);
+    CHECK(star.home.homeGrants.empty());
+
+    // a serving's talker granted the floor: the home's sites are given the grant once, naming the group and talker
+    voice(star.net, star.s2, P25RoamingLink{ TALKER_PEER, false }, false, 0x7400U, star.s2.unit(0x7D1U));
+    REQUIRE(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS2) == 1U);
+    REQUIRE(star.home.homeGrants.size() == 1U);
+    CHECK(star.home.homeGrants[0U].first == SG);
+    CHECK(star.home.homeGrants[0U].second == star.s2.unit(0x7D1U));
+
+    // its voice and a repeated request of the same talk spurt give nothing more; a request the floor refuses gives none
+    voice(star.net, star.home, star.homeToS2, true, 0x7400U, SUID());
+    voice(star.net, star.s1, P25RoamingLink{ TALKER_PEER, false }, false, 0x7500U, star.s1.unit(0x7D1U));
+    CHECK(last(star.home, NET_SUBFUNC::ROAM_GRP_PTT_DENY, star.homeToS1).reason == GroupPttDeny::BUSY);
+    CHECK(star.home.homeGrants.size() == 1U);
+
+    // and no serving is ever told to give its own sites such a grant
+    CHECK(star.s1.homeGrants.empty());
+    CHECK(star.s2.homeGrants.empty());
 }
 
 TEST_CASE("Group of this system with no foreign registration is left to ordinary talkgroup routing", "[p25][fne][roaming][grpcall]")

@@ -416,6 +416,7 @@ namespace p25
             /** @brief Extended Function Opcodes */
             enum : uint16_t {
                 CHECK = 0x0000U,                        //!< Radio Check
+                DETACH = 0x007DU,                       //!< Radio Detach
                 UNINHIBIT = 0x007EU,                    //!< Radio Uninhibit
                 INHIBIT = 0x007FU,                      //!< Radio Inhibit
                 CHECK_ACK = 0x0080U,                    //!< Radio Check Ack

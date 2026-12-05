@@ -327,20 +327,20 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
         }
     }
 
-    // radio inhibit and uninhibit carried across a roaming capable link to another system follow the roaming inhibit
-    //  policy: a unit of this system only for a configured system, a roamer only from its home
-    if (tsbk != nullptr && tsbk->getLCO() == TSBKO::IOSP_EXT_FNCT) {
-        const uint32_t function = static_cast<lc::tsbk::IOSP_EXT_FNCT*>(tsbk.get())->getExtendedFunction();
-        if ((function == ExtendedFunctions::INHIBIT || function == ExtendedFunctions::UNINHIBIT) &&
-            !isInhibitFromLinkAccepted(peerId, fromUpstream, roamingSrc, roamingDst, netId, sysId, srcId)) {
-            uint32_t suppressed = 0U;
-            if (m_network->roamingIngressDropWarn(peerId, suppressed)) {
-                LogWarning(LOG_P25, "PEER %u radio %s from another system not accepted, dropped, srcId = %u, dstId = %u, netId = $%05X, sysId = $%03X, %s, suppressed = %u",
-                    peerId, (function == ExtendedFunctions::INHIBIT) ? "inhibit" : "uninhibit", srcId, dstId, netId, sysId,
-                    roamingDst ? "roaming destination" : "own destination", suppressed);
-            }
-            return false;
+    // a command to a radio (inhibit, uninhibit, detach, individual regroup, its cancel, selector lock and unlock, and
+    //  unit monitor) carried across a roaming capable link to another system follows the roaming inhibit policy: a
+    //  unit of this system only for a configured system, a roamer only from its home; radio check and every
+    //  acknowledgement are not commands and stay open
+    if (isRadioCommandTSBK(tsbk.get()) &&
+        !isRadioCommandFromLinkAccepted(peerId, fromUpstream, roamingSrc, roamingDst, netId, sysId, srcId)) {
+        uint32_t suppressed = 0U;
+        if (m_network->roamingIngressDropWarn(peerId, suppressed)) {
+            const uint32_t function = (tsbk->getLCO() == TSBKO::IOSP_EXT_FNCT) ?
+                static_cast<lc::tsbk::IOSP_EXT_FNCT*>(tsbk.get())->getExtendedFunction() : 0U;
+            LogWarning(LOG_P25, "PEER %u radio command from another system not accepted, dropped, lco = $%02X, function = $%04X, srcId = %u, dstId = %u, netId = $%05X, sysId = $%03X, %s, suppressed = %u",
+                peerId, tsbk->getLCO(), function, srcId, dstId, netId, sysId, roamingDst ? "roaming destination" : "own destination", suppressed);
         }
+        return false;
     }
 
     // decode true LDU LC from the network frame into a DFSI LC class literal
@@ -2365,9 +2365,41 @@ bool TagP25Data::isForeignSystemLink(uint32_t peerId, bool upstream, uint32_t& n
     return m_network->m_roaming->foreignSystem(link, netId, sysId);
 }
 
-/* Helper to determine if a radio inhibit or uninhibit trunking block is accepted from a link. */
+/* Helper to determine if a trunking block commands a radio under the roaming inhibit policy. */
 
-bool TagP25Data::isInhibitFromLinkAccepted(uint32_t peerId, bool fromUpstream, bool roamingSrc, bool roamingDst, uint32_t netId,
+bool TagP25Data::isRadioCommandTSBK(const lc::TSBK* tsbk)
+{
+    if (tsbk == nullptr) {
+        return false;
+    }
+
+    switch (tsbk->getLCO()) {
+    case TSBKO::IOSP_RAD_MON:
+    case TSBKO::IOSP_RAD_MON_ENH:
+        return true;
+    case TSBKO::IOSP_EXT_FNCT:
+        switch (static_cast<const lc::tsbk::IOSP_EXT_FNCT*>(tsbk)->getExtendedFunction()) {
+        case ExtendedFunctions::INHIBIT:
+        case ExtendedFunctions::UNINHIBIT:
+        case ExtendedFunctions::HARRIS_INHIBIT:
+        case ExtendedFunctions::HARRIS_UNINHIBIT:
+        case ExtendedFunctions::DETACH:
+        case ExtendedFunctions::DYN_REGRP_REQ:
+        case ExtendedFunctions::DYN_REGRP_CANCEL:
+        case ExtendedFunctions::DYN_REGRP_LOCK:
+        case ExtendedFunctions::DYN_REGRP_UNLOCK:
+            return true;
+        default:
+            return false;
+        }
+    default:
+        return false;
+    }
+}
+
+/* Helper to determine if a trunking block commanding a radio is accepted from a link. */
+
+bool TagP25Data::isRadioCommandFromLinkAccepted(uint32_t peerId, bool fromUpstream, bool roamingSrc, bool roamingDst, uint32_t netId,
     uint32_t sysId, uint32_t srcId) const
 {
     // this system's sites, its own downstream FNEs and links without P25 roaming keep the existing handling

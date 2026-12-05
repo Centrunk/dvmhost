@@ -921,7 +921,10 @@ passed the rule. A supplementary data request is checked before the radio inhibi
 applies its own link check to r-inh (0x0B), r-uinh (0x0C), r-det (0x0A), i-rgrp (0x0D), i-rcan (0x0E)
 and r-um (0x08); a request for one of them from another system is accepted only when that system is
 listed in `p25RoamingInhibitSystems`, and otherwise answered SD_RSP 0x17 `SDE_CALLED_NOT_AUTH` (r-chk, 0x09,
-and the other functions are not covered). A ROAM_SD_REQ whose source is this system's General FNE
+and the other functions are not covered). The same list governs a P25 TSDU from another system's link
+carrying a trunking block that commands a radio (an extended function inhibit, uninhibit, Radio Detach
+`$007D`, dynamic regroup request, cancel, lock or unlock, or a unit monitor); radio check and
+acknowledgements are not covered. A ROAM_SD_REQ whose source is this system's General FNE
 address (Unit ID 0xFFFFFC) is an operator's request from a site host: in the calling serving role it is
 accepted only from a host link of this system listed in `p25RoamingOperatorPeers` and only for r-inh
 (0x0B) and r-uinh (0x0C), and in the calling home role only through this FNE's own calling serving role;

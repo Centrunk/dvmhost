@@ -2604,6 +2604,15 @@ void TrafficNetwork::RoamingGroupCallAdapter::groupFloorGranted(uint32_t peerId,
     }
 }
 
+/* Tells this system's sites holding the group that a talker of another system was granted its floor. */
+
+void TrafficNetwork::RoamingGroupCallAdapter::groupHomeFloorGranted(const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions)
+{
+    if (m_network->m_tagP25 != nullptr) {
+        m_network->m_tagP25->writeGroupHomeFloorGranted(sgid, talker, serviceOptions);
+    }
+}
+
 /* Gets the local talkgroup a unit at a host is affiliated to. */
 
 uint32_t TrafficNetwork::RoamingSuppDataAdapter::localGroupAffiliation(uint32_t peerId, const roaming::SUID& suid, bool own)

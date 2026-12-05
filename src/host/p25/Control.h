@@ -524,6 +524,8 @@ namespace p25
         network::roaming::SUID m_rfCallTermSrcSuid;
         bool m_rfCallTermSrcRoaming;
         bool m_rfCallTermSrcUnnamed;
+        bool m_rfCallTermForeignGroup;              //!< Flag indicating the finished call was on a group homed in another system.
+        UnitNaming m_rfCallTermGroupNaming;         //!< Network naming of the talker and group of such a call, captured when it ended.
         Timer m_rfVoiceCallTermTimeout;
 
         StopWatch m_interval;
@@ -631,6 +633,16 @@ namespace p25
          * @param dstId Destination ID.
          */
         void notifyCC_TouchGrant(uint32_t dstId);
+        /**
+         * @brief Helper to name the grant the control channel holds for this voice channel's call, for a touch or
+         *  release. The control channel keys the grant of a unit-to-unit call with a party that is not an own unit
+         *  named by its address by the permit's destination, which the voice's destination address need not be (a
+         *  party with no address at this site is addressed as 0); such a permit's destination is used for an
+         *  address naming either party. Any other address is the grant's key as before.
+         * @param dstId Destination address of the voice.
+         * @returns uint32_t Destination ID the control channel holds the grant under.
+         */
+        uint32_t voiceChannelGrantKey(uint32_t dstId) const;
 
         /**
          * @brief Helper to write control channel frame data.
@@ -661,8 +673,9 @@ namespace p25
         void writeRF_TDU(bool noNetwork, bool imm = false);
         /**
          * @brief Arms the RF voice call termination timer for a finished call.
-         *  The home identity of a roaming source is captured here, so the network terminator sent when the timer
-         *  runs out names the roamer even if the permit that named it was withdrawn meanwhile.
+         *  The home identity of a roaming source, and of a group homed in another system, is captured here, so the
+         *  network terminator sent when the timer runs out names them as the call's voice did even if the permit
+         *  that named them was withdrawn meanwhile.
          * @param srcId On-air source address of the finished call.
          * @param dstId Destination address of the finished call.
          */

@@ -1235,8 +1235,12 @@ messages and the voice as ordinary P25 frames. Group call control needs the same
 negotiation as unit call control (`"unitCall": 1`); a peer without it never receives a group call
 message, and a peer that answers one with `GEN_PROC_UNSUPPORTED` is treated as unreachable.
 
-The home's own sites take part as the home's co-located serving. A group of this system with no
-serving registration from another system is routed exactly as before.
+The home's own sites take part as the home's co-located serving. When the home grants the floor to
+a talker at a serving of another system, it sends every own site holding the group the same group
+voice grant (`IOSP_GRP_VCH`, the talker by the identity its sites see) that a grant request at one of
+its own sites gives the others, so a dedicated control channel grants its voice channel for the talk
+spurt. A talker at one of its own sites gets the existing grant fan-out only. A group of this system
+with no serving registration from another system is routed exactly as before.
 
 ### Messages
 
@@ -1524,7 +1528,8 @@ Network voice and grants naming such a group (`NET_CTRL_DST_SUID`, group LCO):
   group's home; otherwise the talker stays source 0 with S clear.
 
 Voice from RF on such a talkgroup is sent with `NET_CTRL_DST_SUID`, talkgroup the Group ID and the
-group's home system in the header. The talker is flagged `NET_CTRL_SRC_SUID` with its home Unit ID
+group's home system in the header; the terminator (TDU, TDULC or the deferred terminator) is named the
+same way. The talker is flagged `NET_CTRL_SRC_SUID` with its home Unit ID
 only when it is a roaming SU of the group's system, and is unflagged when it is an own unit. A
 roaming SU of a third system is source 0 unflagged with its full home identity in the talker SUID
 field, and its group voice request is a 32-byte grant request, both only when the FNE negotiated the
@@ -1698,14 +1703,16 @@ another system only when this system's configuration allows it: the system must 
 other unit functions are not covered. This is local policy: TIA-102.BACD-B leaves the destination
 home's check of the requester to the home, the trunking procedures recommend inhibiting only
 provisioned units, and an error from the called home is permitted. The same refusal cause and link
-checks apply to all six functions, as the rows below state; the inhibit and uninhibit trunking block
-row is the only one that is limited to r-inh and r-uinh.
+checks apply to all six functions, as the rows below state. On the trunking block path the same list
+covers the blocks that command a radio: the radio inhibit and uninhibit extended functions (standard and
+the Harris forms), radio detach, individual regroup, its cancel, the selector lock and unlock, and the
+radio unit monitor command; radio check and every acknowledgement stay open.
 
 | Where | Accepted | Refused |
 | --- | --- | --- |
 | Destination home of an own SU (`ROAM_SD_REQ`, a function of the six) | Requester is an own SU that passed the calling home checks at this FNE; or requester's home (its SUID WACN ID and System ID) is listed in `p25RoamingInhibitSystems` and the request arrived on the link toward that system. | `SDE_CALLED_NOT_AUTH` (`0x17`) back toward the requester. Nothing is sent toward the SU's serving system or aired, and the SU's inhibit state is not changed. |
 | Destination serving of a roamer (`ROAM_SD_REQ`, a function of the six) | The request arrived on the link the roamer's Serving Registration went out on (toward its home). | `SDE_SU_NR_AT_SERVING` (`0x23`), as for an SU not registered through that link. Nothing is aired. |
-| Inhibit or uninhibit trunking block (`IOSP_EXT_FNCT`) from an FNE link to another system that negotiated roaming | Naming an own SU: the requesting system (the source's home, or the link's system for a source that is a system address) is listed and the block arrived on the link toward it. Naming a roamer: the block arrived on the link toward the roamer's home. | Dropped; not repeated anywhere. |
+| Trunking block commanding a radio (`IOSP_EXT_FNCT` inhibit, uninhibit, detach, regroup, regroup cancel, selector lock or unlock; `IOSP_RAD_MON`, `IOSP_RAD_MON_ENH`) from an FNE link to another system that negotiated roaming | Naming an own SU: the requesting system (the source's home, or the link's system for a source that is a system address) is listed and the block arrived on the link toward it. Naming a roamer: the block arrived on the link toward the roamer's home. | Dropped; not repeated anywhere. |
 
 Each refusal logs one warning naming the link, the requester's system and SU, the target SU and the
 function, rate limited per link with the FNE's other roaming ingress drops; an accepted request is

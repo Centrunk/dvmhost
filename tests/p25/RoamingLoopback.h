@@ -1006,6 +1006,15 @@ namespace roamloop
             return log;
         }
 
+        /**
+         * @brief Makes the host reachable or unreachable by RPC from the other hosts (an RPC write to it then fails).
+         * @param reachable Flag indicating the host answers RPC.
+         */
+        void setRpcReachable(bool reachable)
+        {
+            registry()[rpcPort] = reachable ? this : nullptr;
+        }
+
     private:
         /**
          * @brief Gets the hosts that can be reached by RPC, by RPC port.

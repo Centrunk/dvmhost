@@ -139,6 +139,16 @@ namespace {
             (void)peerId; (void)sgid; (void)talker; (void)serviceOptions;
         }
         /**
+         * @brief Ignored.
+         * @param sgid Group.
+         * @param talker Talker.
+         * @param serviceOptions Service options.
+         */
+        void groupHomeFloorGranted(const SGID& sgid, const SUID& talker, uint8_t serviceOptions) override
+        {
+            (void)sgid; (void)talker; (void)serviceOptions;
+        }
+        /**
          * @brief No unit is affiliated at a host of this node.
          * @param peerId Host peer.
          * @param suid Unit.

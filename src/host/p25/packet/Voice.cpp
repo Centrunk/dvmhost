@@ -1212,10 +1212,6 @@ bool Voice::process(uint8_t* data, uint32_t len)
             m_p25->m_affiliations->releaseGrant(m_rfLC.getDstId(), false);
         }
 
-        if (m_p25->m_notifyCC) {
-            m_p25->notifyCC_ReleaseGrant(m_rfLC.getDstId());
-        }
-
         if (duid == DUID::TDU) {
             if (m_p25->m_rfState == RS_RF_AUDIO)
                 writeMotAlias(m_rfLC);
@@ -1246,6 +1242,12 @@ bool Voice::process(uint8_t* data, uint32_t len)
                     writeMotAlias(m_rfLC);
                 m_p25->m_control->writeRF_TDULC(tdulc.get(), false);
             }
+        }
+
+        // the control channel withdraws this voice channel's permit when the grant is released, and the permit may
+        //  be the only record of how the network names the call: release only once the terminator is named
+        if (m_p25->m_notifyCC) {
+            m_p25->notifyCC_ReleaseGrant(m_rfLC.getDstId());
         }
 
         if (m_p25->m_rfState == RS_RF_AUDIO) {

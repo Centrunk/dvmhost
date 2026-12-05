@@ -945,6 +945,12 @@ public:
      */
     static void setLogDenials(network::TrafficNetwork& network, bool enabled);
     /**
+     * @brief Sets whether a traffic network refuses P25 radio monitor blocks (the master's disallowRadioMonitor setting).
+     * @param network Traffic network.
+     * @param disallowed Flag indicating radio monitor blocks are refused.
+     */
+    static void setDisallowRadioMonitor(network::TrafficNetwork& network, bool disallowed);
+    /**
      * @brief Sets whether the FNE host owning a traffic network accepts P25 traffic from its upstream peer links (the
      *  master's allowP25Traffic setting).
      * @param network Traffic network.

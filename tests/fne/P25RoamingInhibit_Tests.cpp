@@ -26,6 +26,7 @@
 #include "common/p25/P25Utils.h"
 #include "common/p25/Sync.h"
 #include "common/p25/lc/tsbk/IOSP_EXT_FNCT.h"
+#include "common/p25/lc/tsbk/IOSP_RAD_MON.h"
 #include "common/yaml/Yaml.h"
 
 #include <cstring>
@@ -1073,6 +1074,7 @@ namespace {
             REQUIRE(config.set(WACN, 0x13BU, ROAM_DEFAULT_EXPIRES));
             REQUIRE(config.setInhibitSystems(inhibitSystems));
             traffic.setP25RoamingConfig(config);
+            FNETestHooks::setDisallowRadioMonitor(traffic, false);
 
             FNETestHooks::addPeer(traffic, TSDU_SITE_A, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
             FNETestHooks::addPeer(traffic, TSDU_SITE_B, network::NET_STAT_RUNNING, true).p25RoamingCapable(true);
@@ -1129,23 +1131,19 @@ namespace {
     };
 
     /**
-     * @brief Builds a P25 network TSDU message carrying an extended function trunking block.
-     * @param function Extended function.
-     * @param srcId Source (argument) address.
-     * @param dstId Target address.
+     * @brief Builds a P25 network TSDU message carrying a trunking block.
+     * @param tsbk Trunking block (source and target already set).
+     * @param srcId Header source address.
+     * @param dstId Header target address.
      * @param netId Header WACN ID.
      * @param sysId Header System ID.
      * @param partyFlags Source/destination home identity flags.
      * @returns std::vector<uint8_t> Message bytes.
      */
-    std::vector<uint8_t> extFunction(uint32_t function, uint32_t srcId, uint32_t dstId, uint32_t netId, uint32_t sysId, uint8_t partyFlags)
+    std::vector<uint8_t> tsduMessage(p25::lc::TSBK& tsbk, uint32_t srcId, uint32_t dstId, uint32_t netId, uint32_t sysId, uint8_t partyFlags)
     {
         using namespace p25::defines;
 
-        p25::lc::tsbk::IOSP_EXT_FNCT tsbk;
-        tsbk.setExtendedFunction(function);
-        tsbk.setSrcId(srcId);
-        tsbk.setDstId(dstId);
         tsbk.setLastBlock(true);
 
         uint8_t data[P25_TSDU_FRAME_LENGTH_BYTES];
@@ -1170,8 +1168,50 @@ namespace {
         return message;
     }
 
+    /**
+     * @brief Builds a P25 network TSDU message carrying an extended function trunking block.
+     * @param function Extended function.
+     * @param srcId Source (argument) address.
+     * @param dstId Target address.
+     * @param netId Header WACN ID.
+     * @param sysId Header System ID.
+     * @param partyFlags Source/destination home identity flags.
+     * @returns std::vector<uint8_t> Message bytes.
+     */
+    std::vector<uint8_t> extFunction(uint32_t function, uint32_t srcId, uint32_t dstId, uint32_t netId, uint32_t sysId, uint8_t partyFlags)
+    {
+        p25::lc::tsbk::IOSP_EXT_FNCT tsbk;
+        tsbk.setExtendedFunction(function);
+        tsbk.setSrcId(srcId);
+        tsbk.setDstId(dstId);
+        return tsduMessage(tsbk, srcId, dstId, netId, sysId, partyFlags);
+    }
+
+    /**
+     * @brief Builds a P25 network TSDU message carrying a radio unit monitor command trunking block.
+     * @param srcId Source address.
+     * @param dstId Target (monitored) address.
+     * @param netId Header WACN ID.
+     * @param sysId Header System ID.
+     * @param partyFlags Source/destination home identity flags.
+     * @returns std::vector<uint8_t> Message bytes.
+     */
+    std::vector<uint8_t> radioMonitor(uint32_t srcId, uint32_t dstId, uint32_t netId, uint32_t sysId, uint8_t partyFlags)
+    {
+        p25::lc::tsbk::IOSP_RAD_MON tsbk;
+        tsbk.setSrcId(srcId);
+        tsbk.setDstId(dstId);
+        return tsduMessage(tsbk, srcId, dstId, netId, sysId, partyFlags);
+    }
+
     /** @brief Both extended functions the policy covers. */
     const uint32_t INHIBIT_EXT_FUNCTIONS[] = { p25::defines::ExtendedFunctions::INHIBIT, p25::defines::ExtendedFunctions::UNINHIBIT };
+
+    /** @brief The other extended functions that command a radio, which the policy covers on the trunking block path. */
+    const uint32_t COMMAND_EXT_FUNCTIONS[] = { p25::defines::ExtendedFunctions::DETACH, p25::defines::ExtendedFunctions::DYN_REGRP_REQ,
+        p25::defines::ExtendedFunctions::DYN_REGRP_CANCEL, p25::defines::ExtendedFunctions::DYN_REGRP_LOCK,
+        p25::defines::ExtendedFunctions::DYN_REGRP_UNLOCK, p25::defines::ExtendedFunctions::HARRIS_INHIBIT,
+        p25::defines::ExtendedFunctions::HARRIS_UNINHIBIT };
 } // namespace
 
 TEST_CASE("P25 roaming inhibit: an inhibit block from another system naming an own unit reaches the sites only when listed",
@@ -1244,6 +1284,72 @@ TEST_CASE("P25 roaming inhibit: an inhibit block for a roamer is delivered only 
 
         // positive control, differing only in the arrival link: from the roamer's home ($911) it reaches site A
         CHECK(fne.run(block, TSDU_LINK_911, ++stream).count(TSDU_SITE_A) == 1U);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: a detach, regroup or monitor block from another system naming an own unit reaches the sites only when listed",
+    "[p25][fne][roaming][traffic][inhibit]")
+{
+    std::vector<std::vector<uint8_t>> blocks;
+    for (uint32_t function : COMMAND_EXT_FUNCTIONS) {
+        blocks.push_back(extFunction(function, p25::defines::WUID_FNE, TSDU_OWN, WACN, 0x13BU, network::NET_CTRL_DST_SUID));
+    }
+    blocks.push_back(radioMonitor(TSDU_FOREIGN, TSDU_OWN, WACN, 0x13BU, network::NET_CTRL_DST_SUID));
+
+    uint32_t stream = 0x3400U;
+    for (const std::vector<uint8_t>& block : blocks) {
+        TsduFne unlisted({});
+        CHECK(unlisted.run(block, TSDU_LINK_911, ++stream).empty());
+
+        // positive control differing only in the list; another listed system's link does not carry $911's acceptance
+        TsduFne listed({ inhibitSystem(WACN, 0x911U) });
+        CHECK(listed.run(block, TSDU_LINK_911, ++stream).count(TSDU_SITE_B) == 1U);
+        CHECK(listed.run(block, TSDU_LINK_912, ++stream).empty());
+
+        // from this system's own site the list is not consulted
+        std::vector<uint8_t> local = block;
+        local[14U] = 0U;
+        CHECK(unlisted.run(local, TSDU_SITE_A, ++stream).count(TSDU_SITE_B) == 1U);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: a detach, regroup or monitor block for a roamer is delivered only from the roamer's home link",
+    "[p25][fne][roaming][traffic][inhibit]")
+{
+    std::vector<std::vector<uint8_t>> blocks;
+    for (uint32_t function : COMMAND_EXT_FUNCTIONS) {
+        blocks.push_back(extFunction(function, p25::defines::WUID_FNE, TSDU_ROAMER, WACN, 0x911U, network::NET_CTRL_DST_SUID));
+    }
+    blocks.push_back(radioMonitor(p25::defines::WUID_FNE, TSDU_ROAMER, WACN, 0x911U, network::NET_CTRL_DST_SUID));
+
+    uint32_t stream = 0x3500U;
+    for (const std::vector<uint8_t>& block : blocks) {
+        TsduFne fne({});
+        CHECK(fne.run(block, TSDU_LINK_912, ++stream).empty());
+        CHECK(fne.run(block, TSDU_LINK_911, ++stream).count(TSDU_SITE_A) == 1U);
+    }
+}
+
+TEST_CASE("P25 roaming inhibit: a radio check block and acknowledgements from another system are not covered by the list",
+    "[p25][fne][roaming][traffic][inhibit]")
+{
+    using namespace p25::defines;
+
+    // radio check of an own unit by another system's console: delivered with or without the list
+    const std::vector<uint8_t> check = extFunction(ExtendedFunctions::CHECK, WUID_FNE, TSDU_OWN, WACN, 0x13BU, network::NET_CTRL_DST_SUID);
+    TsduFne unlisted({});
+    CHECK(unlisted.run(check, TSDU_LINK_911, 0x3600U).count(TSDU_SITE_B) == 1U);
+
+    // an acknowledgement is routed the same whether or not the sending system is listed
+    const uint32_t acks[] = { ExtendedFunctions::CHECK_ACK, ExtendedFunctions::INHIBIT_ACK, ExtendedFunctions::UNINHIBIT_ACK,
+        ExtendedFunctions::DYN_REGRP_REQ_ACK, ExtendedFunctions::DYN_REGRP_CANCEL_ACK, ExtendedFunctions::DYN_REGRP_LOCK_ACK,
+        ExtendedFunctions::DYN_REGRP_UNLOCK_ACK };
+    uint32_t stream = 0x3610U;
+    for (uint32_t function : acks) {
+        const std::vector<uint8_t> ack = extFunction(function, TSDU_OWN, TSDU_OWN + 7U, WACN, 0x13BU, network::NET_CTRL_DST_SUID);
+        TsduFne a({});
+        TsduFne b({ inhibitSystem(WACN, 0x911U) });
+        CHECK(a.run(ack, TSDU_LINK_911, ++stream) == b.run(ack, TSDU_LINK_911, ++stream));
     }
 }
 

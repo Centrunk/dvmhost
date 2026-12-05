@@ -170,6 +170,8 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     m_rfCallTermSrcSuid(),
     m_rfCallTermSrcRoaming(false),
     m_rfCallTermSrcUnnamed(false),
+    m_rfCallTermForeignGroup(false),
+    m_rfCallTermGroupNaming(),
     m_rfVoiceCallTermTimeout(1000U, VOICE_CALL_TERM_TIMEOUT),
     m_interval(),
     m_hangCount(3U * 8U),
@@ -1373,7 +1375,15 @@ void Control::clock()
         // the network knows a roaming SU by its home identity, as captured when the call ended; a pool WUID never
         //  leaves the site
         bool sendTerminator = true;
-        if (m_rfCallTermSrcRoaming) {
+        if (m_rfCallTermForeignGroup) {
+            // a group homed in another system is named by its home identity, as the call's voice was
+            lc.setSrcId(m_rfCallTermGroupNaming.srcId);
+            lc.setDstId(m_rfCallTermGroupNaming.dstId);
+            lc.setNetId(m_rfCallTermGroupNaming.netId);
+            lc.setSysId(m_rfCallTermGroupNaming.sysId);
+            controlByte |= m_rfCallTermGroupNaming.controlFlags;
+        }
+        else if (m_rfCallTermSrcRoaming) {
             lc.setSrcId(m_rfCallTermSrcSuid.unitId);
             lc.setNetId(m_rfCallTermSrcSuid.netId);
             lc.setSysId(m_rfCallTermSrcSuid.sysId);
@@ -1391,6 +1401,8 @@ void Control::clock()
         m_rfCallTermSrcSuid = network::roaming::SUID();
         m_rfCallTermSrcRoaming = false;
         m_rfCallTermSrcUnnamed = false;
+        m_rfCallTermForeignGroup = false;
+        m_rfCallTermGroupNaming = UnitNaming();
     }
 
     if (m_networkWatchdog.isRunning()) {
@@ -2536,14 +2548,18 @@ void Control::processFrameLoss(RPT_RF_LOSS_TYPE type)
             typeStr.c_str(), m_voice->m_rfFrames, m_voice->m_rfBits, m_voice->m_rfUndecodableLC, m_voice->m_rfErrs, float(m_voice->m_rfErrs * 100U) / float(m_voice->m_rfBits));
 
         m_affiliations->releaseGrant(m_voice->m_rfLC.getDstId(), false);
-        if (!m_enableControl) {
-            notifyCC_ReleaseGrant(m_voice->m_rfLC.getDstId());
-        }
         m_control->writeNet_TSDU_Call_Term(m_voice->m_rfLC.getSrcId(), m_voice->m_rfLC.getDstId());
 
         writeRF_TDU(false);
         m_voice->m_lastDUID = DUID::TDU;
         m_voice->writeNet_TDU();
+
+        // the control channel withdraws a voice channel's permit when its grant is released, and the permit may be
+        //  the voice channel's only record of how the network names the call: release only once the terminator
+        //  is named
+        if (!m_enableControl) {
+            notifyCC_ReleaseGrant(m_voice->m_rfLC.getDstId());
+        }
 
         m_rfState = RS_RF_LISTENING;
         m_rfLastDstId = 0U;
@@ -2556,6 +2572,7 @@ void Control::processFrameLoss(RPT_RF_LOSS_TYPE type)
         m_rfCallTermDstId = 0U;
         m_rfCallTermSrcRoaming = false;
         m_rfCallTermSrcUnnamed = false;
+        m_rfCallTermForeignGroup = false;
 
         m_tailOnIdle = true;
 
@@ -2722,6 +2739,8 @@ void Control::notifyCC_ReleaseGrant(uint32_t dstId)
         return;
     }
 
+    dstId = voiceChannelGrantKey(dstId);
+
     if (m_verbose) {
         LogInfoEx(LOG_P25, "CC %s:%u, notifying CC of call termination, dstId = %u", m_controlChData.address().c_str(), m_controlChData.port(), dstId);
     }
@@ -2770,6 +2789,8 @@ void Control::notifyCC_TouchGrant(uint32_t dstId)
         return;
     }
 
+    dstId = voiceChannelGrantKey(dstId);
+
     // callback REST API to touch the granted TG on the specified control channel
     json::object req = json::object();
     req["dstId"].set<uint32_t>(dstId);
@@ -2791,6 +2812,27 @@ void Control::notifyCC_TouchGrant(uint32_t dstId)
         else
             ::LogInfoEx(LOG_P25, "CC %s:%u, touched grant, dstId = %u", m_controlChData.address().c_str(), m_controlChData.port(), dstId);
     }, m_controlChData.address(), m_controlChData.port());
+}
+
+/* Helper to name the grant the control channel holds for this voice channel's call. */
+
+uint32_t Control::voiceChannelGrantKey(uint32_t dstId) const
+{
+    const PermitRecord permit = permitRecord();
+    if (!permit.unitToUnit || permit.dstId == 0U || dstId == permit.dstId ||
+        (permit.srcParty.isPlain() && permit.dstParty.isPlain())) {
+        return dstId;
+    }
+
+    // either party may be the voice's destination; a party with no address here is addressed as 0 or by its home
+    //  Unit ID, as isPermitted() accepts it
+    for (const UnitParty* party : { &permit.srcParty, &permit.dstParty }) {
+        if (dstId == party->address || (party->address == 0U && dstId == party->suid.unitId)) {
+            return permit.dstId;
+        }
+    }
+
+    return dstId;
 }
 
 /* Helper to write control channel frame data. */
@@ -2945,6 +2987,20 @@ void Control::startCallTermination(uint32_t srcId, uint32_t dstId)
     m_rfCallTermSrcSuid = network::roaming::SUID();
     m_rfCallTermSrcRoaming = roamingSource(srcId, m_rfCallTermSrcSuid);
     m_rfCallTermSrcUnnamed = !m_rfCallTermSrcRoaming && isRoamingWuid(srcId);
+
+    // likewise a group homed in another system is known to a voice channel only through its permit; name the
+    //  terminator as the call's voice was named, or not at all when its talker could not be named on the group
+    m_rfCallTermForeignGroup = false;
+    m_rfCallTermGroupNaming = UnitNaming();
+    if (m_voice->m_rfLC.getGroup()) {
+        bool foreignGroup = false;
+        const bool named = rfGroupVoiceNaming(srcId, dstId, m_rfCallTermGroupNaming, foreignGroup);
+        if (foreignGroup) {
+            m_rfCallTermForeignGroup = named;
+            m_rfCallTermSrcRoaming = m_rfCallTermSrcRoaming && named;
+            m_rfCallTermSrcUnnamed = !named;
+        }
+    }
 
     m_rfVoiceCallTermTimeout.start();
 }
@@ -4518,6 +4574,24 @@ bool Control::rfTerminatorNetworkNaming(lc::LC& netLC, uint8_t& controlByte) con
 
     if (netLC.getLCO() == LCO::PRIVATE) {
         return rfUnitNetworkNaming(netLC, controlByte);
+    }
+
+    // a group homed in another system is named by its home identity, as the call's voice is
+    if (netLC.getLCO() == LCO::GROUP) {
+        UnitNaming groupNaming;
+        bool foreignGroup = false;
+        if (!rfGroupVoiceNaming(netLC.getSrcId(), netLC.getDstId(), groupNaming, foreignGroup)) {
+            return false;
+        }
+
+        if (foreignGroup) {
+            netLC.setSrcId(groupNaming.srcId);
+            netLC.setDstId(groupNaming.dstId);
+            netLC.setNetId(groupNaming.netId);
+            netLC.setSysId(groupNaming.sysId);
+            controlByte |= groupNaming.controlFlags;
+            return true;
+        }
     }
 
     return rfSourceNetworkNaming(netLC, controlByte);

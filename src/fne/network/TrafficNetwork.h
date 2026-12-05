@@ -628,6 +628,14 @@ namespace network
              * @param serviceOptions Service options of the talk spurt.
              */
             void groupFloorGranted(uint32_t peerId, const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions) override;
+            /**
+             * @brief Tells this system's sites holding the group that a talker of another system was granted its floor,
+             *  by the group voice grant a grant request at one of them would have sent.
+             * @param sgid Group homed in this system.
+             * @param talker Talker.
+             * @param serviceOptions Service options of the talk spurt.
+             */
+            void groupHomeFloorGranted(const roaming::SGID& sgid, const roaming::SUID& talker, uint8_t serviceOptions) override;
 
         private:
             TrafficNetwork* m_network;
