@@ -292,6 +292,13 @@ public:
      */
     static bool p25RfTerminatorNetworkNaming(const p25::Control& control, p25::lc::LC& lc, uint8_t& controlByte);
     /**
+     * @brief Hands an In-Call Control command from the network to a P25 controller.
+     * @param control P25 control instance.
+     * @param command In-Call Control command.
+     * @param dstId Destination ID of the call the command names.
+     */
+    static void p25ProcessInCallCtrl(p25::Control& control, network::NET_ICC::ENUM command, uint32_t dstId);
+    /**
      * @brief Gets whether P25 tail is currently active on idle transition.
      * @param control P25 control instance.
      * @return bool True if tail-on-idle is set.

@@ -2679,15 +2679,15 @@ void Control::processInCallCtrl(network::NET_ICC::ENUM command, uint32_t dstId)
                     uint32_t srcId = m_affiliations->getGrantedSrcId(dstId);
 
                     m_affiliations->releaseGrant(dstId, false);
-                    if (!m_enableControl) {
-                        notifyCC_ReleaseGrant(dstId);
-                    }
                     m_control->writeNet_TSDU_Call_Term(srcId, dstId);
 
                     m_voice->m_rfLC.setSrcId(srcId);
                     m_voice->m_rfLC.setDstId(dstId);
                 }
 
+                // the control channel is told of the release by the frame loss path, once the network terminator is
+                //  named: it withdraws a voice channel's permit on the release, and the permit may be the only record
+                //  of how the network names the call
                 processFrameLoss(RF_LOSS_TYPE_IN_CALL_CONTROL);
 
                 m_rfLastDstId = 0U;

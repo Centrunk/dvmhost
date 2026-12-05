@@ -178,6 +178,16 @@ namespace network
         CallVoiceRoute::E routeVoice(const P25RoamingLink& ingress, uint32_t srcId, uint32_t dstId, bool srcSuid, bool dstSuid,
             uint32_t netId, uint32_t sysId, uint32_t streamId, uint64_t nowMs, CallVoiceHop& hop);
         /**
+         * @brief Gets whether an established call carries voice between two Unit IDs that arrives on a link. A
+         *  unit-to-unit terminator carries no unit-to-unit flag in its header, so the call record is the only way to
+         *  tell it from the terminator of a group call.
+         * @param ingress Link the frame arrived on (a voice channel already normalized to its control channel host).
+         * @param srcId Source Unit ID from the frame header.
+         * @param dstId Destination Unit ID from the frame header.
+         * @returns bool True if an established call maps voice from srcId to dstId arriving on the link; otherwise, false.
+         */
+        bool carries(const P25RoamingLink& ingress, uint32_t srcId, uint32_t dstId) const;
+        /**
          * @brief Gets the number of call records at this FNE (one per segment pair it handles).
          * @returns size_t Call record count.
          */
@@ -365,6 +375,18 @@ namespace network
          * @returns bool True if the message names the call; otherwise, false.
          */
         static bool sameCall(const Call& call, const roaming::CallMessage& msg);
+        /**
+         * @brief Checks whether a frame comes from one party of an established call, on the link that party's side of the
+         *  call uses.
+         * @param call Call record.
+         * @param ingress Link the frame arrived on.
+         * @param srcId Source Unit ID from the frame header.
+         * @param dstId Destination Unit ID from the frame header.
+         * @param[out] toCalled Set to true when the frame comes from the calling side (toward the called party); false
+         *  when it comes from the called side. Written only when the function returns true.
+         * @returns bool True if the frame belongs to the call; otherwise, false.
+         */
+        static bool fromParty(const Call& call, const P25RoamingLink& ingress, uint32_t srcId, uint32_t dstId, bool& toCalled);
         /**
          * @brief Checks whether a hop is a link and segment.
          * @param hop Hop.

@@ -487,6 +487,13 @@ bool HostTestHooks::p25RfTerminatorNetworkNaming(const p25::Control& control, p2
     return control.rfTerminatorNetworkNaming(lc, controlByte);
 }
 
+/* Hands an In-Call Control command from the network to a P25 controller. */
+
+void HostTestHooks::p25ProcessInCallCtrl(p25::Control& control, network::NET_ICC::ENUM command, uint32_t dstId)
+{
+    control.processInCallCtrl(command, dstId);
+}
+
 /* Gets P25 tail-on-idle flag. */
 
 bool HostTestHooks::p25TailOnIdle(const p25::Control& control) { return control.m_tailOnIdle; }

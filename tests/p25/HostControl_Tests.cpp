@@ -7841,17 +7841,26 @@ TEST_CASE("P25 unit call control keeps its calls consistent while the RF thread 
     //  FNE was answered once with a voice channel held
     CHECK(HostTestHooks::p25UnitCallCount(*harness.m_control) == 0U);
     CHECK_FALSE(HostTestHooks::p25IsGranted(*harness.m_control, 1003U));
-    CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() - setupsBefore == ITERATIONS);
-    // a release is repeated unchanged while its window runs, so each is counted once by its bytes (the number of
-    //  repeats depends on how the two threads interleave)
-    std::set<std::vector<uint8_t>> distinct;
-    size_t releaseIndex = 0U;
-    for (const auto& write : harness.network()->roamingWrites()) {
-        if (write.subFunc == network::NET_SUBFUNC::ROAM_CALL_RELEASE && releaseIndex++ >= releasesBefore) {
-            distinct.insert(write.data);
+
+    // A setup and a release are repeated unchanged while their windows run, so each is counted once by its bytes. The
+    //  repeat is driven by the unit call clock, which the main loop advances one millisecond per iteration with no
+    //  regard to how far the RF thread has got: a request the RF thread holds across enough iterations is repeated
+    //  (as the call's setup retransmission requires), so the number of repeats depends on how the two threads
+    //  interleave while the number of distinct setups does not. Every setup and release carries its own call and
+    //  segment ID, so equal bytes are a repeat.
+    const auto distinctWrites = [&](network::NET_SUBFUNC::ENUM subFunc, size_t before) {
+        std::set<std::vector<uint8_t>> distinct;
+        size_t index = 0U;
+        for (const auto& write : harness.network()->roamingWrites()) {
+            if (write.subFunc == subFunc && index++ >= before) {
+                distinct.insert(write.data);
+            }
         }
-    }
-    CHECK(distinct.size() == ITERATIONS);
+        return distinct.size();
+    };
+    CHECK(callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP).size() - setupsBefore >= ITERATIONS);
+    CHECK(distinctWrites(network::NET_SUBFUNC::ROAM_CALL_SETUP, setupsBefore) == ITERATIONS);
+    CHECK(distinctWrites(network::NET_SUBFUNC::ROAM_CALL_RELEASE, releasesBefore) == ITERATIONS);
     const std::vector<CallMessage> results = callWrites(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
     REQUIRE(results.size() - resultsBefore == ITERATIONS);
     CHECK(std::all_of(results.begin() + resultsBefore, results.end(), [](const CallMessage& msg) { return msg.result == CallResult::SUCCESS; }));

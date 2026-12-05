@@ -1051,7 +1051,9 @@ collide.
 
 Unit-to-unit voice that involves a roaming party is forwarded only along an established call,
 in the direction of the talking party; any other such voice is dropped with one warning per
-stream. Unit-to-unit grant requests and voice channel grants or answers that involve a roaming
+stream. A unit-to-unit terminator (TDU or TDULC) carries no `NET_CTRL_U2U` flag, as on a call with no
+roaming party, so a terminator that an established call maps (same link, same two Unit IDs) goes to
+call control like the call's voice; any other terminator takes the group path. Unit-to-unit grant requests and voice channel grants or answers that involve a roaming
 party are no longer routed directly to the unit's FNE link; they are left to call control.
 
 ### In-call roaming
@@ -1234,6 +1236,13 @@ call is a segment toward the home. ISSI SIP and RTP are not used; the roles trav
 messages and the voice as ordinary P25 frames. Group call control needs the same login
 negotiation as unit call control (`"unitCall": 1`); a peer without it never receives a group call
 message, and a peer that answers one with `GEN_PROC_UNSUPPORTED` is treated as unreachable.
+
+A terminator is written on every hop of the talk spurt before the message that ends the talk spurt
+(`GRP_PTT_END`) is sent on any of them, at a serving FNE for its own talker and at the group home for
+its own sites' talker and for a talker of a serving, so a segment still carries the talk spurt when
+the terminator reaches it. If the terminator is lost the end of the talk spurt alone still ends it at
+the group home and at the other servings; a site that did not hear the terminator ends on its own
+network voice timeout.
 
 The home's own sites take part as the home's co-located serving. When the home grants the floor to
 a talker at a serving of another system, it sends every own site holding the group the same group

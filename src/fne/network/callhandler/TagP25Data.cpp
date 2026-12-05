@@ -128,7 +128,8 @@ bool TagP25Data::processFrame(const uint8_t* data, uint32_t len, uint32_t peerId
 
     // unit-to-unit voice with a party away from home belongs to roaming call control, which maps it by the link it
     //  arrived on before any party naming; voice between this system's units at home keeps the path below
-    if (m_network->m_roamingConfig.enabled() && (controlByte & NET_CTRL_U2U) == NET_CTRL_U2U &&
+    if (m_network->m_roamingConfig.enabled() &&
+        ((controlByte & NET_CTRL_U2U) == NET_CTRL_U2U || isRoamingCallTerminator(buffer, peerId, fromUpstream, duid)) &&
         (duid == DUID::LDU1 || duid == DUID::LDU2 || duid == DUID::TDU || duid == DUID::TDULC)) {
         bool handled = false;
         if (routeRoamingCallVoice(buffer, len, peerId, ssrc, pktSeq, streamId, fromUpstream, handled))
@@ -2816,6 +2817,36 @@ bool TagP25Data::routeToForeignUnit(const uint8_t* buffer, uint32_t len, uint32_
     return true;
 }
 
+/* Helper to get the link roaming call control knows a message's ingress by. */
+
+P25RoamingLink TagP25Data::roamingCallIngress(uint32_t peerId, bool fromUpstream) const
+{
+    // a voice channel carries the calls of its site, which call control knows by the control channel host
+    P25RoamingLink ingress;
+    ingress.peerId = peerId;
+    ingress.upstream = fromUpstream;
+    if (!fromUpstream) {
+        TrafficNetwork::PeerConnectionPtr connection = m_network->findPeer(peerId);
+        if (connection != nullptr && connection->ccPeerId() > 0U)
+            ingress.peerId = connection->ccPeerId();
+    }
+
+    return ingress;
+}
+
+/* Helper to get whether a terminator without the unit-to-unit flag ends an established roaming call. */
+
+bool TagP25Data::isRoamingCallTerminator(const uint8_t* buffer, uint32_t peerId, bool fromUpstream, DUID::E duid) const
+{
+    if (duid != DUID::TDU && duid != DUID::TDULC) {
+        return false;
+    }
+
+    const uint32_t srcId = GET_UINT24(buffer, 5U);
+    const uint32_t dstId = GET_UINT24(buffer, 8U);
+    return m_network->m_roamingCall->carries(roamingCallIngress(peerId, fromUpstream), srcId, dstId);
+}
+
 /* Helper to hand unit-to-unit voice to roaming call control. */
 
 bool TagP25Data::routeRoamingCallVoice(const uint8_t* buffer, uint32_t len, uint32_t peerId, uint32_t ssrc, uint16_t pktSeq,
@@ -2827,15 +2858,7 @@ bool TagP25Data::routeRoamingCallVoice(const uint8_t* buffer, uint32_t len, uint
     const uint32_t sysId = GET_UINT16(buffer, 11U);
     const uint32_t netId = GET_UINT24(buffer, 16U);
 
-    // a voice channel carries the calls of its site, which call control knows by the control channel host
-    P25RoamingLink ingress;
-    ingress.peerId = peerId;
-    ingress.upstream = fromUpstream;
-    if (!fromUpstream) {
-        TrafficNetwork::PeerConnectionPtr connection = m_network->findPeer(peerId);
-        if (connection != nullptr && connection->ccPeerId() > 0U)
-            ingress.peerId = connection->ccPeerId();
-    }
+    const P25RoamingLink ingress = roamingCallIngress(peerId, fromUpstream);
 
     const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 

@@ -465,10 +465,7 @@ CallVoiceRoute::E P25RoamingCallService::routeVoice(const P25RoamingLink& ingres
         }
 
         bool toCalled = false;
-        if (call.prev.link == ingress && call.calling.unitId == srcId && call.called.unitId == dstId) {
-            toCalled = true;
-        }
-        else if (!(call.next.link == ingress && call.called.unitId == srcId && call.calling.unitId == dstId)) {
+        if (!fromParty(call, ingress, srcId, dstId, toCalled)) {
             continue;
         }
 
@@ -543,6 +540,21 @@ CallVoiceRoute::E P25RoamingCallService::routeVoice(const P25RoamingLink& ingres
     }
     m_voiceWarned[key] = nowMs;
     return CallVoiceRoute::DROP;
+}
+
+/* Gets whether an established call carries voice between two Unit IDs that arrives on a link. */
+
+bool P25RoamingCallService::carries(const P25RoamingLink& ingress, uint32_t srcId, uint32_t dstId) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const auto& entry : m_calls) {
+        bool toCalled = false;
+        if (entry.second.state == CONNECTED && fromParty(entry.second, ingress, srcId, dstId, toCalled)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /* Gets the number of call records at this FNE. */
@@ -628,6 +640,23 @@ P25RoamingLink P25RoamingCallService::linkOfKey(uint64_t key)
 bool P25RoamingCallService::sameCall(const Call& call, const CallMessage& msg)
 {
     return call.callId == msg.callId && call.origin == msg.origin && call.calling == msg.calling && call.called == msg.called;
+}
+
+/* Checks whether a frame comes from one party of an established call, on the link that party's side uses. */
+
+bool P25RoamingCallService::fromParty(const Call& call, const P25RoamingLink& ingress, uint32_t srcId, uint32_t dstId, bool& toCalled)
+{
+    if (call.prev.link == ingress && call.calling.unitId == srcId && call.called.unitId == dstId) {
+        toCalled = true;
+        return true;
+    }
+
+    if (call.next.link == ingress && call.called.unitId == srcId && call.calling.unitId == dstId) {
+        toCalled = false;
+        return true;
+    }
+
+    return false;
 }
 
 /* Checks whether a hop is a link and segment. */
