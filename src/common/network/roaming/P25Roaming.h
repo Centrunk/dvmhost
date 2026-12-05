@@ -103,6 +103,10 @@ namespace network
         const uint32_t MSG_ROAM_HOST_GRP_REPORT_LEN = 21U;
         /** @brief Total ROAM_HOST_GRP_AFFIL_RSP and ROAM_HOST_GRP_STATUS length in bytes. */
         const uint32_t MSG_ROAM_HOST_GRP_STATUS_LEN = 35U;
+        /** @brief Total ROAM_HOST_WUID_QUERY length in bytes. */
+        const uint32_t MSG_ROAM_HOST_WUID_QUERY_LEN = 9U;
+        /** @brief Total ROAM_HOST_WUID_QUERY_RSP length in bytes. */
+        const uint32_t MSG_ROAM_HOST_WUID_QUERY_RSP_LEN = 25U;
         /** @brief Interval at which a site host repeats the group affiliation report of every unit it holds affiliated to a
          *  group homed in another system, in milliseconds. */
         const uint32_t ROAM_HOST_GRP_REFRESH_MS = 60000U;
@@ -594,7 +598,9 @@ namespace network
             uint8_t hopCount = ROAM_DEFAULT_HOP_COUNT;  //!< Remaining FNE hops.
             uint32_t txnId = 0U;                        //!< Transaction ID chosen by the request originator.
             SUID suid;                                  //!< Subject SUID (unit mobility sub-functions).
-            SGID sgid;                                  //!< Subject SGID (group mobility sub-functions).
+            SGID sgid;                                  //!< Subject SGID (group mobility sub-functions); in a successful
+                                                        //!<  HOST_WUID_QUERY_RSP the group homed in another system the bound
+                                                        //!<  unit is affiliated to at its site (Group ID 0 for none).
             GroupServiceProfile profile;                //!< Group service profile (GRP_SERVING_REG_RSP).
             RfssIdentity serving;                       //!< Serving RFSS identity (SERVING_REG, SERVING_DEREG, GRP_SERVING_REG,
                                                         //!<  GRP_SERVING_DEREG, and the addressed serving RFSS of GRP_HOME_DEREG
@@ -616,7 +622,9 @@ namespace network
                                                         //!<  on a link that negotiated system WUIDs).
             uint32_t wuid = 0U;                         //!< System WUID (with hasWuid): in a SERVING_REG the WUID the host
                                                         //!<  holds for the unit, in a SERVING_REG_RSP the WUID the FNE
-                                                        //!<  assigned; 0 for none (0 - ROAM_MAX_WUID).
+                                                        //!<  assigned; 0 for none (0 - ROAM_MAX_WUID). A HOST_WUID_QUERY and
+                                                        //!<  its response always carry the WUID asked about (1 -
+                                                        //!<  ROAM_MAX_WUID) without hasWuid.
             uint8_t groupStatus = 0U;                 //!< Group status (RoamGroupStatus::E; HOST_GRP_AFFIL_RSP and
                                                         //!<  HOST_GRP_STATUS, which also carry profile).
         };
@@ -703,6 +711,13 @@ namespace network
              * @returns bool True for ROAM_HOST_GRP_* sub-functions; otherwise, false.
              */
             static bool isHostGroup(uint8_t subFunc);
+            /**
+             * @brief Classifies a ROAMING sub-function as a site host's WUID binding exchange with its own FNE (subject is
+             *  a system WUID; sent only on a link that negotiated system WUIDs, never relayed between FNEs).
+             * @param subFunc ROAMING sub-function.
+             * @returns bool True for ROAM_HOST_WUID_QUERY and ROAM_HOST_WUID_QUERY_RSP; otherwise, false.
+             */
+            static bool isHostWuid(uint8_t subFunc);
             /**
              * @brief Encodes a ROAMING message. A SERVING_REG_RSP with hasUnitProfile set is written in its 27-byte form;
              *  a SERVING_REG with hasWuid set in its 24-byte form, and a SERVING_REG_RSP with hasWuid set in its 24-byte

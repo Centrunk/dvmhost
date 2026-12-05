@@ -301,6 +301,20 @@ size_t P25RoamingService::systemWuidCount() const
     return m_wuids.size();
 }
 
+/* Frees the system WUID of a roaming SU whose site host no longer registers it. */
+
+bool P25RoamingService::releaseSystemWuid(const P25RoamingLink& link, const SUID& suid)
+{
+    if (!link.valid() || link.upstream || !suid.valid()) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const size_t held = m_wuids.size();
+    wuidReleaseLocked(suid.pack(), link, "site no longer registers the SU");
+    return m_wuids.size() != held;
+}
+
 /* Gets the ROAMING protocol version negotiated on a link. */
 
 uint8_t P25RoamingService::linkVersion(const P25RoamingLink& link) const
@@ -536,6 +550,17 @@ void P25RoamingService::process(const P25RoamingLink& ingress, uint8_t subFunc, 
             }
             else {
                 handleHostGroupReport(actions, ingress, msg, nowMs);
+            }
+        }
+        // A site host asks its own FNE which SU a system WUID names; an FNE link never carries that exchange, and only the
+        //  query travels toward the FNE.
+        else if (P25Roaming::isHostWuid(msg.subFunc)) {
+            if (linkIsFne(ingress) || !P25Roaming::isRequest(msg.subFunc)) {
+                LogWarning(LOG_MASTER, "P25 ROAMING, %s %u sent host WUID subFunc = $%02X, txnId = %08X, dropped", linkName(ingress),
+                    ingress.peerId, msg.subFunc, msg.txnId);
+            }
+            else {
+                handleHostWuidQuery(actions, ingress, msg);
             }
         }
         // Group mobility runs between FNEs, one serving function per system (RFSS ID 0); a host link never carries it.
@@ -3378,6 +3403,46 @@ void P25RoamingService::handleHostGroupReport(ActionList& actions, const P25Roam
         sent.profile = rec->second.profile;
         m_groupStatusSent[rec->first] = sent;
     }
+}
+
+/* Answers a site host's WUID binding query. */
+
+void P25RoamingService::handleHostWuidQuery(ActionList& actions, const P25RoamingLink& ingress, const RoamingMessage& msg)
+{
+    RoamingMessage rsp;
+    rsp.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP;
+    rsp.txnId = msg.txnId;
+    rsp.wuid = msg.wuid;
+    rsp.result = RoamResult::MME_SU_UNKNOWN;
+
+    // a WUID names an SU only within this system's registration area, so only a site host of this system whose WUIDs
+    //  this FNE assigns learns whom it names; any other link is told nothing, as for a WUID assigned to no SU
+    auto link = m_links.find(ingress.key());
+    if (!linkSystemWuidLocked(ingress) || link == m_links.end() || !linkMaySpeakForLocked(ingress, link->second.netId, link->second.sysId)) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u WUID binding query without system WUIDs or from another system, wuid = %u, txnId = %08X, refused",
+            linkName(ingress), ingress.peerId, msg.wuid, msg.txnId);
+        queueSend(actions, ingress, rsp);
+        return;
+    }
+
+    // a WUID reserved for an SU whose site went down still names it; the SU may have moved to the asking site
+    auto binding = m_wuids.find(msg.wuid);
+    if (binding != m_wuids.end()) {
+        rsp.result = RoamResult::SUCCESS;
+        rsp.suid = SUID::unpack(binding->second.suid);
+
+        // the group homed in another system the SU is affiliated to at the site serving it, which the asking site must
+        //  report as well to hold the affiliation the SU keeps across the move (TIA-102.AABD-B 6.5)
+        auto report = m_hostGroupReports.find(std::make_pair(binding->second.link.peerId, binding->second.suid));
+        if (report != m_hostGroupReports.end()) {
+            rsp.sgid = report->second.sgid;
+        }
+    }
+
+    LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u WUID binding query, wuid = %u, txnId = %08X, %s suid = $%05X.$%03X.$%06X, sgid = $%05X.$%03X.$%04X",
+        linkName(ingress), ingress.peerId, msg.wuid, msg.txnId, (rsp.result == RoamResult::SUCCESS) ? "bound to" : "not bound,", rsp.suid.netId,
+        rsp.suid.sysId, rsp.suid.unitId, rsp.sgid.netId, rsp.sgid.sysId, rsp.sgid.groupId);
+    queueSend(actions, ingress, rsp);
 }
 
 /* Drops every group affiliation report of a host peer and its affiliations. */

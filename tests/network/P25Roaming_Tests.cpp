@@ -114,7 +114,7 @@ namespace {
 TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
 {
     SECTION("Requests_Are_Even_And_Unassigned_Subfunctions_Have_No_Length") {
-        CHECK(P25Roaming::messageLength(0x14U) == 0U);
+        CHECK(P25Roaming::messageLength(0x16U) == 0U);
         CHECK(P25Roaming::messageLength(0x1FU) == 0U);
 
         CHECK(P25Roaming::isRequest(NET_SUBFUNC::ROAM_SERVING_REG));

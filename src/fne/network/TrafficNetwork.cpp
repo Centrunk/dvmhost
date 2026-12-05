@@ -2183,6 +2183,15 @@ bool TrafficNetwork::processSuidAnnouncement(uint32_t peerId, uint32_t ssrc, uin
                 }
             }
 
+            // a site that no longer registers the SU frees the system WUID held for it there, also when the site denied
+            //  the SU without its home's answer and so sends no Serving Deregistration
+            if (subFunc == NET_SUBFUNC::ANNC_SUBFUNC_UNIT_DEREG_SUID) {
+                P25RoamingLink roamingLink;
+                roamingLink.peerId = peerId;
+                roamingLink.upstream = false;
+                m_roaming->releaseSystemWuid(roamingLink, entry.suid);
+            }
+
             if (m_verbose) {
                 LogInfoEx(LOG_MASTER, "PEER %u SUID announcement, subFunc = $%02X, suid = $%05X.$%03X.$%06X, tgId = %u", peerId, subFunc,
                     entry.suid.netId, entry.suid.sysId, entry.suid.unitId, entry.talkgroup);

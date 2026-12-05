@@ -12,6 +12,7 @@
 #include "common/Log.h"
 #include "p25/RoamingGroupControl.h"
 #include "p25/GroupCallControl.h"
+#include "p25/RoamingUnitControl.h"
 #include "p25/packet/ControlSignaling.h"
 #include "p25/lookups/P25AffiliationLookup.h"
 #include "p25/Control.h"
@@ -65,6 +66,8 @@ bool RoamingGroupControl::processAffiliation(lc::TSBK* tsbk, uint32_t srcId, boo
                 tsbk->toString(true).c_str(), reqNetId, reqSysId, groupId, srcId);
             ::ActivityLogEx(LOG_P25, true, "group affiliation request from %u to %s %u denied", srcId, "TG ", groupId);
 
+            // the refused unit holds no group (TIA-102.AABD-B 6.7.2.1, 6.7.2.2 e), here, at the FNE or at a group home
+            release(srcId);
             m_p25->m_control->writeRF_TSDU_Grp_Aff_Rsp_Ext(srcId, 0U, reqNetId, reqSysId, groupId, ResponseCode::REFUSED);
             return false;
         }
@@ -160,6 +163,15 @@ bool RoamingGroupControl::processOutcome(uint32_t wuid, uint32_t wgid, const net
     const network::roaming::GroupServiceProfile& profile)
 {
     using namespace network::roaming;
+
+    // the group of a unit that only registered its location here answers that location registration
+    bool located = false;
+    if (m_p25->m_roamingUnit->processLocationGroup(wuid, wgid, status, located)) {
+        if (!located) {
+            release(wuid);
+        }
+        return located;
+    }
 
     if (status == RoamGroupStatus::REGISTERED) {
         // the unit's own checks run again: its registration may have ended while the group home was asked; this runs
@@ -336,8 +348,21 @@ uint32_t RoamingGroupControl::announcementGroup(const network::roaming::GroupSer
 void RoamingGroupControl::release(uint32_t srcId)
 {
     // AABD 6.7.2.1: an affiliation that is not accepted removes the unit's prior affiliation
-    if (m_p25->m_affiliations->groupUnaff(srcId) && !m_p25->m_wuidLookup->isPoolWuid(srcId) && m_p25->m_network != nullptr) {
-        m_p25->m_network->announceGroupAffiliationRemoval(srcId);
+    if (m_p25->m_affiliations->groupUnaff(srcId) && m_p25->m_network != nullptr) {
+        if (!m_p25->m_wuidLookup->isPoolWuid(srcId)) {
+            m_p25->m_network->announceGroupAffiliationRemoval(srcId);
+        }
+        else {
+            // a home-registered roamer is known to the FNE by its SUID; talkgroup 0 leaves it registered with no group,
+            //  as the FNE records a unit whose affiliations are gone
+            lookups::P25WuidLookup::SUID suid;
+            if (m_p25->m_wuidLookup->findByWuid(srcId, suid)) {
+                const network::roaming::SUID roamSuid = { suid.netId, suid.sysId, suid.unitId };
+                if (m_p25->m_roamingClient->isRoamer(roamSuid)) {
+                    m_p25->m_network->announceGroupAffiliationSUID(roamSuid, 0U);
+                }
+            }
+        }
     }
 
     m_p25->m_roamingGroupClient->release(srcId);

@@ -342,6 +342,10 @@ Control::Control(bool authoritative, uint32_t nac, uint32_t callHang, uint32_t q
     });
     m_roamingClient->setRegCmdCallback([this](const network::roaming::SUID& suid) { return processRoamingRegCmd(suid); });
     m_roamingClient->setForcedExpiryCallback([this](const network::roaming::SUID& suid) { processRoamingRelease(suid); });
+    m_roamingClient->setWuidBindingCallback([this](uint32_t wuid, bool bound, const network::roaming::SUID& suid,
+        const network::roaming::SGID& sgid) {
+        m_roamingUnit->processWuidBinding(wuid, bound, suid, sgid);
+    });
 
     // affiliations to groups homed in another system are registered by the FNE; the outcome answers the SU on air
     m_roamingGroupClient = new RoamingGroupClient(network::roaming::ROAM_DEFAULT_HOME_TIMEOUT_MS);

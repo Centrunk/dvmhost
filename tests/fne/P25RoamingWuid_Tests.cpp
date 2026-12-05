@@ -613,3 +613,141 @@ TEST_CASE("P25 roaming system WUIDs: a link without system WUIDs is unchanged", 
         CHECK_FALSE(fne.service->linkSystemWuid(HOME_FNE));
     }
 }
+
+namespace {
+    /**
+     * @brief Sends a WUID binding query from a link and decodes the answer sent back to it.
+     * @param fne Serving FNE.
+     * @param from Link the query arrives on.
+     * @param wuid WUID asked about.
+     * @param[out] answer Answer sent back (valid when the function returns true).
+     * @returns bool True if an answer was sent back to the link; otherwise, false.
+     */
+    bool queryWuid(ServingFne& fne, const P25RoamingLink& from, uint32_t wuid, RoamingMessage& answer)
+    {
+        RoamingMessage query;
+        query.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY;
+        query.txnId = ++fne.txnId;
+        query.wuid = wuid;
+
+        const size_t before = fne.host.sent.size();
+        fne.deliver(from, query);
+        for (size_t i = before; i < fne.host.sent.size(); i++) {
+            const SentMessage& sent = fne.host.sent[i];
+            if (sent.link == from && sent.subFunc == NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP) {
+                REQUIRE(P25Roaming::decode(sent.subFunc, sent.data.data(), (uint32_t)sent.data.size(), answer) == RoamDecode::OK);
+                CHECK(answer.txnId == query.txnId);
+                CHECK(answer.wuid == wuid);
+                return true;
+            }
+        }
+
+        return false;
+    }
+} // namespace
+
+TEST_CASE("P25 roaming system WUIDs: a site asks which roamer a WUID names", "[p25][fne][roaming][wuid][locreg]")
+{
+    ServingFne fne;
+    REQUIRE(fne.registerAt(SITE_1, ROAMER_X, 0U).wuid == POOL_START);
+
+    SECTION("another site of the system learns the roamer, and nothing changes") {
+        RoamingMessage answer;
+        REQUIRE(queryWuid(fne, SITE_2, POOL_START, answer));
+        CHECK(answer.result == RoamResult::SUCCESS);
+        CHECK(answer.suid == ROAMER_X);
+        CHECK(answer.sgid.groupId == 0U);
+
+        P25RoamingService::ServingRecord record;
+        REQUIRE(fne.service->servingRecord(ROAMER_X, record));
+        CHECK(record.link == SITE_1);
+        CHECK(fne.service->systemWuidCount() == 1U);
+    }
+
+    SECTION("the group homed elsewhere the roamer holds at its site comes with it") {
+        RoamingMessage report;
+        report.subFunc = NET_SUBFUNC::ROAM_HOST_GRP_AFFIL;
+        report.txnId = 0x5001U;
+        report.sgid = { WACN, SYS_HOME, 0x0FA1U };
+        report.suid = ROAMER_X;
+        fne.deliver(SITE_1, report);
+
+        RoamingMessage answer;
+        REQUIRE(queryWuid(fne, SITE_2, POOL_START, answer));
+        CHECK(answer.result == RoamResult::SUCCESS);
+        CHECK(answer.sgid == report.sgid);
+    }
+
+    SECTION("a reserved WUID still names its roamer") {
+        fne.service->linkDown(SITE_1);
+        RoamingMessage answer;
+        REQUIRE(queryWuid(fne, SITE_2, POOL_START, answer));
+        CHECK(answer.result == RoamResult::SUCCESS);
+        CHECK(answer.suid == ROAMER_X);
+    }
+
+    SECTION("a WUID assigned to no roamer names nobody") {
+        RoamingMessage answer;
+        REQUIRE(queryWuid(fne, SITE_2, POOL_START + 1U, answer));
+        CHECK(answer.result == RoamResult::MME_SU_UNKNOWN);
+        CHECK(answer.suid.unitId == 0U);
+    }
+
+    SECTION("a site that assigns its own WUIDs is told nothing") {
+        RoamingMessage answer;
+        REQUIRE(queryWuid(fne, SITE_OLD, POOL_START, answer));
+        CHECK(answer.result == RoamResult::MME_SU_UNKNOWN);
+    }
+
+    SECTION("a site host presenting another system is told nothing") {
+        const P25RoamingLink foreign = { 1004U, false };
+        fne.service->linkUp(foreign, true, false, WACN, SYS_HOME, true, ROAM_VERSION, true);
+        RoamingMessage answer;
+        REQUIRE(queryWuid(fne, foreign, POOL_START, answer));
+        CHECK(answer.result == RoamResult::MME_SU_UNKNOWN);
+        CHECK(answer.suid.unitId == 0U);
+    }
+
+    SECTION("an FNE link never carries the query, nor does an answer travel toward the FNE") {
+        RoamingMessage answer;
+        CHECK_FALSE(queryWuid(fne, HOME_FNE, POOL_START, answer));
+
+        RoamingMessage stray;
+        stray.subFunc = NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP;
+        stray.txnId = 0x6001U;
+        stray.wuid = POOL_START;
+        stray.result = RoamResult::MME_SU_UNKNOWN;
+        const size_t before = fne.host.sent.size();
+        fne.deliver(SITE_2, stray);
+        CHECK(fne.host.sent.size() == before);
+        CHECK(fne.service->systemWuidCount() == 1U);
+    }
+}
+
+TEST_CASE("P25 roaming system WUIDs: a site that no longer registers a roamer frees its WUID", "[p25][fne][roaming][wuid]")
+{
+    ServingFne fne;
+    REQUIRE(fne.registerAt(SITE_1, ROAMER_X, 0U).wuid == POOL_START);
+
+    SECTION("only the site holding the WUID frees it") {
+        CHECK_FALSE(fne.service->releaseSystemWuid(SITE_2, ROAMER_X));
+        CHECK(fne.service->systemWuidCount() == 1U);
+        CHECK(fne.service->releaseSystemWuid(SITE_1, ROAMER_X));
+        CHECK(fne.service->systemWuidCount() == 0U);
+        CHECK_FALSE(fne.service->releaseSystemWuid(SITE_1, ROAMER_X));
+    }
+
+    SECTION("a WUID reserved for a site that logged in again") {
+        fne.service->linkUp(SITE_1, true, false, WACN, SYS_SERVING, true, ROAM_VERSION, true);
+        CHECK(fne.service->releaseSystemWuid(SITE_1, ROAMER_X));
+        SUID owner;
+        CHECK_FALSE(fne.service->systemWuidOwner(POOL_START, owner));
+    }
+
+    SECTION("after the roamer moved, the site it left frees nothing") {
+        REQUIRE(fne.registerAt(SITE_2, ROAMER_X, 0U).wuid == POOL_START);
+        CHECK_FALSE(fne.service->releaseSystemWuid(SITE_1, ROAMER_X));
+        uint32_t wuid = 0U;
+        CHECK(fne.service->systemWuid(ROAMER_X, wuid));
+    }
+}

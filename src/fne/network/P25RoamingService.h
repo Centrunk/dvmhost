@@ -469,6 +469,15 @@ namespace network
          */
         size_t systemWuidCount() const;
         /**
+         * @brief Frees the system WUID of a roaming SU whose site host announced that it no longer registers the SU
+         *  (ANNC_SUBFUNC_UNIT_DEREG_SUID). Only a WUID held or reserved for the SU behind that host link is freed, so a
+         *  late announcement from a site the SU has left does not free the WUID it holds at its new site.
+         * @param link Host link the announcement arrived on.
+         * @param suid Roaming SUID.
+         * @returns bool True if a WUID was freed; otherwise, false.
+         */
+        bool releaseSystemWuid(const P25RoamingLink& link, const roaming::SUID& suid);
+        /**
          * @brief Gets the ROAMING protocol version negotiated on a link; messages sent on it are encoded in this version.
          * @param link Link.
          * @returns uint8_t Negotiated version (roaming::ROAM_VERSION for a link not recorded).
@@ -1410,6 +1419,16 @@ namespace network
          * @param nowMs Current time in milliseconds.
          */
         void handleHostGroupReport(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg, uint64_t nowMs);
+        /**
+         * @brief Answers a site host's WUID binding query (caller holds m_mutex). Only a site host of this system whose
+         *  roaming WUIDs this FNE assigns is told the SU a system WUID is assigned or reserved to, with the group homed in
+         *  another system the SU is affiliated to at the site serving it; a WUID assigned to no SU, and any query from
+         *  another host link, are answered MME_SU_UNKNOWN. Nothing changes.
+         * @param actions Action list.
+         * @param ingress Host link the query arrived on.
+         * @param msg ROAM_HOST_WUID_QUERY.
+         */
+        void handleHostWuidQuery(ActionList& actions, const P25RoamingLink& ingress, const roaming::RoamingMessage& msg);
         /**
          * @brief Drops every group affiliation report of a host peer and its affiliations (caller holds m_mutex).
          * @param actions Action list.

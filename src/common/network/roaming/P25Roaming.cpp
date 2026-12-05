@@ -221,6 +221,10 @@ uint32_t P25Roaming::messageLength(uint8_t subFunc)
     case NET_SUBFUNC::ROAM_HOST_GRP_AFFIL_RSP:
     case NET_SUBFUNC::ROAM_HOST_GRP_STATUS:
         return MSG_ROAM_HOST_GRP_STATUS_LEN;
+    case NET_SUBFUNC::ROAM_HOST_WUID_QUERY:
+        return MSG_ROAM_HOST_WUID_QUERY_LEN;
+    case NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP:
+        return MSG_ROAM_HOST_WUID_QUERY_RSP_LEN;
     default:
         return 0U;
     }
@@ -257,6 +261,13 @@ bool P25Roaming::rejectedSubFunc(uint8_t subFunc, const uint8_t* data, uint32_t 
 bool P25Roaming::isHostGroup(uint8_t subFunc)
 {
     return subFunc >= NET_SUBFUNC::ROAM_HOST_GRP_AFFIL && subFunc <= NET_SUBFUNC::ROAM_HOST_GRP_STATUS;
+}
+
+/* Classifies a ROAMING sub-function as a site host's WUID binding exchange with its own FNE. */
+
+bool P25Roaming::isHostWuid(uint8_t subFunc)
+{
+    return subFunc == NET_SUBFUNC::ROAM_HOST_WUID_QUERY || subFunc == NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP;
 }
 
 /* Encodes a ROAMING message. */
@@ -306,6 +317,36 @@ uint32_t P25Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t
         else {
             buffer[13U] = msg.groupStatus;                                          // Group Status
             writeProfile(msg.profile, buffer, 14U);
+        }
+
+        return length;
+    }
+
+    // a WUID binding query names an assignable WUID; only a successful answer names the bound unit, and with it the group
+    //  homed in another system the unit is affiliated to, when there is one
+    if (isHostWuid(msg.subFunc)) {
+        const bool found = !isRequest(msg.subFunc) && msg.result == RoamResult::SUCCESS;
+        const bool withGroup = found && msg.sgid.groupId != 0U;
+        if (msg.wuid == 0U || msg.wuid > ROAM_MAX_WUID || (found && !validParty(msg.suid)) ||
+            (withGroup && (!msg.sgid.valid() || !SUID::validIdentity(msg.sgid.netId, msg.sgid.sysId)))) {
+            return 0U;
+        }
+
+        ::memset(buffer, 0x00U, length);
+
+        buffer[0U] = msg.version;                                                   // Version
+        buffer[1U] = msg.hopCount;                                                  // Hop Count
+        SET_UINT32(msg.txnId, buffer, 2U);                                          // Transaction ID
+        SET_UINT24(msg.wuid, buffer, ROAM_HEADER_LEN);                              // WUID
+
+        if (!isRequest(msg.subFunc)) {
+            buffer[9U] = msg.result;                                                // Result
+            if (found) {
+                writeSUID(msg.suid, buffer, 10U);
+                if (withGroup) {
+                    writeSGID(msg.sgid, buffer, 18U);
+                }
+            }
         }
 
         return length;
@@ -482,6 +523,38 @@ RoamDecode::E P25Roaming::decode(uint8_t subFunc, const uint8_t* data, uint32_t 
             out.groupStatus = data[13U];
             if (out.groupStatus > RoamGroupStatus::REJECTED || !readProfile(data, 14U, out.profile)) {
                 return RoamDecode::OUT_OF_RANGE;
+            }
+        }
+
+        msg = out;
+        return RoamDecode::OK;
+    }
+
+    if (isHostWuid(subFunc)) {
+        // $000000 names no one and $FFFFFC and above are reserved addresses, never a system WUID
+        out.wuid = GET_UINT24(data, ROAM_HEADER_LEN);
+        if (out.wuid == 0U || out.wuid > ROAM_MAX_WUID) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
+
+        if (!isRequest(subFunc)) {
+            // only a success names the bound unit; the remaining octets of any other answer are not read
+            out.result = data[9U];
+            if (out.result == RoamResult::SUCCESS) {
+                if (!readSUID(data, 10U, out.suid) || !validParty(out.suid)) {
+                    return RoamDecode::OUT_OF_RANGE;
+                }
+
+                // all zero octets name no group; anything else must name a group of a valid system
+                bool noGroup = true;
+                for (uint32_t i = 18U; i < MSG_ROAM_HOST_WUID_QUERY_RSP_LEN; i++) {
+                    noGroup = noGroup && (data[i] == 0x00U);
+                }
+
+                if (!noGroup && (!readSGID(data, 18U, out.sgid) || out.sgid.groupId == 0U ||
+                    !SUID::validIdentity(out.sgid.netId, out.sgid.sysId))) {
+                    return RoamDecode::OUT_OF_RANGE;
+                }
             }
         }
 

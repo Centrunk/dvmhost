@@ -541,10 +541,11 @@ system:
     #      sysId: "911"
     # First WUID of the system WUID pool (decimal, 1 - 16777211). When set with p25RoamingWuidEnd, this FNE
     #   chooses the working unit ID of every roaming SU for all sites of the system, so no two roamers at
-    #   different sites share a WUID and a roamer keeps its WUID from site to site. Applies to each control
-    #   channel host whose own pool (protocols.p25.roamingWuidStart/roamingWuidEnd in config.example.yml)
-    #   holds this whole pool; any other host keeps choosing from its own pool and a warning names it at
-    #   login. 0 with p25RoamingWuidEnd 0 leaves every site to its own pool. An invalid range stops the FNE
+    #   different sites share a WUID and a roamer keeps its WUID from site to site; a roamer that moves to
+    #   another site is accepted on its location registration there without registering again. Applies to
+    #   each control channel host whose own pool (protocols.p25.roamingWuidStart/roamingWuidEnd in
+    #   config.example.yml) holds this whole pool; any other host keeps choosing from its own pool and a
+    #   warning names it at login. 0 with p25RoamingWuidEnd 0 leaves every site to its own pool. An invalid range stops the FNE
     #   from starting. Read only while P25 roaming is available. Restart required.
     p25RoamingWuidStart: 0
     # Last WUID of the system WUID pool (decimal, p25RoamingWuidStart - 16777211; higher WUIDs are reserved).

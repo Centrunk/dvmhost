@@ -565,8 +565,11 @@ namespace p25
              * @param srcId Source Radio ID.
              * @param dstId Destination ID.
              * @param grp Flag indicating the destination ID is a talkgroup.
+             * @param standardMFId Flag indicating the response, and any U_REG_CMD it draws, carry the standard MFID instead
+             *  of the last RF MFID (a response written off the RF thread).
+             * @returns bool True if the location registration was accepted; otherwise, false.
              */
-            bool writeRF_TSDU_Loc_Reg_Rsp(uint32_t srcId, uint32_t dstId, bool grp);
+            bool writeRF_TSDU_Loc_Reg_Rsp(uint32_t srcId, uint32_t dstId, bool grp, bool standardMFId = false);
 
             /**
              * @brief Helper to write a LLA demand.

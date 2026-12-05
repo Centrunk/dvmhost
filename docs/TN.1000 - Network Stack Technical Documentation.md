@@ -744,8 +744,8 @@ Reserved (6 bytes) + Peer ID (4 bytes) + Reason Code (2 bytes)
 | 0x02 | ANNC_SUBFUNC_UNIT_DEREG | Unit deregistration: Source ID (3), optional protocol (1) |
 | 0x03 | ANNC_SUBFUNC_GRP_UNAFFIL | Group unaffiliation |
 | 0x04 | ANNC_SUBFUNC_UNIT_REG_SUID | Foreign unit registration: Unit ID (3), WACN (3), System ID (2) |
-| 0x05 | ANNC_SUBFUNC_UNIT_DEREG_SUID | Foreign unit deregistration: Unit ID (3), WACN (3), System ID (2) |
-| 0x06 | ANNC_SUBFUNC_GRP_AFFIL_SUID | Foreign group affiliation: Unit ID (3), talkgroup (3), WACN (3), System ID (2) |
+| 0x05 | ANNC_SUBFUNC_UNIT_DEREG_SUID | Foreign unit deregistration: Unit ID (3), WACN (3), System ID (2); from a host, also frees a system WUID the FNE holds for the unit behind that host |
+| 0x06 | ANNC_SUBFUNC_GRP_AFFIL_SUID | Foreign group affiliation: Unit ID (3), talkgroup (3), WACN (3), System ID (2); talkgroup 0 means registered with no group |
 | 0x07 | (reserved, `roaming::ROAM_ANNC_SUBFUNC_RESERVED`) | Reserved, with no enumerator and no message format: classified as roaming content (never written to a link that did not negotiate P25 roaming), but never sent and never handled; an FNE logs a received one as an unsupported announcement |
 | 0x90 | ANNC_SUBFUNC_AFFILS | Complete affiliation update |
 | 0x91 | ANNC_SUBFUNC_UNIT_REGS | Complete unit registration update |
@@ -939,6 +939,8 @@ is exact.
 | 0x11 | ROAM_HOST_GRP_AFFIL_RSP | FNE to site host | SGID, group status, group service profile (21) | 35 |
 | 0x12 | ROAM_HOST_GRP_UNAFFIL | site host to its FNE (not answered) | SGID, unit SUID | 21 |
 | 0x13 | ROAM_HOST_GRP_STATUS | FNE to site host (unsolicited) | SGID, group status, group service profile (21) | 35 |
+| 0x14 | ROAM_HOST_WUID_QUERY | site host to its FNE | system WUID | 9 |
+| 0x15 | ROAM_HOST_WUID_QUERY_RSP | FNE to site host | system WUID, result, unit SUID, SGID | 25 |
 | 0x40 | ROAM_CALL_SETUP | toward the called side | unit call setup | 37 |
 | 0x41 | ROAM_CALL_PROGRESS | toward the calling side | unit call progress | 33 |
 | 0x43 | ROAM_CALL_RESULT | toward the calling side | unit call result | 35 |
@@ -964,14 +966,15 @@ is exact.
 **Sub-function numbering.** An even sub-function is a request or an unsolicited message that may be
 answered with ROAM_GEN_RSP; an odd one is a response or an indication, which is never answered. A new
 sub-function must follow that rule. Unassigned values inside the assigned ranges: 0x42, 0x45, 0x47-0x4F,
-0x57, 0x59-0x5F, 0x62 and 0x68-0x6F. Free ranges: 0x14-0x3F and 0x70-0x7E (0x7F is ROAM_GEN_RSP), and
+0x57, 0x59-0x5F, 0x62 and 0x68-0x6F. Free ranges: 0x16-0x3F and 0x70-0x7E (0x7F is ROAM_GEN_RSP), and
 0x80-0xFF. Sub-functions 0x40-0x4F, 0x50-0x5F and 0x60-0x6F are handled by
 unit call control, group call control and supplementary data respectively. Unit and group call control
 are used only on a link that also negotiated call control (`unitCall`), and group call control only on a
 link between FNEs; supplementary data needs only P25 roaming. The octet layouts of all of these messages,
 of the host group reports and of the service profiles follow in this section ("Octet layouts of the
 ROAMING messages"); `docs/P25 Roaming Registration.md` describes how the FNE and host use them.
-Host group reports (0x10-0x13) are used only between a host and its own FNE and never cross an FNE link.
+Host group reports (0x10-0x13) and the WUID binding query (0x14, 0x15) are used only between a host and its
+own FNE and never cross an FNE link.
 Supplementary data messages are the only ROAMING messages longer than 39 bytes (at most 60).
 
 Presence is 0 Not Confirmed or 1 Confirmed; access is 0 none, 1 full or 2 emergency only (only 1 and 2
@@ -1026,6 +1029,7 @@ would reject, except where a table below says otherwise.
 | 0x00-0x07, 0x7F | unit mobility, general response | P25 roaming (RPTC `p25Roaming` offer answered with RPTC ACK bit 6) | host links and FNE links | exact; 0x01 is 21 or 27 |
 | 0x08-0x0F | group mobility | P25 roaming; a peer that predates group mobility answers 0x7F with 0x1C | FNE links only (a group message from a host link is dropped) | exact |
 | 0x10-0x13 | host group reports | P25 roaming | host links only: 0x10 and 0x12 toward the FNE, 0x11 and 0x13 toward the host | exact |
+| 0x14-0x15 | WUID binding query | P25 roaming and system WUIDs (RPTC ACK bit 4); sent only by a host whose FNE assigns its WUIDs, and an FNE that predates it answers 0x7F with 0x1C | host links only: 0x14 toward the FNE, 0x15 toward the host | exact |
 | 0x40-0x46 | unit call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | host links and FNE links that negotiated both | exact |
 | 0x50-0x58 | group call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | FNE links only | exact |
 | 0x60-0x67 | supplementary data and Group SD interest | P25 roaming | host links and FNE links | 0x60, 0x61, 0x63: 49 plus the parameter count in octet 48 (at most 60); 0x64-0x67: exact |
@@ -1273,6 +1277,29 @@ host:
 | 13 | 1 | Group Status | 0-7 (below); any other value is rejected |
 | 14-34 | 21 | Group service profile | see Group service profile; all zero unless the status is 1 |
 
+**WUID binding query, 0x14-0x15** (between a host and its own FNE; they never cross an FNE link). A host
+whose FNE assigns its roaming WUIDs asks which unit a system WUID names when a radio sends the abbreviated
+Location Registration under a WUID the host does not hold. The FNE answers only a host of its own system
+whose WUIDs it assigns, and only with a WUID assigned or reserved to a unit; anything else is answered
+0x22 MME_SU_UNKNOWN. The query changes nothing at the FNE.
+
+ROAM_HOST_WUID_QUERY (0x14), 9 octets, host to FNE:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID |
+| 6-8 | 3 | WUID | system WUID asked about, 1-16777211 (0 and 16777212-16777215 rejected) |
+
+ROAM_HOST_WUID_QUERY_RSP (0x15, answers 0x14), 25 octets, FNE to host:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version, hop count, transaction ID of the query, echoed |
+| 6-8 | 3 | WUID | the WUID asked about, as in 0x14 |
+| 9 | 1 | Result | 0x00 SUCCESS (the WUID is bound) or 0x22 MME_SU_UNKNOWN; octets 10-24 are zero and not read unless 0x00 |
+| 10-17 | 8 | SUID | with 0x00: the unit the WUID names (assigned system, nonzero Unit ID) |
+| 18-24 | 7 | SGID | with 0x00: the group homed in another system the unit is affiliated to at the site serving it, from that site's host group report; all zero for none, otherwise an assigned system and a nonzero Group ID |
+
 **General response, ROAM_GEN_RSP (0x7F),** 8 octets, toward the sender of an unsupported request:
 
 | Offset | Length | Field | Description |
@@ -1282,7 +1309,7 @@ host:
 | 7 | 1 | Result | mobility result code, 0x1C GEN_PROC_UNSUPPORTED when sent; not range-checked |
 
 **Mobility enumerations.** Result codes (octet 14 of 0x01, 0x03, 0x05 and 0x07, octet 13 of 0x09, 0x0B, 0x0D
-and 0x0F, octet 7 of 0x7F):
+and 0x0F, octet 9 of 0x15, octet 7 of 0x7F):
 
 | Code | Name | Purpose |
 |------|------|---------|
