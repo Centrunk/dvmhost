@@ -17,6 +17,7 @@
 
 #include "p25/RoamingLoopback.h"
 #include "common/edac/CRC.h"
+#include "common/network/roaming/P25RoamingGroupCall.h"
 #include "common/p25/data/DataBlock.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -395,6 +396,45 @@ namespace roamloop
             }
 
             return voice;
+        }
+
+        /**
+         * @brief Lists the group call control messages (ROAMING sub-functions 0x50 - 0x5F, the two site host messages
+         *  included) the traced datagrams carried, decoded.
+         * @param trace Fabric trace.
+         * @param from Loopback port of the sender, or 0 for any.
+         * @param to Loopback port of the receiver, or 0 for any.
+         * @param subFunc ROAMING sub-function to list, or 0 for every group call sub-function.
+         * @returns std::vector<network::roaming::GroupCallMessage> Messages in delivery order.
+         */
+        inline std::vector<network::roaming::GroupCallMessage> tracedGroupCall(const std::vector<LoopbackFabric::Trace>& trace,
+            uint16_t from = 0U, uint16_t to = 0U, uint8_t subFunc = 0U)
+        {
+            using namespace network::roaming;
+
+            // the FNE function octets follow the RTP header; the ROAMING message follows the RTP, RTP extension and FNE headers
+            const size_t functionOffset = RTP_HEADER_LENGTH_BYTES + 6U;
+            const size_t messageOffset = RTP_HEADER_LENGTH_BYTES + RTP_EXTENSION_HEADER_LENGTH_BYTES + RTP_FNE_HEADER_LENGTH_BYTES;
+            std::vector<GroupCallMessage> messages;
+            for (const LoopbackFabric::Trace& datagram : trace) {
+                if (datagram.data.size() <= messageOffset || (from != 0U && datagram.from != from) || (to != 0U && datagram.to != to) ||
+                    datagram.data[functionOffset] != network::NET_FUNC::ROAMING) {
+                    continue;
+                }
+
+                const uint8_t sub = datagram.data[functionOffset + 1U];
+                if (!P25RoamingGroupCall::isGroupCallSubFunc(sub) || (subFunc != 0U && sub != subFunc)) {
+                    continue;
+                }
+
+                GroupCallMessage msg;
+                if (P25RoamingGroupCall::decode(sub, datagram.data.data() + messageOffset,
+                    (uint32_t)(datagram.data.size() - messageOffset), msg) == RoamDecode::OK) {
+                    messages.push_back(msg);
+                }
+            }
+
+            return messages;
         }
     } // namespace air
 } // namespace roamloop
