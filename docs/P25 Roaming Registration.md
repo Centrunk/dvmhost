@@ -1595,7 +1595,11 @@ Group home:
   `GRP_HOST_RF_STATUS`. A segment of a serving without the procedures counts as ready once
   established; a site that holds no member is not counted; a site whose own control channel granted a
   held talker already carries that talk spurt and is not counted; a host that never reported counts as
-  available, as at a serving FNE. A call with no segment (no serving registered elsewhere) is the
+  available, as at a serving FNE. Only a control channel host reports, so a conventional host (no
+  control channel, including a DVRS) always counts as available. A site that leaves grants to the FNE
+  (`authoritative: false`, connected to an FNE that grants) never grants such a talker by itself: its
+  request goes to the FNE and the talker gets the queued response. A site that grants by itself has already put the talker on a voice
+  channel; that talker's voice is held until the call starts and no queued response is aired there. A call with no segment (no serving registered elsewhere) is the
   group's own sites only and is not held.
 - The home's own sites take part as a serving RFSS co-located with the home, and a talker there is
   held like a talker at a serving (6.6.1.1, where the originating RFSS may be the home). A grant
