@@ -1364,11 +1364,16 @@ namespace roamloop
 
         /**
          * @brief Advances every host's timers and every FNE's roaming service clock in steps, pumping after each step.
+         *  A timer an FNE roaming service arms while handling a message counts from the wall clock reading at that moment,
+         *  which the advanced time is not added to: it fires when the total time advanced with the FNE clock reaches its
+         *  duration, however much of that time came before the message. A test of such a timer's duration therefore
+         *  advances the FNE clock only from the message that arms it, and ticks the hosts alone before it.
          * @param ms Milliseconds to advance.
          * @param step Step size in milliseconds.
+         * @param clockFnes Flag indicating the FNE roaming service clocks advance too; if false only the hosts' timers do.
          * @returns bool True if the network became quiescent after every step.
          */
-        bool advance(uint32_t ms, uint32_t step = 100U)
+        bool advance(uint32_t ms, uint32_t step = 100U, bool clockFnes = true)
         {
             bool quiet = true;
             for (uint32_t elapsed = 0U; elapsed < ms; elapsed += step) {
@@ -1380,11 +1385,13 @@ namespace roamloop
 
                 // the FNE roaming services stamp what they receive with the wall clock; their timers run on the wall
                 //  clock plus the time advanced so far
-                m_fneOffsetMs += step;
-                const uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count() + m_fneOffsetMs;
-                for (LoopbackFNE* fne : m_fnes) {
-                    FNETestHooks::clockRoamingServices(fne->traffic, now);
+                if (clockFnes) {
+                    m_fneOffsetMs += step;
+                    const uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count() + m_fneOffsetMs;
+                    for (LoopbackFNE* fne : m_fnes) {
+                        FNETestHooks::clockRoamingServices(fne->traffic, now);
+                    }
                 }
 
                 quiet = pump() && quiet;

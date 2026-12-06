@@ -29,7 +29,9 @@ namespace {
     //  Constants
     // ---------------------------------------------------------------------------
 
-    const uint32_t WACN = 0xDEE00U;                                                 // every system shares one WACN
+    const uint32_t WACN = 0xDEE00U;                                                 // system A's WACN (and B's unless given)
+    const uint32_t WACN_X = 0xA4321U;                                               // system B's WACN in a world of two WACNs
+    const uint32_t WACN_Y = 0xB5432U;                                               // system C's WACN in a world of three WACNs
     const uint32_t SYS_A = 0x13BU;                                                  // serving system of the roamer
     const uint32_t SYS_B = 0x911U;                                                  // home system of the roamer
     const uint32_t SYS_C = 0x522U;                                                  // home system of a third roamer
@@ -63,11 +65,16 @@ namespace {
     const uint32_t CH_ID = 1U;                                                      // channel identifier of both
 
     const uint32_t ROAMER = 0x001234U;                                              // homed in B, roams to A
+    const uint32_t ROAMER_2 = 0x001235U;                                            // homed in B, roams to A and stays there
     const uint32_t HOME_UNIT_B = 0x002001U;                                         // homed in B, stays in B
     const uint32_t OWN_A = 0x003001U;                                               // homed in A, stays in A
     const uint32_t ROAMER_C = 0x004567U;                                            // homed in C, roams to A
     const uint32_t GROUP_B = 0x0FA1U;                                               // group homed in B
     const uint32_t WGID_A = 600U;                                                   // talkgroup serving GROUP_B at A
+    const uint32_t GROUP_B2 = 0x0FA2U;                                              // second group homed in B (never confirmed)
+    const uint32_t WGID_A2 = 650U;                                                  // talkgroup serving GROUP_B2 at A
+    const uint32_t BUSY_UNIT_B = 0x002002U;                                         // homed in B, holds its site's channel with a call
+    const uint32_t BUSY_GROUP_B = 0x0FB0U;                                          // group of that call
 
     // ---------------------------------------------------------------------------
     //  Structure Declaration
@@ -80,14 +87,29 @@ namespace {
     struct Shapes {
         bool singleA;                               //!< Flag indicating system A's site is one host carrying control and voice.
         bool singleB;                               //!< Flag indicating system B's site is one host carrying control and voice.
+        uint32_t netB;                              //!< WACN ID of system B (system A's WACN unless the world spans two WACNs).
         const char* name;                           //!< Section name.
     };
 
-    /** @brief The shapes every test runs on: both sites single hosts, and each with a control and voice channel site. */
-    const Shapes SHAPES[] = {
-        { true, true, "single host sites in both systems" },
-        { true, false, "single host serving site, control and voice channel home site" },
-        { false, true, "control and voice channel serving site, single host home site" },
+    /** @brief The worlds every test runs on: both sites single hosts, and each with a control and voice channel site, with
+     *  system B on system A's WACN and on another one. */
+    const Shapes WORLDS[] = {
+        { true, true, WACN, "single host sites in both systems" },
+        { true, false, WACN, "single host serving site, control and voice channel home site" },
+        { false, true, WACN, "control and voice channel serving site, single host home site" },
+        { true, true, WACN_X, "single host sites in two WACNs" },
+        { true, false, WACN_X, "single host serving site, control and voice channel home site in two WACNs" },
+        { false, true, WACN_X, "control and voice channel serving site, single host home site in two WACNs" },
+    };
+
+    /** @brief The worlds the confirmed group call tests run on: all four combinations of site shape, on one WACN and on two. */
+    const Shapes CONFIRMED_WORLDS[] = {
+        { true, true, WACN, "single host sites in both systems" },
+        { true, false, WACN, "single host serving site, control and voice channel home site" },
+        { false, true, WACN, "control and voice channel serving site, single host home site" },
+        { false, false, WACN, "control and voice channel sites in both systems" },
+        { true, true, WACN_X, "single host sites in two WACNs" },
+        { false, false, WACN_X, "control and voice channel sites in two WACNs" },
     };
 
     // ---------------------------------------------------------------------------
@@ -95,7 +117,7 @@ namespace {
     // ---------------------------------------------------------------------------
 
     /**
-     * @brief Two P25 systems on one WACN (optionally a third), each site either one host carrying control and voice
+     * @brief Two P25 systems, on one WACN or on two (optionally a third, on system A's WACN), each site either one host carrying control and voice
      *  or a dedicated control channel host plus a voice channel host, behind its own real FNE; the home system's FNE
      *  (and the third system's) is linked upstream to the serving system's FNE as a neighbour.
      */
@@ -106,19 +128,23 @@ namespace {
          * @param singleA Flag indicating system A's site is a single host.
          * @param singleB Flag indicating system B's site is a single host.
          * @param thirdSystem Flag indicating system C (home of ROAMER_C, without a site) is added.
+         * @param netIdB WACN ID of system B (system A's WACN unless the world spans two WACNs).
+         * @param netIdC WACN ID of system C (system A's WACN unless the world spans three WACNs).
          */
-        SiteSystems(bool singleA, bool singleB, bool thirdSystem = false) :
+        SiteSystems(bool singleA, bool singleB, bool thirdSystem = false, uint32_t netIdB = WACN, uint32_t netIdC = WACN) :
+            netB(netIdB),
+            netC(netIdC),
             fneA("FNE-A", FNE_A_ID, FNE_A_PORT, WACN, SYS_A),
-            fneB("FNE-B", FNE_B_ID, FNE_B_PORT, WACN, SYS_B),
-            fneC(thirdSystem ? new LoopbackFNE("FNE-C", FNE_C_ID, FNE_C_PORT, WACN, SYS_C) : nullptr),
+            fneB("FNE-B", FNE_B_ID, FNE_B_PORT, netIdB, SYS_B),
+            fneC(thirdSystem ? new LoopbackFNE("FNE-C", FNE_C_ID, FNE_C_PORT, netIdC, SYS_C) : nullptr),
             hostA1(new LoopbackHost("HOST-A1", HOST_A1_ID, HOST_A1_PORT, FNE_A_PORT,
                 p25::SiteData(WACN, SYS_A, 1U, 1U, 1U, CH_ID, CONTROL_CH_NO, 0x00U, 0), HOST_A1_RPC, false)),
             hostA2(singleA ? nullptr : new LoopbackHost("HOST-A2", HOST_A2_ID, HOST_A2_PORT, FNE_A_PORT,
                 p25::SiteData(WACN, SYS_A, 1U, 1U, 1U, CH_ID, VOICE_CH_NO, 0x00U, 0), HOST_A2_RPC, true)),
             hostB1(new LoopbackHost("HOST-B1", HOST_B1_ID, HOST_B1_PORT, FNE_B_PORT,
-                p25::SiteData(WACN, SYS_B, 1U, 1U, 1U, CH_ID, CONTROL_CH_NO, 0x00U, 0), HOST_B1_RPC, false)),
+                p25::SiteData(netIdB, SYS_B, 1U, 1U, 1U, CH_ID, CONTROL_CH_NO, 0x00U, 0), HOST_B1_RPC, false)),
             hostB2(singleB ? nullptr : new LoopbackHost("HOST-B2", HOST_B2_ID, HOST_B2_PORT, FNE_B_PORT,
-                p25::SiteData(WACN, SYS_B, 1U, 1U, 1U, CH_ID, VOICE_CH_NO, 0x00U, 0), HOST_B2_RPC, true)),
+                p25::SiteData(netIdB, SYS_B, 1U, 1U, 1U, CH_ID, VOICE_CH_NO, 0x00U, 0), HOST_B2_RPC, true)),
             linkB(new LoopbackPeerNetwork(FNE_A_PORT, LINK_B_ID)),
             linkC(thirdSystem ? new LoopbackPeerNetwork(FNE_A_PORT, LINK_C_ID) : nullptr),
             fabric()
@@ -126,12 +152,12 @@ namespace {
             REQUIRE(fneA.configLoaded);
             REQUIRE(fneB.configLoaded);
 
-            attachLink(fneB, linkB, LINK_B_ID, LINK_B_PORT, SYS_B, "FNE-B");
+            attachLink(fneB, linkB, LINK_B_ID, LINK_B_PORT, netB, SYS_B, "FNE-B");
             fabric.addFNE(&fneA);
             fabric.addFNE(&fneB);
             if (fneC != nullptr) {
                 REQUIRE(fneC->configLoaded);
-                attachLink(*fneC, linkC, LINK_C_ID, LINK_C_PORT, SYS_C, "FNE-C");
+                attachLink(*fneC, linkC, LINK_C_ID, LINK_C_PORT, netC, SYS_C, "FNE-C");
                 fabric.addFNE(fneC.get());
                 fneC->radios.addEntry(ROAMER_C, true, "roamer of C");
                 FNETestHooks::setHostP25Enabled(fneC->traffic, true);
@@ -140,14 +166,15 @@ namespace {
             for (LoopbackHost* host : hosts()) {
                 fabric.addHost(host);
                 const bool atA = host == hostA1.get() || host == hostA2.get();
-                host->network->setMetadata(host->name, 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN,
-                    atA ? SYS_A : SYS_B, 1U, 1U);
+                host->network->setMetadata(host->name, 0U, 0U, 0.0F, 0.0F, 1U, 1U, 0U, 0.0F, 0.0F, 0, "", 1U,
+                    atA ? WACN : netB, atA ? SYS_A : SYS_B, 1U, 1U);
             }
 
             configureSite(*hostA1, hostA2.get(), HOST_A1_RPC, HOST_A2_RPC);
             configureSite(*hostB1, hostB2.get(), HOST_B1_RPC, HOST_B2_RPC);
 
             fneB.radios.addEntry(ROAMER, true, "roamer");
+            fneB.radios.addEntry(ROAMER_2, true, "second roamer");
             fneB.radios.addEntry(HOME_UNIT_B, true, "home unit");
             fneA.radios.addEntry(OWN_A, true, "own unit of A");
 
@@ -158,11 +185,15 @@ namespace {
             // group voice is repeated only to peers the talkgroup rules permit, as in production
             fneB.talkgroups.addEntry(GROUP_B, 0U, true);
             fneA.talkgroups.addEntry(WGID_A, 0U, true);
+            fneA.talkgroups.addEntry(WGID_A2, 0U, true);
+            fneB.talkgroups.addEntry(GROUP_B2, 0U, true);
 
             // group $0FA1 is homed in B, which lets system A register it; A serves it on talkgroup 600
             REQUIRE(fneB.loadRoamingConfig(groupSystems));
             yaml::Node map;
-            REQUIRE(yaml::Parse(map, std::string("roamingGroupMap:\n  - DEE00.911.0FA1=600\n")));
+            char mapText[96];
+            ::snprintf(mapText, sizeof(mapText), "roamingGroupMap:\n  - %05X.911.0FA1=600\n  - %05X.911.0FA2=650\n", netB, netB);
+            REQUIRE(yaml::Parse(map, std::string(mapText)));
             for (LoopbackHost* host : hostsA()) {
                 REQUIRE(HostTestHooks::p25SetRoamingGroupMap(*host->control, map["roamingGroupMap"], true));
             }
@@ -170,9 +201,17 @@ namespace {
             loginAll();
         }
 
+        /**
+         * @brief Initializes a new instance of the SiteSystems class for one of the worlds a test runs on.
+         * @param shapes Site shapes and system B's WACN.
+         * @param thirdSystem Flag indicating system C (home of ROAMER_C, without a site) is added.
+         */
+        explicit SiteSystems(const Shapes& shapes, bool thirdSystem = false) :
+            SiteSystems(shapes.singleA, shapes.singleB, thirdSystem, shapes.netB) { /* stub */ }
+
         /** @brief System B's system section: group $0FA1 may be registered by system A. */
         static constexpr const char* groupSystems = "p25RoamingGroupSystems:\n  - netId: \"DEE00\"\n    sysId: \"13B\"\n"
-            "    talkgroups:\n      - 4001\n";
+            "    talkgroups:\n      - 4001\n      - 4002\n";
 
         /**
          * @brief Gets system A's control channel host, or its single host.
@@ -285,6 +324,13 @@ namespace {
         }
 
         /**
+         * @brief Gets the WACN ID of a system of the world.
+         * @param sysId System ID.
+         * @returns uint32_t WACN ID.
+         */
+        uint32_t netOf(uint32_t sysId) const { return (sysId == SYS_B) ? netB : ((sysId == SYS_C) ? netC : WACN); }
+
+        /**
          * @brief Registers the roamer at system A's site and returns the WUID it was accepted under.
          * @param unitId Roamer's home Unit ID.
          * @param sysId Roamer's home System ID.
@@ -293,11 +339,25 @@ namespace {
         uint32_t registerRoamerAtA(uint32_t unitId = ROAMER, uint32_t sysId = SYS_B)
         {
             uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
-            unitRegRequest(WACN, sysId, unitId, raw);
+            unitRegRequest(netOf(sysId), sysId, unitId, raw);
             ccA().clearAir();
             REQUIRE(ccA().rf(raw));
             REQUIRE(fabric.pump());
             ccA().drainAir();
+
+            // an SU of another WACN is answered in the extended format (TIA-102.AABC-E 6.2.21.2), its WUID the header
+            //  Source Address and the RV in data octet 5
+            if (netOf(sysId) != WACN) {
+                CHECK(ccA().aired(p25::defines::TSBKO::IOSP_U_REG).empty());
+                const std::vector<AirFrame> ext = ccA().airedAMBT(p25::defines::TSBKO::IOSP_U_REG);
+                if (ext.empty() || ext.back().pduData.size() < 6U ||
+                    (ext.back().pduData[5U] & 0x03U) != p25::defines::ResponseCode::ACCEPT) {
+                    return 0U;
+                }
+
+                return ext.back().pduHeader.getLLId();
+            }
+
             const std::vector<std::vector<uint8_t>> rsp = ccA().aired(p25::defines::TSBKO::IOSP_U_REG);
             if (rsp.empty() || ((rsp.back()[2U] >> 4) & 0x03U) != p25::defines::ResponseCode::ACCEPT) {
                 return 0U;
@@ -315,7 +375,7 @@ namespace {
         {
             ccA().clearAir();
             ccA().select();
-            REQUIRE(HostTestHooks::p25ProcessAMBT(*ccA().control, extendedGroupAff(wuid, WACN, SYS_B, GROUP_B)));
+            REQUIRE(HostTestHooks::p25ProcessAMBT(*ccA().control, extendedGroupAff(wuid, netB, SYS_B, GROUP_B)));
             REQUIRE(fabric.pump());
             ccA().drainAir();
             const std::vector<AirFrame> rsp = ccA().airedAMBT(p25::defines::TSBKO::IOSP_GRP_AFF);
@@ -332,7 +392,7 @@ namespace {
         bool registerOwnUnit(LoopbackHost& host, uint32_t sysId, uint32_t unitId)
         {
             uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
-            unitRegRequest(WACN, sysId, unitId, raw);
+            unitRegRequest((sysId == SYS_B) ? netB : WACN, sysId, unitId, raw);
             host.clearAir();
             REQUIRE(host.rf(raw));
             REQUIRE(fabric.pump());
@@ -404,7 +464,7 @@ namespace {
          * @returns bool True if the host accepted every frame.
          */
         bool talk(LoopbackHost& voice, uint32_t srcId, uint32_t dstId, bool dualWord, uint32_t superframes,
-            uint32_t homeNetId = WACN, uint32_t homeSysId = SYS_B, uint32_t homeUnitId = ROAMER, bool unitToUnit = false)
+            uint32_t homeNetId = 0U, uint32_t homeSysId = SYS_B, uint32_t homeUnitId = ROAMER, bool unitToUnit = false)
         {
             using namespace p25::defines;
 
@@ -420,7 +480,7 @@ namespace {
             p25::lc::LC extension;
             extension.setLCO(LCO::EXPLICIT_SOURCE_ID);
             extension.setMFId(MFG_STANDARD);
-            extension.setNetId(homeNetId);
+            extension.setNetId((homeNetId == 0U) ? netB : homeNetId);
             extension.setSysId(homeSysId);
             extension.setSrcId(homeUnitId);
 
@@ -444,7 +504,7 @@ namespace {
         {
             ccA().select();
             REQUIRE(HostTestHooks::p25ProcessAMBT(*ccA().control,
-                extendedUnitRequest(p25::defines::TSBKO::IOSP_UU_VCH, wuid, WACN, SYS_B, HOME_UNIT_B)));
+                extendedUnitRequest(p25::defines::TSBKO::IOSP_UU_VCH, wuid, netB, SYS_B, HOME_UNIT_B)));
             REQUIRE(fabric.pump());
             uint8_t raw[p25::defines::P25_TSBK_LENGTH_BYTES];
             uuAnswerResponse(HOME_UNIT_B, ROAMER, p25::defines::ResponseCode::ANS_PROCEED, raw);
@@ -453,6 +513,46 @@ namespace {
             drainAll();
             return HostTestHooks::p25IsU2UGranted(*ccA().control, wuid, 0U) &&
                 HostTestHooks::p25IsU2UGranted(*ccB().control, ROAMER, HOME_UNIT_B);
+        }
+
+        /**
+         * @brief Builds the p25RoamingConfirmedGroups key confirming the group $0FA1 (4001) of system B.
+         * @param setupTime g-ccsetupT in tenths of a second.
+         * @returns std::string System section text.
+         */
+        static std::string confirmedGroup(uint32_t setupTime)
+        {
+            return "p25RoamingConfirmedGroups:\n  - talkgroup: 4001\n    setupTime: " + std::to_string(setupTime) + "\n";
+        }
+
+        /**
+         * @brief Takes a site's channel with a call of its own, as the site's control channel host grants it, and lets
+         *  the host report its changed channel availability to its FNE. Only the hosts' timers advance, so the FNE
+         *  clocks still start from zero when the test's request arrives (see LoopbackFabric::advance()).
+         * @param cc Control channel host or single host of the site.
+         * @param srcId Source address of the call.
+         * @param dstId Talkgroup of the call.
+         * @returns bool True if the network became quiescent.
+         */
+        bool occupy(LoopbackHost& cc, uint32_t srcId, uint32_t dstId)
+        {
+            cc.select();
+            REQUIRE(HostTestHooks::p25SeedGrant(*cc.control, srcId, dstId, false));
+            return fabric.advance(500U, 100U, false);
+        }
+
+        /**
+         * @brief Ends the call that took a site's channel and lets the host report the channel available.
+         * @param cc Control channel host or single host of the site.
+         * @param dstId Talkgroup of the call.
+         * @param ms Milliseconds advanced after the release.
+         * @returns bool True if the network became quiescent.
+         */
+        bool release(LoopbackHost& cc, uint32_t dstId, uint32_t ms = 1000U)
+        {
+            cc.select();
+            REQUIRE(HostTestHooks::p25ReleaseGrant(*cc.control, dstId));
+            return fabric.advance(ms);
         }
 
         /**
@@ -475,6 +575,8 @@ namespace {
             }
         }
 
+        uint32_t netB;                              //!< WACN ID of system B.
+        uint32_t netC;                              //!< WACN ID of system C.
         LoopbackFNE fneA;                           //!< System A's FNE (serving system of the roamer).
         LoopbackFNE fneB;                           //!< System B's FNE (home system of the roamer).
         std::unique_ptr<LoopbackFNE> fneC;          //!< System C's FNE (home of ROAMER_C), or nullptr.
@@ -496,14 +598,14 @@ namespace {
          * @param sysId System ID of the FNE's system.
          * @param name Name of the FNE.
          */
-        void attachLink(LoopbackFNE& fne, LoopbackPeerNetwork* link, uint32_t linkId, uint16_t linkPort, uint32_t sysId,
-            const char* name)
+        void attachLink(LoopbackFNE& fne, LoopbackPeerNetwork* link, uint32_t linkId, uint16_t linkPort, uint32_t netId,
+            uint32_t sysId, const char* name)
         {
-            link->setMetadata(name, 0U, 0U, 0.0F, 0.0F, 0U, 0U, 0U, 0.0F, 0.0F, 0, "", 1U, WACN, sysId, 1U, 1U);
+            link->setMetadata(name, 0U, 0U, 0.0F, 0.0F, 0U, 0U, 0U, 0.0F, 0.0F, 0, "", 1U, netId, sysId, 1U, 1U);
             link->setLookups(&fne.radios, &fne.talkgroups);
             link->setPeerLookups(&fne.peers);
             link->setMasterPeerId(fne.peerId);
-            link->setP25RoamingIdentity(WACN, sysId, 0U);
+            link->setP25RoamingIdentity(netId, sysId, 0U);
             link->setP25RoamingUnitCall(true);
             fne.upstream.push_back(link);
             FNETestHooks::attachUpstreamPeer(fne.traffic, linkId, link);
@@ -604,6 +706,41 @@ namespace {
 
         return count;
     }
+
+    /**
+     * @brief Counts the voice messages (LDU1, LDU2, TDU and TDU with link control) between two loopback ports whose talker
+     *  SUID field names a talker.
+     * @param trace Fabric trace.
+     * @param from Loopback port of the sender.
+     * @param to Loopback port of the receiver.
+     * @param talker Talker the field must name.
+     * @returns size_t Count of voice messages carrying the field with that talker.
+     */
+    size_t talkerFields(const std::vector<LoopbackFabric::Trace>& trace, uint16_t from, uint16_t to, const network::roaming::SUID& talker)
+    {
+        const size_t offset = RTP_HEADER_LENGTH_BYTES + RTP_EXTENSION_HEADER_LENGTH_BYTES + RTP_FNE_HEADER_LENGTH_BYTES;
+        size_t count = 0U;
+        for (const LoopbackFabric::Trace& datagram : trace) {
+            if (datagram.from != from || datagram.to != to || datagram.data.size() < offset + 24U ||
+                ::memcmp(datagram.data.data() + offset, TAG_P25_DATA, 4U) != 0) {
+                continue;
+            }
+
+            const uint8_t duid = datagram.data[offset + 22U];
+            if (duid != p25::defines::DUID::LDU1 && duid != p25::defines::DUID::LDU2 && duid != p25::defines::DUID::TDU &&
+                duid != p25::defines::DUID::TDULC) {
+                continue;
+            }
+
+            network::roaming::SUID field;
+            if (network::BaseNetwork::readP25TalkerSuid(datagram.data.data() + offset, (uint32_t)(datagram.data.size() - offset), field) &&
+                field == talker) {
+                count++;
+            }
+        }
+
+        return count;
+    }
 } // namespace
 
 TEST_CASE("P25 single host roaming loopback: a roamer registers and joins a group of its home, and a home unit joins it at home",
@@ -611,15 +748,15 @@ TEST_CASE("P25 single host roaming loopback: a roamer registers and joins a grou
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.registerRoamerAtA();
             REQUIRE(wuid == WUID_START);
             CHECK(HostTestHooks::p25IsUnitReg(*world.ccA().control, wuid));
 
             // the home FNE holds the location record, the serving FNE the served record of the site's host
-            const SUID roamer = { WACN, SYS_B, ROAMER };
+            const SUID roamer = { world.netB, SYS_B, ROAMER };
             network::P25RoamingService::HomeRecord home;
             CHECK(world.fneB.traffic.roaming()->homeRecord(roamer, home));
             network::P25RoamingService::ServingRecord serving;
@@ -647,9 +784,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer's group grant names the si
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             world.clearAll();
 
@@ -671,7 +808,7 @@ TEST_CASE("P25 single host roaming loopback: a roamer's group grant names the si
             // the host carrying the voice knows the group by its home identity
             CHECK(SiteSystems::carriesGroup(world.voiceA(), WGID_A));
             const SGID group = SiteSystems::carriedGroup(world.voiceA(), WGID_A);
-            CHECK(group.netId == WACN);
+            CHECK(group.netId == world.netB);
             CHECK(group.sysId == SYS_B);
             CHECK(group.groupId == GROUP_B);
         }
@@ -683,9 +820,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer's group voice is carried t
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             REQUIRE(world.grantRoamerGroupCall(wuid));
             world.fabric.trace.clear();
@@ -699,7 +836,7 @@ TEST_CASE("P25 single host roaming loopback: a roamer's group voice is carried t
                 CHECK(v.srcId == ROAMER);
                 CHECK(v.dstId == GROUP_B);
                 CHECK(v.sysId == SYS_B);
-                CHECK(v.netId == WACN);
+                CHECK(v.netId == world.netB);
                 CHECK(v.controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
             }
 
@@ -735,9 +872,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer's group voice is granted a
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             REQUIRE(world.grantRoamerGroupCall(wuid));
             REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 8U));
@@ -775,9 +912,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer's group voice is granted a
 TEST_CASE("P25 single host roaming loopback: a roamer's radio that flags S and sends the Source ID Extension keeps its call",
     "[p25][roaming][roamloop][singlehost][group]")
 {
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             REQUIRE(world.grantRoamerGroupCall(wuid));
             world.fabric.trace.clear();
@@ -802,9 +939,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer's call end names one termi
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             REQUIRE(world.grantRoamerGroupCall(wuid));
             REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 4U));
@@ -823,7 +960,7 @@ TEST_CASE("P25 single host roaming loopback: a roamer's call end names one termi
             CHECK(ended.back().srcId == ROAMER);
             CHECK(ended.back().dstId == GROUP_B);
             CHECK(ended.back().sysId == SYS_B);
-            CHECK(ended.back().netId == WACN);
+            CHECK(ended.back().netId == world.netB);
             CHECK(ended.back().controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
 
             const std::vector<NetVoice> overLink = tracedVoice(world.fabric.trace, FNE_A_PORT, LINK_B_PORT);
@@ -851,9 +988,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer's terminator lost toward t
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             REQUIRE(world.grantRoamerGroupCall(wuid));
             REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 4U));
@@ -891,9 +1028,9 @@ TEST_CASE("P25 single host roaming loopback: the network rejecting a roamer's ca
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             REQUIRE(world.grantRoamerGroupCall(wuid));
             REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 4U));
@@ -933,9 +1070,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer's terminator with link con
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             REQUIRE(world.grantRoamerGroupCall(wuid));
             REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 4U));
@@ -950,7 +1087,7 @@ TEST_CASE("P25 single host roaming loopback: a roamer's terminator with link con
             CHECK(lc.getSrcId() == ROAMER);
             CHECK(lc.getDstId() == GROUP_B);
             CHECK(lc.getSysId() == SYS_B);
-            CHECK(lc.getNetId() == WACN);
+            CHECK(lc.getNetId() == world.netB);
             CHECK(controlByte == (network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
 
             // an own unit on a talkgroup of this system is left as it is
@@ -972,9 +1109,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer's group call lost without 
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             REQUIRE(world.grantRoamerGroupCall(wuid));
             REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 4U));
@@ -1007,9 +1144,9 @@ TEST_CASE("P25 single host roaming loopback: a home unit's group voice is grante
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             (void)wuid;
 
@@ -1023,7 +1160,7 @@ TEST_CASE("P25 single host roaming loopback: a home unit's group voice is grante
             world.clearAll();
             world.fabric.trace.clear();
 
-            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, GROUP_B, false, 8U, WACN, SYS_B, HOME_UNIT_B));
+            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, GROUP_B, false, 8U, world.netB, SYS_B, HOME_UNIT_B));
             REQUIRE(world.fabric.advance(2000U));
             world.drainAll();
 
@@ -1056,7 +1193,7 @@ TEST_CASE("P25 single host roaming loopback: a home unit's group voice is grante
             }
             REQUIRE_FALSE(extensions.empty());
             for (const SourceExtension& e : extensions) {
-                CHECK(e.netId == WACN);
+                CHECK(e.netId == world.netB);
                 CHECK(e.sysId == SYS_B);
                 CHECK(e.unitId == HOME_UNIT_B);
             }
@@ -1070,9 +1207,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer's call to a unit of its ho
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.registerRoamerAtA();
             REQUIRE(wuid == WUID_START);
             REQUIRE(world.registerOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B));
@@ -1081,7 +1218,7 @@ TEST_CASE("P25 single host roaming loopback: a roamer's call to a unit of its ho
             // the roamer asks for a call to the home unit by its full identity; the home site asks the unit to answer
             world.ccA().select();
             REQUIRE(HostTestHooks::p25ProcessAMBT(*world.ccA().control,
-                extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, WACN, SYS_B, HOME_UNIT_B)));
+                extendedUnitRequest(TSBKO::IOSP_UU_VCH, wuid, world.netB, SYS_B, HOME_UNIT_B)));
             REQUIRE(world.fabric.pump());
             world.drainAll();
             const std::vector<std::vector<uint8_t>> ansReq = world.ccB().aired(TSBKO::IOSP_UU_ANS);
@@ -1108,7 +1245,7 @@ TEST_CASE("P25 single host roaming loopback: a roamer's call to a unit of its ho
             // the roamer keys up first, addressing the called unit as the grant named it
             world.clearAll();
             world.fabric.trace.clear();
-            REQUIRE(world.talk(world.voiceA(), wuid, 0U, false, 8U, WACN, SYS_B, ROAMER, true));
+            REQUIRE(world.talk(world.voiceA(), wuid, 0U, false, 8U, world.netB, SYS_B, ROAMER, true));
             REQUIRE(world.fabric.advance(1000U));
             world.drainAll();
 
@@ -1121,7 +1258,7 @@ TEST_CASE("P25 single host roaming loopback: a roamer's call to a unit of its ho
                 CHECK(v.srcId == ROAMER);
                 CHECK(v.dstId == HOME_UNIT_B);
                 CHECK(v.sysId == SYS_B);
-                CHECK(v.netId == WACN);
+                CHECK(v.netId == world.netB);
                 CHECK(v.controlByte == (network::NET_CTRL_U2U | network::NET_CTRL_SRC_SUID | network::NET_CTRL_DST_SUID));
             }
 
@@ -1145,7 +1282,7 @@ TEST_CASE("P25 single host roaming loopback: a roamer's call to a unit of its ho
             REQUIRE(world.fabric.advance(1000U));
             world.clearAll();
             world.fabric.trace.clear();
-            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, ROAMER, false, 8U, WACN, SYS_B, HOME_UNIT_B, true));
+            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, ROAMER, false, 8U, world.netB, SYS_B, HOME_UNIT_B, true));
             REQUIRE(world.fabric.advance(1000U));
             world.drainAll();
 
@@ -1172,7 +1309,7 @@ TEST_CASE("P25 single host roaming loopback: a roamer's call to a unit of its ho
             }
             REQUIRE_FALSE(extensions.empty());
             for (const SourceExtension& e : extensions) {
-                CHECK(e.netId == WACN);
+                CHECK(e.netId == world.netB);
                 CHECK(e.sysId == SYS_B);
                 CHECK(e.unitId == HOME_UNIT_B);
             }
@@ -1190,14 +1327,14 @@ TEST_CASE("P25 single host roaming loopback: the terminator of a roamer's unit c
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.registerRoamerAtA();
             REQUIRE(wuid == WUID_START);
             REQUIRE(world.registerOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B));
             REQUIRE(world.placeRoamerCall(wuid));
-            REQUIRE(world.talk(world.voiceA(), wuid, 0U, false, 4U, WACN, SYS_B, ROAMER, true));
+            REQUIRE(world.talk(world.voiceA(), wuid, 0U, false, 4U, world.netB, SYS_B, ROAMER, true));
             world.fabric.trace.clear();
 
             REQUIRE(world.voiceA().rfTDU());
@@ -1238,14 +1375,14 @@ TEST_CASE("P25 single host roaming loopback: the terminator of the called unit's
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.registerRoamerAtA();
             REQUIRE(wuid == WUID_START);
             REQUIRE(world.registerOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B));
             REQUIRE(world.placeRoamerCall(wuid));
-            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, ROAMER, false, 4U, WACN, SYS_B, HOME_UNIT_B, true));
+            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, ROAMER, false, 4U, world.netB, SYS_B, HOME_UNIT_B, true));
             world.fabric.trace.clear();
 
             REQUIRE(world.voiceB().rfTDU());
@@ -1286,16 +1423,16 @@ TEST_CASE("P25 single host roaming loopback: the talkgroup hang after a network 
         world.drainAll();
     };
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.registerRoamerAtA();
             REQUIRE(wuid == WUID_START);
             REQUIRE(world.registerOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B));
             REQUIRE(world.placeRoamerCall(wuid));
 
             // the roamer talks and unkeys: the home site took the voice and its terminator from the network
-            REQUIRE(world.talk(world.voiceA(), wuid, 0U, false, 4U, WACN, SYS_B, ROAMER, true));
+            REQUIRE(world.talk(world.voiceA(), wuid, 0U, false, 4U, world.netB, SYS_B, ROAMER, true));
             REQUIRE(world.voiceA().rfTDU());
             REQUIRE(world.fabric.pump());
             world.drainAll();
@@ -1305,7 +1442,7 @@ TEST_CASE("P25 single host roaming loopback: the talkgroup hang after a network 
             CHECK(HostTestHooks::p25IsU2UGranted(*world.ccB().control, ROAMER, HOME_UNIT_B));
 
             // the home unit replies and unkeys: the serving site took the reply and its terminator from the network
-            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, ROAMER, false, 4U, WACN, SYS_B, HOME_UNIT_B, true));
+            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, ROAMER, false, 4U, world.netB, SYS_B, HOME_UNIT_B, true));
             REQUIRE(world.voiceB().rfTDU());
             REQUIRE(world.fabric.pump());
             world.drainAll();
@@ -1323,15 +1460,15 @@ TEST_CASE("P25 single host roaming loopback: the talkgroup hang after a network 
 TEST_CASE("P25 single host roaming loopback: a roamer's unit call ends at both sites when either site releases its grant",
     "[p25][roaming][roamloop][singlehost][u2u]")
 {
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         for (const bool atServing : { true, false }) {
             DYNAMIC_SECTION(shapes.name << (atServing ? ", released at the serving site" : ", released at the home site")) {
-                SiteSystems world(shapes.singleA, shapes.singleB);
+                SiteSystems world(shapes);
                 const uint32_t wuid = world.registerRoamerAtA();
                 REQUIRE(wuid == WUID_START);
                 REQUIRE(world.registerOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B));
                 REQUIRE(world.placeRoamerCall(wuid));
-                REQUIRE(world.talk(world.voiceA(), wuid, 0U, false, 4U, WACN, SYS_B, ROAMER, true));
+                REQUIRE(world.talk(world.voiceA(), wuid, 0U, false, 4U, world.netB, SYS_B, ROAMER, true));
                 REQUIRE(world.voiceA().rfTDU());
                 REQUIRE(world.fabric.pump());
                 REQUIRE(world.fabric.advance(1000U));
@@ -1363,9 +1500,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer's unit call ends at both s
 TEST_CASE("P25 single host roaming loopback: a roamer keying up without a grant is not carried",
     "[p25][roaming][roamloop][singlehost][group][deny]")
 {
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
             world.clearAll();
             world.fabric.trace.clear();
@@ -1401,9 +1538,9 @@ TEST_CASE("P25 single host roaming loopback: a roamer whose WUID lapsed is refus
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.joinGroup();
 
             HostTestHooks::p25UnitDereg(*world.ccA().control, wuid, true);
@@ -1438,9 +1575,9 @@ TEST_CASE("P25 single host roaming loopback: an operator's inhibit and uninhibit
 {
     using namespace p25::defines;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
             const uint32_t wuid = world.registerRoamerAtA();
             REQUIRE(wuid != 0U);
 
@@ -1489,21 +1626,20 @@ TEST_CASE("P25 single host roaming loopback: a confirmed group call waits with a
     "[p25][roaming][roamloop][singlehost][group][confirmed]")
 {
     using namespace p25::defines;
+    using namespace network::roaming;
 
-    for (const Shapes& shapes : SHAPES) {
+    for (const Shapes& shapes : CONFIRMED_WORLDS) {
         DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB);
+            SiteSystems world(shapes);
 
             // the group home confirms calls of $0FA1 with a 10 s setup time
-            REQUIRE(world.fneB.loadRoamingConfig(std::string(SiteSystems::groupSystems) +
-                "p25RoamingConfirmedGroups:\n  - talkgroup: 4001\n    setupTime: 100\n"));
+            REQUIRE(world.fneB.loadRoamingConfig(std::string(SiteSystems::groupSystems) + SiteSystems::confirmedGroup(100U)));
             const uint32_t wuid = world.joinGroup();
 
             // the serving site's only voice channel is taken by a call of its own
-            world.ccA().select();
-            REQUIRE(HostTestHooks::p25SeedGrant(*world.ccA().control, OWN_A, WGID_A + 1U, false));
-            REQUIRE(world.fabric.advance(500U));
+            REQUIRE(world.occupy(world.ccA(), OWN_A, WGID_A + 1U));
             world.clearAll();
+            world.fabric.trace.clear();
 
             // the roamer asks for the group: the group home holds the floor for the serving site's channel and the site
             //  queues the request on air
@@ -1514,20 +1650,489 @@ TEST_CASE("P25 single host roaming loopback: a confirmed group call waits with a
             world.drainAll();
             CHECK_FALSE(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
             CHECK(world.ccA().aired(TSBKO::OSP_DENY_RSP).empty());
-            const size_t queued = world.ccA().aired(TSBKO::OSP_QUE_RSP).size() + world.ccA().airedAMBT(TSBKO::OSP_QUE_RSP).size();
-            CHECK(queued >= 1U);
+            CHECK(world.ccA().airedAMBT(TSBKO::OSP_DENY_RSP).empty());
+            CHECK(world.ccA().aired(TSBKO::IOSP_GRP_VCH).empty());
+
+            // the queued response names the group voice service, the channel resource reason, the site's talkgroup and the roamer
+            const std::vector<std::vector<uint8_t>> queued = world.ccA().aired(TSBKO::OSP_QUE_RSP);
+            REQUIRE_FALSE(queued.empty());
+            for (const std::vector<uint8_t>& q : queued) {
+                CHECK((q[2U] & 0xBFU) == (0x80U | TSBKO::IOSP_GRP_VCH));
+                CHECK(q[3U] == ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL);
+                CHECK(((uint32_t)q[5U] << 8 | q[6U]) == WGID_A);
+                CHECK(get24(q, 7U) == wuid);
+            }
+
+            // on the link: the serving FNE set the call up confirmed with its RF resources unavailable, and the group home
+            //  told it to wait; the FNE told its host which request is held
+            const SGID group = { world.netB, SYS_B, GROUP_B };
+            const std::vector<GroupCallMessage> setups = tracedGroupCall(world.fabric.trace, FNE_A_PORT, LINK_B_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
+            REQUIRE(setups.size() == 1U);
+            CHECK(setups[0U].sgid == group);
+            CHECK((setups[0U].flags & ROAM_GRP_CALL_FLAG_CONFIRMED) != 0U);
+            CHECK((setups[0U].flags & ROAM_GRP_CALL_FLAG_RF_AVAILABLE) == 0U);
+            const std::vector<GroupCallMessage> waits = tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_PTT_WAIT);
+            REQUIRE(waits.size() == 1U);
+            CHECK(waits[0U].sgid == group);
+            CHECK(waits[0U].talker == SUID({ world.netB, SYS_B, ROAMER }));
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_GRANT).empty());
+            const std::vector<GroupCallMessage> floorWait = tracedGroupCall(world.fabric.trace, FNE_A_PORT, world.ccA().port,
+                network::NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT);
+            REQUIRE(floorWait.size() == 1U);
+            CHECK(floorWait[0U].sgid == group);
+            CHECK(floorWait[0U].talker == SUID({ world.netB, SYS_B, ROAMER }));
 
             // the site's call ends: its channel is reported available and the group home grants the waiting request
-            world.ccA().select();
-            REQUIRE(HostTestHooks::p25ReleaseGrant(*world.ccA().control, WGID_A + 1U));
-            REQUIRE(world.fabric.advance(1000U));
+            world.fabric.trace.clear();
+            REQUIRE(world.release(world.ccA(), WGID_A + 1U));
             world.drainAll();
             CHECK(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
             CHECK(SiteSystems::carriesGroup(world.voiceA(), WGID_A));
             const std::vector<std::vector<uint8_t>> grant = world.ccA().aired(TSBKO::IOSP_GRP_VCH);
             REQUIRE_FALSE(grant.empty());
+            CHECK(((uint32_t)grant.back()[5U] << 8 | grant.back()[6U]) == WGID_A);
             CHECK(get24(grant.back(), 7U) == wuid);
+            CHECK((grant.back()[3U] >> 4) == CH_ID);
             CHECK((((uint32_t)(grant.back()[3U] & 0x0FU) << 8) | grant.back()[4U]) == world.voiceChA());
+            CHECK(world.ccA().aired(TSBKO::OSP_DENY_RSP).empty());
+
+            // the RF availability change reached the group home as a modification, and it granted the floor
+            const std::vector<GroupCallMessage> status = tracedGroupCall(world.fabric.trace, world.ccA().port, FNE_A_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_HOST_RF_STATUS);
+            REQUIRE_FALSE(status.empty());
+            CHECK((status.front().flags & ROAM_GRP_HOST_RF_AVAILABLE) != 0U);
+
+            // and, once the grant took the channel again, that it is unavailable
+            CHECK((status.back().flags & ROAM_GRP_HOST_RF_AVAILABLE) == 0U);
+            const std::vector<GroupCallMessage> modifies = tracedGroupCall(world.fabric.trace, FNE_A_PORT, LINK_B_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_CALL_MODIFY);
+            REQUIRE(modifies.size() == 2U);
+            CHECK((modifies[0U].flags & ROAM_GRP_CALL_FLAG_RF_AVAILABLE) != 0U);
+            CHECK((modifies[1U].flags & ROAM_GRP_CALL_FLAG_RF_AVAILABLE) == 0U);
+            CHECK(modifies[1U].sequence == modifies[0U].sequence + 1U);
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_GRANT).size() == 1U);
+
+            // the talk spurt is carried to the group home's site and aired as the roamer's home identity
+            world.clearAll();
+            world.fabric.trace.clear();
+            REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 4U));
+            REQUIRE(world.fabric.advance(1000U));
+            world.drainAll();
+            CHECK(HostTestHooks::p25IsGranted(*world.ccB().control, GROUP_B));
+            CHECK(SiteSystems::carriesGroup(world.voiceB(), GROUP_B));
+            CHECK(tracedVoice(world.fabric.trace, world.voiceA().port, FNE_A_PORT).size() == 8U);
+            std::vector<VoiceUser> users;
+            std::vector<SourceExtension> extensions;
+            uint32_t others = 0U, paired = 0U;
+            classifyAired(world.voiceB(), users, extensions, others, paired);
+            REQUIRE_FALSE(users.empty());
+            for (const VoiceUser& u : users) {
+                CHECK(u.target == GROUP_B);
+                CHECK(u.source == ROAMER);
+            }
+        }
+    }
+}
+
+TEST_CASE("P25 single host roaming loopback: a confirmed group call's voice goes both ways once the call is granted",
+    "[p25][roaming][roamloop][singlehost][group][confirmed]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    for (const Shapes& shapes : CONFIRMED_WORLDS) {
+        DYNAMIC_SECTION(shapes.name) {
+            SiteSystems world(shapes);
+            REQUIRE(world.fneB.loadRoamingConfig(std::string(SiteSystems::groupSystems) + SiteSystems::confirmedGroup(100U)));
+            const uint32_t wuid = world.joinGroup();
+
+            // everything is available: the confirmed call is granted at once, without a queued response
+            world.clearAll();
+            world.fabric.trace.clear();
+            REQUIRE(world.grantRoamerGroupCall(wuid));
+            CHECK(world.ccA().aired(TSBKO::OSP_QUE_RSP).empty());
+            CHECK(tracedGroupCall(world.fabric.trace, 0U, 0U, network::NET_SUBFUNC::ROAM_GRP_PTT_WAIT).empty());
+            const std::vector<GroupCallMessage> setups = tracedGroupCall(world.fabric.trace, FNE_A_PORT, LINK_B_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
+            REQUIRE(setups.size() == 1U);
+            CHECK((setups[0U].flags & ROAM_GRP_CALL_FLAG_CONFIRMED) != 0U);
+            CHECK((setups[0U].flags & ROAM_GRP_CALL_FLAG_RF_AVAILABLE) != 0U);
+
+            // the roamer talks and the group home's site airs it
+            world.fabric.trace.clear();
+            REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 4U));
+            world.drainAll();
+            CHECK(tracedVoice(world.fabric.trace, FNE_A_PORT, LINK_B_PORT).size() == 8U);
+            CHECK(SiteSystems::carriesGroup(world.voiceB(), GROUP_B));
+            CHECK(world.voiceB().airedVoiceFrames() > 0U);
+
+            // the roamer lets go; the home unit keys up on the group at its site and the roamer's site airs it
+            REQUIRE(world.voiceA().rfTDU());
+            REQUIRE(world.fabric.pump());
+            REQUIRE(world.fabric.advance(3000U));
+            world.drainAll();
+            world.clearAll();
+            world.fabric.trace.clear();
+
+            uint8_t raw[P25_TSBK_LENGTH_BYTES];
+            groupVoiceRequest(HOME_UNIT_B, GROUP_B, raw);
+            REQUIRE(world.ccB().rf(raw));
+            REQUIRE(world.fabric.advance(1000U));
+            world.drainAll();
+            REQUIRE(HostTestHooks::p25IsGranted(*world.ccB().control, GROUP_B));
+            CHECK(world.ccB().aired(TSBKO::OSP_QUE_RSP).empty());
+            world.clearAll();
+            world.fabric.trace.clear();
+            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, GROUP_B, false, 4U, world.netB, SYS_B, HOME_UNIT_B));
+            REQUIRE(world.fabric.advance(1000U));
+            world.drainAll();
+
+            CHECK(tracedVoice(world.fabric.trace, FNE_B_PORT, LINK_B_PORT).empty());
+            const std::vector<NetVoice> overLink = tracedVoice(world.fabric.trace, LINK_B_PORT, FNE_A_PORT);
+            REQUIRE_FALSE(overLink.empty());
+            CHECK(overLink.front().srcId == HOME_UNIT_B);
+            const std::vector<NetVoice> toSite = tracedVoice(world.fabric.trace, FNE_A_PORT, world.voiceA().port);
+            REQUIRE_FALSE(toSite.empty());
+            CHECK(world.voiceA().airedVoiceFrames() > 0U);
+        }
+    }
+}
+
+TEST_CASE("P25 single host roaming loopback: a confirmed group call waits for a busy site of the group home that holds a member, then is granted",
+    "[p25][roaming][roamloop][singlehost][group][confirmed]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    for (const Shapes& shapes : CONFIRMED_WORLDS) {
+        DYNAMIC_SECTION(shapes.name) {
+            SiteSystems world(shapes);
+            REQUIRE(world.fneB.loadRoamingConfig(std::string(SiteSystems::groupSystems) + SiteSystems::confirmedGroup(100U)));
+            const uint32_t wuid = world.joinGroup();
+
+            // the home site holds a member (the home unit) and its voice channel is taken by another call
+            REQUIRE(world.occupy(world.ccB(), BUSY_UNIT_B, BUSY_GROUP_B));
+            world.clearAll();
+            world.fabric.trace.clear();
+
+            // the serving site is free, but the group home does not start the call: the request waits and is queued on air
+            uint8_t raw[P25_TSBK_LENGTH_BYTES];
+            groupVoiceRequest(wuid, WGID_A, raw);
+            REQUIRE(world.ccA().rf(raw));
+            REQUIRE(world.fabric.advance(500U));
+            world.drainAll();
+            CHECK_FALSE(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
+            CHECK(world.ccA().aired(TSBKO::IOSP_GRP_VCH).empty());
+            CHECK(world.ccA().aired(TSBKO::OSP_DENY_RSP).empty());
+            const std::vector<std::vector<uint8_t>> queued = world.ccA().aired(TSBKO::OSP_QUE_RSP);
+            REQUIRE_FALSE(queued.empty());
+            for (const std::vector<uint8_t>& q : queued) {
+                CHECK((q[2U] & 0xBFU) == (0x80U | TSBKO::IOSP_GRP_VCH));
+                CHECK(q[3U] == ReasonCode::QUE_CHN_RESOURCE_NOT_AVAIL);
+                CHECK(((uint32_t)q[5U] << 8 | q[6U]) == WGID_A);
+                CHECK(get24(q, 7U) == wuid);
+            }
+
+            const SGID group = { world.netB, SYS_B, GROUP_B };
+            const std::vector<GroupCallMessage> setups = tracedGroupCall(world.fabric.trace, FNE_A_PORT, LINK_B_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
+            REQUIRE(setups.size() == 1U);
+            CHECK((setups[0U].flags & ROAM_GRP_CALL_FLAG_CONFIRMED) != 0U);
+            CHECK((setups[0U].flags & ROAM_GRP_CALL_FLAG_RF_AVAILABLE) != 0U);
+            const std::vector<GroupCallMessage> waits = tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_PTT_WAIT);
+            REQUIRE(waits.size() == 1U);
+            CHECK(waits[0U].sgid == group);
+            CHECK(waits[0U].talker == SUID({ world.netB, SYS_B, ROAMER }));
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_GRANT).empty());
+            CHECK(tracedGroupCall(world.fabric.trace, FNE_A_PORT, world.ccA().port, network::NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT).size() == 1U);
+
+            // the home site's call ends and its host reports the channel: the group home grants the waiting request
+            world.fabric.trace.clear();
+            REQUIRE(world.release(world.ccB(), BUSY_GROUP_B));
+            world.drainAll();
+            CHECK(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
+            CHECK(SiteSystems::carriesGroup(world.voiceA(), WGID_A));
+            const std::vector<std::vector<uint8_t>> grant = world.ccA().aired(TSBKO::IOSP_GRP_VCH);
+            REQUIRE_FALSE(grant.empty());
+            CHECK(((uint32_t)grant.back()[5U] << 8 | grant.back()[6U]) == WGID_A);
+            CHECK(get24(grant.back(), 7U) == wuid);
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_GRANT).size() == 1U);
+
+            // voice is carried to the home site, which now has its channel
+            REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 4U));
+            REQUIRE(world.fabric.advance(1000U));
+            world.drainAll();
+            CHECK(SiteSystems::carriesGroup(world.voiceB(), GROUP_B));
+            CHECK(world.voiceB().airedVoiceFrames() > 0U);
+        }
+    }
+}
+
+TEST_CASE("P25 single host roaming loopback: a confirmed group call held for a busy site is granted when the setup time expires",
+    "[p25][roaming][roamloop][singlehost][group][confirmed]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    for (const Shapes& shapes : CONFIRMED_WORLDS) {
+        DYNAMIC_SECTION(shapes.name) {
+            SiteSystems world(shapes);
+
+            // a 7 s setup time; the home site's channel stays taken (its call lasts 15 s)
+            REQUIRE(world.fneB.loadRoamingConfig(std::string(SiteSystems::groupSystems) + SiteSystems::confirmedGroup(70U)));
+            const uint32_t wuid = world.joinGroup();
+            REQUIRE(world.occupy(world.ccB(), BUSY_UNIT_B, BUSY_GROUP_B));
+            world.clearAll();
+            world.fabric.trace.clear();
+
+            uint8_t raw[P25_TSBK_LENGTH_BYTES];
+            groupVoiceRequest(wuid, WGID_A, raw);
+            REQUIRE(world.ccA().rf(raw));
+            REQUIRE(world.fabric.advance(4000U));
+            world.drainAll();
+
+            // held, queued once on air, and the serving FNE sent its request once: it stopped asking when told to wait
+            CHECK_FALSE(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
+            CHECK_FALSE(world.ccA().aired(TSBKO::OSP_QUE_RSP).empty());
+            CHECK(tracedGroupCall(world.fabric.trace, FNE_A_PORT, LINK_B_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_REQUEST).size() == 1U);
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_WAIT).size() == 1U);
+
+            // the serving FNE's wait timeout (5 s) repeated the request and the group home told it to wait again
+            REQUIRE(world.fabric.advance(2000U));
+            world.drainAll();
+            CHECK_FALSE(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
+            CHECK(tracedGroupCall(world.fabric.trace, FNE_A_PORT, LINK_B_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_REQUEST).size() >= 2U);
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_WAIT).size() >= 2U);
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_GRANT).empty());
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_DENY).empty());
+
+            // the setup time ends: the group home grants anyway (it does not hold a call past its setup time)
+            REQUIRE(world.fabric.advance(2000U));
+            world.drainAll();
+            CHECK(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
+            CHECK(HostTestHooks::p25IsGranted(*world.ccB().control, BUSY_GROUP_B));
+            CHECK(SiteSystems::carriesGroup(world.voiceA(), WGID_A));
+            const std::vector<std::vector<uint8_t>> grant = world.ccA().aired(TSBKO::IOSP_GRP_VCH);
+            REQUIRE_FALSE(grant.empty());
+            CHECK(get24(grant.back(), 7U) == wuid);
+            const std::vector<GroupCallMessage> grants = tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_PTT_GRANT);
+            REQUIRE_FALSE(grants.empty());
+            CHECK(grants[0U].talker == SUID({ world.netB, SYS_B, ROAMER }));
+            CHECK(grants[0U].sgid == SGID({ world.netB, SYS_B, GROUP_B }));
+            CHECK(world.ccA().aired(TSBKO::OSP_DENY_RSP).empty());
+        }
+    }
+}
+
+TEST_CASE("P25 single host roaming loopback: a confirmed group call with an infinite setup time keeps waiting for the busy site",
+    "[p25][roaming][roamloop][singlehost][group][confirmed]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    for (const Shapes& shapes : CONFIRMED_WORLDS) {
+        DYNAMIC_SECTION(shapes.name) {
+            SiteSystems world(shapes);
+            REQUIRE(world.fneB.loadRoamingConfig(std::string(SiteSystems::groupSystems) + SiteSystems::confirmedGroup(32767U)));
+            const uint32_t wuid = world.joinGroup();
+
+            // the home site's channel is taken by a call that lasts 15 s (the seeded grant's own timeout)
+            REQUIRE(world.occupy(world.ccB(), BUSY_UNIT_B, BUSY_GROUP_B));
+            world.fabric.trace.clear();
+
+            uint8_t raw[P25_TSBK_LENGTH_BYTES];
+            groupVoiceRequest(wuid, WGID_A, raw);
+            REQUIRE(world.ccA().rf(raw));
+            REQUIRE(world.fabric.advance(12000U, 500U));
+            world.drainAll();
+
+            // twelve seconds pass, beyond the 10 s a setup time of 100 would have: still waiting, nobody denied
+            CHECK_FALSE(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
+            CHECK(HostTestHooks::p25IsGranted(*world.ccB().control, BUSY_GROUP_B));
+            CHECK(world.ccA().aired(TSBKO::OSP_DENY_RSP).empty());
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_DENY).empty());
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_GRANT).empty());
+
+            // the site's call ends by its own timeout and the waiting request is granted
+            REQUIRE(world.fabric.advance(5000U, 500U));
+            world.drainAll();
+            CHECK_FALSE(HostTestHooks::p25IsGranted(*world.ccB().control, BUSY_GROUP_B));
+            CHECK(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
+        }
+    }
+}
+
+TEST_CASE("P25 single host roaming loopback: a talker at the group home's own site is held at its first voice while the serving site is busy, then carried",
+    "[p25][roaming][roamloop][singlehost][group][confirmed][!shouldfail]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    // KNOWN DEFECT (product, not fixed here): the held talker's own site counts against the call. The home's control
+    //  channel granted the unit's request itself, so its channel is taken by this very call and its host reports RF
+    //  unavailable (GRP_HOST_RF_STATUS); P25RoamingGroupCallService::homeReady() (P25RoamingGroupCallService.cpp:1655-1660)
+    //  walks every home site holding a member, the talker's site included, so "RF resources sufficient" never comes
+    //  true when the serving site frees. The call starts only when Tgchstartconfirmed expires ("confirmed call
+    //  starting (setup time expired)") and never with an infinite setup time; the held talk spurt is dropped for lack of
+    //  voice by then. Expected: the talker's own site is not counted while its channel carries the held call, and the
+    //  voice is carried as soon as the serving site frees.
+    //
+    // The harness sites are grant authoritative: the home's own control channel grants the unit's request itself and
+    //  the FNE holds the talker at its first voice. A control channel that asks its FNE for the grant (delegated grant
+    //  authority) is not reproduced by the harness.
+    for (const Shapes& shapes : CONFIRMED_WORLDS) {
+        DYNAMIC_SECTION(shapes.name) {
+            SiteSystems world(shapes);
+            REQUIRE(world.fneB.loadRoamingConfig(std::string(SiteSystems::groupSystems) + SiteSystems::confirmedGroup(100U)));
+            const uint32_t wuid = world.joinGroup();
+            (void)wuid;
+
+            // the serving site holds a member (the roamer) and its channel is taken
+            REQUIRE(world.occupy(world.ccA(), OWN_A, WGID_A + 1U));
+            world.clearAll();
+            world.fabric.trace.clear();
+
+            // the home site grants the unit's request at once, as it does for any group of its own
+            uint8_t raw[P25_TSBK_LENGTH_BYTES];
+            groupVoiceRequest(HOME_UNIT_B, GROUP_B, raw);
+            REQUIRE(world.ccB().rf(raw));
+            REQUIRE(world.fabric.advance(500U));
+            world.drainAll();
+            CHECK(HostTestHooks::p25IsGranted(*world.ccB().control, GROUP_B));
+            CHECK(world.ccB().aired(TSBKO::OSP_QUE_RSP).empty());
+            const std::vector<std::vector<uint8_t>> grant = world.ccB().aired(TSBKO::IOSP_GRP_VCH);
+            REQUIRE_FALSE(grant.empty());
+            CHECK(((uint32_t)grant.back()[5U] << 8 | grant.back()[6U]) == GROUP_B);
+            CHECK(get24(grant.back(), 7U) == HOME_UNIT_B);
+
+            // the unit's first voice is held: nothing reaches the serving site, which airs nothing
+            world.clearAll();
+            world.fabric.trace.clear();
+            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, GROUP_B, false, 1U, world.netB, SYS_B, HOME_UNIT_B));
+            REQUIRE(world.fabric.advance(300U));
+            world.drainAll();
+            CHECK(tracedVoice(world.fabric.trace, LINK_B_PORT, FNE_A_PORT).empty());
+            CHECK(tracedVoice(world.fabric.trace, FNE_A_PORT, world.voiceA().port).empty());
+            CHECK(world.voiceA().airedVoiceFrames() == 0U);
+            const std::vector<GroupCallMessage> setups = tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
+            REQUIRE(setups.size() == 1U);
+            CHECK((setups[0U].flags & ROAM_GRP_CALL_FLAG_CONFIRMED) != 0U);
+            CHECK(setups[0U].sgid == SGID({ world.netB, SYS_B, GROUP_B }));
+
+            // the serving site's call ends while the unit keeps talking: the call starts and the voice is carried and
+            //  aired to the roamer
+            REQUIRE(world.release(world.ccA(), WGID_A + 1U, 300U));
+            world.drainAll();
+            world.clearAll();
+            world.fabric.trace.clear();
+            REQUIRE(world.talk(world.voiceB(), HOME_UNIT_B, GROUP_B, false, 4U, world.netB, SYS_B, HOME_UNIT_B));
+            REQUIRE(world.fabric.advance(300U));
+            world.drainAll();
+            CHECK_FALSE(tracedVoice(world.fabric.trace, LINK_B_PORT, FNE_A_PORT).empty());
+            CHECK(SiteSystems::carriesGroup(world.voiceA(), WGID_A));
+            CHECK(world.voiceA().airedVoiceFrames() > 0U);
+        }
+    }
+}
+
+TEST_CASE("P25 single host roaming loopback: an emergency request on a confirmed group proceeds unconfirmed without waiting",
+    "[p25][roaming][roamloop][singlehost][group][confirmed][emergency]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    for (const Shapes& shapes : CONFIRMED_WORLDS) {
+        DYNAMIC_SECTION(shapes.name) {
+            SiteSystems world(shapes);
+            REQUIRE(world.fneB.loadRoamingConfig(std::string(SiteSystems::groupSystems) + SiteSystems::confirmedGroup(100U)));
+            const uint32_t wuid = world.joinGroup();
+
+            // the group home's site is busy: a plain request would be held
+            REQUIRE(world.occupy(world.ccB(), BUSY_UNIT_B, BUSY_GROUP_B));
+            world.clearAll();
+            world.fabric.trace.clear();
+
+            // the roamer's group voice request carries the emergency service option
+            uint8_t raw[P25_TSBK_LENGTH_BYTES];
+            groupVoiceRequest(wuid, WGID_A, raw);
+            raw[2U] |= 0x80U;
+            edac::CRC::addCCITT162(raw, P25_TSBK_LENGTH_BYTES);
+            REQUIRE(world.ccA().rf(raw));
+            REQUIRE(world.fabric.advance(500U));
+            world.drainAll();
+
+            // it is granted at once: nobody waits, nothing is queued, and the call was set up without the confirmed flag
+            CHECK(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
+            CHECK(world.ccA().aired(TSBKO::OSP_QUE_RSP).empty());
+            CHECK(world.ccA().aired(TSBKO::OSP_DENY_RSP).empty());
+            const std::vector<std::vector<uint8_t>> grant = world.ccA().aired(TSBKO::IOSP_GRP_VCH);
+            REQUIRE_FALSE(grant.empty());
+            CHECK(get24(grant.back(), 7U) == wuid);
+            CHECK((grant.back()[2U] & 0x80U) != 0U);
+            const std::vector<GroupCallMessage> setups = tracedGroupCall(world.fabric.trace, FNE_A_PORT, LINK_B_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
+            REQUIRE(setups.size() == 1U);
+            CHECK((setups[0U].flags & ROAM_GRP_CALL_FLAG_CONFIRMED) == 0U);
+            CHECK((setups[0U].serviceOptions & ROAM_GRP_SVC_EMERGENCY) != 0U);
+            CHECK(tracedGroupCall(world.fabric.trace, LINK_B_PORT, FNE_A_PORT, network::NET_SUBFUNC::ROAM_GRP_PTT_WAIT).empty());
+            CHECK(tracedGroupCall(world.fabric.trace, FNE_A_PORT, world.ccA().port, network::NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT).empty());
+        }
+    }
+}
+
+TEST_CASE("P25 single host roaming loopback: a group not listed as confirmed is granted at once while another group's call is held, on the same sites",
+    "[p25][roaming][roamloop][singlehost][group][confirmed]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    for (const Shapes& shapes : CONFIRMED_WORLDS) {
+        DYNAMIC_SECTION(shapes.name) {
+            SiteSystems world(shapes);
+
+            // only $0FA1 is confirmed; the roamer and the home unit are members of both groups
+            REQUIRE(world.fneB.loadRoamingConfig(std::string(SiteSystems::groupSystems) + SiteSystems::confirmedGroup(100U)));
+            const uint32_t wuid = world.registerRoamerAtA();
+            REQUIRE(wuid == WUID_START);
+            REQUIRE(world.registerOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B));
+            for (const uint32_t groupId : { GROUP_B, GROUP_B2 }) {
+                world.ccA().clearAir();
+                world.ccA().select();
+                REQUIRE(HostTestHooks::p25ProcessAMBT(*world.ccA().control, extendedGroupAff(wuid, world.netB, SYS_B, groupId)));
+                REQUIRE(world.fabric.pump());
+                world.ccA().drainAir();
+                REQUIRE(world.affiliateOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B, groupId));
+            }
+
+            // the home site's channel is taken
+            REQUIRE(world.occupy(world.ccB(), BUSY_UNIT_B, BUSY_GROUP_B));
+            world.clearAll();
+            world.fabric.trace.clear();
+
+            // the unlisted group's call is not held
+            uint8_t raw[P25_TSBK_LENGTH_BYTES];
+            groupVoiceRequest(wuid, WGID_A2, raw);
+            REQUIRE(world.ccA().rf(raw));
+            REQUIRE(world.fabric.advance(500U));
+            world.drainAll();
+            CHECK(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A2));
+            CHECK(world.ccA().aired(TSBKO::OSP_QUE_RSP).empty());
+            CHECK(world.ccA().aired(TSBKO::OSP_DENY_RSP).empty());
+            const std::vector<std::vector<uint8_t>> grant = world.ccA().aired(TSBKO::IOSP_GRP_VCH);
+            REQUIRE_FALSE(grant.empty());
+            CHECK(((uint32_t)grant.back()[5U] << 8 | grant.back()[6U]) == WGID_A2);
+            const std::vector<GroupCallMessage> setups = tracedGroupCall(world.fabric.trace, FNE_A_PORT, LINK_B_PORT,
+                network::NET_SUBFUNC::ROAM_GRP_CALL_SETUP);
+            REQUIRE(setups.size() == 1U);
+            CHECK(setups[0U].sgid == SGID({ world.netB, SYS_B, GROUP_B2 }));
+            CHECK((setups[0U].flags & ROAM_GRP_CALL_FLAG_CONFIRMED) == 0U);
+            CHECK(tracedGroupCall(world.fabric.trace, 0U, 0U, network::NET_SUBFUNC::ROAM_GRP_PTT_WAIT).empty());
+            CHECK(tracedGroupCall(world.fabric.trace, 0U, 0U, network::NET_SUBFUNC::ROAM_GRP_HOST_FLOOR_WAIT).empty());
         }
     }
 }
@@ -1536,52 +2141,219 @@ TEST_CASE("P25 single host roaming loopback: a talker of a third system is carri
     "[p25][roaming][roamloop][singlehost][group][talker]")
 {
     using namespace p25::defines;
+    using network::roaming::SUID;
 
-    for (const Shapes& shapes : SHAPES) {
-        DYNAMIC_SECTION(shapes.name) {
-            SiteSystems world(shapes.singleA, shapes.singleB, true);
-            REQUIRE(world.registerOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B));
-            REQUIRE(world.affiliateOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B, GROUP_B));
+    for (const Shapes& shapes : WORLDS) {
+        for (const uint32_t netC : { WACN, WACN_Y }) {
+            DYNAMIC_SECTION(std::string(shapes.name) + ((netC != WACN) ? ", system C in a third WACN" : "")) {
+                SiteSystems world(shapes.singleA, shapes.singleB, true, shapes.netB, netC);
+                REQUIRE(world.registerOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B));
+                REQUIRE(world.affiliateOwnUnit(world.ccB(), SYS_B, HOME_UNIT_B, GROUP_B));
 
-            // a roamer of system C registers at A and joins the group homed in B
-            const uint32_t wuid = world.registerRoamerAtA(ROAMER_C, SYS_C);
-            REQUIRE(wuid == WUID_START);
-            REQUIRE(world.affiliateRoamerAtA(wuid));
-            REQUIRE(world.grantRoamerGroupCall(wuid));
-            world.clearAll();
-            world.fabric.trace.clear();
+                // a roamer of system C registers at A and joins the group homed in B
+                const uint32_t wuid = world.registerRoamerAtA(ROAMER_C, SYS_C);
+                REQUIRE(wuid == WUID_START);
+                REQUIRE(world.affiliateRoamerAtA(wuid));
+                REQUIRE(world.grantRoamerGroupCall(wuid));
+                world.clearAll();
+                world.fabric.trace.clear();
 
-            REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 8U, WACN, SYS_C, ROAMER_C));
-            REQUIRE(world.fabric.advance(1000U));
-            world.drainAll();
+                REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 8U, netC, SYS_C, ROAMER_C));
+                REQUIRE(world.fabric.advance(1000U));
+                world.drainAll();
 
-            // the site names the group by its home identity and the talker, of neither system, as source 0
-            const std::vector<NetVoice> fromSite = tracedVoice(world.fabric.trace, world.voiceA().port, FNE_A_PORT);
-            REQUIRE(fromSite.size() == 16U);
-            for (const NetVoice& v : fromSite) {
-                CHECK(v.srcId == 0U);
-                CHECK(v.dstId == GROUP_B);
-                CHECK(v.controlByte == network::NET_CTRL_DST_SUID);
-            }
+                // the site names the group by its home identity and the talker, of neither system, as source 0
+                const std::vector<NetVoice> fromSite = tracedVoice(world.fabric.trace, world.voiceA().port, FNE_A_PORT);
+                REQUIRE(fromSite.size() == 16U);
+                for (const NetVoice& v : fromSite) {
+                    CHECK(v.srcId == 0U);
+                    CHECK(v.dstId == GROUP_B);
+                    CHECK(v.netId == world.netB);
+                    CHECK(v.sysId == SYS_B);
+                    CHECK(v.controlByte == network::NET_CTRL_DST_SUID);
+                }
 
-            // the group home's site airs the talker as source 0 flagged S with the full identity in the extension
-            std::vector<VoiceUser> users;
-            std::vector<SourceExtension> extensions;
-            uint32_t others = 0U, paired = 0U;
-            classifyAired(world.voiceB(), users, extensions, others, paired);
-            REQUIRE(users.size() >= 3U);
-            for (const VoiceUser& u : users) {
-                CHECK(u.lco == LCO::GROUP);
-                CHECK(u.explicitSource);
-                CHECK(u.target == GROUP_B);
-                CHECK(u.source == 0U);
-            }
-            REQUIRE_FALSE(extensions.empty());
-            for (const SourceExtension& e : extensions) {
-                CHECK(e.netId == WACN);
-                CHECK(e.sysId == SYS_C);
-                CHECK(e.unitId == ROAMER_C);
+                // the talker's full identity travels in the talker field of every voice message from the site to its FNE;
+                //  the FNE does not relay the field to the other system (the group home learns the talker from the PTT
+                //  messages)
+                const SUID talker = { netC, SYS_C, ROAMER_C };
+                CHECK(talkerFields(world.fabric.trace, world.voiceA().port, FNE_A_PORT, talker) == 16U);
+                const std::vector<NetVoice> overLink = tracedVoice(world.fabric.trace, FNE_A_PORT, LINK_B_PORT);
+                REQUIRE(overLink.size() == 16U);
+                CHECK(talkerFields(world.fabric.trace, FNE_A_PORT, LINK_B_PORT, talker) == 0U);
+
+                // the group home's FNE gives its own site's hosts the talker flagged with its home identity in the header,
+                //  as it does for any talker of another system on a group of its own, and no talker field
+                for (LoopbackHost* host : world.hostsB()) {
+                    const std::vector<NetVoice> toHost = tracedVoice(world.fabric.trace, FNE_B_PORT, host->port);
+                    REQUIRE(toHost.size() == 16U);
+                    for (const NetVoice& v : toHost) {
+                        CHECK(v.srcId == ROAMER_C);
+                        CHECK(v.sysId == SYS_C);
+                        CHECK(v.netId == netC);
+                        CHECK(v.dstId == GROUP_B);
+                        CHECK(v.controlByte == network::NET_CTRL_SRC_SUID);
+                    }
+
+                    CHECK(talkerFields(world.fabric.trace, FNE_B_PORT, host->port, talker) == 0U);
+                }
+
+                // the group home's site airs the talker as source 0 flagged S with the full identity in the extension
+                std::vector<VoiceUser> users;
+                std::vector<SourceExtension> extensions;
+                uint32_t others = 0U, paired = 0U;
+                classifyAired(world.voiceB(), users, extensions, others, paired);
+                REQUIRE(users.size() >= 3U);
+                for (const VoiceUser& u : users) {
+                    CHECK(u.lco == LCO::GROUP);
+                    CHECK(u.explicitSource);
+                    CHECK(u.target == GROUP_B);
+                    CHECK(u.source == 0U);
+                }
+                REQUIRE_FALSE(extensions.empty());
+                for (const SourceExtension& e : extensions) {
+                    CHECK(e.netId == netC);
+                    CHECK(e.sysId == SYS_C);
+                    CHECK(e.unitId == ROAMER_C);
+                }
             }
         }
+    }
+}
+
+TEST_CASE("P25 single host roaming loopback: a roamer that moves home mid-call is still carried over its previous link until that site answers the home deregistration",
+    "[p25][roaming][roamloop][singlehost][group][move]")
+{
+    using namespace p25::defines;
+    using network::roaming::SUID;
+
+    // The two-system harness can move a unit of system B from its serving system A to its own home site only (system C
+    //  has no site, so a move between two serving systems cannot be driven); the previous link is system A's FNE link.
+    //  The loopback delivers every frame at once, so the tail of the talk spurt that the home's FNE sees after the move
+    //  is held back on the link (the loss rule keeps it) while the radio registers at its home site, then delivered:
+    //  frames that were in flight on the link when the home record changed.
+    for (const Shapes& shapes : WORLDS) {
+      for (const bool othersRemain : { true, false }) {
+        for (const bool answered : { false, true }) {
+            DYNAMIC_SECTION(std::string(shapes.name) + (othersRemain ? ", another member stays at the previous site" :
+                ", the unit was the last member at the previous site") + (answered ? ", the previous site answered before the tail arrives" :
+                ", the previous site has not answered when the tail arrives")) {
+                SiteSystems world(shapes);
+                const uint32_t wuid = world.joinGroup();
+                if (othersRemain) {
+                    // a second roamer of the group's system stays registered and affiliated at the previous site, so the
+                    //  site keeps its registration for the group
+                    const uint32_t wuid2 = world.registerRoamerAtA(ROAMER_2);
+                    REQUIRE(wuid2 != 0U);
+                    REQUIRE(world.affiliateRoamerAtA(wuid2));
+                }
+
+                REQUIRE(world.grantRoamerGroupCall(wuid));
+                REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 2U));
+                const SUID roamer = { world.netB, SYS_B, ROAMER };
+                network::P25RoamingService::HomeRecord home;
+                REQUIRE(world.fneB.traffic.roaming()->homeRecord(roamer, home));
+                const network::P25RoamingLink previous = home.link;
+                CHECK(world.fneB.traffic.roaming()->homeUnitServedVia(roamer, previous));
+                CHECK(HostTestHooks::p25NetState(*world.voiceB().control) == RS_NET_AUDIO);
+
+                // Everything the serving site's FNE sends toward the home from here on is held on the link, in order: the
+                //  tail of the talk spurt, its terminator and the call control that follows them (the end of the talk
+                //  spurt). The previous site's answer to the home deregistration is lost.
+                const size_t offset = RTP_HEADER_LENGTH_BYTES + RTP_EXTENSION_HEADER_LENGTH_BYTES + RTP_FNE_HEADER_LENGTH_BYTES;
+                auto isDeregAnswer = [](const LoopbackFabric::Trace& datagram) {
+                    return datagram.data.size() > RTP_HEADER_LENGTH_BYTES + 7U && datagram.data[RTP_HEADER_LENGTH_BYTES + 6U] == network::NET_FUNC::ROAMING &&
+                        datagram.data[RTP_HEADER_LENGTH_BYTES + 7U] == network::NET_SUBFUNC::ROAM_HOME_DEREG_RSP;
+                };
+                world.fabric.loses = [](const LoopbackFabric::Trace& datagram) {
+                    return datagram.from == FNE_A_PORT && datagram.to == LINK_B_PORT;
+                };
+                world.clearAll();
+                world.fabric.trace.clear();
+                world.fabric.lost.clear();
+                REQUIRE(world.talk(world.voiceA(), wuid, WGID_A, false, 2U));
+                REQUIRE(world.voiceA().rfTDU());
+                REQUIRE(world.fabric.pump());
+                CHECK(tracedVoice(world.fabric.trace, FNE_B_PORT, world.voiceB().port).empty());
+                const std::vector<NetVoice> heldVoice = tracedVoice(world.fabric.lost);
+                REQUIRE(heldVoice.size() == 5U);
+                CHECK(terminatorCount(heldVoice) == 1U);
+
+                // the radio registers at its home site: the home records it there and asks the previous site to let it go
+                REQUIRE(world.registerOwnUnit(world.ccB(), SYS_B, ROAMER));
+                world.drainAll();
+                const bool recorded = world.fneB.traffic.roaming()->homeRecord(roamer, home);
+                CHECK_FALSE((recorded && home.link == previous));
+                CHECK(world.fneB.traffic.roaming()->homeUnitServedVia(roamer, previous));
+                CHECK(HostTestHooks::p25NetState(*world.voiceB().control) == RS_NET_AUDIO);
+                bool answerLost = false;
+                for (const LoopbackFabric::Trace& datagram : world.fabric.lost) {
+                    answerLost = answerLost || isDeregAnswer(datagram);
+                }
+
+                CHECK(answerLost);
+
+                if (answered) {
+                    // the previous site's answer reaches the home on a retransmission: the link is released
+                    world.fabric.loses = nullptr;
+                    REQUIRE(world.fabric.advance(10000U));
+                    CHECK_FALSE(world.fneB.traffic.roaming()->homeUnitServedVia(roamer, previous));
+                }
+
+                // the held frames cross the link now
+                world.fabric.trace.clear();
+                world.clearAll();
+                for (const LoopbackFabric::Trace& datagram : world.fabric.lost) {
+                    if (isDeregAnswer(datagram)) {
+                        continue;
+                    }
+
+                    LoopbackSocket::Datagram frame;
+                    frame.data = datagram.data;
+                    frame.address = endpointAddress(FNE_A_PORT, frame.addrLen);
+                    world.linkB->loopback()->deliver(frame);
+                }
+
+                REQUIRE(world.fabric.pump());
+                world.drainAll();
+
+                if (!answered) {
+                    // the tail and the terminator are carried to the home's site, which is no longer keyed afterwards
+                    for (LoopbackHost* host : world.hostsB()) {
+                        const std::vector<NetVoice> delivered = tracedVoice(world.fabric.trace, FNE_B_PORT, host->port);
+                        REQUIRE(delivered.size() == 5U);
+                        CHECK(terminatorCount(delivered) == 1U);
+                        for (const NetVoice& v : delivered) {
+                            CHECK(v.srcId == ROAMER);
+                            CHECK(v.dstId == GROUP_B);
+                        }
+                    }
+
+                    CHECK(HostTestHooks::p25NetState(*world.voiceB().control) == RS_NET_IDLE);
+                }
+                else {
+                    // the previous site's frames for the unit are dropped now, the terminator included; nothing reaches the
+                    //  home's site, which ends the call on its network voice watchdog
+                    for (LoopbackHost* host : world.hostsB()) {
+                        CHECK(tracedVoice(world.fabric.trace, FNE_B_PORT, host->port).empty());
+                    }
+
+                    CHECK(HostTestHooks::p25NetState(*world.voiceB().control) == RS_NET_AUDIO);
+                    world.voiceB().select();
+                    HostTestHooks::p25NetworkWatchdog(*world.voiceB().control).clock(0x7FFFFFFFU);
+                    HostTestHooks::p25RunOutCallTermination(*world.voiceB().control);
+                    CHECK(HostTestHooks::p25NetState(*world.voiceB().control) == RS_NET_IDLE);
+                }
+
+                // nothing stays granted or keyed anywhere once the call has run out
+                REQUIRE(world.fabric.advance(40000U, 1000U));
+                world.drainAll();
+                CHECK_FALSE(HostTestHooks::p25IsGranted(*world.ccA().control, WGID_A));
+                CHECK_FALSE(HostTestHooks::p25IsGranted(*world.ccB().control, GROUP_B));
+                CHECK(HostTestHooks::p25NetState(*world.voiceB().control) == RS_NET_IDLE);
+                CHECK(HostTestHooks::p25NetState(*world.voiceA().control) == RS_NET_IDLE);
+            }
+        }
+      }
     }
 }
