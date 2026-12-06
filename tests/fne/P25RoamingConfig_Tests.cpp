@@ -205,3 +205,20 @@ TEST_CASE("FNE P25 roaming configuration reads the call idle timeout and never l
     CHECK_FALSE(config.setCallIdleTimeout(39U));
     CHECK(config.callIdleTimeout() == 120U);
 }
+
+TEST_CASE("FNE P25 roaming configuration reads the home state file path, empty when absent or roaming is off",
+    "[p25][fne][roaming][config][yaml][persist]")
+{
+    // absent: the home records stay in memory only, as before the key existed
+    P25RoamingConfig config;
+    REQUIRE(loadYaml(ALL_KEYS, config) == RoamingConfigLoad::OK);
+    CHECK(config.stateFile().empty());
+
+    REQUIRE(loadYaml(ALL_KEYS + "p25RoamingStateFile: \"/var/lib/dvm/p25-roaming-state.dat\"\n", config) == RoamingConfigLoad::OK);
+    CHECK(config.stateFile() == "/var/lib/dvm/p25-roaming-state.dat");
+
+    // the key is read only while roaming is available
+    REQUIRE(loadYaml("systemIdentityEnforcement: false\np25RoamingStateFile: \"/tmp/x\"\n", config) == RoamingConfigLoad::OK);
+    CHECK_FALSE(config.enabled());
+    CHECK(config.stateFile().empty());
+}

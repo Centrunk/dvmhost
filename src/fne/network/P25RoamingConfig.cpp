@@ -39,7 +39,8 @@ P25RoamingConfig::P25RoamingConfig() :
     m_operatorPeers(),
     m_confirmedGroups(),
     m_wuidStart(0U),
-    m_wuidEnd(0U)
+    m_wuidEnd(0U),
+    m_stateFile()
 {
     /* stub */
 }
@@ -48,7 +49,8 @@ P25RoamingConfig::P25RoamingConfig() :
    system.p25RoamingUnitCall, system.p25RoamingUnitSecure, system.p25RoamingGroupCall,
    system.p25RoamingCallIdleTimeout, system.p25RoamingGroupSystems and
    system.p25RoamingPeerSystems; and system.p25RoamingInhibitSystems, system.p25RoamingWuidStart,
-   system.p25RoamingWuidEnd, system.p25RoamingOperatorPeers and system.p25RoamingConfirmedGroups. */
+   system.p25RoamingWuidEnd, system.p25RoamingOperatorPeers, system.p25RoamingConfirmedGroups and
+   system.p25RoamingStateFile. */
 
 RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
 {
@@ -63,6 +65,7 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
     m_confirmedGroups.clear();
     m_wuidStart = 0U;
     m_wuidEnd = 0U;
+    m_stateFile.clear();
     m_expires = systemConf["p25RoamingExpires"].as<uint32_t>(ROAM_DEFAULT_EXPIRES);
 
     // BACA gives no permissive default for u-ucall (3.8.2.5: absent means no unit-to-unit permission), so the home
@@ -172,6 +175,9 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
         return RoamingConfigLoad::INVALID_CONFIRMED_GROUPS;
     }
 
+    // an absent or empty path holds the home records in memory only, as before the key existed
+    m_stateFile = systemConf["p25RoamingStateFile"].as<std::string>("");
+
     m_wuidStart = wuidStart;
     m_wuidEnd = wuidEnd;
     m_groupSystems = groupSystems;
@@ -197,6 +203,7 @@ bool P25RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
     m_inhibitSystems.clear();
     m_operatorPeers.clear();
     m_confirmedGroups.clear();
+    m_stateFile.clear();
 
     if (!SUID::validIdentity(netId, sysId) || expires <= ROAM_MIN_EXPIRES ||
         (netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END)) {

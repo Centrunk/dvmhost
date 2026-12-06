@@ -775,6 +775,8 @@ bool HostFNE::createMasterNetwork()
         LogInfo("    P25 Roaming Unit Secure Capable (u-sec): %s", roamingConfig.unitProfile().secure ? "yes" : "no");
         LogInfo("    P25 Roaming Group Call Permission (u-gcall): %u", roamingConfig.unitProfile().groupCall);
         LogInfo("    P25 Roaming Call Idle Timeout: %us", roamingConfig.callIdleTimeout());
+        LogInfo("    P25 Roaming State File: %s", roamingConfig.stateFile().empty() ? "none (home records in memory only)" :
+            roamingConfig.stateFile().c_str());
 
         // unit-to-unit voice between systems is delivered to a site by private call routing; without it a call
         // is set up and granted but its voice never reaches the site

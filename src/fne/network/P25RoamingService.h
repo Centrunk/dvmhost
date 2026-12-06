@@ -18,6 +18,7 @@
 
 #include "fne/Defines.h"
 #include "fne/network/P25RoamingConfig.h"
+#include "fne/network/P25RoamingStateFile.h"
 #include "common/network/roaming/P25Roaming.h"
 #include "common/network/roaming/P25RoamingTransaction.h"
 
@@ -28,6 +29,7 @@
 #include <mutex>
 #include <random>
 #include <set>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -275,6 +277,10 @@ namespace network
             uint64_t expiresAtMs = 0U;                  //!< Record expiry time in milliseconds.
             uint32_t lastTxnId = 0U;                    //!< Transaction ID of the registration that created or refreshed the record.
             roaming::UnitProfile profile;               //!< Unit service profile given with the registration.
+            bool restored = false;                      //!< Flag indicating the record was restored from the home state file
+                                                        //!<  and its link has not logged in since: it is not routed to, sends
+                                                        //!<  nothing toward its link and is not returned by homeRecord(), but
+                                                        //!<  still holds the unit's location (see loadState()).
         };
 
         /**
@@ -414,7 +420,9 @@ namespace network
          *  Serving Registrations of its served-roamer records and the group Serving Registrations it holds or relayed
          *  whose home is reached over the link, so that a home that restarted or lost the link learns them again
          *  without anything sent on air (BACA 5.5.1(3a) lets a serving RFSS register again before expires). A record
-         *  sent again within RetryTime is skipped, so a flapping link does not multiply the sends.
+         *  sent again within RetryTime is skipped, so a flapping link does not multiply the sends. A home location record
+         *  restored from the home state file that names the link is routed over it from then on when the link may speak
+         *  for its serving RFSS, and dropped when it may not (see loadState()).
          * @param link Link.
          * @param capable Flag indicating P25 roaming was negotiated on the link.
          * @param fne Flag indicating the far end is an FNE (another system) rather than a host.
@@ -584,7 +592,8 @@ namespace network
          * @brief Records that a Radio Inhibit was sent to one of this system's units: from then on the home considers
          *  the unit radio inhibited, whether or not the unit acknowledges (TIA-102.AABD-B 13.3, 13.3.1), and reports
          *  it so in the unit's profile wherever it registers (BACA 3.8.2.15). It replaces a pending Radio Uninhibit. The
-         *  record is kept in memory only. Nothing is recorded while the service has no system identity.
+         *  record is kept across a restart only in the home state file (setStateFile()). Nothing is recorded while the
+         *  service has no system identity.
          * @param unitId Unit ID of this system.
          */
         void recordRadioInhibit(uint32_t unitId);
@@ -599,8 +608,8 @@ namespace network
          *  pending until the unit acknowledges it (TIA-102.AABD-B 13.4, 13.4.1). It replaces a radio inhibited record, as
          *  a later Radio Inhibit replaces it. The unit is no longer considered radio inhibited, its profile
          *  carries no radio inhibit flag, and its next Serving Registration with presence Confirmed starts the uninhibit
-         *  again (takeUninhibitRestarts()). Kept in memory only; nothing is recorded while the service has no system
-         *  identity.
+         *  again (takeUninhibitRestarts()). Kept across a restart only in the home state file (setStateFile()); nothing is
+         *  recorded while the service has no system identity.
          * @param unitId Unit ID of this system.
          */
         void recordRadioUninhibitPending(uint32_t unitId);
@@ -811,6 +820,40 @@ namespace network
          */
         bool groupReregister(const roaming::SGID& sgid, uint64_t nowMs);
 
+        /**
+         * @brief Sets the home state file in which the home location records and radio inhibit records of this system's
+         *  units are kept across a restart (system.p25RoamingStateFile). An empty path (the default) keeps them in memory
+         *  only and touches no file.
+         * @param path File path.
+         */
+        void setStateFile(const std::string& path);
+        /**
+         * @brief Loads the home state file into empty tables; call once after setIdentity(), before links come up. The
+         *  file is untrusted: a file that does not decode, is of another version, or names another system identity is
+         *  rejected whole and nothing is restored. A record the configuration does not admit (a unit the RID ACL does not
+         *  authorize, a serving RFSS in WACN BEE00 - BEEFF or of no valid identity, this system's own RFSS behind an
+         *  upstream link, a registration already expired, a duplicate) is skipped and logged. The configuration wins over
+         *  the file: the unit service profile is the configured one, and an expiry is never later than one registration
+         *  lifetime (setIdentity() expires) from nowMs. A restored home location record is held restored: it keeps the
+         *  unit's location, so a Not Confirmed registration from another serving RFSS is answered
+         *  MME_MUST_CONFIRM_SU_PRESENCE (BACA 5.5.1(2b)(i)(2)), but nothing is routed or sent toward its link until the
+         *  link logs in and may speak for the serving RFSS (see linkUp()); a link that logs in and may not drops it. Any
+         *  accepted registration replaces it, and it expires like any other record.
+         * @param nowMs Current time in milliseconds (the FNE's wall clock, the time base of every record).
+         * @returns bool True if a file was read and applied; false when none is set or exists, or it was rejected.
+         */
+        bool loadState(uint64_t nowMs);
+        /**
+         * @brief Saves the home state file when its records changed since the last save, at most once per
+         *  ROAM_STATE_SAVE_INTERVAL_MS (clock() calls it), or at once when forced (clean shutdown). The records are copied
+         *  under the service lock and the file is written after it is released. A failed save is logged once and tried
+         *  again after the interval; the previous file stays as it was.
+         * @param nowMs Current time in milliseconds.
+         * @param force Flag indicating the save interval is ignored (the file is still not written when nothing changed).
+         * @returns bool True if the file was written; otherwise, false.
+         */
+        bool saveState(uint64_t nowMs, bool force = false);
+
     private:
         /**
          * @brief State of one link.
@@ -945,7 +988,7 @@ namespace network
             UNINHIBIT_PENDING                           //!< A Radio Uninhibit was sent and is not yet acknowledged (13.4.1).
         };
         std::map<uint32_t, InhibitState> m_inhibitedUnits;  //!< Radio inhibit records of this system's units, by Unit ID
-                                                            //!<  (in memory only).
+                                                            //!<  (kept in the home state file when one is set).
         std::vector<roaming::SUID> m_uninhibitRestarts; //!< Units with a pending Radio Uninhibit that made their presence
                                                         //!<  known, for takeUninhibitRestarts().
 
@@ -1016,6 +1059,18 @@ namespace network
         bool m_wuidHoldOver;                            //!< Flag indicating the start-up WUID hold-off has ended; once set
                                                         //!<  it stays set.
 
+        std::mutex m_stateFileMutex;                    //!< Serializes loads and saves of the home state file; taken before
+                                                        //!<  m_mutex, never while m_mutex is held.
+        std::string m_statePath;                        //!< Home state file path (empty keeps the records in memory only).
+        uint64_t m_stateSerial;                         //!< Count of changes to the records kept in the home state file.
+        uint64_t m_stateSavedSerial;                    //!< m_stateSerial as of the last successful save (or the load).
+        uint64_t m_stateSavedMs;                        //!< Time in milliseconds of the last save attempt.
+        bool m_stateSaveFailed;                         //!< Flag indicating the last save failed (logged once until one
+                                                        //!<  succeeds).
+        bool m_stateCapWarned;                          //!< Flag indicating a save over ROAM_STATE_MAX_RECORDS was logged.
+        bool m_hasRestoredHome;                         //!< Flag indicating home location records may still be held
+                                                        //!<  restored (linkUp() looks for them only while set).
+
         /**
          * @brief Checks a WACN ID and System ID against this system (caller holds m_mutex).
          * @param netId WACN ID.
@@ -1023,6 +1078,21 @@ namespace network
          * @returns bool True if they name this system; otherwise, false.
          */
         bool isOwnSystem(uint32_t netId, uint32_t sysId) const;
+        /**
+         * @brief Checks whether a link that is up may carry a home location record of a serving RFSS: the link may speak
+         *  for the serving system (linkMaySpeakFor()) and, for a site host link, logged in as that RFSS (caller holds
+         *  m_mutex).
+         * @param link Link.
+         * @param serving Serving RFSS.
+         * @returns bool True if the link may carry the record; otherwise, false.
+         */
+        bool homeLinkAdmitsLocked(const P25RoamingLink& link, const roaming::RfssIdentity& serving) const;
+        /**
+         * @brief Settles the restored home location records naming a link that came up: each is routed over the link when
+         *  it may carry it (homeLinkAdmitsLocked()), and dropped otherwise (caller holds m_mutex).
+         * @param link Link that came up.
+         */
+        void bindRestoredHomeLocked(const P25RoamingLink& link);
         /**
          * @brief Checks whether a link's far end is an FNE (caller holds m_mutex).
          * @param link Link.
