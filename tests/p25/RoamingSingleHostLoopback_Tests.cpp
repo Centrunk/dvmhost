@@ -1967,19 +1967,14 @@ TEST_CASE("P25 single host roaming loopback: a confirmed group call with an infi
 }
 
 TEST_CASE("P25 single host roaming loopback: a talker at the group home's own site is held at its first voice while the serving site is busy, then carried",
-    "[p25][roaming][roamloop][singlehost][group][confirmed][!shouldfail]")
+    "[p25][roaming][roamloop][singlehost][group][confirmed]")
 {
     using namespace p25::defines;
     using namespace network::roaming;
 
-    // KNOWN DEFECT (product, not fixed here): the held talker's own site counts against the call. The home's control
-    //  channel granted the unit's request itself, so its channel is taken by this very call and its host reports RF
-    //  unavailable (GRP_HOST_RF_STATUS); P25RoamingGroupCallService::homeReady() (P25RoamingGroupCallService.cpp:1655-1660)
-    //  walks every home site holding a member, the talker's site included, so "RF resources sufficient" never comes
-    //  true when the serving site frees. The call starts only when Tgchstartconfirmed expires ("confirmed call
-    //  starting (setup time expired)") and never with an infinite setup time; the held talk spurt is dropped for lack of
-    //  voice by then. Expected: the talker's own site is not counted while its channel carries the held call, and the
-    //  voice is carried as soon as the serving site frees.
+    // The home's control channel granted the unit's request itself, so its channel is taken by this very call and its
+    //  host reports RF unavailable (GRP_HOST_RF_STATUS). The home does not count a site that already carries the held
+    //  talker, so the voice is carried as soon as the serving site frees.
     //
     // The harness sites are grant authoritative: the home's own control channel grants the unit's request itself and
     //  the FNE holds the talker at its first voice. A control channel that asks its FNE for the grant (delegated grant

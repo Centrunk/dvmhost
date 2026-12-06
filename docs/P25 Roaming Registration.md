@@ -1492,7 +1492,8 @@ Group home:
   available, and every one of the home's own sites that holds a member of the group (a unit of this
   system or a roamer affiliated there) can grant a voice channel by its host's last
   `GRP_HOST_RF_STATUS`. A segment of a serving without the procedures counts as ready once
-  established; a site that holds no member is not counted; a host that never reported counts as
+  established; a site that holds no member is not counted; a site whose own control channel granted a
+  held talker already carries that talk spurt and is not counted; a host that never reported counts as
   available, as at a serving FNE. A call with no segment (no serving registered elsewhere) is the
   group's own sites only and is not held.
 - The home's own sites take part as a serving RFSS co-located with the home, and a talker there is
