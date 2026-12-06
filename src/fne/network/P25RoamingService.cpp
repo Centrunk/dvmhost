@@ -65,6 +65,7 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_wuidHoldStarted(false),
     m_wuidHoldStartMs(0U),
     m_wuidHoldOver(false),
+    m_wuidRangesSent(),
     m_stateFileMutex(),
     m_statePath(),
     m_stateSerial(0U),
@@ -94,15 +95,23 @@ void P25RoamingService::setIdentity(uint32_t netId, uint32_t sysId, uint32_t exp
 
 void P25RoamingService::setWuidPool(uint32_t start, uint32_t end, uint64_t orphanHoldMs)
 {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (start != m_wuidStart || end != m_wuidEnd) {
-        m_wuids.clear();
-        m_wuidBySuid.clear();
+    ActionList actions;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (start != m_wuidStart || end != m_wuidEnd) {
+            m_wuids.clear();
+            m_wuidBySuid.clear();
+        }
+
+        m_wuidStart = (start != 0U && start <= end && end <= ROAM_MAX_WUID) ? start : 0U;
+        m_wuidEnd = (m_wuidStart != 0U) ? end : 0U;
+        m_wuidOrphanHoldMs = orphanHoldMs;
+
+        // the pool is set once at start-up, before any host logs in; a later change reaches the hosts up
+        wuidRangesPushLocked(actions);
     }
 
-    m_wuidStart = (start != 0U && start <= end && end <= ROAM_MAX_WUID) ? start : 0U;
-    m_wuidEnd = (m_wuidStart != 0U) ? end : 0U;
-    m_wuidOrphanHoldMs = orphanHoldMs;
+    runActions(actions);
 }
 
 /* Gets whether the service has a system identity. */
@@ -248,9 +257,57 @@ void P25RoamingService::linkDown(const P25RoamingLink& link)
         }
 
         groupPushChanges(actions);
+
+        // a host that goes away no longer states its pool to the others
+        wuidRangesPushLocked(actions);
     }
 
     runActions(actions);
+}
+
+/* Records a site host's roaming WUID pool and sends the roaming WUID ranges of the system. */
+
+void P25RoamingService::hostWuidRanges(const P25RoamingLink& link, bool wuidRanges, uint32_t poolStart, uint32_t poolEnd)
+{
+    if (!link.valid()) {
+        return;
+    }
+
+    ActionList actions;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+
+        auto it = m_links.find(link.key());
+        if (it != m_links.end() && it->second.capable && !it->second.fne && !link.upstream) {
+            WuidRange pool;
+            pool.start = poolStart;
+            pool.end = poolEnd;
+
+            LinkState& state = it->second;
+            state.wuidRanges = wuidRanges;
+            state.wuidPoolStart = pool.valid() ? poolStart : 0U;
+            state.wuidPoolEnd = pool.valid() ? poolEnd : 0U;
+            if (!pool.valid() && (poolStart != 0U || poolEnd != 0U)) {
+                LogWarning(LOG_MASTER, "P25 ROAMING, %s %u roaming WUID pool %u - %u is not valid, not reported to the other sites",
+                    linkName(link), link.peerId, poolStart, poolEnd);
+            }
+        }
+
+        // every host taking the ranges hears of a change; the host that logged in hears them whether or not they changed
+        if (!wuidRangesPushLocked(actions) && it != m_links.end() && !m_wuidRangesSent.empty()) {
+            queueWuidRangesLocked(actions, it->second, m_wuidRangesSent);
+        }
+    }
+
+    runActions(actions);
+}
+
+/* Gets the roaming WUID ranges this FNE sends its site hosts. */
+
+std::vector<WuidRange> P25RoamingService::wuidRanges() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return wuidRangesLocked();
 }
 
 /* Gets whether a link negotiated P25 roaming. */
@@ -1726,6 +1783,80 @@ bool P25RoamingService::linkSystemWuidLocked(const P25RoamingLink& link) const
 {
     auto it = m_links.find(link.key());
     return it != m_links.end() && it->second.capable && it->second.systemWuid;
+}
+
+/* Builds the roaming WUID ranges this FNE sends its site hosts. */
+
+std::vector<WuidRange> P25RoamingService::wuidRangesLocked(bool* truncated) const
+{
+    std::vector<WuidRange> ranges;
+    if (m_wuidStart != 0U) {
+        WuidRange pool;
+        pool.start = m_wuidStart;
+        pool.end = m_wuidEnd;
+        ranges.push_back(pool);
+    }
+
+    for (const auto& entry : m_links) {
+        const LinkState& state = entry.second;
+        if (state.capable && !state.fne && !state.link.upstream && state.wuidPoolStart != 0U) {
+            WuidRange pool;
+            pool.start = state.wuidPoolStart;
+            pool.end = state.wuidPoolEnd;
+            ranges.push_back(pool);
+        }
+    }
+
+    ranges = P25Roaming::mergeWuidRanges(ranges);
+    if (truncated != nullptr) {
+        *truncated = ranges.size() > ROAM_HOST_WUID_RANGES_MAX;
+    }
+
+    if (ranges.size() > ROAM_HOST_WUID_RANGES_MAX) {
+        ranges.resize(ROAM_HOST_WUID_RANGES_MAX);
+    }
+
+    return ranges;
+}
+
+/* Queues ROAM_HOST_WUID_RANGES to a host link. */
+
+void P25RoamingService::queueWuidRangesLocked(ActionList& actions, const LinkState& state, const std::vector<WuidRange>& ranges) const
+{
+    if (!state.capable || state.fne || state.link.upstream || !state.wuidRanges) {
+        return;
+    }
+
+    uint8_t buffer[MSG_ROAM_HOST_WUID_RANGES_MAX_LEN];
+    const uint32_t length = P25Roaming::encodeHostWuidRanges(state.version, ranges, buffer, sizeof(buffer));
+    if (length == 0U) {
+        return;
+    }
+
+    queueRoamingSend(actions, m_host, state.link, NET_SUBFUNC::ROAM_HOST_WUID_RANGES, buffer, length);
+}
+
+/* Sends the roaming WUID ranges to every host link that takes them when they changed. */
+
+bool P25RoamingService::wuidRangesPushLocked(ActionList& actions)
+{
+    bool truncated = false;
+    const std::vector<WuidRange> ranges = wuidRangesLocked(&truncated);
+    if (ranges == m_wuidRangesSent) {
+        return false;
+    }
+
+    if (truncated) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, more than %u roaming WUID ranges known in the system, sites are told the lowest %u only",
+            ROAM_HOST_WUID_RANGES_MAX, ROAM_HOST_WUID_RANGES_MAX);
+    }
+
+    m_wuidRangesSent = ranges;
+    for (const auto& entry : m_links) {
+        queueWuidRangesLocked(actions, entry.second, ranges);
+    }
+
+    return true;
 }
 
 /* Checks whether a link negotiated the group call permission bits. */

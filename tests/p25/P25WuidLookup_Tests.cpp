@@ -157,3 +157,44 @@ TEST_CASE("P25 WUID lookup knows the configured range independently of the pool"
     CHECK_FALSE(lookup.setKnownRange(0U, 0U));
     CHECK_FALSE(lookup.isKnownRangeWuid(105U));
 }
+
+TEST_CASE("P25 WUID lookup keeps the ranges the FNE reported for the login they came on", "[p25][roaming][wuid][wuidranges]") {
+    P25WuidLookup lookup;
+
+    // nothing reported
+    CHECK_FALSE(lookup.isSystemRangeWuid(105U, 0U));
+    CHECK(lookup.systemRangeCount() == 0U);
+
+    // invalid ranges are not kept; both ends of a kept range are inside, the addresses beside them are not
+    lookup.setSystemRanges({ { 100U, 110U }, { 0U, 10U }, { 30U, 20U }, { 300U, p25::defines::WUID_FNE }, { 500U, 500U } }, 3U);
+    CHECK(lookup.systemRangeCount() == 2U);
+    CHECK_FALSE(lookup.isSystemRangeWuid(99U, 3U));
+    CHECK(lookup.isSystemRangeWuid(100U, 3U));
+    CHECK(lookup.isSystemRangeWuid(110U, 3U));
+    CHECK_FALSE(lookup.isSystemRangeWuid(111U, 3U));
+    CHECK(lookup.isSystemRangeWuid(500U, 3U));
+    CHECK_FALSE(lookup.isSystemRangeWuid(5U, 3U));
+    CHECK_FALSE(lookup.isSystemRangeWuid(305U, 3U));
+
+    // ranges reported on another login are not consulted
+    CHECK_FALSE(lookup.isSystemRangeWuid(105U, 4U));
+    CHECK_FALSE(lookup.isSystemRangeWuid(105U, 2U));
+
+    // the pool, its assignments and the configured range are independent of them
+    REQUIRE(lookup.setPool(200U, 210U));
+    REQUIRE(lookup.setKnownRange(200U, 210U));
+    CHECK(lookup.isSystemRangeWuid(105U, 3U));
+    CHECK_FALSE(lookup.isSystemRangeWuid(205U, 3U));
+    CHECK_FALSE(lookup.isKnownRangeWuid(105U));
+    CHECK_FALSE(lookup.isPoolWuid(105U));
+    lookup.clear();
+    CHECK(lookup.isSystemRangeWuid(105U, 3U));
+
+    // a later report replaces them; an empty one withdraws them
+    lookup.setSystemRanges({ { 700U, 710U } }, 3U);
+    CHECK_FALSE(lookup.isSystemRangeWuid(105U, 3U));
+    CHECK(lookup.isSystemRangeWuid(705U, 3U));
+    lookup.setSystemRanges({}, 3U);
+    CHECK_FALSE(lookup.isSystemRangeWuid(705U, 3U));
+    CHECK(lookup.systemRangeCount() == 0U);
+}

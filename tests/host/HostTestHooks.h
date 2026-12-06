@@ -532,6 +532,13 @@ public:
      */
     static void p25DenialInhibit(p25::Control& control, uint32_t srcId);
     /**
+     * @brief Hands the controller a ROAM_HOST_WUID_RANGES its FNE sent, as the roaming callback does.
+     * @param control P25 controller.
+     * @param[in] data Message bytes.
+     * @param length Message length in bytes.
+     */
+    static void p25ProcessFneWuidRanges(p25::Control& control, const uint8_t* data, uint32_t length);
+    /**
      * @brief Writes an acknowledgement sourced by the FNE, without a SUID, kept off the network.
      * @param control P25 controller.
      * @param dstId Target address at this site (an own Unit ID or a WUID).

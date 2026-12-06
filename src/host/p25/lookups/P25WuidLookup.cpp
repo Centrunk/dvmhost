@@ -27,6 +27,8 @@ P25WuidLookup::P25WuidLookup() :
     m_end(0U),
     m_knownStart(0U),
     m_knownEnd(0U),
+    m_systemRanges(),
+    m_systemRangesLogin(0U),
     m_bySuid(),
     m_byWuid()
 {
@@ -252,6 +254,48 @@ bool P25WuidLookup::isKnownRangeWuid(uint32_t wuid) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return (m_knownStart != 0U) && (wuid >= m_knownStart) && (wuid <= m_knownEnd);
+}
+
+/* Records the roaming WUID ranges of the system the FNE reported. */
+
+void P25WuidLookup::setSystemRanges(const std::vector<std::pair<uint32_t, uint32_t>>& ranges, uint32_t login)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    m_systemRanges.clear();
+    for (const auto& range : ranges) {
+        if (validRange(range.first, range.second)) {
+            m_systemRanges.push_back(range);
+        }
+    }
+
+    m_systemRangesLogin = login;
+}
+
+/* Determines whether a WUID lies within a roaming WUID range the FNE reported on a login. */
+
+bool P25WuidLookup::isSystemRangeWuid(uint32_t wuid, uint32_t login) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (login != m_systemRangesLogin) {
+        return false;
+    }
+
+    for (const auto& range : m_systemRanges) {
+        if (wuid >= range.first && wuid <= range.second) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Gets the number of roaming WUID ranges the FNE reported. */
+
+uint32_t P25WuidLookup::systemRangeCount() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return (uint32_t)m_systemRanges.size();
 }
 
 /* Gets the number of assigned WUIDs. */

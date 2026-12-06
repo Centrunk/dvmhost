@@ -1646,3 +1646,214 @@ TEST_CASE("P25 roaming group call permission in the serving registration respons
         }
     }
 }
+
+TEST_CASE("P25 roaming host visitor WUID ranges codec", "[p25][network][roaming][codec][wuidranges]")
+{
+    // sub-function 0x17: odd, so a peer that does not know it drops it instead of answering a general response
+    CHECK(NET_SUBFUNC::ROAM_HOST_WUID_RANGES == 0x17U);
+    CHECK_FALSE(P25Roaming::isRequest(NET_SUBFUNC::ROAM_HOST_WUID_RANGES));
+    CHECK(P25Roaming::messageLength(NET_SUBFUNC::ROAM_HOST_WUID_RANGES) == 0U);
+
+    // hand-built: version 1, hop count 8, transaction ID 0, range count 2, then 9000000 - 9000010 ($895440 - $89544A)
+    //  and 9100000 - 9100010 ($8ADAE0 - $8ADAEA), each WUID 3 octets big-endian
+    const uint8_t twoRanges[] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x02U,
+        0x89U, 0x54U, 0x40U, 0x89U, 0x54U, 0x4AU,
+        0x8AU, 0xDAU, 0xE0U, 0x8AU, 0xDAU, 0xEAU };
+    WuidRange a;
+    a.start = 9000000U;
+    a.end = 9000010U;
+    WuidRange b;
+    b.start = 9100000U;
+    b.end = 9100010U;
+
+    SECTION("Known_Answer_Encode_And_Decode") {
+        uint8_t buffer[MSG_ROAM_HOST_WUID_RANGES_MAX_LEN];
+        REQUIRE(P25Roaming::encodeHostWuidRanges(1U, { a, b }, buffer, sizeof(buffer)) == sizeof(twoRanges));
+        CHECK(::memcmp(buffer, twoRanges, sizeof(twoRanges)) == 0);
+
+        std::vector<WuidRange> ranges;
+        REQUIRE(P25Roaming::decodeHostWuidRanges(twoRanges, sizeof(twoRanges), ranges) == RoamDecode::OK);
+        REQUIRE(ranges.size() == 2U);
+        CHECK(ranges[0U] == a);
+        CHECK(ranges[1U] == b);
+    }
+
+    SECTION("No_Ranges_Is_Seven_Octets") {
+        const uint8_t none[] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+        uint8_t buffer[MSG_ROAM_HOST_WUID_RANGES_MAX_LEN];
+        REQUIRE(P25Roaming::encodeHostWuidRanges(1U, {}, buffer, sizeof(buffer)) == sizeof(none));
+        CHECK(::memcmp(buffer, none, sizeof(none)) == 0);
+
+        std::vector<WuidRange> ranges = { a };
+        REQUIRE(P25Roaming::decodeHostWuidRanges(none, sizeof(none), ranges) == RoamDecode::OK);
+        CHECK(ranges.empty());
+    }
+
+    SECTION("Truncated_Padded_And_Short_Rejected_Without_Output") {
+        const std::vector<WuidRange> before = { a };
+        for (uint32_t len = 0U; len < sizeof(twoRanges); len++) {
+            INFO("length " << len);
+            std::vector<WuidRange> ranges = before;
+            CHECK(P25Roaming::decodeHostWuidRanges(twoRanges, len, ranges) == RoamDecode::MALFORMED_LENGTH);
+            CHECK(ranges == before);
+        }
+
+        uint8_t padded[sizeof(twoRanges) + 1U];
+        ::memcpy(padded, twoRanges, sizeof(twoRanges));
+        padded[sizeof(twoRanges)] = 0x00U;
+        std::vector<WuidRange> ranges = before;
+        CHECK(P25Roaming::decodeHostWuidRanges(padded, sizeof(padded), ranges) == RoamDecode::MALFORMED_LENGTH);
+        CHECK(ranges == before);
+        CHECK(P25Roaming::decodeHostWuidRanges(nullptr, sizeof(twoRanges), ranges) == RoamDecode::MALFORMED_LENGTH);
+
+        // the encoder needs room for every range
+        uint8_t buffer[MSG_ROAM_HOST_WUID_RANGES_MAX_LEN];
+        CHECK(P25Roaming::encodeHostWuidRanges(1U, { a, b }, buffer, sizeof(twoRanges) - 1U) == 0U);
+        CHECK(P25Roaming::encodeHostWuidRanges(1U, { a, b }, nullptr, sizeof(buffer)) == 0U);
+    }
+
+    SECTION("Version_Checked") {
+        uint8_t bad[sizeof(twoRanges)];
+        ::memcpy(bad, twoRanges, sizeof(twoRanges));
+        bad[0U] = 0x00U;
+        std::vector<WuidRange> ranges;
+        CHECK(P25Roaming::decodeHostWuidRanges(bad, sizeof(bad), ranges) == RoamDecode::BAD_VERSION);
+        bad[0U] = ROAM_VERSION + 1U;
+        CHECK(P25Roaming::decodeHostWuidRanges(bad, sizeof(bad), ranges) == RoamDecode::BAD_VERSION);
+
+        uint8_t buffer[MSG_ROAM_HOST_WUID_RANGES_MAX_LEN];
+        CHECK(P25Roaming::encodeHostWuidRanges(0U, { a }, buffer, sizeof(buffer)) == 0U);
+    }
+
+    SECTION("Range_Count_Capped") {
+        // the most ranges: 7 + 16 x 6 = 103 octets
+        CHECK(MSG_ROAM_HOST_WUID_RANGES_MAX_LEN == 103U);
+        std::vector<WuidRange> most;
+        for (uint32_t i = 0U; i < ROAM_HOST_WUID_RANGES_MAX; i++) {
+            WuidRange r;
+            r.start = 1000U + i * 10U;
+            r.end = r.start + 5U;
+            most.push_back(r);
+        }
+
+        uint8_t buffer[MSG_ROAM_HOST_WUID_RANGES_MAX_LEN + ROAM_HOST_WUID_RANGE_LEN];
+        REQUIRE(P25Roaming::encodeHostWuidRanges(1U, most, buffer, sizeof(buffer)) == MSG_ROAM_HOST_WUID_RANGES_MAX_LEN);
+        std::vector<WuidRange> ranges;
+        REQUIRE(P25Roaming::decodeHostWuidRanges(buffer, MSG_ROAM_HOST_WUID_RANGES_MAX_LEN, ranges) == RoamDecode::OK);
+        CHECK(ranges == most);
+
+        // one past the most is refused by both ends, whatever the length says
+        std::vector<WuidRange> tooMany = most;
+        WuidRange extra;
+        extra.start = 5000U;
+        extra.end = 5000U;
+        tooMany.push_back(extra);
+        CHECK(P25Roaming::encodeHostWuidRanges(1U, tooMany, buffer, sizeof(buffer)) == 0U);
+
+        ::memcpy(buffer + MSG_ROAM_HOST_WUID_RANGES_MAX_LEN, buffer + MSG_ROAM_HOST_WUID_RANGES_HDR_LEN, ROAM_HOST_WUID_RANGE_LEN);
+        buffer[6U] = (uint8_t)(ROAM_HOST_WUID_RANGES_MAX + 1U);
+        ranges = most;
+        CHECK(P25Roaming::decodeHostWuidRanges(buffer, sizeof(buffer), ranges) == RoamDecode::OUT_OF_RANGE);
+        CHECK(ranges == most);
+        buffer[6U] = 0xFFU;
+        CHECK(P25Roaming::decodeHostWuidRanges(buffer, sizeof(buffer), ranges) == RoamDecode::OUT_OF_RANGE);
+    }
+
+    SECTION("Ranges_Bounded_To_Assignable_Addresses") {
+        // first WUID $000000 (no one), first above last, and a last WUID of $FFFFFC (the FNE, reserved) are refused;
+        //  $000001 - $FFFFFB, the whole assignable space, is accepted
+        struct Case { uint32_t start; uint32_t end; bool valid; };
+        const Case cases[] = {
+            { 0x000000U, 0x000010U, false },
+            { 0x000011U, 0x000010U, false },
+            { 0x000100U, 0xFFFFFCU, false },
+            { 0xFFFFFCU, 0xFFFFFFU, false },
+            { 0x000001U, 0xFFFFFBU, true },
+            { 0xFFFFFBU, 0xFFFFFBU, true }
+        };
+        for (const Case& c : cases) {
+            INFO("range " << c.start << " - " << c.end);
+            uint8_t msg[MSG_ROAM_HOST_WUID_RANGES_HDR_LEN + ROAM_HOST_WUID_RANGE_LEN] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U };
+            SET_UINT24(c.start, msg, 7U);
+            SET_UINT24(c.end, msg, 10U);
+            std::vector<WuidRange> ranges = { a };
+            CHECK((P25Roaming::decodeHostWuidRanges(msg, sizeof(msg), ranges) == RoamDecode::OK) == c.valid);
+            CHECK(ranges.size() == 1U);
+            if (!c.valid) {
+                CHECK(ranges[0U] == a);
+            }
+
+            WuidRange r;
+            r.start = c.start;
+            r.end = c.end;
+            uint8_t buffer[MSG_ROAM_HOST_WUID_RANGES_MAX_LEN];
+            CHECK((P25Roaming::encodeHostWuidRanges(1U, { r }, buffer, sizeof(buffer)) != 0U) == c.valid);
+        }
+
+        // one bad range spoils the whole message
+        uint8_t msg[sizeof(twoRanges)];
+        ::memcpy(msg, twoRanges, sizeof(twoRanges));
+        SET_UINT24(0xFFFFFDU, msg, 16U);
+        std::vector<WuidRange> ranges;
+        CHECK(P25Roaming::decodeHostWuidRanges(msg, sizeof(msg), ranges) == RoamDecode::OUT_OF_RANGE);
+        CHECK(ranges.empty());
+    }
+
+    SECTION("Merge_Sorts_And_Joins") {
+        WuidRange r1; r1.start = 9100000U; r1.end = 9100010U;
+        WuidRange r2; r2.start = 9000000U; r2.end = 9000010U;
+        WuidRange r3; r3.start = 9000005U; r3.end = 9000020U;      // overlaps r2
+        WuidRange r4; r4.start = 9000021U; r4.end = 9000030U;      // adjoins r3
+        WuidRange r5; r5.start = 9000032U; r5.end = 9000040U;      // one WUID apart: kept apart
+        WuidRange bad; bad.start = 0U; bad.end = 10U;
+        const std::vector<WuidRange> merged = P25Roaming::mergeWuidRanges({ r1, r2, r3, r4, r5, bad });
+        REQUIRE(merged.size() == 3U);
+        CHECK(merged[0U].start == 9000000U);
+        CHECK(merged[0U].end == 9000030U);
+        CHECK(merged[1U] == r5);
+        CHECK(merged[2U] == r1);
+
+        WuidRange inside; inside.start = 9100002U; inside.end = 9100003U;
+        CHECK(P25Roaming::mergeWuidRanges({ r1, inside }) == std::vector<WuidRange>({ r1 }));
+        CHECK(P25Roaming::mergeWuidRanges({}).empty());
+    }
+
+    SECTION("RPTC_JSON_Member") {
+        // asked for only with roaming: a host asking adds the member; a roaming object without the flag, and an
+        //  identity-only object, are as before
+        json::object asked = P25Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U, true, true, true, 9000000U, 9000010U, true);
+        REQUIRE(asked.find("wuidRanges") != asked.end());
+        CHECK(asked["wuidRanges"].get<uint32_t>() == ROAM_CONFIG_WUID_RANGES_VERSION);
+        json::object plain = P25Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U, true, true, true, 9000000U, 9000010U);
+        CHECK(plain.find("wuidRanges") == plain.end());
+        json::object identityOnly = P25Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U, false, false, false, 0U, 0U, true);
+        CHECK(identityOnly.find("wuidRanges") == identityOnly.end());
+
+        json::object config = json::object();
+        config["p25Roaming"].set<json::object>(asked);
+        RoamingPeerConfig built;
+        REQUIRE(P25Roaming::parseConfig(config, built));
+        CHECK(built.wuidRanges);
+        CHECK(built.wuidStart == 9000000U);
+        CHECK(built.wuidEnd == 9000010U);
+
+        struct Case { const char* text; bool parsed; bool offered; };
+        const Case cases[] = {
+            { "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1 }}", true, false },
+            { "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"wuidRanges\": 0 }}", true, false },
+            { "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"wuidRanges\": 2 }}", true, true },
+            { "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"wuidRanges\": \"1\" }}", false, false },
+            { "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"roaming\": false, \"wuidRanges\": 1 }}", true, false }
+        };
+        for (const Case& c : cases) {
+            INFO(c.text);
+            json::value v;
+            REQUIRE(json::parse(v, std::string(c.text)).empty());
+            RoamingPeerConfig peer;
+            CHECK(P25Roaming::parseConfig(v.get<json::object>(), peer) == c.parsed);
+            if (c.parsed) {
+                CHECK(peer.wuidRanges == c.offered);
+            }
+        }
+    }
+}

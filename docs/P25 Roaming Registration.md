@@ -553,10 +553,24 @@ under a WUID the site no longer holds is denied only), nor an address the site k
 SU's: a radio inhibit is sent only when directed (TIA-102.AABD-B 13.3). A site that has the
 roaming WUID range configured (`roamingWuidStart`/`roamingWuidEnd`) keeps it for this purpose even
 where roaming is off or its setup fails, so an address inside it is never inhibited automatically.
-A control channel host learns no other range from the FNE (the login answer carries none), so an
-address in another site's pool, or in a system pool the host's own pool does not cover, is not known
-as a roaming unit's until the host holds its registration or can resolve it; keep
-`inhibitUnauthorized` off at a site whose pool is narrower than the system pool. The local checks
+A control channel host with roaming in effect also asks its FNE, at login, for the roaming WUID
+ranges of the system (`"wuidRanges": 1` in its RPTC `p25Roaming` object). The FNE answers right after
+the login with `ROAM_HOST_WUID_RANGES` (0x17): its system WUID pool and the pool every roaming site host
+logged in to it stated at its login (a control channel host states its pool with its `systemWuid`
+offer, whether or not the FNE then assigns its WUIDs), joined where they overlap or adjoin, at most 16
+ranges. The FNE sends the ranges again to every host that asked whenever they change while its link is
+up (a site with a pool logs in, logs in again without one, or goes away); the system pool itself is
+set only when the FNE starts. A denial never inhibits an address in a range the FNE reported, so a
+visitor given its WUID by another site or by the FNE (one that moved here without registering, for
+example) is denied but not inhibited. Ranges belong to the login that brought them: a host that logs
+in again keeps none until its FNE reports them again, and a host whose FNE reports none (an FNE built
+before this, or one without roaming) keeps only its own configured range, exactly as before. Three
+cases remain outside the guard, and `inhibitUnauthorized` should stay off where they apply: a host
+built before the ranges, or one running with roaming off whose configured range does not hold every
+pool of the system (neither asks); a control channel host built before system WUIDs, which states no
+pool, so no other site learns its range; and sites served by another FNE, whose pools this FNE does
+not know. An FNE that knows more than 16 disjoint ranges reports the lowest 16 and logs a warning. The
+local checks
 rely only on the WACN ID and `roamingSysIds`; the home system's RID ACL decides whether the unit is
 allowed.
 
@@ -724,9 +738,13 @@ does not start. The keys are read only while P25 roaming is available on the FNE
 same `roamingWuidStart`/`roamingWuidEnd` as that pool (a larger host pool also works). In a mixed upgrade,
 a host built before this feature keeps choosing from its own pool, so give it a range outside the system
 pool; a roamer arriving from such a site with a WUID outside the receiving site's pool is not a pool WUID
-there, and is answered as an unknown unit. With `inhibitUnauthorized` on, that unknown unit can be
-inhibited if the WUID is outside the RID ACL; keep `inhibitUnauthorized` off until every control channel
-host takes system WUIDs, or keep every site's pool identical.
+there, and is answered as an unknown unit. Such a host states no pool at login, so its FNE cannot tell
+the other sites its range: with `inhibitUnauthorized` on, an unknown unit from it can be inhibited at
+another site if the WUID is outside that site's RID ACL; keep `inhibitUnauthorized` off until every
+control channel host is of a build that states its pool, or keep every site's pool identical. Between
+sites of this build the FNE reports every site's pool and the system pool to every control channel host
+(see the automatic inhibit above), so a site whose pool is narrower than the system pool, or differs
+from another site's, may keep `inhibitUnauthorized` on.
 
 **Location registration at another site.** A radio that moves to another site of the system keeps its
 WUID, its WGID and its affiliation, sends the abbreviated Location Registration under that WUID, and does

@@ -96,7 +96,8 @@ namespace network
         /** @brief Largest ROAMING message of unit mobility, group mobility, unit call control, group call control and
          *  Group SD interest registration (ROAM_GRP_SERVING_REG_RSP), in bytes; the write limit for every ROAMING
          *  sub-function outside the supplementary data range, which is bounded by MSG_ROAM_SD_MAX_LEN instead because an
-         *  SD_REQ, SD_RSP or SD_SRSP carries parameter octets beyond this limit. */
+         *  SD_REQ, SD_RSP or SD_SRSP carries parameter octets beyond this limit, and ROAM_HOST_WUID_RANGES, which only an
+         *  FNE writes (bounded by MSG_ROAM_HOST_WUID_RANGES_MAX_LEN). */
         const uint32_t MSG_ROAM_ANY_MAX_LEN = 39U;
 
         /** @brief Total ROAM_HOST_GRP_AFFIL and ROAM_HOST_GRP_UNAFFIL length in bytes. */
@@ -107,6 +108,14 @@ namespace network
         const uint32_t MSG_ROAM_HOST_WUID_QUERY_LEN = 9U;
         /** @brief Total ROAM_HOST_WUID_QUERY_RSP length in bytes. */
         const uint32_t MSG_ROAM_HOST_WUID_QUERY_RSP_LEN = 25U;
+        /** @brief Length of the fixed part of ROAM_HOST_WUID_RANGES (common header, range count) in bytes. */
+        const uint32_t MSG_ROAM_HOST_WUID_RANGES_HDR_LEN = 7U;
+        /** @brief Length of one ROAM_HOST_WUID_RANGES range (first WUID 3, last WUID 3) in bytes. */
+        const uint32_t ROAM_HOST_WUID_RANGE_LEN = 6U;
+        /** @brief Most ranges one ROAM_HOST_WUID_RANGES carries; a message naming more is malformed. */
+        const uint32_t ROAM_HOST_WUID_RANGES_MAX = 16U;
+        /** @brief Largest ROAM_HOST_WUID_RANGES length in bytes. */
+        const uint32_t MSG_ROAM_HOST_WUID_RANGES_MAX_LEN = MSG_ROAM_HOST_WUID_RANGES_HDR_LEN + ROAM_HOST_WUID_RANGES_MAX * ROAM_HOST_WUID_RANGE_LEN;
         /** @brief Interval at which a site host repeats the group affiliation report of every unit it holds affiliated to a
          *  group homed in another system, in milliseconds. */
         const uint32_t ROAM_HOST_GRP_REFRESH_MS = 60000U;
@@ -215,6 +224,10 @@ namespace network
         /** @brief Value of the RPTC p25Roaming "groupCallPermission" member this build offers with roaming; any value of
          *  at least 1 offers the group call permission bits. */
         const uint32_t ROAM_CONFIG_GROUP_CALL_PERMISSION_VERSION = 1U;
+        /** @brief Value of the RPTC p25Roaming "wuidRanges" member this build offers with roaming; any value of at least 1
+         *  asks the master for the roaming WUID ranges of its system (ROAM_HOST_WUID_RANGES). No ACK bit answers it: a
+         *  master that does not send them leaves the host with its own configured range only. */
+        const uint32_t ROAM_CONFIG_WUID_RANGES_VERSION = 1U;
         /** @brief Largest assignable working unit ID (TIA-102.AABD-B A.5.2.2 Table 18-5: assignable units $000001 -
          *  $FFFFFB); $FFFFFC and above are reserved addresses. */
         const uint32_t ROAM_MAX_WUID = 0xFFFFFBU;
@@ -726,6 +739,33 @@ namespace network
                                                         //!<  procedures (offered with roaming and unit call control only).
             bool groupCallPermission = false;           //!< Flag indicating the peer offers the group call permission
                                                         //!<  bits of the SERVING_REG_RSP flags octet (offered with roaming).
+            bool wuidRanges = false;                    //!< Flag indicating the peer takes the roaming WUID ranges of the
+                                                        //!<  master's system (ROAM_HOST_WUID_RANGES; offered with roaming).
+        };
+
+        // ---------------------------------------------------------------------------
+        //  Structure Declaration
+        // ---------------------------------------------------------------------------
+
+        /**
+         * @brief Inclusive range of roaming working unit IDs carried by ROAM_HOST_WUID_RANGES.
+         * @ingroup network_core
+         */
+        struct DVM_COMMON_API WuidRange {
+            uint32_t start = 0U;                        //!< First WUID of the range (1 - ROAM_MAX_WUID).
+            uint32_t end = 0U;                          //!< Last WUID of the range (start - ROAM_MAX_WUID).
+
+            /**
+             * @brief Determines whether the range is assignable: 0 < start <= end <= ROAM_MAX_WUID.
+             * @returns bool True if the range is valid; otherwise, false.
+             */
+            bool valid() const { return start != 0U && start <= end && end <= ROAM_MAX_WUID; }
+            /**
+             * @brief Compares two ranges.
+             * @param other Range to compare with.
+             * @returns bool True if both ranges name the same first and last WUID; otherwise, false.
+             */
+            bool operator==(const WuidRange& other) const { return start == other.start && end == other.end; }
         };
 
         // ---------------------------------------------------------------------------
@@ -875,10 +915,12 @@ namespace network
              *  "wuidStart" and "wuidEnd" when roaming and unit call control are offered.
              * @param wuidStart First WUID of the peer's own roaming WUID pool (with systemWuid).
              * @param wuidEnd Last WUID of the peer's own roaming WUID pool (with systemWuid).
+             * @param wuidRanges Flag indicating the peer takes the roaming WUID ranges of the master's system; adds
+             *  "wuidRanges": 1 when roaming is offered.
              * @returns json::object p25Roaming object.
              */
             static json::object buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming = true, bool unitCall = false,
-                bool systemWuid = false, uint32_t wuidStart = 0U, uint32_t wuidEnd = 0U);
+                bool systemWuid = false, uint32_t wuidStart = 0U, uint32_t wuidEnd = 0U, bool wuidRanges = false);
             /**
              * @brief Parses the RPTC p25Roaming object; a missing object or a version below ROAM_MIN_VERSION means not
              *  capable.
@@ -892,9 +934,36 @@ namespace network
              *  The "systemWuid", "wuidStart" and "wuidEnd" members follow the same rule: absent means none, present must
              *  be a number; systemWuid offers system WUIDs only with roaming, unit call control and a pool both given.
              *  "groupCallConfirmed" follows the same rule and is an offer only with roaming and unit call control.
-             *  "groupCallPermission" follows the same rule and is an offer only with roaming.
+             *  "groupCallPermission" and "wuidRanges" follow the same rule and are an offer only with roaming.
              */
             static bool parseConfig(const json::object& config, RoamingPeerConfig& peer);
+            /**
+             * @brief Encodes ROAM_HOST_WUID_RANGES: the roaming WUID ranges an FNE knows for its system, sent to its own site
+             *  host. No ranges is a valid message (it withdraws the ranges sent before).
+             * @param version ROAMING protocol version negotiated for the link.
+             * @param ranges Ranges to carry, in order (at most ROAM_HOST_WUID_RANGES_MAX, each valid()).
+             * @param[out] buffer Output buffer.
+             * @param bufferLen Output buffer length in bytes.
+             * @returns uint32_t Bytes written (MSG_ROAM_HOST_WUID_RANGES_HDR_LEN plus ROAM_HOST_WUID_RANGE_LEN per range), or
+             *  0 for an unknown version, too many ranges, an invalid range or a short buffer.
+             */
+            static uint32_t encodeHostWuidRanges(uint8_t version, const std::vector<WuidRange>& ranges, uint8_t* buffer, uint32_t bufferLen);
+            /**
+             * @brief Decodes ROAM_HOST_WUID_RANGES.
+             * @param[in] data Message bytes.
+             * @param length Available length in bytes; must equal MSG_ROAM_HOST_WUID_RANGES_HDR_LEN plus
+             *  ROAM_HOST_WUID_RANGE_LEN for each range the count octet names.
+             * @param[out] ranges Decoded ranges; written only when the result is RoamDecode::OK.
+             * @returns RoamDecode::E RoamDecode::OK; MALFORMED_LENGTH for a truncated, padded or over-long message;
+             *  BAD_VERSION; or OUT_OF_RANGE for a count above ROAM_HOST_WUID_RANGES_MAX or a range that is not valid().
+             */
+            static RoamDecode::E decodeHostWuidRanges(const uint8_t* data, uint32_t length, std::vector<WuidRange>& ranges);
+            /**
+             * @brief Sorts ranges by first WUID and joins those that overlap or adjoin, dropping invalid ones.
+             * @param ranges Ranges in any order.
+             * @returns std::vector<WuidRange> Disjoint, non-adjoining valid ranges in ascending order.
+             */
+            static std::vector<WuidRange> mergeWuidRanges(std::vector<WuidRange> ranges);
             /**
              * @brief Encodes the RPTC ACK payload.
              * @param[out] payload Output buffer (payload byte 0 is packet byte 6).

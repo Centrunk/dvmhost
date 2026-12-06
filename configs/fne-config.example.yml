@@ -593,6 +593,8 @@ system:
     #   from starting. Read only while P25 roaming is available. Restart required. For the first 60 seconds
     #   after the FNE starts, while the sites send their roamers again, no new WUID is assigned: a roamer new
     #   to the system gets no answer and its radio retries by itself; roamers already registered are unaffected.
+    #   This pool, and the pool each roaming control channel host states at login, are reported to every
+    #   such host, which never automatically inhibits (inhibitUnauthorized) an address in them.
     p25RoamingWuidStart: 0
     # Last WUID of the system WUID pool (decimal, p25RoamingWuidStart - 16777211; higher WUIDs are reserved).
     #   The pool size limits the number of roaming SUs registered across the whole system at once.
