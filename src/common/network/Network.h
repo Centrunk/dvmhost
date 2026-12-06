@@ -516,6 +516,18 @@ namespace network
          */
         bool isMasterP25SystemWuid() const { return m_masterP25SystemWuid; }
         /**
+         * @brief Sets whether this peer asks the master for the roaming WUID ranges of its system (ROAM_HOST_WUID_RANGES).
+         *  Offered only with roaming; the master answers with the message itself, not with an RPTC ACK bit.
+         * @param wuidRanges Flag indicating the ranges are asked for.
+         */
+        void setP25RoamingWuidRanges(bool wuidRanges) { m_p25RoamingWuidRanges = wuidRanges; }
+        /**
+         * @brief Gets the number of logins to the master completed since this instance was created. A value read with
+         *  data received from the master identifies the login it belongs to: data of an earlier login no longer holds.
+         * @returns uint32_t Count of RPTC ACKs that completed a login.
+         */
+        uint32_t getLoginCount() const { return m_loginCount; }
+        /**
          * @brief Gets whether the master answered that it runs the confirmed group call procedures (the site host RF
          *  status and floor wait), which this peer offers with unit call control.
          * @returns bool True if this peer offered unit call control and the master's RPTC ACK confirmed the procedures
@@ -779,6 +791,10 @@ namespace network
         uint32_t m_p25RoamingWuidStart;
         /** @brief Last WUID of the offered roaming WUID pool. */
         uint32_t m_p25RoamingWuidEnd;
+        /** @brief Flag indicating the P25 roaming offer asks for the roaming WUID ranges of the master's system. */
+        bool m_p25RoamingWuidRanges;
+        /** @brief Count of completed logins to the master (written by the RPTC ACK receive path, read from other threads). */
+        std::atomic<uint32_t> m_loginCount;
         /**
          * @brief Flag indicating the master answered P25 roaming capable to this peer's offer.
          *  (Written by the RPTC ACK receive path and read from other threads; the master identity is stored before

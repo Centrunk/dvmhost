@@ -310,9 +310,12 @@ protocols:
         immediateCallTerm: true
         # Flag indicating that the host will attempt to automatically inhibit unauthorized RIDs (those not in the
         # RID ACL list). A roaming SU (any WUID of the roaming WUID pool, or any address within the configured
-        # roamingWuidStart/roamingWuidEnd range even when roaming is off) is never inhibited automatically. A
-        # WUID range this host does not hold is not known to it, so keep this off where a roaming pool of another
-        # site is wider than this host's.
+        # roamingWuidStart/roamingWuidEnd range even when roaming is off) is never inhibited automatically. With
+        # roaming in effect a control channel host also learns from its FNE at login the system WUID pool and the
+        # pools of the other roaming sites logged in to that FNE, and never inhibits an address in them either.
+        # Keep this off where a roaming pool is not known to this host: with roaming off here (unless this
+        # host's range holds every pool of the system), behind an FNE built before this, or while a site host
+        # built before system WUIDs, or a site behind another FNE, assigns from a pool of its own.
         inhibitUnauthorized: false
         # Flag indicating the fallback legacy group grant for radios that do not support group affiliation to 
         # have group grants transmitted. (Useful for alerting the FNE to affiliations to TGIDs for radios that

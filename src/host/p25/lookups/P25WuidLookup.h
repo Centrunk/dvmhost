@@ -20,6 +20,8 @@
 
 #include <map>
 #include <mutex>
+#include <utility>
+#include <vector>
 
 namespace p25
 {
@@ -166,6 +168,29 @@ namespace p25
              */
             bool isKnownRangeWuid(uint32_t wuid) const;
             /**
+             * @brief Records the roaming WUID ranges of the system the FNE reported, replacing those reported before, so
+             *  that an address in them is known to be a roaming unit's although this site did not assign it. The pool,
+             *  assignments and the configured range are independent of these: clear(), setPool() and setKnownRange()
+             *  leave them as they are.
+             * @param ranges First and last WUID of each range (inclusive); a range that is not valid (validRange()) is not
+             *  kept. Empty withdraws every range.
+             * @param login Login to the FNE the ranges were received on (network::Network::getLoginCount()).
+             */
+            void setSystemRanges(const std::vector<std::pair<uint32_t, uint32_t>>& ranges, uint32_t login);
+            /**
+             * @brief Determines whether a WUID lies within a roaming WUID range the FNE reported on a login
+             *  (setSystemRanges()).
+             * @param wuid WUID to test.
+             * @param login Current login to the FNE; ranges reported on any other login are not consulted.
+             * @returns bool True if the ranges were reported on that login and one of them holds the WUID; otherwise, false.
+             */
+            bool isSystemRangeWuid(uint32_t wuid, uint32_t login) const;
+            /**
+             * @brief Gets the number of roaming WUID ranges the FNE reported (setSystemRanges()).
+             * @returns uint32_t Number of ranges kept, whatever login they were reported on.
+             */
+            uint32_t systemRangeCount() const;
+            /**
              * @brief Gets the number of assigned WUIDs.
              * @returns uint32_t Number of assigned WUIDs.
              */
@@ -177,6 +202,8 @@ namespace p25
             uint32_t m_end;
             uint32_t m_knownStart;
             uint32_t m_knownEnd;
+            std::vector<std::pair<uint32_t, uint32_t>> m_systemRanges;  //!< Roaming WUID ranges the FNE reported (first, last).
+            uint32_t m_systemRangesLogin;                               //!< Login to the FNE m_systemRanges were reported on.
             std::map<uint64_t, uint32_t> m_bySuid;
             std::map<uint32_t, SUID> m_byWuid;
 

@@ -54,6 +54,7 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
 
             network->pktSeq(true);
             network->m_status = NET_STAT_RUNNING;
+            network->m_loginCount++;
 
             // P25 roaming is active only when this peer offered it and the master answered capable;
             //  older masters send a 1-byte payload without the capability bit

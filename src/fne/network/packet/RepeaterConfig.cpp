@@ -458,6 +458,11 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         network->writePeerACK(peerId, streamId, buffer, ackLength);
                         LogInfoEx(LOG_MASTER, "PEER %u RPTC ACK, completed the configuration exchange", peerId);
 
+                        // the roaming WUID ranges of the system follow the ACK, so that the host has the link negotiated
+                        //  when they arrive; any login also ends the pool the link stated before, which the other site
+                        //  hosts then hear of
+                        network->m_roaming->hostWuidRanges(roamingLink, peerRoaming.wuidRanges, peerRoaming.wuidStart, peerRoaming.wuidEnd);
+
                         // setup the affiliations list for this peer
                         std::stringstream peerName;
                         peerName << "PEER " << peerId;

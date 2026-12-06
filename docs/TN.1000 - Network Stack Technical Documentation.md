@@ -845,6 +845,14 @@ Two further login keys belong to roaming:
   call permission), `0xFE` with every capability. Older peers neither send the member nor read bit 1,
   and the master never sends them the bits (an FNE relaying a response toward such a link clears
   them), so they keep receiving the octet they did before.
+- `"wuidRanges": 1` inside `p25Roaming` asks the master for the roaming WUID ranges of its system
+  (`ROAM_HOST_WUID_RANGES`, 0x17, below). A control channel host adds it with its roaming offer; an
+  identity-only offer, a host without a control channel and an FNE do not. No RPTC ACK bit answers it:
+  a master that knows the member sends 0x17 right after the ACK to a host link that negotiated roaming
+  and asked, when it knows at least one range, and again to every such host whenever the ranges change
+  while the link is up; a master that does not know it sends nothing, and the host keeps only its own
+  configured range. Absent means no request; a present member must be a number (otherwise the whole
+  object is ignored), and `1` or higher asks. Older hosts never send the member and are never sent 0x17.
 - `"p25HomeIdentity": true` (top level of the RPTC configuration) is sent by every current host. It says
   the host understands parties named by home identity (`NET_CTRL_SRC_SUID`, `NET_CTRL_DST_SUID`, and
   `GRANT_REQ`/`GRANT_REL` bytes 4-8) without negotiating roaming. An FNE with P25 roaming available
@@ -984,6 +992,7 @@ is exact.
 | 0x13 | ROAM_HOST_GRP_STATUS | FNE to site host (unsolicited) | SGID, group status, group service profile (21) | 35 |
 | 0x14 | ROAM_HOST_WUID_QUERY | site host to its FNE | system WUID | 9 |
 | 0x15 | ROAM_HOST_WUID_QUERY_RSP | FNE to site host | system WUID, result, unit SUID, SGID | 25 |
+| 0x17 | ROAM_HOST_WUID_RANGES | FNE to site host (unsolicited, not answered) | range count, ranges (first and last WUID) | 7 + 6 per range, at most 103 |
 | 0x40 | ROAM_CALL_SETUP | toward the called side | unit call setup | 37 |
 | 0x41 | ROAM_CALL_PROGRESS | toward the calling side | unit call progress | 33 |
 | 0x43 | ROAM_CALL_RESULT | toward the calling side | unit call result | 35 |
@@ -1023,9 +1032,11 @@ are used only on a link that also negotiated call control (`unitCall`), and grou
 link between FNEs, except the two host messages 0x5C and 0x5D; supplementary data needs only P25 roaming. The octet layouts of all of these messages,
 of the host group reports and of the service profiles follow in this section ("Octet layouts of the
 ROAMING messages"); `docs/P25 Roaming Registration.md` describes how the FNE and host use them.
-Host group reports (0x10-0x13) and the WUID binding query (0x14, 0x15) are used only between a host and its
-own FNE and never cross an FNE link.
-Supplementary data messages are the only ROAMING messages longer than 39 bytes (at most 60).
+Host group reports (0x10-0x13), the WUID binding query (0x14, 0x15) and the roaming WUID ranges (0x17) are
+used only between a host and its own FNE and never cross an FNE link. 0x16 is not assigned; 0x17 is odd, as
+every message no one answers is, so a peer that does not know it drops it rather than answering 0x7F.
+Supplementary data messages (at most 60 bytes) and the roaming WUID ranges (0x17, at most 103 bytes, FNE to
+host only) are the only ROAMING messages longer than 39 bytes.
 
 Presence is 0 Not Confirmed or 1 Confirmed; access is 0 none, 1 full or 2 emergency only (only 1 and 2
 admit a roamer; a decoder rejects an undefined access value or a flags value with bits other than bit 7,
@@ -1099,6 +1110,7 @@ would reject, except where a table below says otherwise.
 | 0x08-0x0F | group mobility | P25 roaming; a peer that predates group mobility answers 0x7F with 0x1C | FNE links only (a group message from a host link is dropped) | exact |
 | 0x10-0x13 | host group reports | P25 roaming | host links only: 0x10 and 0x12 toward the FNE, 0x11 and 0x13 toward the host | exact |
 | 0x14-0x15 | WUID binding query | P25 roaming and system WUIDs (RPTC ACK bit 4); sent only by a host whose FNE assigns its WUIDs, and an FNE that predates it answers 0x7F with 0x1C | host links only: 0x14 toward the FNE, 0x15 toward the host | exact |
+| 0x17 | roaming WUID ranges | P25 roaming and the host's RPTC `"wuidRanges"` request (no ACK bit) | host links only, toward the host; an FNE drops one it receives | 7 + 6 x the count octet, exact |
 | 0x40-0x47 | unit call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | host links and FNE links that negotiated both | exact |
 | 0x50-0x56, 0x58, 0x59 | group call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | FNE links only | exact |
 | 0x57, 0x5A, 0x5B | confirmed group call control | as 0x50-0x59, and the confirmed group call procedures (RPTC ACK bit 3) | FNE links only | exact |
@@ -1415,6 +1427,24 @@ ROAM_HOST_WUID_QUERY_RSP (0x15, answers 0x14), 25 octets, FNE to host:
 | 9 | 1 | Result | 0x00 SUCCESS (the WUID is bound) or 0x22 MME_SU_UNKNOWN; octets 10-24 are zero and not read unless 0x00 |
 | 10-17 | 8 | SUID | with 0x00: the unit the WUID names (assigned system, nonzero Unit ID) |
 | 18-24 | 7 | SGID | with 0x00: the group homed in another system the unit is affiliated to at the site serving it, from that site's host group report; all zero for none, otherwise an assigned system and a nonzero Group ID |
+
+**Roaming WUID ranges, ROAM_HOST_WUID_RANGES (0x17)** (FNE to its own host; never crosses an FNE link). The
+FNE's system WUID pool and the roaming WUID pool each roaming site host logged in to it stated at login,
+sorted, joined where they overlap or adjoin, and limited to the lowest 16; a host never inhibits an address
+in them automatically. Each message replaces the ranges sent before; a count of 0 withdraws them. The host
+keeps them only for the login they arrived on. A malformed message (a length other than 7 + 6 x count, a
+count above 16, an unknown version, or any range that is not 1 <= first <= last <= 16777211) is dropped
+whole and changes nothing.
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | version negotiated for the link, hop count 8, transaction ID 0 (unsolicited) |
+| 6 | 1 | Range count | 0-16 |
+| 7 + 6n | 3 | First WUID | first WUID of range n, 1-16777211 |
+| 10 + 6n | 3 | Last WUID | last WUID of range n, first WUID-16777211 (16777212-16777215 are reserved addresses) |
+
+Example, the system pool 9000000-9000010 and a site pool 9100000-9100010:
+`01 08 00 00 00 00 02 89 54 40 89 54 4A 8A DA E0 8A DA EA`.
 
 **General response, ROAM_GEN_RSP (0x7F),** 8 octets, toward the sender of an unsupported request:
 

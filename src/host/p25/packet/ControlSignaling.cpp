@@ -4349,9 +4349,12 @@ void ControlSignaling::denialInhibit(uint32_t srcId)
     // a roaming SU is never inhibited automatically: a radio inhibit is sent only when directed (TIA-102.AABD-B 13.3)
     //  and a roaming SU is authorized by its home system, not by this site's RID ACL; a pool address names a roaming
     //  SU even once its WUID has lapsed, and so does an address in the roaming range this site is configured with
-    //  whether or not roaming is in effect here, as the site cannot tell such a unit from a visitor
+    //  whether or not roaming is in effect here, as the site cannot tell such a unit from a visitor; an address in a
+    //  roaming range of the system the FNE reported (another site's pool, or the FNE's own) names a visitor this site
+    //  did not assign, such as one that moved here from another site
     network::roaming::SUID suid;
-    if (m_p25->isRoamingWuid(srcId) || m_p25->m_wuidLookup->isKnownRangeWuid(srcId) || m_p25->roamingSource(srcId, suid)) {
+    if (m_p25->isRoamingWuid(srcId) || m_p25->m_wuidLookup->isKnownRangeWuid(srcId) || m_p25->isFneRoamingRangeWuid(srcId) ||
+        m_p25->roamingSource(srcId, suid)) {
         LogWarning(LOG_P25, P25_TSDU_STR ", denial, roaming unit not auto-inhibited, srcId = %u", srcId);
         return;
     }

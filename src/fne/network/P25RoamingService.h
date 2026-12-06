@@ -454,6 +454,25 @@ namespace network
          */
         void linkDown(const P25RoamingLink& link);
         /**
+         * @brief Records, once a site host's login has been answered, the roaming WUID pool it stated and whether it takes
+         *  the roaming WUID ranges of this system (ROAM_HOST_WUID_RANGES), then sends the ranges this FNE knows: to the
+         *  host when it takes them and there is at least one, and to every other host taking them when they changed.
+         *  The ranges are this FNE's system WUID pool and the pool of every host link up that negotiated P25 roaming,
+         *  joined where they overlap or adjoin and limited to ROAM_HOST_WUID_RANGES_MAX. Nothing is recorded for a link
+         *  that did not negotiate roaming, an FNE link or an upstream link; their login still sends the changed ranges
+         *  to the others, as it ends any pool the link stated before.
+         * @param link Host link.
+         * @param wuidRanges Flag indicating the host offered "wuidRanges" in its RPTC configuration.
+         * @param poolStart First WUID of the roaming pool the host stated (RPTC "wuidStart"; 0 for none).
+         * @param poolEnd Last WUID of the roaming pool the host stated (RPTC "wuidEnd"; 0 for none).
+         */
+        void hostWuidRanges(const P25RoamingLink& link, bool wuidRanges, uint32_t poolStart, uint32_t poolEnd);
+        /**
+         * @brief Gets the roaming WUID ranges this FNE sends its site hosts (see hostWuidRanges()).
+         * @returns std::vector<roaming::WuidRange> Disjoint ranges in ascending order, at most ROAM_HOST_WUID_RANGES_MAX.
+         */
+        std::vector<roaming::WuidRange> wuidRanges() const;
+        /**
          * @brief Gets whether a link negotiated P25 roaming.
          * @param link Link.
          * @returns bool True if capable; otherwise, false.
@@ -873,6 +892,11 @@ namespace network
             uint8_t rfssId = 0U;                        //!< RFSS ID a host link offered at login (host links only).
             bool groupCallPermission = false;           //!< Group call permission bits of the Serving Registration
                                                         //!<  Response flags octet negotiated.
+            bool wuidRanges = false;                    //!< The host behind the link takes the roaming WUID ranges of the
+                                                        //!<  system (host links that negotiated roaming only).
+            uint32_t wuidPoolStart = 0U;                //!< First WUID of the roaming pool the host stated at login (0 for
+                                                        //!<  none; host links that negotiated roaming only).
+            uint32_t wuidPoolEnd = 0U;                  //!< Last WUID of the roaming pool the host stated at login.
         };
 
         /**
@@ -1058,6 +1082,8 @@ namespace network
                                                         //!<  clock()); the start-up WUID hold-off runs from it.
         bool m_wuidHoldOver;                            //!< Flag indicating the start-up WUID hold-off has ended; once set
                                                         //!<  it stays set.
+        std::vector<roaming::WuidRange> m_wuidRangesSent;   //!< Roaming WUID ranges last sent to the site hosts that take
+                                                            //!<  them (see hostWuidRanges()).
 
         std::mutex m_stateFileMutex;                    //!< Serializes loads and saves of the home state file; taken before
                                                         //!<  m_mutex, never while m_mutex is held.
@@ -1117,6 +1143,27 @@ namespace network
          * @returns bool True if negotiated; otherwise, false.
          */
         bool linkSystemWuidLocked(const P25RoamingLink& link) const;
+        /**
+         * @brief Builds the roaming WUID ranges this FNE sends its site hosts (caller holds m_mutex).
+         * @param[out] truncated Optional flag set when more ranges were known than ROAM_HOST_WUID_RANGES_MAX.
+         * @returns std::vector<roaming::WuidRange> System WUID pool and the pools of host links up that negotiated
+         *  roaming, joined and in ascending order, at most ROAM_HOST_WUID_RANGES_MAX.
+         */
+        std::vector<roaming::WuidRange> wuidRangesLocked(bool* truncated = nullptr) const;
+        /**
+         * @brief Queues ROAM_HOST_WUID_RANGES to a host link (caller holds m_mutex).
+         * @param actions Action list.
+         * @param state Link state of the host link; nothing is queued unless it takes the ranges.
+         * @param ranges Ranges to send.
+         */
+        void queueWuidRangesLocked(ActionList& actions, const LinkState& state, const std::vector<roaming::WuidRange>& ranges) const;
+        /**
+         * @brief Sends the roaming WUID ranges to every host link that takes them when they differ from those last sent
+         *  (caller holds m_mutex).
+         * @param actions Action list.
+         * @returns bool True if the ranges changed (and were queued); otherwise, false.
+         */
+        bool wuidRangesPushLocked(ActionList& actions);
         /**
          * @brief Checks whether a link negotiated the group call permission bits (caller holds m_mutex).
          * @param link Link.

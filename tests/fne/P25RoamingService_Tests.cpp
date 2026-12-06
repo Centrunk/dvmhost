@@ -1737,3 +1737,148 @@ TEST_CASE("P25RoamingService states the group call permission only toward links 
         CHECK(host.sent[3U].data[FLAGS_OFFSET] == 0xE0U);
     }
 }
+
+TEST_CASE("P25RoamingService sends the roaming WUID ranges of the system to its site hosts that take them", "[p25][fne][roaming][service][wuidranges]")
+{
+    const P25RoamingLink SITE_A = { 1101U, false };
+    const P25RoamingLink SITE_B = { 1102U, false };
+    const P25RoamingLink SITE_OLD = { 1103U, false };
+    const P25RoamingLink SITE_PLAIN = { 1104U, false };
+
+    FakeRoamingHost host;
+    P25RoamingService service(&host);
+    service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+
+    // the ROAM_HOST_WUID_RANGES sent on a link, in send order
+    auto rangesTo = [&host](const P25RoamingLink& link) {
+        std::vector<std::vector<uint8_t>> out;
+        for (const SentMessage& m : host.sent) {
+            if (m.link == link && m.subFunc == NET_SUBFUNC::ROAM_HOST_WUID_RANGES) {
+                out.push_back(m.data);
+            }
+        }
+        return out;
+    };
+
+    // hand-built: version 1, hop count 8, transaction ID 0, count, then each range's first and last WUID (3 octets each)
+    const std::vector<uint8_t> systemPoolOnly = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U,
+        0x89U, 0x54U, 0x40U, 0x89U, 0x54U, 0x4AU };                                 // 9000000 - 9000010
+    const std::vector<uint8_t> systemPoolAndSiteB = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x02U,
+        0x89U, 0x54U, 0x40U, 0x89U, 0x54U, 0x4AU,                                   // 9000000 - 9000010
+        0x8AU, 0xDAU, 0xE0U, 0x8AU, 0xDAU, 0xEAU };                                 // 9100000 - 9100010
+    const std::vector<uint8_t> none = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+
+    SECTION("Sent_At_Login_With_The_System_Pool") {
+        service.setWuidPool(9000000U, 9000010U);
+        REQUIRE(service.linkUp(SITE_A, true, false, 0xDEE00U, 0x13BU, true, 1U, true));
+        CHECK(rangesTo(SITE_A).empty());                                            // nothing before the ACK
+
+        // a site whose pool holds the system pool adds nothing to it
+        service.hostWuidRanges(SITE_A, true, 9000000U, 9000010U);
+        REQUIRE(rangesTo(SITE_A).size() == 1U);
+        CHECK(rangesTo(SITE_A)[0U] == systemPoolOnly);
+    }
+
+    SECTION("Not_Sent_To_A_Host_That_Did_Not_Ask_Or_Did_Not_Negotiate_Roaming_Or_To_An_FNE") {
+        service.setWuidPool(9000000U, 9000010U);
+
+        // a roaming host built before the ranges does not ask for them
+        REQUIRE(service.linkUp(SITE_OLD, true, false, 0xDEE00U, 0x13BU, true, 1U));
+        service.hostWuidRanges(SITE_OLD, false, 0U, 0U);
+        // a host without roaming
+        CHECK_FALSE(service.linkUp(SITE_PLAIN, false, false, 0U, 0U));
+        service.hostWuidRanges(SITE_PLAIN, true, 9300000U, 9300010U);
+        // an FNE link and an upstream link, whatever they offered
+        REQUIRE(service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U, true, 1U));
+        service.hostWuidRanges(FNE_A, true, 9400000U, 9400010U);
+        REQUIRE(service.linkUp(UPSTREAM, true, true, 0xDEE00U, 0x222U, true, 1U));
+        service.hostWuidRanges(UPSTREAM, true, 9400000U, 9400010U);
+
+        CHECK(host.sent.empty());
+        // none of their pools counts
+        REQUIRE(service.wuidRanges().size() == 1U);
+        CHECK(service.wuidRanges()[0U].start == 9000000U);
+        CHECK(service.wuidRanges()[0U].end == 9000010U);
+    }
+
+    SECTION("No_Ranges_Known_Sends_Nothing") {
+        REQUIRE(service.linkUp(SITE_A, true, false, 0xDEE00U, 0x13BU, true, 1U));
+        service.hostWuidRanges(SITE_A, true, 0U, 0U);
+        CHECK(host.sent.empty());
+
+        // an invalid pool a host states is not reported
+        REQUIRE(service.linkUp(SITE_B, true, false, 0xDEE00U, 0x13BU, true, 1U));
+        service.hostWuidRanges(SITE_B, true, 9100010U, 9100000U);
+        service.hostWuidRanges(SITE_B, true, 9100000U, 0xFFFFFCU);
+        CHECK(host.sent.empty());
+        CHECK(service.wuidRanges().empty());
+    }
+
+    SECTION("Refreshed_While_The_Link_Is_Up_As_Other_Sites_Come_And_Go") {
+        service.setWuidPool(9000000U, 9000010U);
+        REQUIRE(service.linkUp(SITE_A, true, false, 0xDEE00U, 0x13BU, true, 1U, true));
+        service.hostWuidRanges(SITE_A, true, 9000000U, 9000010U);
+        REQUIRE(rangesTo(SITE_A).size() == 1U);
+
+        // a site with a pool of its own outside the system pool logs in: both sites hear of both ranges
+        REQUIRE(service.linkUp(SITE_B, true, false, 0xDEE00U, 0x13BU, true, 1U));
+        service.hostWuidRanges(SITE_B, true, 9100000U, 9100010U);
+        REQUIRE(rangesTo(SITE_A).size() == 2U);
+        CHECK(rangesTo(SITE_A)[1U] == systemPoolAndSiteB);
+        REQUIRE(rangesTo(SITE_B).size() == 1U);
+        CHECK(rangesTo(SITE_B)[0U] == systemPoolAndSiteB);
+
+        // logging in again with the same pool changes nothing for the others
+        REQUIRE(service.linkUp(SITE_B, true, false, 0xDEE00U, 0x13BU, true, 1U));
+        service.hostWuidRanges(SITE_B, true, 9100000U, 9100010U);
+        CHECK(rangesTo(SITE_A).size() == 2U);
+        REQUIRE(rangesTo(SITE_B).size() == 2U);
+        CHECK(rangesTo(SITE_B)[1U] == systemPoolAndSiteB);
+
+        // the site leaves: the other is told its pool is gone
+        service.linkDown(SITE_B);
+        REQUIRE(rangesTo(SITE_A).size() == 3U);
+        CHECK(rangesTo(SITE_A)[2U] == systemPoolOnly);
+        CHECK(rangesTo(SITE_B).size() == 2U);
+
+        // a site logging in again without roaming ends its pool as well
+        REQUIRE(service.linkUp(SITE_B, true, false, 0xDEE00U, 0x13BU, true, 1U));
+        service.hostWuidRanges(SITE_B, true, 9100000U, 9100010U);
+        REQUIRE(rangesTo(SITE_A).size() == 4U);
+        CHECK_FALSE(service.linkUp(SITE_B, false, false, 0U, 0U));
+        service.hostWuidRanges(SITE_B, false, 0U, 0U);
+        REQUIRE(rangesTo(SITE_A).size() == 5U);
+        CHECK(rangesTo(SITE_A)[4U] == systemPoolOnly);
+    }
+
+    SECTION("Last_Range_Withdrawn_With_An_Empty_Message") {
+        REQUIRE(service.linkUp(SITE_A, true, false, 0xDEE00U, 0x13BU, true, 1U));
+        service.hostWuidRanges(SITE_A, true, 0U, 0U);
+        REQUIRE(service.linkUp(SITE_B, true, false, 0xDEE00U, 0x13BU, true, 1U));
+        service.hostWuidRanges(SITE_B, true, 9100000U, 9100010U);
+        REQUIRE(rangesTo(SITE_A).size() == 1U);
+
+        service.linkDown(SITE_B);
+        REQUIRE(rangesTo(SITE_A).size() == 2U);
+        CHECK(rangesTo(SITE_A)[1U] == none);
+    }
+
+    SECTION("At_Most_Sixteen_Ranges") {
+        REQUIRE(service.linkUp(SITE_A, true, false, 0xDEE00U, 0x13BU, true, 1U));
+        service.hostWuidRanges(SITE_A, true, 0U, 0U);
+        for (uint32_t i = 0U; i < ROAM_HOST_WUID_RANGES_MAX + 1U; i++) {
+            const P25RoamingLink site = { 1200U + i, false };
+            REQUIRE(service.linkUp(site, true, false, 0xDEE00U, 0x13BU, true, 1U));
+            service.hostWuidRanges(site, false, 100000U + i * 100U, 100000U + i * 100U + 10U);
+        }
+
+        // the lowest sixteen are carried
+        const std::vector<WuidRange> ranges = service.wuidRanges();
+        REQUIRE(ranges.size() == ROAM_HOST_WUID_RANGES_MAX);
+        CHECK(ranges.front().start == 100000U);
+        CHECK(ranges.back().start == 100000U + (ROAM_HOST_WUID_RANGES_MAX - 1U) * 100U);
+        const std::vector<std::vector<uint8_t>> sent = rangesTo(SITE_A);
+        REQUIRE_FALSE(sent.empty());
+        CHECK(sent.back().size() == MSG_ROAM_HOST_WUID_RANGES_MAX_LEN);
+    }
+}

@@ -15,6 +15,7 @@
 using namespace network;
 using namespace network::roaming;
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -858,7 +859,7 @@ bool P25Roaming::decodeSuidBulk(uint8_t subFunc, const uint8_t* data, uint32_t l
 /* Builds the RPTC p25Roaming JSON object. */
 
 json::object P25Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming, bool unitCall, bool systemWuid,
-    uint32_t wuidStart, uint32_t wuidEnd)
+    uint32_t wuidStart, uint32_t wuidEnd, bool wuidRanges)
 {
     uint32_t version = ROAM_CONFIG_VERSION;
     uint32_t rfss = rfssId;
@@ -900,6 +901,13 @@ json::object P25Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfs
         roam["systemWuid"].set<uint32_t>(systemWuidVersion);
         roam["wuidStart"].set<uint32_t>(wuidStart);
         roam["wuidEnd"].set<uint32_t>(wuidEnd);
+    }
+
+    // absent means a peer that never takes the system's roaming WUID ranges, so an object without it is unchanged for
+    //  older masters and an older peer is never sent them
+    if (roaming && wuidRanges) {
+        uint32_t wuidRangesVersion = ROAM_CONFIG_WUID_RANGES_VERSION;
+        roam["wuidRanges"].set<uint32_t>(wuidRangesVersion);
     }
 
     return roam;
@@ -977,18 +985,128 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
         return false;
     }
 
+    // the roaming WUID ranges follow the same rule; they are offered with roaming
+    uint32_t wuidRanges = 0U;
+    if (!readConfigNumber(roam, "wuidRanges", false, wuidRanges)) {
+        return false;
+    }
+
     peer.unitCall = offersRoaming && unitCall >= ROAM_CONFIG_UNIT_CALL_VERSION;
     peer.systemWuid = peer.unitCall && systemWuid >= ROAM_CONFIG_SYSTEM_WUID_VERSION && wuidStart != 0U && wuidEnd != 0U;
     peer.wuidStart = peer.systemWuid ? wuidStart : 0U;
     peer.wuidEnd = peer.systemWuid ? wuidEnd : 0U;
     peer.confirmedGroup = peer.unitCall && confirmedGroup >= ROAM_CONFIG_CONFIRMED_GROUP_VERSION;
     peer.groupCallPermission = offersRoaming && groupCallPermission >= ROAM_CONFIG_GROUP_CALL_PERMISSION_VERSION;
+    peer.wuidRanges = offersRoaming && wuidRanges >= ROAM_CONFIG_WUID_RANGES_VERSION;
     peer.roaming = offersRoaming;
     peer.netId = netId;
     peer.sysId = sysId;
     peer.rfssId = (uint8_t)rfssId;
     peer.version = (version < ROAM_VERSION) ? (uint8_t)version : ROAM_VERSION;
     return true;
+}
+
+/* Encodes ROAM_HOST_WUID_RANGES. */
+
+uint32_t P25Roaming::encodeHostWuidRanges(uint8_t version, const std::vector<WuidRange>& ranges, uint8_t* buffer, uint32_t bufferLen)
+{
+    if (buffer == nullptr || !knownVersion(version) || ranges.size() > ROAM_HOST_WUID_RANGES_MAX) {
+        return 0U;
+    }
+
+    const uint32_t length = MSG_ROAM_HOST_WUID_RANGES_HDR_LEN + (uint32_t)ranges.size() * ROAM_HOST_WUID_RANGE_LEN;
+    if (bufferLen < length) {
+        return 0U;
+    }
+
+    for (const WuidRange& range : ranges) {
+        if (!range.valid()) {
+            return 0U;
+        }
+    }
+
+    ::memset(buffer, 0x00U, length);
+
+    // unsolicited and never relayed: no transaction to match, and the hop count is the originator's
+    buffer[0U] = version;                                                           // Version
+    buffer[1U] = ROAM_DEFAULT_HOP_COUNT;                                            // Hop Count
+    SET_UINT32(0U, buffer, 2U);                                                     // Transaction ID
+    buffer[6U] = (uint8_t)ranges.size();                                            // Range Count
+
+    uint32_t offset = MSG_ROAM_HOST_WUID_RANGES_HDR_LEN;
+    for (const WuidRange& range : ranges) {
+        SET_UINT24(range.start, buffer, offset);                                    // First WUID
+        SET_UINT24(range.end, buffer, offset + 3U);                                 // Last WUID
+        offset += ROAM_HOST_WUID_RANGE_LEN;
+    }
+
+    return length;
+}
+
+/* Decodes ROAM_HOST_WUID_RANGES. */
+
+RoamDecode::E P25Roaming::decodeHostWuidRanges(const uint8_t* data, uint32_t length, std::vector<WuidRange>& ranges)
+{
+    if (data == nullptr || length < MSG_ROAM_HOST_WUID_RANGES_HDR_LEN) {
+        return RoamDecode::MALFORMED_LENGTH;
+    }
+
+    if (!knownVersion(data[0U])) {
+        return RoamDecode::BAD_VERSION;
+    }
+
+    const uint32_t count = data[6U];
+    if (count > ROAM_HOST_WUID_RANGES_MAX) {
+        return RoamDecode::OUT_OF_RANGE;
+    }
+
+    // the count names every octet that follows: a short or padded message is not read
+    if (length != MSG_ROAM_HOST_WUID_RANGES_HDR_LEN + count * ROAM_HOST_WUID_RANGE_LEN) {
+        return RoamDecode::MALFORMED_LENGTH;
+    }
+
+    std::vector<WuidRange> out;
+    out.reserve(count);
+    for (uint32_t i = 0U; i < count; i++) {
+        const uint32_t offset = MSG_ROAM_HOST_WUID_RANGES_HDR_LEN + i * ROAM_HOST_WUID_RANGE_LEN;
+
+        WuidRange range;
+        range.start = GET_UINT24(data, offset);
+        range.end = GET_UINT24(data, offset + 3U);
+
+        // $000000 names no one and $FFFFFC and above are reserved addresses, never a roaming WUID
+        if (!range.valid()) {
+            return RoamDecode::OUT_OF_RANGE;
+        }
+
+        out.push_back(range);
+    }
+
+    ranges = out;
+    return RoamDecode::OK;
+}
+
+/* Sorts ranges by first WUID and joins those that overlap or adjoin. */
+
+std::vector<WuidRange> P25Roaming::mergeWuidRanges(std::vector<WuidRange> ranges)
+{
+    ranges.erase(std::remove_if(ranges.begin(), ranges.end(), [](const WuidRange& range) { return !range.valid(); }), ranges.end());
+    std::sort(ranges.begin(), ranges.end(), [](const WuidRange& a, const WuidRange& b) {
+        return (a.start != b.start) ? (a.start < b.start) : (a.end < b.end);
+    });
+
+    std::vector<WuidRange> merged;
+    for (const WuidRange& range : ranges) {
+        // end is at most ROAM_MAX_WUID, so end + 1 cannot overflow
+        if (!merged.empty() && range.start <= merged.back().end + 1U) {
+            merged.back().end = std::max(merged.back().end, range.end);
+        }
+        else {
+            merged.push_back(range);
+        }
+    }
+
+    return merged;
 }
 
 /* Encodes the RPTC ACK payload. */

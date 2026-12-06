@@ -1740,6 +1740,15 @@ bool Control::isRoamingWuid(uint32_t wuid) const
     return isRoamingWuid(wuid, permitRecord());
 }
 
+/* Tests whether an on-air address lies in a roaming WUID range of the system the FNE reported at the current login. */
+
+bool Control::isFneRoamingRangeWuid(uint32_t wuid) const
+{
+    // ranges belong to the login they were reported on: an FNE logged into again reports its own, or none
+    const uint32_t login = (m_network != nullptr) ? m_network->getLoginCount() : 0U;
+    return m_wuidLookup->isSystemRangeWuid(wuid, login);
+}
+
 /* Converts the home identity of a network source to the source address this site shows on air. */
 
 uint32_t Control::networkSourceToAir(const network::roaming::SUID& suid) const
@@ -3457,6 +3466,7 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
     m_allowRoaming = false;
     m_roamingSysIds.clear();
     m_wuidLookup->clear();
+    m_wuidLookup->setSystemRanges({}, 0U);
 
     // the configured range names roaming units' addresses even where roaming is off or the setup below fails
     m_wuidLookup->setKnownRange(wuidStart, wuidEnd);
@@ -3474,6 +3484,7 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
         m_network->setP25RoamingCallback(nullptr);
         m_network->setP25RoamingUnitCall(false);
         m_network->setP25RoamingSystemWuid(false, 0U, 0U);
+        m_network->setP25RoamingWuidRanges(false);
     }
 
     m_unitCall->reset();
@@ -3548,7 +3559,16 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
         // a control channel also offers to take its roaming WUIDs from the FNE, so that no two sites of the system
         //  give one WUID to two roaming units; an FNE without a system WUID pool leaves the site to its own pool
         m_network->setP25RoamingSystemWuid(m_enableControl, wuidStart, wuidEnd);
+        // a control channel, the only host that inhibits a unit automatically, also asks for the roaming WUID ranges
+        //  of the system, so that a visitor given a WUID by another site or by the FNE is never inhibited here
+        m_network->setP25RoamingWuidRanges(m_enableControl);
         m_network->setP25RoamingCallback([this](uint8_t subFunc, const uint8_t* data, uint32_t length) {
+            // the roaming WUID ranges of the system, sent by this host's own FNE
+            if (subFunc == network::NET_SUBFUNC::ROAM_HOST_WUID_RANGES) {
+                processFneWuidRanges(data, length);
+                return;
+            }
+
             // unit-to-unit call control messages, and general responses rejecting them, go to unit call control
             if (network::roaming::P25RoamingCall::isCallMessage(subFunc, data, length)) {
                 m_unitCall->processNetwork(subFunc, data, length);
@@ -3582,6 +3602,31 @@ bool Control::configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, 
     }
 
     return true;
+}
+
+/* Processes the roaming WUID ranges of the system the FNE reported. */
+
+void Control::processFneWuidRanges(const uint8_t* data, uint32_t length)
+{
+    std::vector<network::roaming::WuidRange> ranges;
+    const network::roaming::RoamDecode::E status = network::roaming::P25Roaming::decodeHostWuidRanges(data, length, ranges);
+    if (status != network::roaming::RoamDecode::OK) {
+        LogWarning(LOG_P25, "P25 ROAMING, malformed roaming WUID ranges, length = %u, status = %u, dropped", length, (uint32_t)status);
+        return;
+    }
+
+    std::vector<std::pair<uint32_t, uint32_t>> kept;
+    for (const network::roaming::WuidRange& range : ranges) {
+        kept.emplace_back(range.start, range.end);
+        if (m_verbose) {
+            LogInfoEx(LOG_P25, "P25 ROAMING, roaming WUID range of the system, %u - %u", range.start, range.end);
+        }
+    }
+
+    const uint32_t login = (m_network != nullptr) ? m_network->getLoginCount() : 0U;
+    m_wuidLookup->setSystemRanges(kept, login);
+    LogInfoEx(LOG_P25, "P25 ROAMING, FNE reported %u roaming WUID range(s) of the system; addresses in them are never inhibited automatically",
+        (uint32_t)kept.size());
 }
 
 /* Builds the roamingGroupMap key of a group. */

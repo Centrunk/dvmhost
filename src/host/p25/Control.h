@@ -254,6 +254,14 @@ namespace p25
          */
         bool isRoamingWuid(uint32_t wuid) const;
         /**
+         * @brief Tests whether an on-air address lies in a roaming WUID range of the system the FNE reported at the
+         *  current login (ROAM_HOST_WUID_RANGES): a pool another site or the FNE assigns from.
+         * @param wuid On-air address.
+         * @returns bool True if the address lies in such a range; false for any other address, or when the FNE reported
+         *  none at the current login.
+         */
+        bool isFneRoamingRangeWuid(uint32_t wuid) const;
+        /**
          * @brief Converts the home identity of a network source to the source address this site shows on air.
          * @param suid Home identity from the network.
          * @returns uint32_t WUID of the roaming SU when it is registered here; otherwise 0, because a foreign
@@ -760,6 +768,13 @@ namespace p25
          * @returns bool True if the configuration was applied (including disabling roaming); false on validation error.
          */
         bool configureRoaming(bool allow, const std::vector<uint32_t>& sysIds, uint32_t wuidStart, uint32_t wuidEnd);
+        /**
+         * @brief Processes the roaming WUID ranges of the system the FNE reported (ROAM_HOST_WUID_RANGES), replacing those
+         *  reported before. A malformed message is dropped and changes nothing.
+         * @param[in] data Message bytes.
+         * @param length Message length in bytes.
+         */
+        void processFneWuidRanges(const uint8_t* data, uint32_t length);
         /**
          * @brief Parses the roaming home system list (roamingSysIds).
          *  An absent key, an empty value, or `[]` is an empty list. Each entry is a System ID (hexadecimal, at

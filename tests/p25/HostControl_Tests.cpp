@@ -13263,3 +13263,150 @@ TEST_CASE("P25 host carries a roaming unit call half duplex whatever the call co
         CHECK(getUint24(userData, 7U) == 1001U);
     }
 }
+
+TEST_CASE("P25 automatic inhibit never targets an address in a roaming WUID range the FNE reported", "[p25][host][roaming][acl][inhibit][wuidranges]")
+{
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, false, 0U, 1U, false, false, true, true);
+    harness.m_ridLookup.addEntry(1001U, true, "home 1001");
+    prepareRoaming(harness, true, {});
+    HostTestHooks::p25SetInhibitUnauth(*harness.m_control, true);
+
+    // ROAM_HOST_WUID_RANGES built by hand: version 1, hop count 8, transaction ID 0, one range 9500000 - 9500010
+    //  ($90F560 - $90F56A); the site's own pool is 9000000 - 9000010
+    const uint8_t oneRange[] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x90U, 0xF5U, 0x60U, 0x90U, 0xF5U, 0x6AU };
+    const uint8_t none[] = { 0x01U, 0x08U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U };
+
+    // runs the automatic inhibit for an address and reports whether a radio inhibit was aired
+    auto inhibited = [&harness](uint32_t srcId) {
+        HostTestHooks::p25DenialInhibit(*harness.m_control, srcId);
+        return findTSBK(drainTSBKs(*harness.m_control), TSBKO::IOSP_EXT_FNCT) != nullptr;
+    };
+
+    SECTION("No_Range_Reported_Behaves_As_Before") {
+        CHECK(inhibited(9500005U));
+        CHECK_FALSE(inhibited(9000005U));
+    }
+
+    SECTION("Reported_Range_Never_Inhibited_Outside_It_Still_Is") {
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, oneRange, sizeof(oneRange));
+        CHECK_FALSE(inhibited(9500000U));
+        CHECK_FALSE(inhibited(9500005U));
+        CHECK_FALSE(inhibited(9500010U));
+        CHECK(inhibited(9499999U));
+        CHECK(inhibited(9500011U));
+        CHECK(inhibited(1006U));
+
+        // the site's own pool is still never inhibited
+        CHECK_FALSE(inhibited(9000005U));
+    }
+
+    SECTION("Malformed_Report_Changes_Nothing") {
+        // truncated, a count beyond the most ranges, and a reserved address: each dropped
+        uint8_t tooMany[sizeof(oneRange)];
+        ::memcpy(tooMany, oneRange, sizeof(oneRange));
+        tooMany[6U] = 17U;
+        uint8_t reserved[sizeof(oneRange)];
+        ::memcpy(reserved, oneRange, sizeof(oneRange));
+        SET_UINT24(0xFFFFFCU, reserved, 10U);
+
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, oneRange, sizeof(oneRange) - 1U);
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, tooMany, sizeof(tooMany));
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, reserved, sizeof(reserved));
+        CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->systemRangeCount() == 0U);
+        CHECK(inhibited(9500005U));
+
+        // after a good report a malformed one leaves it in place
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, oneRange, sizeof(oneRange));
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, tooMany, sizeof(tooMany));
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, none, sizeof(none) - 1U);
+        CHECK(HostTestHooks::p25WuidLookup(*harness.m_control)->systemRangeCount() == 1U);
+        CHECK_FALSE(inhibited(9500005U));
+    }
+
+    SECTION("Empty_Report_Withdraws_The_Ranges") {
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, oneRange, sizeof(oneRange));
+        CHECK_FALSE(inhibited(9500005U));
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, none, sizeof(none));
+        CHECK(inhibited(9500005U));
+    }
+
+    SECTION("Reconfiguring_Roaming_Drops_The_Ranges") {
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, oneRange, sizeof(oneRange));
+        REQUIRE(HostTestHooks::p25ConfigureRoaming(*harness.m_control, true, {}, 9000000U, 9000010U));
+        CHECK(inhibited(9500005U));
+    }
+
+    SECTION("Group_Voice_Request_Denied_Without_Inhibit") {
+        // the RID check of an inbound request (VALID_SRCID)
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, oneRange, sizeof(oneRange));
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        buildGroupVoiceRequest(9500005U, 1U, false, false, raw);
+        CHECK_FALSE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));      // a denied request
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, TSBKO::OSP_DENY_RSP) != nullptr);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT) == nullptr);
+
+        // control: just outside the range the same request inhibits
+        buildGroupVoiceRequest(9500011U, 1U, false, false, raw);
+        CHECK_FALSE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));      // a denied request
+        tsbks = drainTSBKs(*harness.m_control);
+        CHECK(findTSBK(tsbks, TSBKO::OSP_DENY_RSP) != nullptr);
+        const std::vector<uint8_t>* inhibit = findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT);
+        REQUIRE(inhibit != nullptr);
+        CHECK(getUint24(inhibit->data(), 7U) == 9500011U);
+    }
+
+    SECTION("Unit_Registration_Refused_Without_Inhibit") {
+        // a unit registering as this system's own unit under an address outside the RID ACL
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, oneRange, sizeof(oneRange));
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        buildUnitRegRequest(0xBB800U, 0x001U, 9500005U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* rsp = findTSBK(tsbks, TSBKO::IOSP_U_REG);
+        REQUIRE(rsp != nullptr);
+        CHECK((((*rsp)[2U] >> 4) & 0x03U) == ResponseCode::REFUSED);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT) == nullptr);
+
+        buildUnitRegRequest(0xBB800U, 0x001U, 9500011U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        tsbks = drainTSBKs(*harness.m_control);
+        rsp = findTSBK(tsbks, TSBKO::IOSP_U_REG);
+        REQUIRE(rsp != nullptr);
+        CHECK((((*rsp)[2U] >> 4) & 0x03U) == ResponseCode::REFUSED);
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT) != nullptr);
+    }
+
+    // the RID check of RF voice (an LDU1 heard without a grant)
+    auto voiceFrom = [&harness](uint32_t srcId, bool& denied) {
+        uint8_t frame[P25_LDU_FRAME_LENGTH_BYTES + 2U];
+        buildP25RFFrame(CAL_P25_LDU1_1K, frame);
+        p25::lc::LC lc;
+        REQUIRE(lc.decodeLDU1(frame + 2U));
+        lc.setSrcId(srcId);
+        lc.encodeLDU1(frame + 2U);
+        HostTestHooks::p25StampRFFrameNID(*harness.m_control, frame, DUID::LDU1);
+        CHECK_FALSE(harness.m_control->processFrame(frame, sizeof(frame)));
+
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        denied = findTSBK(tsbks, TSBKO::OSP_DENY_RSP) != nullptr;
+        return findTSBK(tsbks, TSBKO::IOSP_EXT_FNCT) != nullptr;
+    };
+
+    SECTION("RF_Voice_Denied_Without_Inhibit") {
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, oneRange, sizeof(oneRange));
+        bool denied = false;
+        CHECK_FALSE(voiceFrom(9500005U, denied));
+        CHECK(denied);
+    }
+
+    SECTION("RF_Voice_Outside_The_Range_Still_Inhibited") {
+        HostTestHooks::p25ProcessFneWuidRanges(*harness.m_control, oneRange, sizeof(oneRange));
+        bool denied = false;
+        CHECK(voiceFrom(9500011U, denied));
+        CHECK(denied);
+    }
+}
