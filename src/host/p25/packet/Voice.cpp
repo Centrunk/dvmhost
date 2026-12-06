@@ -437,7 +437,7 @@ bool Voice::process(uint8_t* data, uint32_t len)
                 if (!callGranted) {
                     // roaming voice is granted only on request: a self-grant would take the floor of a group from its
                     //  home, or carry a unit the roaming call control never set up
-                    if (m_p25->isRFRoamingGrantRequired(srcId, dstId, group)) {
+                    if (m_p25->isRFRoamingGrantRequired(srcId, dstId, group, m_rfLC.getEmergency())) {
                         LogWarning(LOG_RF, P25_HDU_STR " denial, roaming voice requires a granted request, srcId = %u, dstId = %u", srcId, dstId);
                         m_p25->m_rfLastDstId = 0U;
                         m_p25->m_rfLastSrcId = 0U;

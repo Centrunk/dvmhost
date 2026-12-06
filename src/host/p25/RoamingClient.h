@@ -90,13 +90,15 @@ namespace p25
         };
 
         /**
-         * @brief Service profile the home returned (BACA 3.8.2.1, 3.8.2.15).
+         * @brief Service profile the home returned (BACA 3.8.2.1, 3.8.2.4, 3.8.2.15).
          * @ingroup host_p25
          */
         struct Profile {
             uint8_t result = 0U;                    //!< Result code (network::roaming::RoamResult::E).
             uint8_t access = 0U;                    //!< Access (network::roaming::RoamAccess::E).
             bool inhibited = false;                 //!< Radio inhibited.
+            uint8_t groupCall = network::roaming::RoamGroupCall::BOTH; //!< u-gcall (network::roaming::RoamGroupCall::E);
+                                                    //!<  both when the home did not state it.
             uint32_t expires = 0U;                  //!< Home registration lifetime in seconds.
             bool hasUnitProfile = false;            //!< Flag indicating the home returned a unit service profile.
             network::roaming::UnitProfile unitProfile; //!< Unit service profile (valid when hasUnitProfile is set).

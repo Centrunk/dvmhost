@@ -430,11 +430,14 @@ namespace network
          * @param rfssId RFSS ID a host link offered at login (its rfssConfig RFSS ID; 1 is the host's default), the
          *  only RFSS ID the host may name as its own in the messages it originates (see admitRfssClaim()); not used
          *  for an FNE link.
+         * @param groupCallPermission Flag indicating the group call permission bits of the Serving Registration Response
+         *  flags octet were negotiated on the link; without them the bits are never written toward it.
          * @returns bool True if the link was recorded roaming capable; false if it was not offered, or was refused (an
          *  FNE carrying this system's identity, a system already held, or a pinned system).
          */
         bool linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall = false,
-            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false, uint8_t rfssId = 1U);
+            uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false, uint8_t rfssId = 1U,
+            bool groupCallPermission = false);
         /**
          * @brief Removes a link; its pending transactions complete as FAILED (a group Serving Registration as a
          *  timeout), its served and transit records are dropped, and the group affiliations of a host link are removed.
@@ -825,6 +828,8 @@ namespace network
             bool confirmedGroup = false;                //!< Confirmed group call procedures negotiated (with unit call
                                                         //!<  control only).
             uint8_t rfssId = 0U;                        //!< RFSS ID a host link offered at login (host links only).
+            bool groupCallPermission = false;           //!< Group call permission bits of the Serving Registration
+                                                        //!<  Response flags octet negotiated.
         };
 
         /**
@@ -1042,6 +1047,12 @@ namespace network
          * @returns bool True if negotiated; otherwise, false.
          */
         bool linkSystemWuidLocked(const P25RoamingLink& link) const;
+        /**
+         * @brief Checks whether a link negotiated the group call permission bits (caller holds m_mutex).
+         * @param link Link.
+         * @returns bool True if negotiated; otherwise, false.
+         */
+        bool linkGroupCallPermissionLocked(const P25RoamingLink& link) const;
         /**
          * @brief Assigns the system WUID of a roaming SU whose Serving Registration success is relayed toward a host
          *  link with system WUIDs (caller holds m_mutex). The SU keeps the WUID it already holds; otherwise it takes

@@ -153,6 +153,13 @@ namespace network
          */
         void linkDown(const P25RoamingLink& link);
         /**
+         * @brief Sets the time without voice after which a role other than the called home releases an established
+         *  call (system.p25RoamingCallIdleTimeout). The called home decides the call's end with Tu2uhangtime (BACA
+         *  6.5.2.3(16), 6.5.7); this timer is the other roles' safety net for a release that never arrives.
+         * @param ms Idle time in milliseconds; a value below ROAM_CALL_IDLE_TIMEOUT_MS is raised to it.
+         */
+        void setIdleTimeout(uint32_t ms);
+        /**
          * @brief Runs the setup, confirm, hang and idle timers and the in-call roaming setup timer, and checks where the
          *  parties of each call are: a home sets up an in-call roaming segment for a party that moved, and fails or
          *  releases a call whose party it finds radio inhibited; another role releases a call whose party left it.
@@ -326,6 +333,8 @@ namespace network
         uint32_t m_nextSegmentId;
         std::map<SegmentKey, uint64_t> m_voiceWarned;
         uint64_t m_lastWatchMs;
+        uint32_t m_idleTimeoutMs;                       //!< Idle time of an established call at a role other than the
+                                                        //!<  called home, in milliseconds.
         roaming::P25RoamingAnswerCache m_answers;       //!< Answers to CALL_SETUPs whose record is gone (empty when the
                                                         //!<  call ended without one), and the CALL_RELEASE_ACKs of
                                                         //!<  CALL_RELEASEs handled.

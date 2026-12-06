@@ -2341,3 +2341,75 @@ TEST_CASE("Roaming in-call roaming retransmits the home's lost CALL_SETUP and co
     CHECK(s3.calls.connectedCount() == 1U);
     CHECK(chain.s1.calls.connectedCount() == 1U);
 }
+
+TEST_CASE("Roaming call control idle timer is a configurable safety net never shorter than the default", "[p25][fne][roaming][call][idle]")
+{
+    // the called home owns teardown (Tu2uhangtime); every other FNE on the call holds it only until it has heard
+    //  nothing for the idle time, standing in for heartbeat loss
+    SECTION("Default_Is_Forty_Seconds") {
+        Chain chain;
+        const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+        const CallMessage atCalled = reachCalled(chain, setup);
+        chain.hostS2.send(success(atCalled));
+        chain.hostS1.send(confirm(setup));
+        REQUIRE(chain.s1.calls.connectedCount() == 1U);
+
+        g_now = ROAM_CALL_IDLE_TIMEOUT_MS - 1U;
+        chain.s1.clock();
+        CHECK(chain.s1.calls.callCount() == 1U);
+        g_now = ROAM_CALL_IDLE_TIMEOUT_MS;
+        chain.s1.clock();
+        CHECK(chain.s1.calls.callCount() == 0U);
+    }
+
+    SECTION("Longer_Value_Holds_The_Call_Longer") {
+        Chain chain;
+        chain.s1.calls.setIdleTimeout(90000U);
+        const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+        const CallMessage atCalled = reachCalled(chain, setup);
+        chain.hostS2.send(success(atCalled));
+        chain.hostS1.send(confirm(setup));
+        REQUIRE(chain.s1.calls.connectedCount() == 1U);
+
+        g_now = ROAM_CALL_IDLE_TIMEOUT_MS;
+        chain.s1.clock();
+        CHECK(chain.s1.calls.callCount() == 1U);
+        g_now = 89999U;
+        chain.s1.clock();
+        CHECK(chain.s1.calls.callCount() == 1U);
+        g_now = 90000U;
+        chain.s1.clock();
+        CHECK(chain.s1.calls.callCount() == 0U);
+    }
+
+    SECTION("Shorter_Value_Is_Raised_To_The_Default") {
+        Chain chain;
+        chain.s1.calls.setIdleTimeout(1000U);
+        const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+        const CallMessage atCalled = reachCalled(chain, setup);
+        chain.hostS2.send(success(atCalled));
+        chain.hostS1.send(confirm(setup));
+
+        g_now = ROAM_CALL_IDLE_TIMEOUT_MS - 1U;
+        chain.s1.clock();
+        CHECK(chain.s1.calls.callCount() == 1U);
+        g_now = ROAM_CALL_IDLE_TIMEOUT_MS;
+        chain.s1.clock();
+        CHECK(chain.s1.calls.callCount() == 0U);
+    }
+
+    SECTION("Called_Home_Keeps_Its_Hang_Time") {
+        // the setting never changes the owner's Tu2uhangtime
+        Chain chain;
+        chain.h2.calls.setIdleTimeout(90000U);
+        const CallMessage setup = hostSetup(chain.hostS1, X, Y);
+        const CallMessage atCalled = reachCalled(chain, setup);
+        chain.hostS2.send(success(atCalled));
+        chain.hostS1.send(confirm(setup));
+        chain.clear();
+
+        g_now = ROAM_CALL_HANG_TIME_MS;
+        chain.h2.clock();
+        CHECK(chain.hostS2.only(NET_SUBFUNC::ROAM_CALL_RELEASE).reason == CallReleaseReason::HANG_TIME);
+    }
+}

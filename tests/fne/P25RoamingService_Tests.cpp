@@ -96,9 +96,10 @@ namespace {
             localPeers.erase(unitId);
         }
         /**
-         * @brief Runs the in-window hook, then answers the default profile.
+         * @brief Runs the in-window hook, then answers the configured profile (the default profile unless a test sets
+         *  one).
          * @param unitId Home Unit ID.
-         * @returns UnitProfile Default profile.
+         * @returns UnitProfile Configured profile.
          */
         UnitProfile homeUnitProfile(uint32_t unitId) override
         {
@@ -106,7 +107,7 @@ namespace {
                 inProfile(unitId);
             }
 
-            return UnitProfile();
+            return unitProfile;
         }
         /**
          * @brief Records a route.
@@ -132,6 +133,8 @@ namespace {
         std::unordered_map<uint32_t, uint32_t> localPeers;
         std::vector<std::pair<uint32_t, uint32_t>> removedLocal;
         std::unordered_map<uint64_t, P25RoamingLink> routes;
+        //! Profile homeUnitProfile() answers for every home unit.
+        UnitProfile unitProfile;
         //! Called with the Unit ID from isHomeUnitAuthorized(), which the service calls without its lock.
         std::function<void(uint32_t)> inAuthorize;
         //! Called with the Unit ID from homeUnitProfile(), after findLocalUnitPeer() and without the service lock.
@@ -1654,5 +1657,83 @@ TEST_CASE("P25RoamingService serves systems of another WACN and refuses every WA
             CHECK(host.sent.empty());
             CHECK(service.pendingCount() == 0U);
         }
+    }
+}
+
+TEST_CASE("P25RoamingService states the group call permission only toward links that negotiated it", "[p25][fne][roaming][service][gcall]")
+{
+    // flags octet of a successful SERVING_REG_RSP (byte 20 of the 21-byte form)
+    const uint32_t FLAGS_OFFSET = 20U;
+
+    SECTION("Home_States_Its_Configured_Permission") {
+        FakeRoamingHost host;
+        host.unitProfile.groupCall = RoamGroupCall::EMERGENCY;
+        P25RoamingService home(&host);
+        home.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
+        home.linkUp(FNE_A, true, true, 0xDEE00U, 0x13BU, false, ROAM_VERSION, false, false, 1U, true);
+        home.linkUp(FNE_B, true, true, 0xDEE00U, 0x222U);
+        host.authorized.insert(0x0F4240U);
+
+        // a negotiated link gets bit 6 (no non-emergency group calls) for u-gcall 2
+        deliver(home, FNE_A, servingReg(ROAMER, SERVING_13B, 0x6001U), 0U);
+        REQUIRE(host.sent.size() == 1U);
+        REQUIRE(host.sent[0U].data.size() == MSG_ROAM_SERVING_REG_RSP_LEN);
+        CHECK(host.sent[0U].data[FLAGS_OFFSET] == 0x40U);
+        CHECK(P25Roaming::groupCallPermission(decodeSent(host.sent[0U]).flags) == RoamGroupCall::EMERGENCY);
+
+        // a link without it (an older peer, which would reject the bit) gets the octet it always got
+        deliver(home, FNE_B, servingReg(ROAMER, SERVING_222, 0x6002U), 10U);
+        const SentMessage* older = nullptr;
+        for (const SentMessage& sent : host.sent) {
+            if (sent.link == FNE_B && sent.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP) {
+                older = &sent;
+            }
+        }
+        REQUIRE(older != nullptr);
+        REQUIRE(older->data.size() == MSG_ROAM_SERVING_REG_RSP_LEN);
+        CHECK(older->data[FLAGS_OFFSET] == 0x00U);
+    }
+
+    SECTION("Default_Permission_Leaves_The_Octet_Unchanged") {
+        FakeRoamingHost host;
+        P25RoamingService home(&host);
+        home.setIdentity(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES);
+        home.linkUp(FNE_A, true, true, 0xDEE00U, 0x13BU, false, ROAM_VERSION, false, false, 1U, true);
+        host.authorized.insert(0x0F4240U);
+
+        deliver(home, FNE_A, servingReg(ROAMER, SERVING_13B, 0x6003U), 0U);
+        REQUIRE(host.sent.size() == 1U);
+        CHECK(host.sent[0U].data[FLAGS_OFFSET] == 0x00U);
+    }
+
+    SECTION("Relay_Strips_The_Bits_Toward_A_Link_Without_Them") {
+        FakeRoamingHost host;
+        P25RoamingService service(&host);
+        service.setIdentity(0xDEE00U, 0x13BU, ROAM_DEFAULT_EXPIRES);
+        const P25RoamingLink NEW_HOST = { 1002U, false };
+        service.linkUp(HOST_LINK, true, false, 0xDEE00U, 0x13BU);
+        service.linkUp(NEW_HOST, true, false, 0xDEE00U, 0x13BU, false, ROAM_VERSION, false, false, 1U, true);
+        service.linkUp(FNE_A, true, true, 0xDEE00U, 0x911U, false, ROAM_VERSION, false, false, 1U, true);
+
+        const SUID other = { 0xDEE00U, 0x911U, 0x0F4241U };
+        deliver(service, HOST_LINK, servingReg(ROAMER, SERVING_13B, 0x6101U), 0U);
+        deliver(service, NEW_HOST, servingReg(other, SERVING_13B, 0x6102U), 0U);
+        REQUIRE(host.sent.size() == 2U);
+
+        // the home answers both with radio inhibited and no group call permission at all
+        RoamingMessage rsp = simple(NET_SUBFUNC::ROAM_SERVING_REG_RSP, ROAMER, 0x6101U, RoamResult::SUCCESS);
+        rsp.flags = ROAM_FLAG_RADIO_INHIBITED | P25Roaming::groupCallFlags(RoamGroupCall::NONE);
+        deliver(service, FNE_A, rsp, 0U);
+        RoamingMessage rsp2 = simple(NET_SUBFUNC::ROAM_SERVING_REG_RSP, other, 0x6102U, RoamResult::SUCCESS);
+        rsp2.flags = ROAM_FLAG_RADIO_INHIBITED | P25Roaming::groupCallFlags(RoamGroupCall::NONE);
+        deliver(service, FNE_A, rsp2, 0U);
+        REQUIRE(host.sent.size() == 4U);
+
+        // the older host keeps radio inhibited but reads both permissions, as for an absent u-gcall
+        CHECK(host.sent[2U].link == HOST_LINK);
+        CHECK(host.sent[2U].data[FLAGS_OFFSET] == 0x80U);
+        // the host that negotiated the bits gets them
+        CHECK(host.sent[3U].link == NEW_HOST);
+        CHECK(host.sent[3U].data[FLAGS_OFFSET] == 0xE0U);
     }
 }

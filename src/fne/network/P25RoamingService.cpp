@@ -108,7 +108,7 @@ bool P25RoamingService::enabled() const
 /* Records a link that completed login. */
 
 bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fne, uint32_t netId, uint32_t sysId, bool unitCall,
-    uint8_t version, bool systemWuid, bool confirmedGroup, uint8_t rfssId)
+    uint8_t version, bool systemWuid, bool confirmedGroup, uint8_t rfssId, bool groupCallPermission)
 {
     if (!link.valid()) {
         return false;
@@ -180,6 +180,7 @@ bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
     state.systemWuid = state.unitCall && !fne && !link.upstream && systemWuid && m_wuidStart != 0U;
     state.confirmedGroup = state.unitCall && confirmedGroup;
     state.rfssId = fne ? 0U : rfssId;
+    state.groupCallPermission = capable && groupCallPermission;
     m_links[link.key()] = state;
 
     // each FNE keeps a table (WACN, System ID) -> peer link
@@ -1359,6 +1360,14 @@ bool P25RoamingService::linkSystemWuidLocked(const P25RoamingLink& link) const
     return it != m_links.end() && it->second.capable && it->second.systemWuid;
 }
 
+/* Checks whether a link negotiated the group call permission bits. */
+
+bool P25RoamingService::linkGroupCallPermissionLocked(const P25RoamingLink& link) const
+{
+    auto it = m_links.find(link.key());
+    return it != m_links.end() && it->second.capable && it->second.groupCallPermission;
+}
+
 /* Assigns the system WUID of a roaming SU. */
 
 uint32_t P25RoamingService::wuidAssignLocked(uint64_t suid, uint32_t offered, const P25RoamingLink& link)
@@ -1789,6 +1798,12 @@ RoamingMessage P25RoamingService::successResponse(const RoamingMessage& request,
     rsp.expires = m_expires;
     rsp.access = RoamAccess::FULL;
     rsp.flags = inhibited ? ROAM_FLAG_RADIO_INHIBITED : 0x00U;
+
+    // u-gcall (BACA 3.8.2.4) is stated only toward a peer that reads its bits; an older peer rejects them, and its
+    //  serving side reads the absent attribute as both permissions, as it always has
+    if (linkGroupCallPermissionLocked(ingress)) {
+        rsp.flags |= P25Roaming::groupCallFlags(profile.groupCall);
+    }
 
     // a peer that did not negotiate unit call control decodes only the 21-byte form; its roamer then has no profile,
     //  which the serving side reads as BACA's absent values (no unit-to-unit permission)
@@ -2827,6 +2842,12 @@ void P25RoamingService::handleResponse(ActionList& actions, const P25RoamingLink
     // the profile is relayed only toward a link that negotiated unit call control (an older peer decodes 21 bytes)
     if (fwd.hasUnitProfile && !linkUnitCallLocked(pending.ingress)) {
         fwd.hasUnitProfile = false;
+    }
+
+    // the group call permission bits are relayed only toward a link that negotiated them (an older peer rejects them);
+    //  without them the serving side reads both permissions, as BACA 3.8.2.4 gives an absent u-gcall
+    if (fwd.subFunc == NET_SUBFUNC::ROAM_SERVING_REG_RSP && !linkGroupCallPermissionLocked(pending.ingress)) {
+        fwd.flags &= (uint8_t)~(ROAM_FLAG_GROUP_CALL_DENIED | ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED);
     }
 
     // the WUID the SU is to be answered with on air travels with the success toward a host whose WUIDs this FNE

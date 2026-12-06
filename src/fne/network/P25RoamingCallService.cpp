@@ -14,6 +14,7 @@
 using namespace network;
 using namespace network::roaming;
 
+#include <algorithm>
 #include <cassert>
 #include <vector>
 
@@ -43,6 +44,7 @@ P25RoamingCallService::P25RoamingCallService(P25RoamingService* roaming, P25Roam
     m_nextSegmentId(0U),
     m_voiceWarned(),
     m_lastWatchMs(0U),
+    m_idleTimeoutMs(ROAM_CALL_IDLE_TIMEOUT_MS),
     m_answers(ROAM_FNE_ANSWER_CACHE_MAX),
     m_acks(ROAM_FNE_ANSWER_CACHE_MAX),
     m_request(),
@@ -235,6 +237,14 @@ void P25RoamingCallService::process(const P25RoamingLink& ingress, uint8_t subFu
     }
 
     runActions(actions);
+}
+
+/* Sets the idle time of an established call at a role other than the called home. */
+
+void P25RoamingCallService::setIdleTimeout(uint32_t ms)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_idleTimeoutMs = std::max(ms, ROAM_CALL_IDLE_TIMEOUT_MS);
 }
 
 /* Releases every call using a link that went down. */
@@ -486,7 +496,7 @@ CallVoiceRoute::E P25RoamingCallService::routeVoice(const P25RoamingLink& ingres
         // voice keeps the call alive; at the called home it restarts Tu2uhangtime (BACA 6.5.2.3(16))
         const bool talkerMoved = sideMoved(call, foundToCalled);
         if (!talkerMoved) {
-            call.deadlineMs = nowMs + (((call.roles & roleBit(CallRole::CALLED_HOME)) != 0U) ? ROAM_CALL_HANG_TIME_MS : ROAM_CALL_IDLE_TIMEOUT_MS);
+            call.deadlineMs = nowMs + (((call.roles & roleBit(CallRole::CALLED_HOME)) != 0U) ? ROAM_CALL_HANG_TIME_MS : m_idleTimeoutMs);
         }
 
         // a party that left the serving RFSS the call used neither talks from it nor hears through it; the home
@@ -1794,7 +1804,7 @@ void P25RoamingCallService::handleConfirm(ActionList& actions, const P25RoamingL
     // the called home starts Tu2uhangtime at the confirmation (BACA 6.5.2.3(16))
     Call& call = m_calls[id];
     call.state = CONNECTED;
-    call.deadlineMs = nowMs + (((call.roles & roleBit(CallRole::CALLED_HOME)) != 0U) ? ROAM_CALL_HANG_TIME_MS : ROAM_CALL_IDLE_TIMEOUT_MS);
+    call.deadlineMs = nowMs + (((call.roles & roleBit(CallRole::CALLED_HOME)) != 0U) ? ROAM_CALL_HANG_TIME_MS : m_idleTimeoutMs);
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING CALL, call established, roles = $%02X, callId = %08X, calling = $%05X.$%03X.$%06X, called = $%05X.$%03X.$%06X",
         call.roles, call.callId, call.calling.netId, call.calling.sysId, call.calling.unitId, call.called.netId, call.called.sysId,

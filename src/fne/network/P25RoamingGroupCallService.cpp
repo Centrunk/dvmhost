@@ -14,6 +14,7 @@
 using namespace network;
 using namespace network::roaming;
 
+#include <algorithm>
 #include <cassert>
 #include <set>
 
@@ -49,7 +50,8 @@ P25RoamingGroupCallService::P25RoamingGroupCallService(P25RoamingService* roamin
     m_hostRf(),
     m_received(),
     m_receivedSubFunc(0U),
-    m_nowMs(0U)
+    m_nowMs(0U),
+    m_idleTimeoutMs(ROAM_GRP_CALL_IDLE_TIMEOUT_MS)
 {
     assert(roaming != nullptr);
     assert(host != nullptr);
@@ -250,6 +252,14 @@ void P25RoamingGroupCallService::process(const P25RoamingLink& ingress, uint8_t 
     }
 
     runActions(actions);
+}
+
+/* Sets the idle time of a serving or transit segment. */
+
+void P25RoamingGroupCallService::setIdleTimeout(uint32_t ms)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_idleTimeoutMs = std::max(ms, ROAM_GRP_CALL_IDLE_TIMEOUT_MS);
 }
 
 /* Ends every segment that used a link that went down. */
@@ -477,7 +487,7 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
                 endReason = "no affiliation remains";
                 releaseReason = GroupReleaseReason::NO_MEMBERS;
             }
-            else if (seg.state == ESTABLISHED && nowMs - seg.lastActivityMs >= ROAM_GRP_CALL_IDLE_TIMEOUT_MS) {
+            else if (seg.state == ESTABLISHED && nowMs - seg.lastActivityMs >= m_idleTimeoutMs) {
                 endReason = "segment idle";
                 releaseReason = GroupReleaseReason::NO_RESPONSE;
             }
@@ -559,7 +569,7 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
 
         // transit FNE: idle segments
         for (auto it = m_transit.begin(); it != m_transit.end();) {
-            if (nowMs - it->second.lastActivityMs >= ROAM_GRP_CALL_IDLE_TIMEOUT_MS) {
+            if (nowMs - it->second.lastActivityMs >= m_idleTimeoutMs) {
                 it = m_transit.erase(it);
                 continue;
             }
@@ -1948,6 +1958,9 @@ void P25RoamingGroupCallService::handleServing(ActionList& actions, const P25Roa
         if (it != m_serving.end()) {
             ServingSegment& old = it->second;
             if (old.segmentId == msg.segmentId && old.link == ingress) {
+                // the group home setting up the segment it already holds again is DVM's form of its re-INVITE, which
+                //  the home also sends to keep the session while no voice flows (BACA 6.6.4), so it keeps the segment
+                old.lastActivityMs = nowMs;
                 queueResult(actions, ingress, msg, GroupCallResult::SUCCESS, servingResultFlags(old, msg.serviceOptions));
                 return;
             }

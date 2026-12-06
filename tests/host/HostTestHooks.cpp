@@ -1419,6 +1419,13 @@ void HostTestHooks::p25WriteRFVoiceToNetwork(p25::Control& control, uint32_t src
     control.m_voice->writeNetwork(data, p25::defines::DUID::LDU1);
 }
 
+/* Tests whether ungranted voice from RF may be granted only on request through roaming call control. */
+
+bool HostTestHooks::p25RFRoamingGrantRequired(p25::Control& control, uint32_t srcId, uint32_t dstId, bool group, bool emergency)
+{
+    return control.isRFRoamingGrantRequired(srcId, dstId, group, emergency);
+}
+
 /* Processes one queued P25 network frame. */
 
 void HostTestHooks::p25ProcessNetworkQueue(p25::Control& control)

@@ -2659,3 +2659,56 @@ TEST_CASE("Confirmed group call setup time keeps the BACA-B-2 range in the profi
     advance(star.net, 200U);
     CHECK(count(star.home, NET_SUBFUNC::ROAM_GRP_PTT_GRANT, star.homeToS1) == 1U);
 }
+
+TEST_CASE("Serving FNE's segment idle timer is a configurable safety net under the group home's hang time", "[p25][fne][roaming][grpcall][idle]")
+{
+    // only S2's own timer runs from here on, as if its group home kept a longer group call hang time than DVM's
+    Star star;
+    star.join(star.s1);
+    star.join(star.s2);
+    const uint32_t stream = star.s1Talks();
+    voice(star.net, star.s1, P25RoamingLink{ TALKER_PEER, false }, false, stream, star.s1.unit(0x7D1U), 0U, true);
+    REQUIRE(star.s2.calls.servingSegmentCount() == 1U);
+    const uint64_t start = star.net.now;
+
+    SECTION("Default_Is_Forty_Seconds") {
+        star.s2.calls.clock(start + ROAM_GRP_CALL_IDLE_TIMEOUT_MS - 1U);
+        CHECK(star.s2.calls.servingSegmentCount() == 1U);
+        star.s2.calls.clock(start + ROAM_GRP_CALL_IDLE_TIMEOUT_MS);
+        CHECK(star.s2.calls.servingSegmentCount() == 0U);
+    }
+
+    SECTION("Longer_Value_Holds_The_Segment_Longer") {
+        star.s2.calls.setIdleTimeout(120000U);
+        star.s2.calls.clock(start + ROAM_GRP_CALL_IDLE_TIMEOUT_MS);
+        CHECK(star.s2.calls.servingSegmentCount() == 1U);
+        star.s2.calls.clock(start + 119999U);
+        CHECK(star.s2.calls.servingSegmentCount() == 1U);
+        star.s2.calls.clock(start + 120000U);
+        CHECK(star.s2.calls.servingSegmentCount() == 0U);
+    }
+
+    SECTION("Shorter_Value_Is_Raised_To_The_Default") {
+        star.s2.calls.setIdleTimeout(5000U);
+        star.s2.calls.clock(start + ROAM_GRP_CALL_IDLE_TIMEOUT_MS - 1U);
+        CHECK(star.s2.calls.servingSegmentCount() == 1U);
+    }
+
+    SECTION("Repeated_Setup_Of_The_Same_Segment_Keeps_It") {
+        // a copy inside the answer hold time is a retransmission, answered from the transaction layer, and is not
+        //  activity; the group home setting up the segment it holds again after that (DVM's re-invite) is handled and
+        //  restarts the idle time
+        const std::vector<std::vector<uint8_t>> setups = sends(star.home, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, star.homeToS2);
+        REQUIRE_FALSE(setups.empty());
+        const std::vector<uint8_t> again = setups.back();
+        const uint64_t reinvite = start + ROAM_ANSWER_HOLD_MS + 1000U;
+        star.s2.calls.process(star.s2Up, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, again.data(), (uint32_t)again.size(), start + 10000U);
+        star.s2.calls.process(star.s2Up, NET_SUBFUNC::ROAM_GRP_CALL_SETUP, again.data(), (uint32_t)again.size(), reinvite);
+        CHECK(star.s2.calls.servingSegmentCount() == 1U);
+        CHECK(last(star.s2, NET_SUBFUNC::ROAM_GRP_CALL_RESULT, star.s2Up).result == GroupCallResult::SUCCESS);
+        star.s2.calls.clock(reinvite + ROAM_GRP_CALL_IDLE_TIMEOUT_MS - 1U);
+        CHECK(star.s2.calls.servingSegmentCount() == 1U);
+        star.s2.calls.clock(reinvite + ROAM_GRP_CALL_IDLE_TIMEOUT_MS);
+        CHECK(star.s2.calls.servingSegmentCount() == 0U);
+    }
+}

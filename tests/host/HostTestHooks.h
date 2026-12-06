@@ -1222,6 +1222,16 @@ public:
      */
     static void p25WriteRFVoiceToNetwork(p25::Control& control, uint32_t srcId, uint32_t dstId, bool group);
     /**
+     * @brief Tests whether ungranted voice from RF may be granted only on request through roaming call control.
+     * @param control P25 control instance.
+     * @param srcId On-air source address.
+     * @param dstId On-air destination address.
+     * @param group True for group voice; false for unit-to-unit voice.
+     * @param emergency True for an emergency call.
+     * @returns bool True if the voice takes no self-grant.
+     */
+    static bool p25RFRoamingGrantRequired(p25::Control& control, uint32_t srcId, uint32_t dstId, bool group, bool emergency);
+    /**
      * @brief Processes one queued P25 network frame.
      * @param control P25 control instance.
      */

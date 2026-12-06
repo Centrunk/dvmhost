@@ -167,7 +167,7 @@ bool GroupServiceProfile::valid() const
 bool UnitProfile::valid() const
 {
     return unitCall <= RoamUnitCall::BOTH && priority <= ROAM_MAX_UNIT_PRIORITY && availCheck >= RoamAvailCheck::AVAILABILITY_ONLY &&
-        availCheck <= RoamAvailCheck::BOTH && prefSetup <= RoamPrefSetup::DIRECT;
+        availCheck <= RoamAvailCheck::BOTH && prefSetup <= RoamPrefSetup::DIRECT && groupCall <= RoamGroupCall::BOTH;
 }
 
 /* Compares two profiles. */
@@ -175,7 +175,7 @@ bool UnitProfile::valid() const
 bool UnitProfile::operator==(const UnitProfile& other) const
 {
     return unitCall == other.unitCall && priority == other.priority && fullDuplex == other.fullDuplex && secure == other.secure &&
-        availCheck == other.availCheck && prefSetup == other.prefSetup;
+        availCheck == other.availCheck && prefSetup == other.prefSetup && groupCall == other.groupCall;
 }
 
 /* Gets the exact length of a ROAMING message. */
@@ -875,6 +875,13 @@ json::object P25Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfs
         roam["roaming"].set<bool>(offersRoaming);
     }
 
+    // this build always reads the group call permission bits where it roams; absent means a peer built before them,
+    //  which is sent the flags octet as before
+    if (roaming) {
+        uint32_t groupCallPermissionVersion = ROAM_CONFIG_GROUP_CALL_PERMISSION_VERSION;
+        roam["groupCallPermission"].set<uint32_t>(groupCallPermissionVersion);
+    }
+
     // absent means no unit call control, so an object without it is unchanged for older masters
     if (roaming && unitCall) {
         uint32_t unitCallVersion = ROAM_CONFIG_UNIT_CALL_VERSION;
@@ -964,11 +971,18 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
         return false;
     }
 
+    // the group call permission bits follow the same rule; they are offered with roaming
+    uint32_t groupCallPermission = 0U;
+    if (!readConfigNumber(roam, "groupCallPermission", false, groupCallPermission)) {
+        return false;
+    }
+
     peer.unitCall = offersRoaming && unitCall >= ROAM_CONFIG_UNIT_CALL_VERSION;
     peer.systemWuid = peer.unitCall && systemWuid >= ROAM_CONFIG_SYSTEM_WUID_VERSION && wuidStart != 0U && wuidEnd != 0U;
     peer.wuidStart = peer.systemWuid ? wuidStart : 0U;
     peer.wuidEnd = peer.systemWuid ? wuidEnd : 0U;
     peer.confirmedGroup = peer.unitCall && confirmedGroup >= ROAM_CONFIG_CONFIRMED_GROUP_VERSION;
+    peer.groupCallPermission = offersRoaming && groupCallPermission >= ROAM_CONFIG_GROUP_CALL_PERMISSION_VERSION;
     peer.roaming = offersRoaming;
     peer.netId = netId;
     peer.sysId = sysId;
@@ -980,7 +994,7 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
 /* Encodes the RPTC ACK payload. */
 
 uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId, bool unitCall,
-    uint8_t version, bool systemWuid, bool confirmedGroup, bool talkerSuid)
+    uint8_t version, bool systemWuid, bool confirmedGroup, bool talkerSuid, bool groupCallPermission)
 {
     if (payload == nullptr || payloadLen < 1U) {
         return 0U;
@@ -1002,7 +1016,8 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
     payload[0U] = CONFIG_ACK_ALT_DIAG_PORT | CONFIG_ACK_ROAMING_CAPABLE | (unitCall ? CONFIG_ACK_UNIT_CALL : 0U) |
         ((unitCall && systemWuid) ? CONFIG_ACK_SYSTEM_WUID : 0U) |
         ((unitCall && confirmedGroup) ? CONFIG_ACK_CONFIRMED_GROUP : 0U) |
-        (talkerSuid ? CONFIG_ACK_TALKER_SUID : 0U);                                 // Flags
+        (talkerSuid ? CONFIG_ACK_TALKER_SUID : 0U) |
+        (groupCallPermission ? CONFIG_ACK_GROUP_CALL_PERMISSION : 0U);              // Flags
     SET_UINT24(netId, payload, 1U);                                                 // Master WACN ID
     SET_UINT16(sysId, payload, 4U);                                                 // Master System ID
     payload[6U] = version;                                                          // Negotiated Version
@@ -1012,7 +1027,7 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
 /* Decodes the RPTC ACK payload. */
 
 bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
-    bool* unitCall, uint8_t* version, bool* systemWuid, bool* confirmedGroup, bool* talkerSuid)
+    bool* unitCall, uint8_t* version, bool* systemWuid, bool* confirmedGroup, bool* talkerSuid, bool* groupCallPermission)
 {
     if (payload == nullptr || length < 1U) {
         return false;
@@ -1031,6 +1046,9 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
         }
         if (talkerSuid != nullptr) {
             *talkerSuid = false;
+        }
+        if (groupCallPermission != nullptr) {
+            *groupCallPermission = false;
         }
         return true;
     }
@@ -1067,6 +1085,9 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
     }
     if (talkerSuid != nullptr) {
         *talkerSuid = (payload[0U] & CONFIG_ACK_TALKER_SUID) != 0x00U;
+    }
+    if (groupCallPermission != nullptr) {
+        *groupCallPermission = (payload[0U] & CONFIG_ACK_GROUP_CALL_PERMISSION) != 0x00U;
     }
     if (version != nullptr) {
         *version = (masterVersion < ROAM_VERSION) ? masterVersion : ROAM_VERSION;
@@ -1445,6 +1466,34 @@ bool P25Roaming::validAccess(uint8_t access)
 
 bool P25Roaming::validFlags(uint8_t flags)
 {
-    // only bit 7, radio inhibited, is defined (BACA 3.8.2.15)
-    return (flags & ~ROAM_FLAG_RADIO_INHIBITED) == 0U;
+    // bit 7 is radio inhibited (BACA 3.8.2.15); bits 6 and 5 state the group call permission (BACA 3.8.2.4)
+    return (flags & ~(ROAM_FLAG_RADIO_INHIBITED | ROAM_FLAG_GROUP_CALL_DENIED | ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED)) == 0U;
+}
+
+/* Gives the SERVING_REG_RSP flags bits that state a group call permission. */
+
+uint8_t P25Roaming::groupCallFlags(uint8_t groupCall)
+{
+    // each bit withdraws one permission, so the default (both) leaves the octet as it was before u-gcall was carried
+    if (groupCall > RoamGroupCall::BOTH) {
+        return 0x00U;
+    }
+
+    return (uint8_t)((((groupCall & RoamGroupCall::NON_EMERGENCY) == 0U) ? ROAM_FLAG_GROUP_CALL_DENIED : 0x00U) |
+        (((groupCall & RoamGroupCall::EMERGENCY) == 0U) ? ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED : 0x00U));
+}
+
+/* Reads the group call permission a SERVING_REG_RSP flags octet states. */
+
+uint8_t P25Roaming::groupCallPermission(uint8_t flags)
+{
+    return (uint8_t)((((flags & ROAM_FLAG_GROUP_CALL_DENIED) == 0U) ? RoamGroupCall::NON_EMERGENCY : 0U) |
+        (((flags & ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED) == 0U) ? RoamGroupCall::EMERGENCY : 0U));
+}
+
+/* Tests whether a group call permission allows a group call of the given kind. */
+
+bool P25Roaming::groupCallPermitted(uint8_t groupCall, bool emergency)
+{
+    return (groupCall & (emergency ? RoamGroupCall::EMERGENCY : RoamGroupCall::NON_EMERGENCY)) != 0U;
 }

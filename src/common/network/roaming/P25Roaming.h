@@ -208,6 +208,13 @@ namespace network
          *  this link; meaningful only with CONFIG_ACK_ROAMING_CAPABLE, and set only toward a peer whose RPTC
          *  configuration carried "p25TalkerSuid": true. */
         const uint8_t CONFIG_ACK_TALKER_SUID = 0x04U;
+        /** @brief RPTC ACK payload byte 0 flag: the master writes and reads the group call permission bits of the
+         *  SERVING_REG_RSP flags octet (ROAM_FLAG_GROUP_CALL_DENIED, ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED) on this link;
+         *  meaningful only with CONFIG_ACK_ROAMING_CAPABLE, and set only toward a peer that offered it. */
+        const uint8_t CONFIG_ACK_GROUP_CALL_PERMISSION = 0x02U;
+        /** @brief Value of the RPTC p25Roaming "groupCallPermission" member this build offers with roaming; any value of
+         *  at least 1 offers the group call permission bits. */
+        const uint32_t ROAM_CONFIG_GROUP_CALL_PERMISSION_VERSION = 1U;
         /** @brief Largest assignable working unit ID (TIA-102.AABD-B A.5.2.2 Table 18-5: assignable units $000001 -
          *  $FFFFFB); $FFFFFC and above are reserved addresses. */
         const uint32_t ROAM_MAX_WUID = 0xFFFFFBU;
@@ -218,6 +225,12 @@ namespace network
 
         /** @brief SERVING_REG_RSP flags bit 7: radio inhibited (BACA 3.8.2.15 u-radinhib). */
         const uint8_t ROAM_FLAG_RADIO_INHIBITED = 0x80U;
+        /** @brief SERVING_REG_RSP flags bit 6: the SU may not initiate non-emergency group calls (BACA 3.8.2.4 u-gcall 0 or
+         *  2); written only on a link that negotiated CONFIG_ACK_GROUP_CALL_PERMISSION, so clear means permitted. */
+        const uint8_t ROAM_FLAG_GROUP_CALL_DENIED = 0x40U;
+        /** @brief SERVING_REG_RSP flags bit 5: the SU may not initiate emergency group calls (BACA 3.8.2.4 u-gcall 0 or 1);
+         *  written only on a link that negotiated CONFIG_ACK_GROUP_CALL_PERMISSION, so clear means permitted. */
+        const uint8_t ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED = 0x20U;
         /** @brief Largest u-upri value (BACA 3.8.2.6); 0 means the home did not state a priority. */
         const uint8_t ROAM_MAX_UNIT_PRIORITY = 10U;
 
@@ -355,6 +368,20 @@ namespace network
                 RECEIVE = 1U,                           //!< May receive unit-to-unit calls
                 INITIATE = 2U,                          //!< May initiate unit-to-unit calls
                 BOTH = 3U                               //!< May receive and initiate unit-to-unit calls
+            };
+        }
+
+        /**
+         * @brief Group call permission values (BACA 3.8.2.4 u-gcall; absent means both).
+         * @ingroup network_core
+         */
+        namespace RoamGroupCall {
+            /** @brief Group Call Permission */
+            enum E : uint8_t {
+                NONE = 0U,                              //!< No group call permission
+                NON_EMERGENCY = 1U,                     //!< May initiate non-emergency group calls only
+                EMERGENCY = 2U,                         //!< May initiate emergency group calls only
+                BOTH = 3U                               //!< May initiate emergency and non-emergency group calls
             };
         }
 
@@ -596,6 +623,10 @@ namespace network
             bool secure = false;                        //!< u-sec: true for an SU capable of secure operation.
             uint8_t availCheck = RoamAvailCheck::BOTH;  //!< u-availcheck (RoamAvailCheck::E).
             uint8_t prefSetup = RoamPrefSetup::AVAILABILITY_CHECK; //!< u-prefsetup (RoamPrefSetup::E).
+            uint8_t groupCall = RoamGroupCall::BOTH;    //!< u-gcall (RoamGroupCall::E) a home states for its unit. It is
+                                                        //!<  not one of the profile octets: it travels as the group call
+                                                        //!<  permission bits of the SERVING_REG_RSP flags octet (see
+                                                        //!<  P25Roaming::groupCallFlags()), so a decoded profile holds BOTH.
 
             /**
              * @brief Checks every attribute against its range.
@@ -635,7 +666,9 @@ namespace network
             uint8_t result = 0U;                        //!< Result code (RoamResult::E).
             uint32_t expires = 0U;                      //!< Home registration lifetime in seconds.
             uint8_t access = 0U;                        //!< Access (RoamAccess::E).
-            uint8_t flags = 0U;                         //!< Service flags (ROAM_FLAG_RADIO_INHIBITED).
+            uint8_t flags = 0U;                         //!< Service flags (ROAM_FLAG_RADIO_INHIBITED,
+                                                        //!<  ROAM_FLAG_GROUP_CALL_DENIED,
+                                                        //!<  ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED).
             uint8_t qualifier = 0U;                     //!< Home Deregistration qualifier (RoamQualifier::E).
             uint8_t queryType = 0U;                     //!< Query type (RoamQueryType::E).
             uint8_t interested = 0U;                    //!< 1 if the serving side still needs the SU registered.
@@ -691,6 +724,8 @@ namespace network
             uint32_t wuidEnd = 0U;                      //!< Last WUID of the peer's own roaming WUID pool (with systemWuid).
             bool confirmedGroup = false;                //!< Flag indicating the peer offers the confirmed group call
                                                         //!<  procedures (offered with roaming and unit call control only).
+            bool groupCallPermission = false;           //!< Flag indicating the peer offers the group call permission
+                                                        //!<  bits of the SERVING_REG_RSP flags octet (offered with roaming).
         };
 
         // ---------------------------------------------------------------------------
@@ -832,7 +867,8 @@ namespace network
              * @param sysId System ID.
              * @param rfssId RFSS ID (0 for a downstream FNE).
              * @param roaming Flag indicating the peer offers P25 roaming; when false the object carries
-             *  "roaming": false and offers the identity for the login identity check only.
+             *  "roaming": false and offers the identity for the login identity check only. When true the object also
+             *  carries "groupCallPermission": 1, as this build always reads the group call permission bits.
              * @param unitCall Flag indicating the peer offers unit call control; adds "unitCall": 1 and
              *  "groupCallConfirmed": 1 when roaming is offered.
              * @param systemWuid Flag indicating the peer offers to take system WUIDs from the master; adds "systemWuid": 1,
@@ -856,6 +892,7 @@ namespace network
              *  The "systemWuid", "wuidStart" and "wuidEnd" members follow the same rule: absent means none, present must
              *  be a number; systemWuid offers system WUIDs only with roaming, unit call control and a pool both given.
              *  "groupCallConfirmed" follows the same rule and is an offer only with roaming and unit call control.
+             *  "groupCallPermission" follows the same rule and is an offer only with roaming.
              */
             static bool parseConfig(const json::object& config, RoamingPeerConfig& peer);
             /**
@@ -874,12 +911,14 @@ namespace network
              *  CONFIG_ACK_CONFIRMED_GROUP when capable with unit call control).
              * @param talkerSuid Flag indicating the master carries the talker SUID field on the link (sets
              *  CONFIG_ACK_TALKER_SUID when capable).
+             * @param groupCallPermission Flag indicating the master writes and reads the group call permission bits on the
+             *  link (sets CONFIG_ACK_GROUP_CALL_PERMISSION when capable).
              * @returns uint32_t 1 (not capable) or CONFIG_ACK_ROAMING_LEN (capable), or 0 on a short buffer, out-of-range
              *  identity or version.
              */
             static uint32_t encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId,
                 bool unitCall = false, uint8_t version = ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false,
-                bool talkerSuid = false);
+                bool talkerSuid = false, bool groupCallPermission = false);
             /**
              * @brief Decodes the RPTC ACK payload. A capable payload of CONFIG_ACK_ROAMING_V1_LEN bytes, or one whose byte
              *  6 is zero (the ACK frame's trailing zero padding behind a master built before the version octet),
@@ -899,12 +938,36 @@ namespace network
              *  (written on success; true only with the roaming capable and unit call control bits also set).
              * @param[out] talkerSuid Optional flag indicating the master carries the talker SUID field on the link
              *  (written on success; true only with the roaming capable bit also set).
+             * @param[out] groupCallPermission Optional flag indicating the master writes and reads the group call
+             *  permission bits on the link (written on success; true only with the roaming capable bit also set).
              * @returns bool True if the payload is well formed (capable or not); false if empty, truncated or out of
              *  range.
              */
             static bool decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
                 bool* unitCall = nullptr, uint8_t* version = nullptr, bool* systemWuid = nullptr, bool* confirmedGroup = nullptr,
-                bool* talkerSuid = nullptr);
+                bool* talkerSuid = nullptr, bool* groupCallPermission = nullptr);
+            /**
+             * @brief Gives the SERVING_REG_RSP flags bits that state a group call permission (BACA 3.8.2.4 u-gcall).
+             * @param groupCall Group call permission (RoamGroupCall::E).
+             * @returns uint8_t ROAM_FLAG_GROUP_CALL_DENIED and ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED as the permission
+             *  requires: none for RoamGroupCall::BOTH (or an undefined value), so a message stating BOTH is byte for
+             *  byte the one sent before the attribute existed.
+             */
+            static uint8_t groupCallFlags(uint8_t groupCall);
+            /**
+             * @brief Reads the group call permission a SERVING_REG_RSP flags octet states.
+             * @param flags Flags octet.
+             * @returns uint8_t Group call permission (RoamGroupCall::E); RoamGroupCall::BOTH when neither bit is set,
+             *  which is also what an absent u-gcall means.
+             */
+            static uint8_t groupCallPermission(uint8_t flags);
+            /**
+             * @brief Tests whether a group call permission allows a group call of the given kind.
+             * @param groupCall Group call permission (RoamGroupCall::E).
+             * @param emergency Flag indicating an emergency group call.
+             * @returns bool True if the SU may initiate the call; otherwise, false.
+             */
+            static bool groupCallPermitted(uint8_t groupCall, bool emergency);
             /**
              * @brief Checks whether a ROAMING protocol version is one this build implements.
              * @param version Version from a message's common header.
@@ -1082,9 +1145,10 @@ namespace network
             static bool validAccess(uint8_t access);
             /**
              * @brief Checks a SERVING_REG_RSP flags octet (byte 20); the encoder writes and the decoder accepts only the
-             *  defined bit.
+             *  defined bits.
              * @param flags Flags octet.
-             * @returns bool True if no bit other than ROAM_FLAG_RADIO_INHIBITED is set; otherwise, false.
+             * @returns bool True if no bit other than ROAM_FLAG_RADIO_INHIBITED, ROAM_FLAG_GROUP_CALL_DENIED and
+             *  ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED is set; otherwise, false.
              */
             static bool validFlags(uint8_t flags);
         };

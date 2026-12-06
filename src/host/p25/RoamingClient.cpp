@@ -1029,6 +1029,7 @@ void RoamingClient::handleRegResponse(const RoamingMessage& msg, bool general)
             outcome = Outcome::SUCCESS;
             profile.access = msg.access;
             profile.inhibited = (msg.flags & ROAM_FLAG_RADIO_INHIBITED) != 0U;
+            profile.groupCall = P25Roaming::groupCallPermission(msg.flags);
             profile.expires = msg.expires;
             profile.hasUnitProfile = msg.hasUnitProfile;
             profile.unitProfile = msg.unitProfile;

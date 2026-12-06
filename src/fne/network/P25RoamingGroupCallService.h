@@ -230,6 +230,13 @@ namespace network
          */
         void linkDown(const P25RoamingLink& link);
         /**
+         * @brief Sets the time without voice or call control after which a serving or transit FNE drops a segment
+         *  (system.p25RoamingCallIdleTimeout). The group home decides the call's end with Tgchhangtime (BACA 6.6.7);
+         *  this timer is the other roles' safety net for a release that never arrives.
+         * @param ms Idle time in milliseconds; a value below ROAM_GRP_CALL_IDLE_TIMEOUT_MS is raised to it.
+         */
+        void setIdleTimeout(uint32_t ms);
+        /**
          * @brief Runs the timers: request repetition and timeout, setup timeout, hang time, talk spurt loss, segment
          *  idle time, late entry invitations and segment teardown when a serving RFSS deregisters or loses interest.
          * @param nowMs Current time in milliseconds.
@@ -479,6 +486,7 @@ namespace network
         std::vector<uint8_t> m_received;                //!< Message being handled, as received (empty otherwise).
         uint8_t m_receivedSubFunc;                      //!< Sub-function of m_received.
         uint64_t m_nowMs;                               //!< Time of the message or clock being handled, in milliseconds.
+        uint32_t m_idleTimeoutMs;                       //!< Idle time of a serving or transit segment, in milliseconds.
 
         /**
          * @brief Compares the precedence of two talk spurts or setups: emergency above any priority, then the priority

@@ -690,6 +690,18 @@ namespace p25
          * @returns uint8_t Deny reason (ReasonCode::DENY_*).
          */
         static uint8_t denyReasonForRelease(uint8_t reason);
+        /**
+         * @brief Gives the flags a call record keeps from a received setup or result: the host carries a unit-to-unit
+         *  call half duplex only (one SU transmits on the voice channel at a time), so the full duplex flag is never
+         *  kept, and a message that carried it is logged. A calling serving never asks for full duplex, so a result
+         *  stating it breaks the called home's choice (BACA 6.5.2.3(4)); a called serving told full duplex cannot
+         *  handle the call that way (BACA 6.5.2.4(5)), and carries it half duplex rather than claim what the site
+         *  cannot do.
+         * @param msg Received CALL_SETUP or CALL_RESULT.
+         * @param what Message named in the log.
+         * @returns uint8_t Message flags without ROAM_CALL_FLAG_FULL_DUPLEX.
+         */
+        static uint8_t halfDuplex(const network::roaming::CallMessage& msg, const char* what);
     };
 } // namespace p25
 

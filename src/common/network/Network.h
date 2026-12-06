@@ -523,6 +523,13 @@ namespace network
          */
         bool isMasterP25ConfirmedGroup() const { return m_masterP25ConfirmedGroup; }
         /**
+         * @brief Gets whether the master writes and reads the group call permission bits of the Serving Registration
+         *  Response flags octet on this link (BACA 3.8.2.4 u-gcall).
+         * @returns bool True if this peer offered P25 roaming and the master's RPTC ACK confirmed the bits; otherwise,
+         *  false.
+         */
+        bool isMasterP25GroupCallPermission() const { return m_masterP25GroupCallPermission; }
+        /**
          * @brief Gets whether the master carries the talker SUID field on this link: a talker of a third system on a
          *  group homed in another system is named in full in the packet pad of P25 messages and in GRANT_REQ bytes
          *  24 - 31.
@@ -788,6 +795,8 @@ namespace network
         std::atomic<bool> m_masterP25SystemWuid;
         /** @brief Flag indicating the master confirmed the confirmed group call procedures in the RPTC ACK. */
         std::atomic<bool> m_masterP25ConfirmedGroup;
+        /** @brief Flag indicating the master confirmed the group call permission bits in the RPTC ACK. */
+        std::atomic<bool> m_masterP25GroupCallPermission;
         /** @brief ROAMING protocol version negotiated in the RPTC ACK. */
         std::atomic<uint8_t> m_masterP25Version;
         /**
