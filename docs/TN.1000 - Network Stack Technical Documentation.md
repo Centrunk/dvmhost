@@ -1064,7 +1064,7 @@ either: 0x21 and 0x22 mean that the answering system is not the home, so the ori
 (FAILED for a unit, unreachable for a group). A home answers a unit whose RID ACL entry is disabled with
 0x18 (not authorized) and flags 0, and a unit missing from its RID ACL with 0x22; it sets flags bit 7
 (radio inhibited) on a success only for a unit it recorded radio inhibited after a Radio Inhibit was sent to
-it, until a Radio Uninhibit is sent (held in memory, lost on restart). An uninhibit stays pending until the
+it, until a Radio Uninhibit is sent (held in memory; kept across a restart only with `system.p25RoamingStateFile`). An uninhibit stays pending until the
 unit acknowledges it, and the unit is then not flagged; a success to a Serving Registration with presence
 Confirmed for a unit with a pending uninhibit is followed by a ROAM_SD_REQ r-uinh from the home FNE as
 destination home (source: the home system's General FNE address, Unit ID 0xFFFFFC) toward the serving
@@ -1074,6 +1074,13 @@ with no ROAMING message. A Serving query is answered ROAM_QUERY_RSP
 with 0x1C. A Confirmed query for a unit the serving host holds is answered first with the provisional result 0x55
 (MME_PROCESSING_HOME_QUERY) while the host checks the unit on air, then with 0x00 or 0x22 under the same transaction ID
 (see ROAM_QUERY_RSP below); a unit it does not hold is answered 0x22 at once. A DVM home never sends a Confirmed query.
+
+**Home restart.** A home FNE with `system.p25RoamingStateFile` set keeps its home location records and
+radio inhibit records across a restart (see "Home state file" in `P25 Roaming Registration.md`); nothing
+on the wire changes. A restored location record still makes the home answer a Not Confirmed
+ROAM_SERVING_REG from another serving RFSS with 0x1B, but no ROAMING message or traffic is sent toward its
+link until that link logs in again as one that may speak for the record's serving RFSS, and no Roamed
+ROAM_HOME_DEREG is sent toward a link that has not logged in since the restart.
 
 **Octet layouts of the ROAMING messages.** The tables that follow give the octet layout of every ROAMING
 message. They are written from the codec in `src/common/network/roaming` (`P25Roaming`, `P25RoamingCall`,

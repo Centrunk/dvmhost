@@ -69,6 +69,7 @@ lies inside the pool is refused.
 | `p25RoamingInhibitSystems` | absent | Other systems allowed to inhibit, uninhibit, detach, regroup individually (and cancel) and monitor this system's SUs (not radio check): a list of `netId` and `sysId` (hexadecimal) (see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). Absent refuses every other system for those functions. An entry naming this system is accepted and has no effect. Read only while roaming is available; a malformed entry, a WACN ID or System ID of 0 or out of range, a WACN ID in BEE00 - BEEFF or a system listed twice stops the FNE from starting. |
 | `p25RoamingOperatorPeers` | absent | Peer IDs (decimal) of this system's site hosts allowed to send an operator's radio inhibit or uninhibit of a roaming SU to the SU's home (see [Operator inhibit and uninhibit of a roamer](#operator-inhibit-and-uninhibit-of-a-roamer)). Absent or empty refuses every such request. Read only while roaming is available; an entry that is not a peer ID of 1 - 999999999 or a peer listed twice stops the FNE from starting. |
 | `p25RoamingConfirmedGroups` | absent | Talkgroups of this system whose calls between systems are confirmed, each a map of `talkgroup` (decimal 1 - 65535) and `setupTime` (g-ccsetupT in tenths of a second, decimal 1 - 32767; 32767 waits without limit). The group home sends the value in the group service profile it gives a serving registration (see [Confirmed group calls](#confirmed-group-calls)). Absent, or a talkgroup not listed, is setup time 0: unconfirmed, as before. Read only while roaming is available; a malformed entry or a talkgroup listed twice stops the FNE from starting. |
+| `p25RoamingStateFile` | absent | Path of the home state file that keeps this system's home location records and radio inhibit records across an FNE restart (see [Home state file](#home-state-file)). Absent or empty keeps them in memory only, as before. Read only while roaming is available. Restart required. |
 
 The three keys give three modes:
 
@@ -354,8 +355,9 @@ another link. A transit FNE whose link toward a home returns therefore restores 
 A Group SD interest registration is sent again once its group's registration has been accepted again,
 so the group home never refuses it for want of the group registration. Sends are paced at eight per
 100 ms clock, and each registration is sent again at most once per RetryTime however often the link
-flaps; a link that comes up again replaces the queue left for it. Nothing is written to disk: a
-restarted home relearns its tables from the serving side. A home that records the SU at another
+flaps; a link that comes up again replaces the queue left for it. A restarted home relearns its tables
+from the serving side; with a home state file it also starts from the location records it held (see
+[Home state file](#home-state-file)). A home that records the SU at another
 serving RFSS, or on one of its own sites, answers a Not Confirmed registration
 `MME_MUST_CONFIRM_SU_PRESENCE` and keeps its record (BACA 5.5.1(2)); the FNE that sent it again then
 releases the roamer behind it with a Roamed Home Deregistration, as a host does whose own refresh
@@ -445,6 +447,84 @@ before this change takes it as the final answer: it ends the transaction, relays
 and drops the final one, so the home only times out. Only a Confirmed query draws a provisional
 answer, and no DVM home sends one, so nothing changes between DVM systems. A host built before this
 change answers a Confirmed query `GEN_PROC_UNSUPPORTED`, as before.
+
+## Home state file
+
+With `p25RoamingStateFile` set, the home FNE keeps two of its tables across a restart: the home location
+records of its own SUs served by another RFSS (the unit, the serving RFSS, the link toward it and the
+registration's expiry) and the radio inhibit records of its own SUs (radio inhibited, or uninhibit
+pending). Absent or empty, nothing is read or written and the FNE behaves as before the key existed.
+
+**What is not kept, and why.** Everything else is rebuilt by the procedures that already run after a
+restart, and keeping it would only risk a stale copy contradicting them:
+
+- Group home records (serving RFSSs registered for this system's talkgroups): every serving FNE registers
+  its groups again when its link comes up (Resynchronization above), and BACA 5.5.1(2a)(i)(2) leaves the
+  group lifetime to local policy for timely database recovery after a home failure.
+- Served-roamer, group serving, transit and host group affiliation records (this FNE as serving or
+  transit): the sites report their roamers and affiliations again when they reconnect.
+- System WUID assignments: the sites hold the WUIDs; the start-up hold-off (60 s, see
+  [System WUIDs](#system-wuids)) lets their resynchronisation teach them to the FNE before it assigns any.
+- Open transactions, retransmission and Home Deregistration retries, kept answers, and all call state
+  (calls, segments, floors).
+- The unit service profile: it is taken from the configuration at load, as for a new registration.
+
+**Restored records.** A home location record read from the file is held *restored*. It keeps the
+unit's location: a Serving Registration with presence Not Confirmed from a different serving RFSS is
+answered `MME_MUST_CONFIRM_SU_PRESENCE` (BACA 5.5.1(2b)(i)(2)), so a serving RFSS that missed its Home
+Deregistration before the restart cannot take the unit back. Nothing is routed or sent toward its link
+until that link logs in again: a peer ID alone does not prove the far end, so the record is routed over
+the link only when the link logs in roaming capable as one that may speak for the serving RFSS (the same
+check a Serving Registration from that RFSS gets; for a site host link, the RFSS ID it logged in with). A
+link that logs in and may not carry it (another system, no roaming) drops the record. While restored it
+is not reported as a home registration to call control or supplementary data, and a Forced query is not
+sent. Any accepted Serving Registration of the unit replaces it, Not Confirmed from the same serving RFSS
+(the serving FNE's resynchronization) or Confirmed from any; the Roamed Home Deregistration toward the
+previous serving RFSS is not sent when the record replaced was restored, since its link has not logged
+in, and that serving RFSS is answered `MME_MUST_CONFIRM_SU_PRESENCE` when it registers the unit again.
+A unit registering on a home site, or one the RID ACL no longer authorizes, drops a restored record
+without a Home Deregistration for the same reason. A restored record expires at its saved expiry like
+any other record, whether or not its link ever returns.
+
+**Time.** Expiry is saved as the FNE's wall-clock time in milliseconds since the Unix epoch, the time base
+every record already uses, so a record ages across the time the FNE was down and one that lapsed meanwhile
+is not restored. An expiry later than one registration lifetime (`p25RoamingExpires`) from the load (a
+clock set back, or a file from elsewhere) is shortened to it.
+
+**Loading.** The file is untrusted input. A file that is larger than 8 MiB, has a line over 128 bytes, a
+syntax error or a field outside its width, an unknown record, a version other than 1, no header or no END
+line, an END line whose counts differ from the records read, more than 65536 records of either kind, or a
+header naming another system identity than the configured one, is rejected whole: one error is logged and
+the FNE starts with empty tables, as without the file. A record that decodes but that the configuration
+does not admit is skipped with one log line (at most eight are logged one by one; the summary counts
+all): Unit ID 0, a duplicate, a serving RFSS without a valid identity or in WACN BEE00 - BEEFF, this
+system's own RFSS behind an upstream link, peer ID 0, a unit the RID ACL does not authorize, or a
+registration already expired. A file with skipped or shortened records is written again as the tables
+then stand. Radio inhibit records are restored for any Unit ID of this system, listed in the RID ACL or
+not, as the inhibit itself is recorded.
+
+**Saving.** The records are copied under the service lock and the file is written after it is released:
+at most once every 5 s while the records change (from the 100 ms roaming clock), and at once at a clean
+shutdown. The text is written to `<path>.tmp` in the same directory, created with owner-only read and
+write permissions (a stale temporary file is removed first), and renamed over the file, so a reader sees
+the old file or the new one, never part of one. The file is not flushed to disk with `fsync`: after a
+power loss the file may be the previous one or, on some file systems, empty; an empty or partial file is
+rejected whole at the next start. A save that fails is logged once and tried again after 5 s. At most
+65536 records of each kind are written, lowest Unit ID first, with one warning. The file holds no keys,
+passwords or authentication material: unit and peer IDs, RFSS identities and expiry times only.
+
+**Format** (version 1, LF line ends, `#` comments and empty lines ignored):
+
+```text
+# DVM FNE P25 roaming home state, written by the FNE; do not edit
+DVMP25ROAMSTATE,1,<WACN ID>,<System ID>
+H,<Unit ID>,<serving WACN ID>,<serving System ID>,<serving RFSS ID>,<peer ID>,<upstream 0|1>,<expiry ms>
+I,<Unit ID>,INHIBITED|UNINHIBIT_PENDING
+END,<H record count>,<I record count>
+```
+
+Identities are hexadecimal (5, 3 and 2 digits when written); Unit IDs, peer IDs, counts and the expiry are
+decimal. The units of the `H` and `I` lines are of the system the header names.
 
 ## Admission order
 
@@ -1122,10 +1202,13 @@ uninhibit. This is the one air behavior added with roaming disabled: the uninhib
 usual two copies, at those events and at no other time. The pending state is held in the host's
 memory, only by the host that aired the command, and is lost when it restarts.
 
-**Limitation: records are held in memory only.** Radio inhibited and pending uninhibit records are lost
-when the FNE restarts. The radio itself stays inhibited (13.3.2), but the system treats it as not
-inhibited, so calls to it are attempted and go unanswered rather than refused as inhibited; a pending
-uninhibit is forgotten and is not started again. An operator uninhibit still works.
+**Restart.** Radio inhibited and pending uninhibit records survive an FNE restart only with a home
+state file (`p25RoamingStateFile`, see [Home state file](#home-state-file)); after the restart a radio
+inhibited unit is flagged again in its next registration's profile and a pending uninhibit is started
+again at the unit's next registration with presence Confirmed, exactly as before the restart. Without
+the file they are lost: the radio itself stays inhibited (13.3.2), but the system treats it as not
+inhibited, so calls to it are attempted and go unanswered rather than refused as inhibited, and a
+pending uninhibit is forgotten and not started again. An operator uninhibit still works.
 
 A home that finds its party inhibited while the setup waits for its answer cancels the setup and fails it
 with the inhibited code; once the call has been answered, it releases the call (reason "policy"). The

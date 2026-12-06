@@ -186,7 +186,7 @@ namespace network
          *  system.p25RoamingGroupCall, system.p25RoamingCallIdleTimeout and, while roaming is enabled,
          *  system.p25RoamingGroupSystems and system.p25RoamingPeerSystems.
          *  While roaming is enabled it also loads system.p25RoamingInhibitSystems, system.p25RoamingWuidStart,
-         *  system.p25RoamingWuidEnd and system.p25RoamingOperatorPeers.
+         *  system.p25RoamingWuidEnd, system.p25RoamingOperatorPeers and system.p25RoamingStateFile.
          * @param systemConf FNE system configuration node.
          * @returns RoamingConfigLoad::E Load result; roaming is enabled only on OK with enforcement on and a
          *  non-zero System ID.
@@ -378,6 +378,18 @@ namespace network
         RoamingWuidLogin::E evaluateSystemWuid(const roaming::RoamingPeerConfig& peer) const;
 
         /**
+         * @brief Gets the path of the home state file in which the FNE keeps its home location and radio inhibit
+         *  records across a restart (system.p25RoamingStateFile).
+         * @returns std::string File path, or empty when the records are held in memory only.
+         */
+        std::string stateFile() const { return m_stateFile; }
+        /**
+         * @brief Sets the path of the home state file directly (used by tests and harnesses).
+         * @param path File path (empty holds the records in memory only).
+         */
+        void setStateFile(const std::string& path) { m_stateFile = path; }
+
+        /**
          * @brief Evaluates the p25Roaming object of an RPTC configuration.
          * @param peerConfig RPTC configuration JSON.
          * @param neighbor Flag indicating the peer is a downstream FNE (expected to be another system; one offering this
@@ -436,6 +448,7 @@ namespace network
         std::vector<P25RoamingConfirmedGroup> m_confirmedGroups; //!< Groups whose roaming group calls are confirmed.
         uint32_t m_wuidStart;                           //!< First WUID of the system WUID pool (0 for none).
         uint32_t m_wuidEnd;                             //!< Last WUID of the system WUID pool (0 for none).
+        std::string m_stateFile;                        //!< Home state file path (empty for none).
 
         /**
          * @brief Parses system.p25RoamingGroupSystems: a sequence of entries, each with netId and sysId (hexadecimal

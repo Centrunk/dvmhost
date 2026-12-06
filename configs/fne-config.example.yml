@@ -597,6 +597,15 @@ system:
     # Last WUID of the system WUID pool (decimal, p25RoamingWuidStart - 16777211; higher WUIDs are reserved).
     #   The pool size limits the number of roaming SUs registered across the whole system at once.
     p25RoamingWuidEnd: 0
+    # Path of the home state file in which this FNE keeps, across a restart, where each SU of this system is
+    #   registered on another system (and through which link), and which SUs of this system are radio inhibited
+    #   or have an uninhibit pending. Absent (the default) keeps them in memory only: a restart forgets them and
+    #   the other systems register their roamers again. The FNE writes the file itself (owner-only permissions,
+    #   replaced whole, at most every 5 seconds while records change, and at a clean shutdown); it holds no keys
+    #   or passwords. At start a file that is damaged, of another version or of another system identity is
+    #   ignored whole, and records this configuration does not allow are skipped. A restored location is used
+    #   only once its link logs in again. Read only while P25 roaming is available. Restart required.
+    #p25RoamingStateFile: /var/lib/dvm/p25-roaming-state.dat
 
     # Time in seconds between pings to peers. 0 defaults to 5; values above 59 are capped at 59.
     pingTime: 5

@@ -64,7 +64,15 @@ P25RoamingService::P25RoamingService(P25RoamingServiceHost* host) :
     m_wuidBySuid(),
     m_wuidHoldStarted(false),
     m_wuidHoldStartMs(0U),
-    m_wuidHoldOver(false)
+    m_wuidHoldOver(false),
+    m_stateFileMutex(),
+    m_statePath(),
+    m_stateSerial(0U),
+    m_stateSavedSerial(0U),
+    m_stateSavedMs(0U),
+    m_stateSaveFailed(false),
+    m_stateCapWarned(false),
+    m_hasRestoredHome(false)
 {
     assert(host != nullptr);
 
@@ -198,6 +206,11 @@ bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
 
     // answers given before the far end logged in again belong to transactions it no longer holds
     m_answers.eraseLink(link.key());
+
+    // home location records restored from the home state file wait for their link to log in before anything is routed
+    if (m_hasRestoredHome) {
+        bindRestoredHomeLocked(link);
+    }
 
     // A home that restarted, or lost the link while it was down, holds nothing for the registrations it would receive
     //  over the link; they are sent again, paced on the following clocks (see resyncClock).
@@ -361,7 +374,7 @@ bool P25RoamingService::homeRecord(const SUID& suid, HomeRecord& record) const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_home.find(suid.pack());
-    if (it == m_home.end()) {
+    if (it == m_home.end() || it->second.restored) {
         return false;
     }
 
@@ -376,7 +389,7 @@ bool P25RoamingService::homeUnitServedVia(const SUID& suid, const P25RoamingLink
     std::lock_guard<std::mutex> lock(m_mutex);
     const uint64_t key = suid.pack();
     auto it = m_home.find(key);
-    if (it != m_home.end() && it->second.link == link) {
+    if (it != m_home.end() && it->second.link == link && !it->second.restored) {
         return true;
     }
 
@@ -692,6 +705,7 @@ void P25RoamingService::clock(uint64_t nowMs)
                     rec.suid.unitId);
                 m_host->eraseUnitRoute(rec.suid, rec.link);
                 it = m_home.erase(it);
+                ++m_stateSerial;
             }
             else {
                 ++it;
@@ -749,6 +763,9 @@ void P25RoamingService::clock(uint64_t nowMs)
     }
 
     runActions(actions);
+
+    // the home state file follows the tables, at most once per ROAM_STATE_SAVE_INTERVAL_MS (nothing without a file)
+    saveState(nowMs);
 }
 
 /* Sends Non-Roamed Home Deregistration for home records whose unit the RID ACL no longer authorizes, and for group home
@@ -810,6 +827,15 @@ void P25RoamingService::revalidateHomeRecords(uint64_t nowMs)
 
             const HomeRecord rec = it->second;
             m_home.erase(it);
+            ++m_stateSerial;
+
+            // a restored record's link has not logged in since the restart, so nothing is sent toward it
+            if (rec.restored) {
+                LogWarning(LOG_MASTER, "P25 ROAMING, home unit no longer authorized (%s), restored home registration dropped, suid = $%05X.$%03X.$%06X",
+                    revoke.second ? "disabled in the RID ACL" : "not in the RID ACL", rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
+                continue;
+            }
+
             LogWarning(LOG_MASTER, "P25 ROAMING, home unit no longer authorized (%s), Non-Roamed Home Deregistration, suid = $%05X.$%03X.$%06X",
                 revoke.second ? "disabled in the RID ACL" : "not in the RID ACL", rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
             sendHomeDereg(actions, rec.link, rec.suid, RoamQualifier::NON_ROAMED, nowMs);
@@ -838,6 +864,7 @@ void P25RoamingService::recordRadioInhibit(uint32_t unitId)
     auto it = m_inhibitedUnits.find(unitId);
     if (it == m_inhibitedUnits.end() || it->second != InhibitState::INHIBITED) {
         m_inhibitedUnits[unitId] = InhibitState::INHIBITED;
+        ++m_stateSerial;
         LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit radio inhibited, suid = $%05X.$%03X.$%06X", m_netId, m_sysId, unitId);
     }
 
@@ -851,6 +878,7 @@ void P25RoamingService::recordRadioUninhibit(uint32_t unitId)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_inhibitedUnits.erase(unitId) > 0U) {
+        ++m_stateSerial;
         LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit no longer radio inhibited, uninhibit acknowledged, suid = $%05X.$%03X.$%06X", m_netId,
             m_sysId, unitId);
     }
@@ -877,6 +905,7 @@ void P25RoamingService::recordRadioUninhibitPending(uint32_t unitId)
     auto it = m_inhibitedUnits.find(unitId);
     if (it == m_inhibitedUnits.end() || it->second != InhibitState::UNINHIBIT_PENDING) {
         m_inhibitedUnits[unitId] = InhibitState::UNINHIBIT_PENDING;
+        ++m_stateSerial;
         LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit radio uninhibit pending until acknowledged, suid = $%05X.$%03X.$%06X",
             m_netId, m_sysId, unitId);
     }
@@ -943,6 +972,16 @@ void P25RoamingService::localRegistration(uint32_t unitId, uint64_t nowMs)
 
         const HomeRecord rec = it->second;
         m_home.erase(it);
+        ++m_stateSerial;
+
+        // a restored record's link has not logged in since the restart, so nothing is sent toward it; the serving RFSS
+        //  that still holds the unit is answered MME_MUST_CONFIRM_SU_PRESENCE when it registers the unit again
+        if (rec.restored) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit registered on a home site, restored home registration at $%05X.$%03X RFSS $%02X dropped, suid = $%05X.$%03X.$%06X",
+                rec.serving.netId, rec.serving.sysId, rec.serving.rfssId, rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
+            return;
+        }
+
         LogInfoEx(LOG_MASTER, "P25 ROAMING, home unit registered on a home site, Roamed Home Deregistration to $%05X.$%03X RFSS $%02X, suid = $%05X.$%03X.$%06X",
             rec.serving.netId, rec.serving.sysId, rec.serving.rfssId, rec.suid.netId, rec.suid.sysId, rec.suid.unitId);
         sendHomeDereg(actions, rec.link, rec.suid, RoamQualifier::ROAMED, nowMs);
@@ -964,7 +1003,7 @@ bool P25RoamingService::forcedQuery(const SUID& suid, uint64_t nowMs)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_home.find(suid.pack());
-        if (it == m_home.end()) {
+        if (it == m_home.end() || it->second.restored) {
             return false;
         }
 
@@ -1317,6 +1356,275 @@ bool P25RoamingService::groupHomeDeregistration(const SGID& sgid, const RfssIden
     return true;
 }
 
+/* Sets the home state file. */
+
+void P25RoamingService::setStateFile(const std::string& path)
+{
+    std::lock_guard<std::mutex> fileLock(m_stateFileMutex);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_statePath = path;
+}
+
+/* Loads the home state file. */
+
+bool P25RoamingService::loadState(uint64_t nowMs)
+{
+    std::lock_guard<std::mutex> fileLock(m_stateFileMutex);
+
+    std::string path;
+    uint32_t netId = 0U;
+    uint32_t sysId = 0U;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        path = m_statePath;
+        netId = m_netId;
+        sysId = m_sysId;
+    }
+
+    if (path.empty() || netId == 0U || sysId == 0U) {
+        return false;
+    }
+
+    // the file is untrusted input: one that cannot be read or decoded is rejected whole, and nothing is restored
+    std::string text;
+    std::string error;
+    bool missing = false;
+    if (!P25RoamingStateFile::read(path, text, missing, error)) {
+        if (missing) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, home state file %s does not exist yet, starting with no home records", path.c_str());
+        }
+        else {
+            LogError(LOG_MASTER, "P25 ROAMING, home state file %s rejected, %s, starting with no home records", path.c_str(), error.c_str());
+        }
+        return false;
+    }
+
+    P25RoamingStateFile::Contents contents;
+    if (!P25RoamingStateFile::decode(text, contents, error)) {
+        LogError(LOG_MASTER, "P25 ROAMING, home state file %s rejected, %s, starting with no home records", path.c_str(), error.c_str());
+        return false;
+    }
+
+    // the configuration wins: the records of another system identity are not this home's
+    if (contents.netId != netId || contents.sysId != sysId) {
+        LogError(LOG_MASTER, "P25 ROAMING, home state file %s rejected, written by $%05X.$%03X, this system is $%05X.$%03X, starting with no home records",
+            path.c_str(), contents.netId, contents.sysId, netId, sysId);
+        return false;
+    }
+
+    // the RID ACL and the unit profile take their own locks, so they are read before the service lock
+    std::vector<bool> authorized(contents.home.size(), false);
+    std::vector<UnitProfile> profiles(contents.home.size());
+    for (size_t i = 0U; i < contents.home.size(); i++) {
+        authorized[i] = m_host->isHomeUnitAuthorized(contents.home[i].unitId);
+        profiles[i] = m_host->homeUnitProfile(contents.home[i].unitId);
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_netId != netId || m_sysId != sysId) {
+        return false;
+    }
+
+    uint32_t skipped = 0U;
+    auto skip = [&](const char* kind, uint32_t unitId, const char* reason) {
+        if (skipped < ROAM_STATE_LOG_SKIPPED) {
+            LogWarning(LOG_MASTER, "P25 ROAMING, home state file %s record skipped, suid = $%05X.$%03X.$%06X, %s", kind, netId, sysId, unitId, reason);
+        }
+        skipped++;
+    };
+
+    // A restored registration lasts no longer than one registration this home grants from now (a clock set back, or a
+    //  file from elsewhere, cannot lengthen it); the wall clock times every record, so one that lapsed while the FNE was
+    //  down is not restored.
+    const uint64_t latestExpiry = nowMs + ((uint64_t)m_expires * 1000U);
+    uint32_t restored = 0U;
+    bool shortened = false;
+    std::set<uint32_t> seen;
+    for (size_t i = 0U; i < contents.home.size(); i++) {
+        const P25RoamingStateFile::HomeEntry& e = contents.home[i];
+        SUID suid;
+        suid.netId = netId;
+        suid.sysId = sysId;
+        suid.unitId = e.unitId;
+
+        const char* reason = nullptr;
+        if (e.unitId == 0U) {
+            reason = "no unit ID";
+        }
+        else if (!seen.insert(e.unitId).second) {
+            reason = "duplicate";
+        }
+        else if (!SUID::validIdentity(e.serving.netId, e.serving.sysId)) {
+            reason = "serving RFSS has no valid identity";
+        }
+        else if (e.serving.netId >= ROAM_WACN_PROTECTED_START && e.serving.netId <= ROAM_WACN_PROTECTED_END) {
+            reason = "serving WACN in BEE00 - BEEFF";
+        }
+        else if (e.peerId == 0U) {
+            reason = "no link";
+        }
+        else if (isOwnSystem(e.serving.netId, e.serving.sysId) && e.upstream) {
+            reason = "this system's RFSS behind an upstream link";
+        }
+        else if (!authorized[i]) {
+            reason = "unit not authorized by the RID ACL";
+        }
+        else if (e.expiresAtMs <= nowMs) {
+            reason = "registration expired";
+        }
+        else if (m_home.find(suid.pack()) != m_home.end()) {
+            reason = "unit registered again since the start";
+        }
+
+        if (reason != nullptr) {
+            skip("home location", e.unitId, reason);
+            continue;
+        }
+
+        HomeRecord rec;
+        rec.suid = suid;
+        rec.serving = e.serving;
+        rec.link.peerId = e.peerId;
+        rec.link.upstream = e.upstream;
+        rec.expiresAtMs = std::min(e.expiresAtMs, latestExpiry);
+        rec.lastTxnId = 0U;
+        rec.profile = profiles[i];
+        rec.restored = true;
+        shortened = shortened || (rec.expiresAtMs != e.expiresAtMs);
+        m_home[suid.pack()] = rec;
+        m_hasRestoredHome = true;
+        restored++;
+    }
+
+    uint32_t inhibits = 0U;
+    seen.clear();
+    for (const P25RoamingStateFile::InhibitEntry& e : contents.inhibit) {
+        const char* reason = nullptr;
+        if (e.unitId == 0U) {
+            reason = "no unit ID";
+        }
+        else if (!seen.insert(e.unitId).second) {
+            reason = "duplicate";
+        }
+        else if (m_inhibitedUnits.find(e.unitId) != m_inhibitedUnits.end()) {
+            reason = "inhibit or uninhibit recorded again since the start";
+        }
+
+        if (reason != nullptr) {
+            skip("radio inhibit", e.unitId, reason);
+            continue;
+        }
+
+        m_inhibitedUnits[e.unitId] = e.uninhibitPending ? InhibitState::UNINHIBIT_PENDING : InhibitState::INHIBITED;
+        inhibits++;
+    }
+
+    // a link already up when the file is loaded settles its records now, as it would have when it came up
+    if (m_hasRestoredHome) {
+        std::vector<P25RoamingLink> up;
+        for (const auto& entry : m_links) {
+            up.push_back(entry.second.link);
+        }
+
+        for (const P25RoamingLink& link : up) {
+            bindRestoredHomeLocked(link);
+        }
+    }
+
+    // a file that held records not restored, or restored differently, is written again as the tables now stand
+    if (skipped > 0U || shortened) {
+        ++m_stateSerial;
+    }
+
+    LogInfoEx(LOG_MASTER, "P25 ROAMING, home state file %s loaded, %u home location and %u radio inhibit records restored, %u skipped",
+        path.c_str(), restored, inhibits, skipped);
+    return true;
+}
+
+/* Saves the home state file. */
+
+bool P25RoamingService::saveState(uint64_t nowMs, bool force)
+{
+    std::lock_guard<std::mutex> fileLock(m_stateFileMutex);
+
+    P25RoamingStateFile::Contents contents;
+    std::string path;
+    uint64_t serial = 0U;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_statePath.empty() || m_netId == 0U || m_sysId == 0U || m_stateSerial == m_stateSavedSerial) {
+            return false;
+        }
+
+        if (!force && nowMs >= m_stateSavedMs && nowMs - m_stateSavedMs < ROAM_STATE_SAVE_INTERVAL_MS) {
+            return false;
+        }
+
+        // only the records are copied under the lock; encoding and the disk write happen after it is released
+        contents.netId = m_netId;
+        contents.sysId = m_sysId;
+        contents.home.reserve(m_home.size());
+        for (const auto& entry : m_home) {
+            const HomeRecord& rec = entry.second;
+            P25RoamingStateFile::HomeEntry e;
+            e.unitId = rec.suid.unitId;
+            e.serving = rec.serving;
+            e.peerId = rec.link.peerId;
+            e.upstream = rec.link.upstream;
+            e.expiresAtMs = rec.expiresAtMs;
+            contents.home.push_back(e);
+        }
+
+        contents.inhibit.reserve(m_inhibitedUnits.size());
+        for (const auto& entry : m_inhibitedUnits) {
+            P25RoamingStateFile::InhibitEntry e;
+            e.unitId = entry.first;
+            e.uninhibitPending = (entry.second == InhibitState::UNINHIBIT_PENDING);
+            contents.inhibit.push_back(e);
+        }
+
+        serial = m_stateSerial;
+        m_stateSavedMs = nowMs;
+        path = m_statePath;
+    }
+
+    // lowest Unit ID first, so the file is the same for the same tables and a capped save keeps the same units
+    std::sort(contents.home.begin(), contents.home.end(),
+        [](const P25RoamingStateFile::HomeEntry& a, const P25RoamingStateFile::HomeEntry& b) { return a.unitId < b.unitId; });
+    const bool capped = contents.home.size() > ROAM_STATE_MAX_RECORDS || contents.inhibit.size() > ROAM_STATE_MAX_RECORDS;
+    const size_t homeCount = contents.home.size();
+    const size_t inhibitCount = contents.inhibit.size();
+
+    std::string error;
+    const bool ok = P25RoamingStateFile::write(path, P25RoamingStateFile::encode(contents), error);
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (capped && !m_stateCapWarned) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, home state file %s holds only the first %u of %u home location and %u radio inhibit records",
+            path.c_str(), ROAM_STATE_MAX_RECORDS, (uint32_t)homeCount, (uint32_t)inhibitCount);
+    }
+
+    m_stateCapWarned = capped;
+    if (ok) {
+        m_stateSavedSerial = serial;
+        if (m_stateSaveFailed) {
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, home state file %s saved again", path.c_str());
+        }
+
+        m_stateSaveFailed = false;
+    }
+    else {
+        if (!m_stateSaveFailed) {
+            LogError(LOG_MASTER, "P25 ROAMING, home state file %s not saved, %s; tried again in %us", path.c_str(), error.c_str(),
+                (uint32_t)(ROAM_STATE_SAVE_INTERVAL_MS / 1000U));
+        }
+
+        m_stateSaveFailed = true;
+    }
+
+    return ok;
+}
+
 // ---------------------------------------------------------------------------
 //  Private Class Members
 // ---------------------------------------------------------------------------
@@ -1326,6 +1634,66 @@ bool P25RoamingService::groupHomeDeregistration(const SGID& sgid, const RfssIden
 bool P25RoamingService::isOwnSystem(uint32_t netId, uint32_t sysId) const
 {
     return m_netId != 0U && m_sysId != 0U && netId == m_netId && sysId == m_sysId;
+}
+
+/* Checks whether a link that is up may carry a home location record of a serving RFSS. */
+
+bool P25RoamingService::homeLinkAdmitsLocked(const P25RoamingLink& link, const RfssIdentity& serving) const
+{
+    // the same admission a Serving Registration of the serving RFSS gets on the link (see admitRfssClaimLocked())
+    if (!linkMaySpeakForLocked(link, serving.netId, serving.sysId)) {
+        return false;
+    }
+
+    auto it = m_links.find(link.key());
+    return it != m_links.end() && (it->second.fne || it->second.rfssId == serving.rfssId);
+}
+
+/* Settles the restored home location records naming a link that came up. */
+
+void P25RoamingService::bindRestoredHomeLocked(const P25RoamingLink& link)
+{
+    uint32_t bound = 0U;
+    uint32_t dropped = 0U;
+    uint32_t remaining = 0U;
+    for (auto it = m_home.begin(); it != m_home.end();) {
+        HomeRecord& rec = it->second;
+        if (!rec.restored) {
+            ++it;
+            continue;
+        }
+
+        if (!(rec.link == link)) {
+            remaining++;
+            ++it;
+            continue;
+        }
+
+        // A peer ID is no proof of the far end: a record is routed over the link only when the link is up as one that
+        //  may speak for the serving RFSS it names, as that RFSS's registration would have to be.
+        if (homeLinkAdmitsLocked(link, rec.serving)) {
+            rec.restored = false;
+            m_host->setUnitRoute(rec.suid, link);
+            bound++;
+            ++it;
+        }
+        else {
+            it = m_home.erase(it);
+            ++m_stateSerial;
+            dropped++;
+        }
+    }
+
+    if (bound > 0U) {
+        LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u link up, %u restored home registrations routed over it", linkName(link), link.peerId, bound);
+    }
+
+    if (dropped > 0U) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, %s %u link up but may not speak for the serving RFSS, %u restored home registrations dropped",
+            linkName(link), link.peerId, dropped);
+    }
+
+    m_hasRestoredHome = (remaining > 0U);
 }
 
 /* Checks whether a link's far end is an FNE. */
@@ -2000,8 +2368,8 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
     const bool inhibited = inhibitRec != m_inhibitedUnits.end() && inhibitRec->second == InhibitState::INHIBITED;
     const bool uninhibitPending = inhibitRec != m_inhibitedUnits.end() && inhibitRec->second == InhibitState::UNINHIBIT_PENDING;
 
-    // a duplicate of an accepted request gets the same answer and changes nothing
-    if (existing != m_home.end() && existing->second.lastTxnId == msg.txnId && existing->second.link == ingress) {
+    // a duplicate of an accepted request gets the same answer and changes nothing (a restored record answers none)
+    if (existing != m_home.end() && !existing->second.restored && existing->second.lastTxnId == msg.txnId && existing->second.link == ingress) {
         LogInfoEx(LOG_MASTER, "P25 ROAMING, %s %u duplicate Serving Registration, suid = $%05X.$%03X.$%06X, txnId = %08X, answered SUCCESS",
             linkName(ingress), ingress.peerId, msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.txnId);
         queueSend(actions, ingress, successResponse(msg, ingress, profile, inhibited));
@@ -2061,6 +2429,7 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
     rec.lastTxnId = msg.txnId;
     rec.profile = profile;
     m_home[key] = rec;
+    ++m_stateSerial;
 
     LogInfoEx(LOG_MASTER, "P25 ROAMING, Serving Registration accepted, suid = $%05X.$%03X.$%06X, serving = $%05X.$%03X RFSS $%02X, txnId = %08X, expires = %us%s",
         msg.suid.netId, msg.suid.sysId, msg.suid.unitId, msg.serving.netId, msg.serving.sysId, msg.serving.rfssId, msg.txnId, m_expires,
@@ -2081,7 +2450,9 @@ void P25RoamingService::handleHomeServingReg(ActionList& actions, const P25Roami
     // previous serving RFSS only when it sits behind a different link. When both sit behind the same link, the
     // success and a Home Deregistration would share that link and could arrive in either order (UDP), so the
     // downstream FNE whose served-roamer record changes link deregisters the previous RFSS instead (handleResponse).
-    if (hadPrevious && previous.link != ingress) {
+    // A restored record's link has not logged in since the restart, so nothing is sent toward it; the previous serving
+    //  RFSS, if it still holds the unit, is answered MME_MUST_CONFIRM_SU_PRESENCE when it registers the unit again.
+    if (hadPrevious && previous.link != ingress && !previous.restored) {
         sendHomeDereg(actions, previous.link, msg.suid, RoamQualifier::ROAMED, nowMs);
     }
 
@@ -2118,6 +2489,7 @@ void P25RoamingService::handleHomeServingDereg(ActionList& actions, const P25Roa
 
     const HomeRecord rec = it->second;
     m_home.erase(it);
+    ++m_stateSerial;
 
     m_host->eraseUnitRoute(rec.suid, rec.link);
     queueReply(actions, ingress, msg, RoamResult::SUCCESS);

@@ -306,6 +306,14 @@ void TrafficNetwork::setP25RoamingConfig(const P25RoamingConfig& config)
     // the working unit IDs of roaming units, assigned here for every site host that negotiates it
     m_roaming->setWuidPool(config.wuidStart(), config.wuidEnd());
 
+    // the home location and radio inhibit records of this system's units survive a restart only with a state file;
+    //  without one (or without roaming) no file is read or written
+    m_roaming->setStateFile(config.enabled() ? config.stateFile() : std::string());
+    if (config.enabled() && !config.stateFile().empty()) {
+        const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        m_roaming->loadState(now);
+    }
+
     // radio inhibit and uninhibit of this system's units requested from another system
     m_roamingSuppData->setInhibitSystems(config.inhibitSystems());
 
@@ -1382,6 +1390,12 @@ void TrafficNetwork::close()
 
     m_maintainenceTimer.stop();
     m_updateLookupTimer.stop();
+
+    // a clean shutdown writes the home state file as the tables stand (nothing without a file or a change)
+    if (m_roamingConfig.enabled()) {
+        const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        m_roaming->saveState(now, true);
+    }
 
     // stop thread pool
     m_threadPool.stop();
