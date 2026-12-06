@@ -8,11 +8,15 @@
  *
  */
 #include "fne/network/P25RoamingConfig.h"
+#include "common/network/roaming/P25RoamingCall.h"
+#include "common/network/roaming/P25RoamingGroupCall.h"
 
 using namespace network;
 using namespace network::roaming;
 
+#include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cstdlib>
 
 // ---------------------------------------------------------------------------
@@ -27,6 +31,7 @@ P25RoamingConfig::P25RoamingConfig() :
     m_netId(0U),
     m_sysId(0U),
     m_expires(ROAM_DEFAULT_EXPIRES),
+    m_callIdleTimeout(ROAM_CALL_IDLE_TIMEOUT_MS / 1000U),
     m_groupSystems(),
     m_unitProfile(),
     m_peerSystems(),
@@ -40,7 +45,8 @@ P25RoamingConfig::P25RoamingConfig() :
 }
 
 /* Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId, system.p25RoamingExpires,
-   system.p25RoamingUnitCall, system.p25RoamingUnitSecure, system.p25RoamingGroupSystems and
+   system.p25RoamingUnitCall, system.p25RoamingUnitSecure, system.p25RoamingGroupCall,
+   system.p25RoamingCallIdleTimeout, system.p25RoamingGroupSystems and
    system.p25RoamingPeerSystems; and system.p25RoamingInhibitSystems, system.p25RoamingWuidStart,
    system.p25RoamingWuidEnd, system.p25RoamingOperatorPeers and system.p25RoamingConfirmedGroups. */
 
@@ -69,6 +75,20 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
 
     m_unitProfile.unitCall = (uint8_t)unitCall;
     m_unitProfile.secure = systemConf["p25RoamingUnitSecure"].as<bool>(false);
+
+    // u-gcall absent means both emergency and non-emergency group calls (BACA 3.8.2.4), so the default changes nothing
+    const uint32_t groupCall = systemConf["p25RoamingGroupCall"].as<uint32_t>(RoamGroupCall::BOTH);
+    if (groupCall > RoamGroupCall::BOTH) {
+        return RoamingConfigLoad::GROUP_CALL_INVALID;
+    }
+
+    m_unitProfile.groupCall = (uint8_t)groupCall;
+
+    // the idle safety net of the roles that do not decide a call's end can only be lengthened
+    m_callIdleTimeout = ROAM_CALL_IDLE_TIMEOUT_MS / 1000U;
+    if (!setCallIdleTimeout(systemConf["p25RoamingCallIdleTimeout"].as<uint32_t>(ROAM_CALL_IDLE_TIMEOUT_MS / 1000U))) {
+        return RoamingConfigLoad::CALL_IDLE_TIMEOUT_INVALID;
+    }
 
     const bool enforce = systemConf["systemIdentityEnforcement"].as<bool>(false);
     const std::string netText = systemConf["p25NetId"].as<std::string>("");
@@ -187,6 +207,22 @@ bool P25RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
     m_netId = netId;
     m_sysId = sysId;
     m_enabled = true;
+    return true;
+}
+
+/* Sets the call idle time directly. */
+
+bool P25RoamingConfig::setCallIdleTimeout(uint32_t seconds)
+{
+    // Never shorter than 4 x Theartbeat at its default (BACA 7.9.10, Annex B), the time after which another RFSS may
+    //  end a segment it hears nothing on, which is also longer than the default hang times the deciding roles use; the
+    //  upper limit keeps the time in milliseconds within 32 bits.
+    const uint32_t minimum = std::max(ROAM_CALL_IDLE_TIMEOUT_MS, ROAM_GRP_CALL_IDLE_TIMEOUT_MS) / 1000U;
+    if (seconds < minimum || seconds > (UINT32_MAX / 1000U)) {
+        return false;
+    }
+
+    m_callIdleTimeout = seconds;
     return true;
 }
 
@@ -366,11 +402,11 @@ RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, 
 /* Builds the RPTC ACK payload. */
 
 uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused, uint8_t version, bool systemWuid,
-    bool confirmedGroup, bool talkerSuid) const
+    bool confirmedGroup, bool talkerSuid, bool groupCallPermission) const
 {
     const bool capable = m_enabled && !refused;
     return P25Roaming::encodeConfigAck(payload, payloadLen, capable, m_netId, m_sysId, capable, version, capable && systemWuid,
-        capable && confirmedGroup, capable && talkerSuid);
+        capable && confirmedGroup, capable && talkerSuid, capable && groupCallPermission);
 }
 
 /* Sets the system WUID pool directly. */

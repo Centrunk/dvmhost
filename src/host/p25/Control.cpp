@@ -4712,12 +4712,21 @@ bool Control::isRFVoiceNetworkAddressable(uint32_t srcId, uint32_t dstId, bool g
 
 /* Tests whether voice from RF that holds no grant may be granted only on request through roaming call control. */
 
-bool Control::isRFRoamingGrantRequired(uint32_t srcId, uint32_t dstId, bool group) const
+bool Control::isRFRoamingGrantRequired(uint32_t srcId, uint32_t dstId, bool group, bool emergency) const
 {
     // a pool WUID is a roaming SU only while it is registered here
     network::roaming::SUID suid;
     if (m_wuidLookup->isPoolWuid(srcId) && !roamingSource(srcId, suid)) {
         return true;
+    }
+
+    // a roamer may initiate only the group calls its home's u-gcall names (BACA 3.8.2.4); its request for any other
+    //  is denied, so its voice takes no grant without one
+    if (group && roamingSource(srcId, suid)) {
+        RoamingClient::Profile profile;
+        if (m_roamingClient->roamerProfile(suid, profile) && !network::roaming::P25Roaming::groupCallPermitted(profile.groupCall, emergency)) {
+            return true;
+        }
     }
 
     if (group) {

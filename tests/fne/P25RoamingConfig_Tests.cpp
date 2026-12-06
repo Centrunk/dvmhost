@@ -152,3 +152,56 @@ TEST_CASE("FNE P25 roaming configuration reads the unit-to-unit permission from 
     REQUIRE(loadYaml(base, config) == RoamingConfigLoad::OK);
     CHECK_FALSE(config.unitProfile().secure);
 }
+
+TEST_CASE("FNE P25 roaming configuration reads the group call permission and rejects an invalid one", "[p25][fne][roaming][config][yaml][gcall]")
+{
+    P25RoamingConfig config;
+    const std::string base = "systemIdentityEnforcement: true\np25NetId: \"DEE00\"\np25SysId: \"13B\"\n";
+
+    // absent is both permissions, which is also BACA's absent u-gcall
+    REQUIRE(loadYaml(base, config) == RoamingConfigLoad::OK);
+    CHECK(config.unitProfile().groupCall == RoamGroupCall::BOTH);
+
+    const uint8_t values[] = { RoamGroupCall::NONE, RoamGroupCall::NON_EMERGENCY, RoamGroupCall::EMERGENCY, RoamGroupCall::BOTH };
+    for (const uint8_t value : values) {
+        INFO("p25RoamingGroupCall = " << static_cast<uint32_t>(value));
+        REQUIRE(loadYaml(base + "p25RoamingGroupCall: " + std::to_string(value) + "\n", config) == RoamingConfigLoad::OK);
+        CHECK(config.unitProfile().groupCall == value);
+    }
+
+    // one past the highest stops the FNE from starting, with or without an identity
+    CHECK(loadYaml(base + "p25RoamingGroupCall: 4\n", config) == RoamingConfigLoad::GROUP_CALL_INVALID);
+    CHECK_FALSE(config.enabled());
+    CHECK(loadYaml("p25RoamingGroupCall: 255\n", config) == RoamingConfigLoad::GROUP_CALL_INVALID);
+}
+
+TEST_CASE("FNE P25 roaming configuration reads the call idle timeout and never lets it shorten", "[p25][fne][roaming][config][yaml][idle]")
+{
+    P25RoamingConfig config;
+    const std::string base = "systemIdentityEnforcement: true\np25NetId: \"DEE00\"\np25SysId: \"13B\"\n";
+
+    // absent keeps the 40 second timer of earlier builds
+    REQUIRE(loadYaml(base, config) == RoamingConfigLoad::OK);
+    CHECK(config.callIdleTimeout() == 40U);
+
+    // the minimum, a longer value and the largest value whose milliseconds fit 32 bits are taken
+    for (const uint32_t value : { 40U, 41U, 600U, 4294967U }) {
+        INFO("p25RoamingCallIdleTimeout = " << value);
+        REQUIRE(loadYaml(base + "p25RoamingCallIdleTimeout: " + std::to_string(value) + "\n", config) == RoamingConfigLoad::OK);
+        CHECK(config.callIdleTimeout() == value);
+    }
+
+    // one below the minimum, zero and one past the largest stop the FNE from starting
+    for (const uint32_t value : { 39U, 0U, 4294968U }) {
+        INFO("p25RoamingCallIdleTimeout = " << value);
+        CHECK(loadYaml(base + "p25RoamingCallIdleTimeout: " + std::to_string(value) + "\n", config) == RoamingConfigLoad::CALL_IDLE_TIMEOUT_INVALID);
+    }
+
+    // a reload without the key returns to the default; the setter refuses the same values and keeps the last good one
+    REQUIRE(loadYaml(base + "p25RoamingCallIdleTimeout: 90\n", config) == RoamingConfigLoad::OK);
+    REQUIRE(loadYaml(base, config) == RoamingConfigLoad::OK);
+    CHECK(config.callIdleTimeout() == 40U);
+    CHECK(config.setCallIdleTimeout(120U));
+    CHECK_FALSE(config.setCallIdleTimeout(39U));
+    CHECK(config.callIdleTimeout() == 120U);
+}

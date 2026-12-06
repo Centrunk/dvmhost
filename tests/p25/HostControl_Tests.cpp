@@ -13114,3 +13114,152 @@ TEST_CASE("P25 roaming Confirmed query checks the roamer's presence on air", "[p
         CHECK(drainExtFunctionAMBTs(*harness.m_control).empty());
     }
 }
+
+TEST_CASE("P25 roamer's group call permission from its home is enforced on air and on its voice", "[p25][host][roaming][group][gcall]")
+{
+    using namespace network::roaming;
+    using namespace p25::defines;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    std::vector<std::vector<uint8_t>> tsbks;
+    std::vector<ExtGroupAffRsp> rsps;
+    prepareGroupMobility(harness);
+
+    // registers roamer $BB800.$002.1001 with the given SERVING_REG_RSP flags and affiliates it to local group 500
+    auto roamer = [&](uint8_t flags) {
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        buildUnitRegRequest(0xBB800U, 0x002U, 1001U, raw);
+        REQUIRE(HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw));
+        drainTSBKs(*harness.m_control);
+        answerServingRegistration(harness, RoamResult::SUCCESS, RoamAccess::FULL, flags);
+        drainTSBKs(*harness.m_control);
+        const uint32_t wuid = 9000000U;
+        abbreviatedGroupAff(harness, wuid, 0x001U, 500U, tsbks, rsps);
+        REQUIRE(HostTestHooks::p25IsGroupAff(*harness.m_control, wuid, 500U));
+        return wuid;
+    };
+
+    SECTION("Non_Emergency_Denied_Emergency_Permitted") {
+        // u-gcall 2 (emergency only) arrives as bit 6 of the flags octet
+        const uint32_t wuid = roamer(ROAM_FLAG_GROUP_CALL_DENIED);
+        p25::RoamingClient::Profile held;
+        REQUIRE(HostTestHooks::p25RoamingClient(*harness.m_control)->roamerProfile(SUID{ 0xBB800U, 0x002U, 1001U }, held));
+        CHECK(held.groupCall == RoamGroupCall::EMERGENCY);
+
+        // OSP_DENY_RSP: LB 1, P 0, opcode $27 | MFID $00 | AIV 0 (no additional information), service type $00
+        //  (GRP_V_REQ) | reason $11 | additional information 0 | target address (the roamer's WUID) $895440; the same
+        //  form the access and inhibit checks air
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        buildGroupVoiceRequest(wuid, 500U, false, false, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        REQUIRE(deny != nullptr);
+        const uint8_t expected[10U] = { 0xA7U, 0x00U, 0x00U, 0x11U, 0x00U, 0x00U, 0x00U, 0x89U, 0x54U, 0x40U };
+        for (uint32_t i = 0U; i < 10U; i++) {
+            INFO("octet " << i);
+            CHECK((*deny)[i] == expected[i]);
+        }
+        CHECK(edac::CRC::checkCCITT162(deny->data(), P25_TSBK_LENGTH_BYTES));
+        CHECK(findTSBK(tsbks, TSBKO::IOSP_GRP_VCH) == nullptr);
+
+        // its ungranted voice takes no self-grant; an emergency talk spurt passes this check
+        CHECK(HostTestHooks::p25RFRoamingGrantRequired(*harness.m_control, wuid, 500U, true, false));
+        CHECK_FALSE(HostTestHooks::p25RFRoamingGrantRequired(*harness.m_control, wuid, 500U, true, true));
+
+        CHECK(groupVoiceDenyReason(harness, wuid, 500U, true, false) != ReasonCode::DENY_REQ_UNIT_NOT_AUTH);
+    }
+
+    SECTION("Emergency_Denied") {
+        const uint32_t wuid = roamer(ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED);
+        CHECK(groupVoiceDenyReason(harness, wuid, 500U, true, false) == ReasonCode::DENY_REQ_UNIT_NOT_AUTH);
+        CHECK(groupVoiceDenyReason(harness, wuid, 500U, false, false) != ReasonCode::DENY_REQ_UNIT_NOT_AUTH);
+        CHECK(HostTestHooks::p25RFRoamingGrantRequired(*harness.m_control, wuid, 500U, true, true));
+        CHECK_FALSE(HostTestHooks::p25RFRoamingGrantRequired(*harness.m_control, wuid, 500U, true, false));
+    }
+
+    SECTION("Absent_Permission_Changes_Nothing") {
+        // no bits (an older home, or u-gcall 3) leave both kinds of group call to the roamer as before
+        const uint32_t wuid = roamer(0x00U);
+        CHECK(groupVoiceDenyReason(harness, wuid, 500U, false, false) != ReasonCode::DENY_REQ_UNIT_NOT_AUTH);
+        CHECK(groupVoiceDenyReason(harness, wuid, 500U, true, false) != ReasonCode::DENY_REQ_UNIT_NOT_AUTH);
+        CHECK_FALSE(HostTestHooks::p25RFRoamingGrantRequired(*harness.m_control, wuid, 500U, true, false));
+        CHECK_FALSE(HostTestHooks::p25RFRoamingGrantRequired(*harness.m_control, wuid, 500U, true, true));
+    }
+
+    SECTION("Unit_To_Unit_Is_Not_Affected") {
+        const uint32_t wuid = roamer(ROAM_FLAG_GROUP_CALL_DENIED | ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED);
+        CHECK(groupVoiceDenyReason(harness, wuid, 500U, false, false) == ReasonCode::DENY_REQ_UNIT_NOT_AUTH);
+        uint8_t raw[P25_TSBK_LENGTH_BYTES];
+        buildUUVchRequest(wuid, 1002U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* deny = findTSBK(tsbks, TSBKO::OSP_DENY_RSP);
+        CHECK((deny == nullptr || (*deny)[3U] != ReasonCode::DENY_REQ_UNIT_NOT_AUTH));
+    }
+}
+
+TEST_CASE("P25 host carries a roaming unit call half duplex whatever the call control states", "[p25][host][roaming][u2u][unitcall][duplex]")
+{
+    using namespace p25::defines;
+    using namespace network::roaming;
+
+    const TSBKSiteDataGuard siteDataGuard;
+    P25HostHarness harness(true, true, 0U, 1U, false, false, true);
+    prepareUnitCall(harness);
+    const uint32_t roamerA = registerRoamerOf(harness, 0x002U, 1002U);
+    REQUIRE(roamerA == 9000000U);
+    const SUID own = { 0xBB800U, 0x001U, 1001U };
+    const SUID far = { 0xBB800U, 0x003U, 3000U };
+    uint8_t raw[P25_TSBK_LENGTH_BYTES];
+
+    SECTION("Calling_Serving_Given_Full_Duplex_Keeps_Half_Duplex") {
+        // a calling serving never asks for full duplex (the request's service options carry no duplex bit here)
+        buildUUVchRequest(roamerA, 1001U, raw);
+        HostTestHooks::p25ProcessRawTSBK(*harness.m_control, raw);
+        drainTSBKs(*harness.m_control);
+        const CallMessage setup = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_SETUP);
+        CHECK((setup.flags & ROAM_CALL_FLAG_FULL_DUPLEX) == 0U);
+
+        // a result stating full duplex anyway is carried half duplex: the grant's service options (octet 2) keep the
+        //  duplex bit ($20) clear and the confirm does not state it
+        CallMessage result = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        result.result = CallResult::SUCCESS;
+        result.flags = ROAM_CALL_FLAG_RF_AVAILABLE | ROAM_CALL_FLAG_FULL_DUPLEX;
+        result.initialTx = CallInitialTx::CALLING;
+        injectCall(harness, result);
+
+        const std::vector<std::vector<uint8_t>> tsbks = drainTSBKs(*harness.m_control);
+        const std::vector<uint8_t>* grant = findTSBK(tsbks, TSBKO::IOSP_UU_VCH);
+        REQUIRE(grant != nullptr);
+        CHECK(((*grant)[2U] & 0x20U) == 0U);
+        CHECK(getUint24(grant->data(), 7U) == roamerA);
+        const CallMessage confirm = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        CHECK((confirm.flags & ROAM_CALL_FLAG_FULL_DUPLEX) == 0U);
+        CHECK((confirm.flags & ROAM_CALL_FLAG_RF_AVAILABLE) != 0U);
+    }
+
+    SECTION("Called_Serving_Told_Full_Duplex_Answers_And_Grants_Half_Duplex") {
+        CallMessage setup = calledServingSetup(far, own, true);
+        setup.flags |= ROAM_CALL_FLAG_FULL_DUPLEX;
+        injectCall(harness, setup);
+
+        const CallMessage result = lastCallWrite(harness, network::NET_SUBFUNC::ROAM_CALL_RESULT);
+        REQUIRE(result.result == CallResult::SUCCESS);
+        CHECK((result.flags & ROAM_CALL_FLAG_FULL_DUPLEX) == 0U);
+
+        CallMessage confirm = onSegment(setup, network::NET_SUBFUNC::ROAM_CALL_CONFIRM);
+        confirm.flags = ROAM_CALL_FLAG_RF_AVAILABLE;
+        injectCall(harness, confirm);
+
+        // the extended grant (the caller has no address here) carries the service options in AMBT field 8
+        p25::data::DataHeader header;
+        uint8_t userData[P25_MAX_PDU_BLOCKS * P25_PDU_CONFIRMED_LENGTH_BYTES + 2U];
+        ::memset(userData, 0x00U, sizeof(userData));
+        REQUIRE(drainForPDU(*harness.m_control, header, userData));
+        CHECK(header.getAMBTOpcode() == TSBKO::IOSP_UU_VCH);
+        CHECK((header.getAMBTField8() & 0x20U) == 0U);
+        CHECK(getUint24(userData, 7U) == 1001U);
+    }
+}

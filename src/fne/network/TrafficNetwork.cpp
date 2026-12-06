@@ -311,6 +311,10 @@ void TrafficNetwork::setP25RoamingConfig(const P25RoamingConfig& config)
 
     // this system's site hosts allowed to originate an operator's radio inhibit or uninhibit of a roaming unit
     m_roamingSuppData->setOperatorPeers(config.operatorPeers());
+
+    // the idle safety net of the call roles that do not decide a call's end
+    m_roamingCall->setIdleTimeout(config.callIdleTimeout() * 1000U);
+    m_roamingGroupCall->setIdleTimeout(config.callIdleTimeout() * 1000U);
 }
 
 /* Helper to set configuration options. */
@@ -2419,7 +2423,7 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
         if (active) {
             // a refused claim (a system another link holds, or one pinned to downstream peers) is logged by the service
             m_roaming->linkUp(link, true, true, peer->getMasterP25NetId(), peer->getMasterP25SysId(), peer->isMasterP25UnitCall(),
-                peer->getMasterP25Version(), false, peer->isMasterP25ConfirmedGroup());
+                peer->getMasterP25Version(), false, peer->isMasterP25ConfirmedGroup(), 1U, peer->isMasterP25GroupCallPermission());
         }
         else {
             roamingLinkDown(link);

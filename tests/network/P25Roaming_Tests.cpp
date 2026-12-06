@@ -263,7 +263,8 @@ TEST_CASE("P25 roaming message codec", "[p25][network][roaming][codec]")
             CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bad.data(), (uint32_t)bad.size(), msg) == RoamDecode::OUT_OF_RANGE);
         }
 
-        for (uint8_t flags : { 0x01U, 0x40U, 0x81U }) {
+        // bits 4 - 0 are reserved; bits 7 - 5 are radio inhibited and the group call permission
+        for (uint8_t flags : { 0x01U, 0x10U, 0x81U }) {
             INFO("flags " << (uint32_t)flags);
             const std::vector<uint8_t> bad = bytes({ HDR, SUID_BYTES, { 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x01U, flags } });
             CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bad.data(), (uint32_t)bad.size(), msg) == RoamDecode::OUT_OF_RANGE);
@@ -1332,9 +1333,9 @@ TEST_CASE("P25 roaming presence, unit Home Deregistration qualifier, interested,
         msg.access = 0xFFU;
         CHECK(encoded(msg).empty());
 
-        // any reserved flag bit (6 - 0) is refused on encode, alone or beside bit 7, as it is rejected on decode
+        // any reserved flag bit (4 - 0) is refused on encode, alone or beside bits 7 - 5, as it is rejected on decode
         msg.access = RoamAccess::FULL;
-        for (uint8_t flags : { (uint8_t)0x40U, (uint8_t)0x01U, (uint8_t)0xC0U, (uint8_t)0xFFU }) {
+        for (uint8_t flags : { (uint8_t)0x10U, (uint8_t)0x01U, (uint8_t)0xF0U, (uint8_t)0xFFU }) {
             INFO("flags " << (uint32_t)flags);
             const std::vector<uint8_t> bad = bytesOf({ 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x01U, flags });
             CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bad.data(), (uint32_t)bad.size(), out) == RoamDecode::OUT_OF_RANGE);
@@ -1351,7 +1352,7 @@ TEST_CASE("P25 roaming presence, unit Home Deregistration qualifier, interested,
         msg.access = 0x03U;
         CHECK(encoded(msg).empty());
         msg.access = RoamAccess::FULL;
-        msg.flags = 0x40U;
+        msg.flags = 0x10U;
         CHECK(encoded(msg).empty());
     }
 
@@ -1463,5 +1464,185 @@ TEST_CASE("P25 roaming talker SUID field and its RPTC ACK bit", "[network][roami
         // a master that is not capable sends the one byte form whatever is asked
         REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), false, 0xDEE00U, 0x13BU, false, 1U, false, false, true) == 1U);
         CHECK(payload[0U] == 0x80U);
+    }
+}
+
+TEST_CASE("P25 roaming group call permission in the serving registration response", "[p25][network][roaming][codec][gcall]")
+{
+    // a successful 21-byte SERVING_REG_RSP built by hand: header, SUID, result 0, expires 18000 ($00004650), access 1
+    //  (full) and the flags octet; bit 7 radio inhibited, bit 6 no non-emergency group calls, bit 5 no emergency group
+    //  calls, bits 4 - 0 reserved
+    auto response = [](uint8_t flags) {
+        return bytes({ HDR, SUID_BYTES, { 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x01U, flags } });
+    };
+    auto message = []() {
+        RoamingMessage msg = baseMessage(NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+        msg.result = RoamResult::SUCCESS;
+        msg.expires = 18000U;
+        msg.access = RoamAccess::FULL;
+        return msg;
+    };
+
+    SECTION("Known_Answer_Flags") {
+        // u-gcall 3 (both) leaves the octet clear, so the response is the one sent before the attribute was carried
+        struct Vector { uint8_t groupCall; bool inhibited; uint8_t flags; };
+        const Vector vectors[] = {
+            { RoamGroupCall::BOTH, false, 0x00U },
+            { RoamGroupCall::EMERGENCY, false, 0x40U },
+            { RoamGroupCall::NON_EMERGENCY, false, 0x20U },
+            { RoamGroupCall::NONE, false, 0x60U },
+            { RoamGroupCall::NONE, true, 0xE0U },
+            { RoamGroupCall::EMERGENCY, true, 0xC0U }
+        };
+
+        for (const Vector& v : vectors) {
+            INFO("groupCall " << (uint32_t)v.groupCall << " inhibited " << v.inhibited);
+            RoamingMessage msg = message();
+            msg.flags = (uint8_t)((v.inhibited ? ROAM_FLAG_RADIO_INHIBITED : 0U) | P25Roaming::groupCallFlags(v.groupCall));
+            const std::vector<uint8_t> expected = response(v.flags);
+            CHECK(encodeMessage(msg) == expected);
+
+            RoamingMessage out;
+            REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, expected.data(), (uint32_t)expected.size(), out) == RoamDecode::OK);
+            CHECK(P25Roaming::groupCallPermission(out.flags) == v.groupCall);
+            CHECK(((out.flags & ROAM_FLAG_RADIO_INHIBITED) != 0U) == v.inhibited);
+        }
+    }
+
+    SECTION("Profile_Form_Carries_The_Same_Octet") {
+        // 27-byte form: u-ucall 3, u-upri 0, u-dup 0, u-sec 0, u-availcheck 3, u-prefsetup 0 after the flags octet
+        RoamingMessage msg = message();
+        msg.hasUnitProfile = true;
+        msg.unitProfile.unitCall = RoamUnitCall::BOTH;
+        msg.unitProfile.groupCall = RoamGroupCall::NON_EMERGENCY;
+        msg.flags = P25Roaming::groupCallFlags(msg.unitProfile.groupCall);
+        const std::vector<uint8_t> expected = bytes({ HDR, SUID_BYTES, { 0x00U, 0x00U, 0x00U, 0x46U, 0x50U, 0x01U, 0x20U },
+            { 0x03U, 0x00U, 0x00U, 0x00U, 0x03U, 0x00U } });
+        CHECK(encodeMessage(msg) == expected);
+
+        RoamingMessage out;
+        REQUIRE(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, expected.data(), (uint32_t)expected.size(), out) == RoamDecode::OK);
+        CHECK(out.hasUnitProfile);
+        CHECK(P25Roaming::groupCallPermission(out.flags) == RoamGroupCall::NON_EMERGENCY);
+        // the profile octets do not carry u-gcall; the decoded profile holds the absent value
+        CHECK(out.unitProfile.groupCall == RoamGroupCall::BOTH);
+    }
+
+    SECTION("Reserved_Bits_Still_Refused") {
+        for (uint8_t flags : { (uint8_t)0x10U, (uint8_t)0x01U, (uint8_t)0x7FU, (uint8_t)0xF1U }) {
+            INFO("flags " << (uint32_t)flags);
+            const std::vector<uint8_t> bad = response(flags);
+            RoamingMessage out;
+            CHECK(P25Roaming::decode(NET_SUBFUNC::ROAM_SERVING_REG_RSP, bad.data(), (uint32_t)bad.size(), out) == RoamDecode::OUT_OF_RANGE);
+            RoamingMessage msg = message();
+            msg.flags = flags;
+            CHECK(encodeMessage(msg).empty());
+        }
+
+        // a profile stating an undefined u-gcall is refused by the encoder, as every other out-of-range attribute is
+        RoamingMessage msg = message();
+        msg.hasUnitProfile = true;
+        msg.unitProfile.groupCall = 4U;
+        CHECK(encodeMessage(msg).empty());
+    }
+
+    SECTION("Permission_Helpers") {
+        CHECK(P25Roaming::groupCallFlags(RoamGroupCall::BOTH) == 0x00U);
+        CHECK(P25Roaming::groupCallFlags(4U) == 0x00U);
+        CHECK(P25Roaming::groupCallFlags(0xFFU) == 0x00U);
+        CHECK(P25Roaming::groupCallPermission(0x00U) == RoamGroupCall::BOTH);
+        CHECK(P25Roaming::groupCallPermission(0x80U) == RoamGroupCall::BOTH);
+
+        CHECK(P25Roaming::groupCallPermitted(RoamGroupCall::BOTH, false));
+        CHECK(P25Roaming::groupCallPermitted(RoamGroupCall::BOTH, true));
+        CHECK(P25Roaming::groupCallPermitted(RoamGroupCall::NON_EMERGENCY, false));
+        CHECK_FALSE(P25Roaming::groupCallPermitted(RoamGroupCall::NON_EMERGENCY, true));
+        CHECK_FALSE(P25Roaming::groupCallPermitted(RoamGroupCall::EMERGENCY, false));
+        CHECK(P25Roaming::groupCallPermitted(RoamGroupCall::EMERGENCY, true));
+        CHECK_FALSE(P25Roaming::groupCallPermitted(RoamGroupCall::NONE, false));
+        CHECK_FALSE(P25Roaming::groupCallPermitted(RoamGroupCall::NONE, true));
+    }
+
+    SECTION("RPTC_ACK_Bit_1") {
+        // flags: alt diag port, roaming capable, group call permission = $C2; WACN $DEE00, System $13B, version 1
+        const uint8_t expected[7U] = { 0xC2U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
+        uint8_t payload[7U];
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, false, 1U, false, false, false, true) == 7U);
+        CHECK(::memcmp(payload, expected, sizeof(expected)) == 0);
+
+        bool capable = false;
+        uint32_t netId = 0U;
+        uint32_t sysId = 0U;
+        bool talkerSuid = true;
+        bool groupCallPermission = false;
+        REQUIRE(P25Roaming::decodeConfigAck(expected, sizeof(expected), capable, netId, sysId, nullptr, nullptr, nullptr, nullptr,
+            &talkerSuid, &groupCallPermission));
+        CHECK(capable);
+        CHECK(groupCallPermission);
+        CHECK_FALSE(talkerSuid);
+
+        // every capability together: alt diag, capable, unit call, system WUID, confirmed group, talker SUID, group call
+        //  permission = $FE
+        const uint8_t all[7U] = { 0xFEU, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), true, 0xDEE00U, 0x13BU, true, 1U, true, true, true, true) == 7U);
+        CHECK(::memcmp(payload, all, sizeof(all)) == 0);
+
+        // without the bit (an older master), from a master that is not capable, and from a 6-byte payload, none
+        const uint8_t without[7U] = { 0xC4U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U };
+        groupCallPermission = true;
+        REQUIRE(P25Roaming::decodeConfigAck(without, sizeof(without), capable, netId, sysId, nullptr, nullptr, nullptr, nullptr, nullptr,
+            &groupCallPermission));
+        CHECK_FALSE(groupCallPermission);
+        const uint8_t legacy[1U] = { 0x82U };
+        groupCallPermission = true;
+        REQUIRE(P25Roaming::decodeConfigAck(legacy, sizeof(legacy), capable, netId, sysId, nullptr, nullptr, nullptr, nullptr, nullptr,
+            &groupCallPermission));
+        CHECK_FALSE(capable);
+        CHECK_FALSE(groupCallPermission);
+        const uint8_t v1[6U] = { 0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU };
+        groupCallPermission = true;
+        REQUIRE(P25Roaming::decodeConfigAck(v1, sizeof(v1), capable, netId, sysId, nullptr, nullptr, nullptr, nullptr, nullptr,
+            &groupCallPermission));
+        CHECK_FALSE(groupCallPermission);
+
+        // the master never answers the bit when not capable
+        REQUIRE(P25Roaming::encodeConfigAck(payload, sizeof(payload), false, 0xDEE00U, 0x13BU, false, 1U, false, false, false, true) == 1U);
+        CHECK(payload[0U] == CONFIG_ACK_ALT_DIAG_PORT);
+    }
+
+    SECTION("RPTC_JSON_Member") {
+        // a roaming object offers the bits; an identity-only object does not
+        json::object roam = P25Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U);
+        REQUIRE(roam.find("groupCallPermission") != roam.end());
+        CHECK(roam["groupCallPermission"].get<uint32_t>() == ROAM_CONFIG_GROUP_CALL_PERMISSION_VERSION);
+        json::object identityOnly = P25Roaming::buildConfig(0xDEE00U, 0x13BU, 0x01U, false);
+        CHECK(identityOnly.find("groupCallPermission") == identityOnly.end());
+
+        json::object config = json::object();
+        config["p25Roaming"].set<json::object>(roam);
+        RoamingPeerConfig built;
+        REQUIRE(P25Roaming::parseConfig(config, built));
+        CHECK(built.groupCallPermission);
+
+        // an older peer's object (no member) offers nothing; a later version is an offer; a non-number is refused, and
+        //  an identity-only object offers nothing whatever it carries
+        struct Case { const char* text; bool parsed; bool offered; };
+        const Case cases[] = {
+            { "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1 }}", true, false },
+            { "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"groupCallPermission\": 0 }}", true, false },
+            { "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"groupCallPermission\": 2 }}", true, true },
+            { "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 1, \"groupCallPermission\": \"1\" }}", false, false },
+            { "{\"p25Roaming\": { \"version\": 1, \"netId\": 912896, \"sysId\": 315, \"roaming\": false, \"groupCallPermission\": 1 }}", true, false }
+        };
+        for (const Case& c : cases) {
+            INFO(c.text);
+            json::value v;
+            REQUIRE(json::parse(v, std::string(c.text)).empty());
+            RoamingPeerConfig peer;
+            CHECK(P25Roaming::parseConfig(v.get<json::object>(), peer) == c.parsed);
+            if (c.parsed) {
+                CHECK(peer.groupCallPermission == c.offered);
+            }
+        }
     }
 }

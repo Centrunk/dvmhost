@@ -835,6 +835,16 @@ Two further login keys belong to roaming:
   higher with both pool members non-zero offers it. Older peers read neither the members nor bit 4, so
   an older host behind a newer master, and a newer host behind an older master or one without a pool,
   negotiate nothing new.
+- `"groupCallPermission": 1` inside `p25Roaming` offers the group call permission bits (u-gcall) of
+  `ROAM_SERVING_REG_RSP` flags (bits 6 and 5, below). Every peer that offers roaming adds it (a host
+  with its roaming offer, an FNE toward its upstream master); an identity-only offer (`"roaming": false`)
+  does not. The master sets RPTC ACK payload byte 0 bit 1 (`0x02`) with bit 6 toward a peer that
+  offered it; a link carries the bits only when the peer offered the member and the ACK carries bits 6
+  and 1. Absent means no offer; a present member must be a number (otherwise the whole object is
+  ignored), and `1` or higher offers it. Example: flags `0xC2` (alt diag port, roaming capable, group
+  call permission), `0xFE` with every capability. Older peers neither send the member nor read bit 1,
+  and the master never sends them the bits (an FNE relaying a response toward such a link clears
+  them), so they keep receiving the octet they did before.
 - `"p25HomeIdentity": true` (top level of the RPTC configuration) is sent by every current host. It says
   the host understands parties named by home identity (`NET_CTRL_SRC_SUID`, `NET_CTRL_DST_SUID`, and
   `GRANT_REQ`/`GRANT_REL` bytes 4-8) without negotiating roaming. An FNE with P25 roaming available
@@ -1259,12 +1269,19 @@ the system WUID, home to serving:
 | 14 | 1 | Result | mobility result code (below); not range-checked |
 | 15-18 | 4 | Expires | home registration lifetime in seconds; meaningful with result 0x00, not checked by the codec |
 | 19 | 1 | Access | 0 none, 1 full, 2 emergency only; any other value is rejected on decode and refused on encode |
-| 20 | 1 | Flags | bit 7 (`0x80`, `ROAM_FLAG_RADIO_INHIBITED`) radio inhibited; bits 6-0 are reserved, rejected on decode and refused on encode if set |
+| 20 | 1 | Flags | bit 7 (`0x80`, `ROAM_FLAG_RADIO_INHIBITED`) radio inhibited; bit 6 (`0x40`, `ROAM_FLAG_GROUP_CALL_DENIED`) non-emergency group calls not permitted; bit 5 (`0x20`, `ROAM_FLAG_EMERGENCY_GROUP_CALL_DENIED`) emergency group calls not permitted; bits 6 and 5 are sent only on a link that negotiated them (RPTC ACK bit 1) and are clear for u-gcall 3 (both permitted); bits 4-0 are reserved, rejected on decode and refused on encode if set |
 | 21-26 | 6 | Unit service profile | 27- and 30-octet forms only; result must be 0x00 |
 | 21-23 or 27-29 | 3 | System WUID | 24- and 30-octet forms only (always the last three octets); result must be 0x00: the WUID the FNE assigned the unit for the whole system, 0 when the pool has none free; above $FFFFFB rejected |
 
 The 24- and 30-octet forms are sent only by an FNE to its own site host on a link that negotiated system
 WUIDs.
+
+Bits 6 and 5 carry u-gcall (TIA-102.BACA-B 3.8.2.4) as denials, so an absent u-gcall and the value 3
+(both) are the same octet: u-gcall 0 none = `0x60`, 1 non-emergency only = `0x20`, 2 emergency only =
+`0x40`, 3 both = `0x00`, ORed with bit 7. They travel in the flags octet of every form and are not one
+of the six profile octets. Known answer (header `01 08 12 34 56 78`, SUID $DEE00.$911.$0F4240, result
+0, expires 18000, access full, u-gcall 1): `01 08 12 34 56 78 | 0D EE 00 09 11 0F 42 40 | 00 | 00 00
+46 50 | 01 | 20`.
 
 ROAM_SERVING_DEREG (0x02), 20 octets, serving to home:
 
@@ -1520,7 +1537,10 @@ match on that link.
 | `0x7F` | (reserved) | confirm flags: zero on transmit, message rejected if set |
 
 Result flags use bits 7 (RF available), 6 (full duplex) and 5 (protected); a setup uses bits 7 to 3 as
-listed. The `0x80` of a setup is `ROAM_CALL_FLAG_DIRECT` and the `0x80` of a result or confirm is
+listed. A host carries unit-to-unit calls half duplex only: it never sets bit 6 in a setup or result, and
+a setup or result it receives with bit 6 set is carried half duplex (logged), so its confirm and its
+answer never state full duplex. An FNE called home sets bit 6 in a result only when the setup asked for
+full duplex and the called unit's u-dup is full. The `0x80` of a setup is `ROAM_CALL_FLAG_DIRECT` and the `0x80` of a result or confirm is
 `ROAM_CALL_FLAG_RF_AVAILABLE`.
 
 Call enumerations. Target Role (CALL_SETUP octet 32):

@@ -58,8 +58,11 @@ namespace network
                                                         //!<  fail
             INVALID_OPERATOR_PEERS = 10U,               //!< P25 roaming enabled with a malformed p25RoamingOperatorPeers
                                                         //!<  entry; startup must fail
-            INVALID_CONFIRMED_GROUPS = 11U              //!< P25 roaming enabled with a malformed p25RoamingConfirmedGroups
+            INVALID_CONFIRMED_GROUPS = 11U,             //!< P25 roaming enabled with a malformed p25RoamingConfirmedGroups
                                                         //!<  entry; startup must fail
+            GROUP_CALL_INVALID = 12U,                   //!< p25RoamingGroupCall outside 0 - 3; startup must fail
+            CALL_IDLE_TIMEOUT_INVALID = 13U             //!< p25RoamingCallIdleTimeout below the default (40 seconds) or
+                                                        //!<  above 4294967 seconds; startup must fail
         };
     }
 
@@ -179,8 +182,9 @@ namespace network
 
         /**
          * @brief Loads system.systemIdentityEnforcement, system.p25NetId, system.p25SysId,
-         *  system.p25RoamingExpires, system.p25RoamingUnitCall, system.p25RoamingUnitSecure and, while roaming is
-         *  enabled, system.p25RoamingGroupSystems and system.p25RoamingPeerSystems.
+         *  system.p25RoamingExpires, system.p25RoamingUnitCall, system.p25RoamingUnitSecure,
+         *  system.p25RoamingGroupCall, system.p25RoamingCallIdleTimeout and, while roaming is enabled,
+         *  system.p25RoamingGroupSystems and system.p25RoamingPeerSystems.
          *  While roaming is enabled it also loads system.p25RoamingInhibitSystems, system.p25RoamingWuidStart,
          *  system.p25RoamingWuidEnd and system.p25RoamingOperatorPeers.
          * @param systemConf FNE system configuration node.
@@ -224,6 +228,20 @@ namespace network
          */
         uint32_t expires() const { return m_expires; }
         /**
+         * @brief Gets the time without voice or call control after which a role that does not decide a roaming call's
+         *  end drops its part of the call: a serving or transit FNE of a group call, and every role of a unit-to-unit
+         *  call but the called home (system.p25RoamingCallIdleTimeout). It is a safety net for a lost release, never
+         *  shorter than the default, which is 4 x Theartbeat (BACA 7.9.10, Annex B).
+         * @returns uint32_t Idle time in seconds.
+         */
+        uint32_t callIdleTimeout() const { return m_callIdleTimeout; }
+        /**
+         * @brief Sets the call idle time directly (used by tests and harnesses); applies the same validation as load().
+         * @param seconds Idle time in seconds.
+         * @returns bool True if the value was taken; otherwise, false (the previous value is kept).
+         */
+        bool setCallIdleTimeout(uint32_t seconds);
+        /**
          * @brief Gets the other systems allowed to register this system's talkgroups (empty denies every system).
          * @returns const std::vector<P25RoamingGroupSystem>& Allowed serving systems.
          */
@@ -258,8 +276,9 @@ namespace network
          */
         bool systemPinned(uint32_t netId, uint32_t sysId) const;
         /**
-         * @brief Gets the unit-to-unit service profile this home states for its units (BACA 3.8.2): u-ucall from
-         *  p25RoamingUnitCall, u-sec from p25RoamingUnitSecure, BACA's absent values for the other attributes.
+         * @brief Gets the unit service profile this home states for its units (BACA 3.8.2): u-ucall from
+         *  p25RoamingUnitCall, u-sec from p25RoamingUnitSecure, u-gcall from p25RoamingGroupCall, BACA's absent
+         *  values for the other attributes.
          * @returns const roaming::UnitProfile& Unit service profile.
          */
         const roaming::UnitProfile& unitProfile() const { return m_unitProfile; }
@@ -383,11 +402,14 @@ namespace network
          *  peer gets the bytes it got before.
          * @param talkerSuid Flag indicating the peer offered the talker SUID field ("p25TalkerSuid": true), which this
          *  build carries whenever it answers capable; it answers bit 2 only to a peer that offered it.
+         * @param groupCallPermission Flag indicating the peer offered the group call permission bits
+         *  ("groupCallPermission": 1), which this build writes and reads whenever it answers capable; it answers bit 1
+         *  only to a peer that offered them.
          * @returns uint32_t Payload length (1 or roaming::CONFIG_ACK_ROAMING_LEN), or 0 on a short buffer.
          */
         uint32_t buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused = false,
             uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false,
-            bool talkerSuid = false) const;
+            bool talkerSuid = false, bool groupCallPermission = false) const;
 
         /**
          * @brief Parses a hexadecimal identity string (optional 0x prefix, hex digits only).
@@ -404,6 +426,8 @@ namespace network
         uint32_t m_netId;
         uint32_t m_sysId;
         uint32_t m_expires;
+        uint32_t m_callIdleTimeout;                     //!< Call idle time of the roles that do not decide a call's end, in
+                                                        //!<  seconds.
         std::vector<P25RoamingGroupSystem> m_groupSystems;
         roaming::UnitProfile m_unitProfile;
         std::vector<P25RoamingPeerSystem> m_peerSystems;   //!< Downstream FNE peers pinned to one system each.

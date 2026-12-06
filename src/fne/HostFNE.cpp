@@ -701,6 +701,12 @@ bool HostFNE::createMasterNetwork()
     case network::RoamingConfigLoad::UNIT_CALL_INVALID:
         identityError = "system.p25RoamingUnitCall must be 0 (none), 1 (receive), 2 (initiate) or 3 (both)";
         break;
+    case network::RoamingConfigLoad::GROUP_CALL_INVALID:
+        identityError = "system.p25RoamingGroupCall must be 0 (none), 1 (non-emergency), 2 (emergency) or 3 (both)";
+        break;
+    case network::RoamingConfigLoad::CALL_IDLE_TIMEOUT_INVALID:
+        identityError = "system.p25RoamingCallIdleTimeout must be 40 - 4294967 seconds";
+        break;
     case network::RoamingConfigLoad::IDENTITY_IGNORED:
         LogWarning(LOG_HOST, "system.p25NetId and system.p25SysId are ignored while system.systemIdentityEnforcement is off");
         break;
@@ -767,6 +773,8 @@ bool HostFNE::createMasterNetwork()
         }
         LogInfo("    P25 Roaming Unit-to-Unit Permission (u-ucall): %u", roamingConfig.unitProfile().unitCall);
         LogInfo("    P25 Roaming Unit Secure Capable (u-sec): %s", roamingConfig.unitProfile().secure ? "yes" : "no");
+        LogInfo("    P25 Roaming Group Call Permission (u-gcall): %u", roamingConfig.unitProfile().groupCall);
+        LogInfo("    P25 Roaming Call Idle Timeout: %us", roamingConfig.callIdleTimeout());
 
         // unit-to-unit voice between systems is delivered to a site by private call routing; without it a call
         // is set up and granted but its voice never reaches the site

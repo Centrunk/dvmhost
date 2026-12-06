@@ -539,6 +539,22 @@ system:
     #   calls (u-sec). A call asking for protected audio to an SU without this capability is refused.
     #   Restart required.
     p25RoamingUnitSecure: false
+    # Group call permission (u-gcall, TIA-102.BACA-B 3.8.2.4) this system states for its SUs roaming on other
+    #   systems: 0 = none, 1 = non-emergency group calls only, 2 = emergency group calls only, 3 = both. The home
+    #   sends it in the Serving Registration response to a serving system that negotiated it; a serving DVM host
+    #   denies a roamer's group voice request the value does not permit ("requesting unit not authorized") and
+    #   takes no group voice from it without a grant. A serving system that did not negotiate it treats every
+    #   roamer as 3. Valid range 0 - 3; another value stops the FNE from starting. 3 (the default) leaves group
+    #   calls of roaming SUs as they were. Restart required.
+    p25RoamingGroupCall: 3
+    # Time in seconds a roaming unit-to-unit call or group call segment at this FNE is kept while nothing at all
+    #   is heard for it, where another system owns its teardown (the called home system of a unit-to-unit call,
+    #   the group home of a group call). It is a safety net for a lost release, standing in for the four missed
+    #   heartbeats after which TIA-102.BACA-B lets an RFSS end a call; it never ends a call whose owner still
+    #   holds it within that time. Raise it when a peer system keeps a longer hang time than 40 seconds. Valid
+    #   range 40 - 4294967; another value stops the FNE from starting. 40 (the default) is the time of earlier
+    #   builds. The hang time this FNE applies as the owner of a call is not changed by it. Restart required.
+    p25RoamingCallIdleTimeout: 40
     # Other P25 systems allowed to inhibit, uninhibit, detach, regroup individually (and cancel the regroup)
     #   and monitor this system's SUs (the radio inhibit, radio uninhibit, radio detach, individual regroup,
     #   individual regroup cancel and radio unit monitor supplementary data functions; radio check is not

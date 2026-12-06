@@ -1122,14 +1122,16 @@ namespace p25
         /**
          * @brief Tests whether voice from RF that holds no grant may be granted only on request through roaming call
          *  control, never by a legacy self-grant: voice on a group homed in another system (whose home holds the
-         *  floor), unit-to-unit voice to a roaming SU or a unit of another system, or voice from a pool WUID that
-         *  names no roaming SU registered here.
+         *  floor), unit-to-unit voice to a roaming SU or a unit of another system, voice from a pool WUID that
+         *  names no roaming SU registered here, or group voice from a roaming SU whose home does not permit it that
+         *  kind of group call (u-gcall), whose request is denied.
          * @param srcId On-air source address.
          * @param dstId On-air destination address.
          * @param group Flag indicating group voice.
+         * @param emergency Flag indicating the voice is an emergency call.
          * @returns bool True if the voice requires a grant from a request; otherwise, false.
          */
-        bool isRFRoamingGrantRequired(uint32_t srcId, uint32_t dstId, bool group) const;
+        bool isRFRoamingGrantRequired(uint32_t srcId, uint32_t dstId, bool group, bool emergency = false) const;
         /**
          * @brief Names a grant demand for voice from RF for the network: a group homed in another system by its home
          *  identity.

@@ -64,6 +64,8 @@ lies inside the pool is refused.
 | `p25RoamingPeerSystems` | absent | FNE links pinned to the one other system each may claim: a list of `peerId` (decimal) with `netId` and `sysId` (hexadecimal), an optional `upstream` (`true` when `peerId` is this FNE's own peer ID on an upstream connection in `peers`, default `false`, a downstream peer) and an optional `behind` list of `netId` and `sysId` naming the other systems reachable through that link (see [FNE system identity](#fne-system-identity-system)). A pinned peer claiming another system, or an unpinned peer claiming a pinned system, logs in without roaming (1 byte RPTC ACK) and one warning names the peer and the system it claimed (for a pinned peer also the system it is pinned to); an upstream master is held to its entry the same way. Absent pins nothing and lists nothing behind any link. Read only while roaming is available; a malformed entry, a WACN ID in BEE00 - BEEFF (pinned or behind), this system's own identity (pinned or behind), a peer ID listed twice in one direction or a system listed twice behind one link stops the FNE from starting. |
 | `p25RoamingUnitCall` | `0` | Unit-to-unit permission (u-ucall) stated for this system's roaming SUs: `0` none, `1` receive, `2` initiate, `3` both. Another value stops the FNE from starting. |
 | `p25RoamingUnitSecure` | `false` | This system's roaming SUs can take protected unit-to-unit calls (u-sec). |
+| `p25RoamingGroupCall` | `3` | Group call permission (u-gcall) stated for this system's roaming SUs: `0` none, `1` non-emergency only, `2` emergency only, `3` both. Another value stops the FNE from starting. |
+| `p25RoamingCallIdleTimeout` | `40` | Seconds a roaming unit-to-unit call or group call segment is kept with nothing heard for it where another system owns its teardown. `40` - `4294967`; another value stops the FNE from starting. |
 | `p25RoamingInhibitSystems` | absent | Other systems allowed to inhibit, uninhibit, detach, regroup individually (and cancel) and monitor this system's SUs (not radio check): a list of `netId` and `sysId` (hexadecimal) (see [Radio inhibit and uninhibit between systems](#radio-inhibit-and-uninhibit-between-systems)). Absent refuses every other system for those functions. An entry naming this system is accepted and has no effect. Read only while roaming is available; a malformed entry, a WACN ID or System ID of 0 or out of range, a WACN ID in BEE00 - BEEFF or a system listed twice stops the FNE from starting. |
 | `p25RoamingOperatorPeers` | absent | Peer IDs (decimal) of this system's site hosts allowed to send an operator's radio inhibit or uninhibit of a roaming SU to the SU's home (see [Operator inhibit and uninhibit of a roamer](#operator-inhibit-and-uninhibit-of-a-roamer)). Absent or empty refuses every such request. Read only while roaming is available; an entry that is not a peer ID of 1 - 999999999 or a peer listed twice stops the FNE from starting. |
 | `p25RoamingConfirmedGroups` | absent | Talkgroups of this system whose calls between systems are confirmed, each a map of `talkgroup` (decimal 1 - 65535) and `setupTime` (g-ccsetupT in tenths of a second, decimal 1 - 32767; 32767 waits without limit). The group home sends the value in the group service profile it gives a serving registration (see [Confirmed group calls](#confirmed-group-calls)). Absent, or a talkgroup not listed, is setup time 0: unconfirmed, as before. Read only while roaming is available; a malformed entry or a talkgroup listed twice stops the FNE from starting. |
@@ -411,8 +413,8 @@ new message and get every check a new message gets (a transit FNE's link rule in
 answers and messages awaiting acknowledgement are bounded (32768 entries at an FNE, 1024 at a host),
 expire after 32 s and the transaction time, and are discarded when their link goes down. When every copy is lost the timers
 end the call or answer the requester exactly as before: call setup 32 s, group call setup 5 s, the
-supplementary data end-to-end timers, and the call idle timer of 40 s for a call whose every release
-copy was lost. Host group affiliation reports repeat every 60 s.
+supplementary data end-to-end timers, and the call idle timer (`p25RoamingCallIdleTimeout`, 40 s by
+default) for a call whose every release copy was lost. Host group affiliation reports repeat every 60 s.
 
 **Older peers.** Mobility and supplementary data add nothing on the wire, so a peer without this
 change interoperates. Call control adds the two release acknowledgements (`0x47`, `0x59`) and the
@@ -1006,7 +1008,24 @@ A home that answers a Serving Registration with success sends the SU's unit prof
 negotiated unit call control: u-ucall (`p25RoamingUnitCall`), u-upri (absent), u-dup (half
 duplex), u-sec (`p25RoamingUnitSecure`), u-availcheck (both) and u-prefsetup (availability check).
 The extended response is 27 bytes; the 21-byte form carries no profile and is still accepted. A
-roamer without a profile, or with u-ucall `0`, has no unit-to-unit service. The octet layout of the
+roamer without a profile, or with u-ucall `0`, has no unit-to-unit service.
+
+u-gcall (`p25RoamingGroupCall`, TIA-102.BACA-B 3.8.2.4) travels in the response's flags octet, in
+either form, as two denial bits: bit 6 "non-emergency group calls not permitted" and bit 5
+"emergency group calls not permitted". The default (`3`, both permitted) leaves both clear, so the
+response is the one sent before. The bits are negotiated separately: a peer adds
+`"groupCallPermission": 1` to its RPTC `p25Roaming` object and the master sets bit `0x02` in the
+configuration ACK. An FNE sends the bits only toward a link that negotiated them and clears them when
+it relays the response toward one that did not; an older peer would reject the octet. A serving
+host without them (or behind an FNE without them) reads both permitted, as for an absent u-gcall.
+
+A serving host enforces u-gcall on air: a roamer's group voice request (`GRP_V_REQ`) of a kind its
+home does not permit is denied with reason `$11` ("requesting unit not authorized", TIA-102.AABC-E),
+the reason the host already airs for a roamer its home inhibited or restricted, since the home has not
+authorized the unit for that service; no reason in the table names a call type. Its group voice
+without a grant takes no self-grant either. An emergency request is checked against the emergency
+permission. Talk spurts on a group call already granted to another unit are not checked again, and
+the FNE does not check u-gcall itself. The octet layout of the
 response and of the profile is in [TN.1000](TN.1000%20-%20Network%20Stack%20Technical%20Documentation.md).
 
 Unit call control is negotiated at login: a peer adds `"unitCall": 1` to its RPTC `p25Roaming`
@@ -1118,7 +1137,7 @@ unit.
 | Setup | 32 s | No answer releases the call with reason "no response"; progress restarts it. |
 | Confirm | 32 s | A success not confirmed in time releases the call. |
 | Tu2uhangtime | 30 s | At the called home, restarted by voice; expiry releases the call. |
-| Idle | 40 s | At the other roles, restarted by voice. |
+| Idle | 40 s (`p25RoamingCallIdleTimeout`) | At the other roles, restarted by voice; never below 40 s. |
 
 Two setups between the same pair collide: emergency wins, then the higher priority, then the
 greater calling SUID; the loser receives `VCE_COLLIDING_CALL`. In-call roaming segments never
@@ -1300,9 +1319,19 @@ carries no voice to that peer.
 
 Host limitations:
 
-- Half duplex only: full duplex is never requested and a full duplex result is cleared, because the
-  host's voice path runs half duplex calls only. The service options of the trunking blocks do carry a
-  duplex bit (TIA-102.AABC-E service options, bit 5); the host airs it clear.
+- Half duplex only, which is the conformant outcome for this site. The host's voice path runs half duplex
+  calls only: a voice channel has one inbound frequency, and RF voice and network voice on it exclude each
+  other, so both SUs cannot transmit at once. The trunking blocks' service options carry a duplex bit
+  (TIA-102.AABC-E service options, bit 5); the host airs it clear in every grant and does not read it
+  from a request. As calling serving the host states half duplex in its setup (u-dup half or an absent
+  value both give half duplex at a home, TIA-102.BACA-B 3.8.5.4 and Table 33). A called home answers
+  half duplex for a DVM roamer, whose u-dup is half. As called serving, a setup that states full duplex
+  is answered and granted half duplex with a warning, and a result stating full duplex at the calling
+  serving is kept half duplex the same way: the call record, the result and the confirm never state
+  full duplex. That one case deviates: TIA-102.BACA-B 6.5.2.4 (5) expects a called serving that
+  cannot carry the duplex the called home chose to refuse the call, but defines no result code for it,
+  so the host carries the call half duplex instead of refusing it. A DVM called home chooses full
+  duplex only for a unit with u-dup full, which a DVM home never states.
 - An own unit roaming in another system is not reachable from the local path; calls between two
   own units never use call control.
 - In-call roaming brings the SU onto the call by an ordinary unit-to-unit grant after the confirm;
@@ -1416,7 +1445,11 @@ deny reason and release values are in
 - PTT starts and voice from the home are delivered to this FNE's host peers that reported the
   group, and to their voice channels.
 - A segment ends when the registration goes away, no host holds the group, or it is idle for
-  40 s. Only one local talk spurt per group is set up at a time.
+  `p25RoamingCallIdleTimeout` (40 s by default, never less). The group home owns the call's teardown
+  (Tgchhangtime); the idle timer only covers a lost release, so set it above a peer home's longer hang
+  time. A setup of the segment the FNE already holds, arriving as a new message (not a copy answered
+  from the kept answers), restarts it, as a re-INVITE keeps a session (TIA-102.BACA-B 6.6.4). Only one
+  local talk spurt per group is set up at a time.
 
 ### Transit
 
@@ -1733,13 +1766,13 @@ Limitations:
 
 | Item | TIA-102.BACA-B | Behavior instead |
 | --- | --- | --- |
-| Heartbeat | 7.8.1, 7.9.10 | No heartbeat; segments idle for 40 s (four heartbeat periods) end. |
+| Heartbeat | 7.8.1, 7.9.10 | No heartbeat; calls and segments idle for `p25RoamingCallIdleTimeout` (40 s, four heartbeat periods, by default) end. |
 | Mute and unmute | 7.9.8, 7.9.9 | Not supported. |
 | Losing audio | 7.9.1 | Voice before the grant is dropped, not kept. |
 | Re-checking RF at later requests | 6.6.1.3.1 (4) | A permitted choice: once a confirmed call has granted a talk spurt, later requests are decided at once. |
 | Queued response at an authoritative home site | 6.6.1.1 | A control channel that grants on its own grants before the FNE sees the talker; the talker is held at the FNE with its voice dropped, but no `QUE_RSP` is aired. |
 | Re-INVITE from the home, crossing re-INVITEs | 6.6.3.2, 6.6.3.3 | SIP dialog mechanics: only the serving sends a modification, and the sequence number orders crossing copies; the home never modifies, so the 491 backoff and the INVITE-over-re-INVITE rule have nothing to act on. |
-| Tgchconfirmsip | 6.6.4 | SIP and RTP session mechanics (a Type 2 SDP when no RTP session exists); not run, and the 40 s idle timer ends segments. |
+| Tgchconfirmsip | 6.6.4 | SIP and RTP session mechanics (a Type 2 SDP when no RTP session exists); not run, and the idle timer (`p25RoamingCallIdleTimeout`) ends segments. |
 | RF availability per group from a host | 3.8.5.2 | A host reports whether it can grant any voice channel; the FNE makes it per group by counting only hosts with a member of the group. |
 | Conventional site RF status | 6.6.1.2.1 (4) | A conventional host cannot negotiate the procedures and reports nothing; its site counts as available. |
 | Vocoder modes | 7.7 | Not negotiated. |
@@ -2186,8 +2219,10 @@ The sections above describe each limitation in context. In summary:
   has any roaming handling.
 - On the FNE, call-controlled unit-to-unit voice reaches a site only with `privateCallRouting.enable:
   true` (see "Host behavior" under unit-to-unit call control).
-- One unit service profile (`p25RoamingUnitCall`, `p25RoamingUnitSecure`) applies to every unit of a
-  system; there is no per-unit profile. u-upri is never stated.
+- One unit service profile (`p25RoamingUnitCall`, `p25RoamingUnitSecure`, `p25RoamingGroupCall`) applies
+  to every unit of a system; there is no per-unit profile. u-upri is never stated. u-gcall reaches only
+  serving hosts that negotiated it; any other serving treats the roamer as permitted both kinds of group
+  call.
 - Group priority (`g-pri`) and group hang time (`g-rfhangt`) are not applied (see "Groups homed in
   other systems"). A DVM group home states only `g-sec` in the group service profile.
 - A talker of a third system (neither this system nor the group's home) cannot be named in a header:
@@ -2248,6 +2283,9 @@ systems are not carried through it.
 - `p25TalkerSuid` is a boolean login key that every current host sends. An FNE with P25 roaming
   answers it with bit `0x04` of the extended ACK; only then do the two exchange the talker SUID field
   (see "Talker of a third system"). Older FNEs ignore the key, and an older host never gets the field.
+- `"groupCallPermission": 1` in the `p25Roaming` object offers the u-gcall bits of the Serving
+  Registration response; the FNE answers with bit `0x02` of the extended ACK. A peer without it never
+  receives the bits (see [Unit service profile](#unit-service-profile)).
 - A host learns whether its FNE knows the control bits from the ACK's roaming capable bit. A
   1 byte ACK leaves it clear.
 

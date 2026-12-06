@@ -122,6 +122,15 @@ bool RoamingUnitControl::processUnit(lc::TSBK* tsbk, uint32_t srcId, uint32_t ds
                 m_p25->m_control->writeRF_TSDU_Deny(srcId, WUID_FNE, ReasonCode::DENY_REQ_UNIT_NOT_AUTH, lco, true, false, true);
                 return false;
             }
+
+            // the home's u-gcall names the group calls the SU may initiate (BACA 3.8.2.4); a request outside it is the
+            //  requesting unit not being authorized for the service (TIA-102.AABC-E Annex B, reason $11)
+            if (lco == TSBKO::IOSP_GRP_VCH && !network::roaming::P25Roaming::groupCallPermitted(profile.groupCall, tsbk->getEmergency())) {
+                LogWarning(LOG_RF, P25_TSDU_STR ", %s denial, roaming unit's home does not permit this group call, netId = $%05X, sysId = $%03X, unitId = %u, wuid = %u, dstId = %u, emergency = %u, groupCall = %u",
+                    tsbk->toString(true).c_str(), suid.netId, suid.sysId, suid.unitId, srcId, dstId, tsbk->getEmergency() ? 1U : 0U, profile.groupCall);
+                m_p25->m_control->writeRF_TSDU_Deny(srcId, WUID_FNE, ReasonCode::DENY_REQ_UNIT_NOT_AUTH, lco, true, false, true);
+                return false;
+            }
         }
 
         m_p25->m_affiliations->touchUnitRegTimer(srcId);

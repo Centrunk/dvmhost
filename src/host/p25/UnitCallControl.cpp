@@ -1109,7 +1109,8 @@ void UnitCallControl::sendResult(ActionList& actions, Call& call, uint8_t result
     CallMessage msg = messageFor(call, NET_SUBFUNC::ROAM_CALL_RESULT);
     msg.result = result;
     if (result == CallResult::SUCCESS) {
-        // half duplex only: the grant this host airs carries no duplex service option
+        // half duplex only (see halfDuplex()): the answer never states full duplex, and the grant airs the duplex
+        //  service option clear
         msg.flags = (uint8_t)(ROAM_CALL_FLAG_RF_AVAILABLE | (call.flags & ROAM_CALL_FLAG_PROTECTED));
         msg.initialTx = call.initialTx;
         answerSetup(actions, call, msg);
@@ -1478,7 +1479,7 @@ void UnitCallControl::handleSetup(ActionList& actions, const CallMessage& msg)
 
     call.caller = caller;
     call.called = called;
-    call.flags = msg.flags;
+    call.flags = halfDuplex(msg, "called serving setup");
     call.priority = msg.priority;
     call.serviceOptions = (uint8_t)((msg.serviceOptions & ~LC_SVC_OPT_ENCRYPTION) |
         (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? LC_SVC_OPT_ENCRYPTION : 0U));
@@ -1574,7 +1575,7 @@ void UnitCallControl::handleInCallSetup(ActionList& actions, const CallMessage& 
 
     call.caller = calling ? moving : other;
     call.called = calling ? other : moving;
-    call.flags = msg.flags;
+    call.flags = halfDuplex(msg, "in-call roaming setup");
     call.priority = msg.priority;
     call.serviceOptions = (uint8_t)((msg.serviceOptions & ~LC_SVC_OPT_ENCRYPTION) |
         (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? LC_SVC_OPT_ENCRYPTION : 0U));
@@ -1687,8 +1688,8 @@ void UnitCallControl::handleResult(ActionList& actions, const CallMessage& msg)
         return;
     }
 
-    // honour the protection and initial transmitter the called home chose; the grant is half duplex
-    it->flags = msg.flags;
+    // honour the protection and initial transmitter the called home chose; the call is half duplex, as asked
+    it->flags = halfDuplex(msg, "setup result");
     it->initialTx = (msg.initialTx == CallInitialTx::CALLED) ? CallInitialTx::CALLED : CallInitialTx::CALLING;
     it->serviceOptions = (uint8_t)((it->serviceOptions & ~LC_SVC_OPT_ENCRYPTION) |
         (((msg.flags & ROAM_CALL_FLAG_PROTECTED) != 0U) ? LC_SVC_OPT_ENCRYPTION : 0U));
@@ -1787,6 +1788,18 @@ bool UnitCallControl::requestU2UGrant(const UnitParty& src, const UnitParty& dst
     }
 
     return m_p25->m_network->writeGrantReq(modem::DVM_STATE::STATE_P25, src.address, dst.address, 0U, true, serviceOptions);
+}
+
+/* Gives the flags a call record keeps from a received setup or result. */
+
+uint8_t UnitCallControl::halfDuplex(const CallMessage& msg, const char* what)
+{
+    if ((msg.flags & ROAM_CALL_FLAG_FULL_DUPLEX) != 0U) {
+        LogWarning(LOG_NET, "P25 ROAMING CALL, %s states full duplex, this site carries unit-to-unit calls half duplex only, call carried half duplex, callId = %08X",
+            what, msg.callId);
+    }
+
+    return (uint8_t)(msg.flags & ~ROAM_CALL_FLAG_FULL_DUPLEX);
 }
 
 /* Maps a call result to the deny reason aired to the calling unit. */
