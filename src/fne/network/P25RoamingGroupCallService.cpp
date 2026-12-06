@@ -1663,6 +1663,14 @@ bool P25RoamingGroupCallService::homeReady(const HomeCall& call, const std::vect
     //  be able to grant a voice channel, by its host's last report; a site with no member holds nothing, and a host
     //  that never reported counts as available, as at a serving FNE
     for (uint32_t peerId : homeSites) {
+        // a site whose own control channel granted a held talker carries that talk spurt already: its channel is
+        //  taken by this very call, so its report does not count against the call
+        const bool carriesHeldTalker = std::any_of(call.waiters.begin(), call.waiters.end(),
+            [peerId](const ConfirmWaiter& waiter) { return waiter.local && !waiter.grantRequest && waiter.peerId == peerId; });
+        if (carriesHeldTalker) {
+            continue;
+        }
+
         auto it = m_hostRf.find(peerId);
         if (it != m_hostRf.end() && !it->second) {
             return false;
