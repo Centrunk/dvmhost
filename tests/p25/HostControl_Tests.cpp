@@ -28,6 +28,8 @@
 #include "common/p25/P25Utils.h"
 #include "common/p25/data/Assembler.h"
 #include "common/p25/data/ConventionalRegistration.h"
+#include "common/p25/NID.h"
+#include "common/p25/Audio.h"
 #include "common/p25/data/DataHeader.h"
 #include "common/p25/data/LowSpeedData.h"
 #include "common/p25/lc/LC.h"
@@ -47,6 +49,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <atomic>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -13487,4 +13490,65 @@ TEST_CASE("P25 automatic inhibit never targets an address in a roaming WUID rang
         CHECK(voiceFrom(9500011U, denied));
         CHECK(denied);
     }
+}
+
+TEST_CASE("P25 network loss preserves alternating LDUs", "[p25][host][network][loss]")
+{
+    using namespace p25::defines;
+    const bool packetLoss = GENERATE(false, true);
+    const bool startupLoss = GENERATE(false, true);
+    const bool missingLDU1 = GENERATE(false, true);
+    P25HostHarness harness(true, true);
+    harness.network()->activateForTest();
+    p25::lc::LC control;
+    control.setLCO(LCO::GROUP);
+    control.setSrcId(1001U);
+    control.setDstId(2001U);
+
+    std::vector<DUID::E> input = {DUID::LDU1};
+    if (!startupLoss)
+        input.push_back(DUID::LDU2);
+    if (missingLDU1) {
+        if (startupLoss)
+            input.push_back(DUID::LDU2);
+        if (packetLoss)
+            input.push_back(DUID::LDU2);
+        input.push_back(DUID::LDU1);
+    }
+    else {
+        if (!startupLoss)
+            input.push_back(DUID::LDU1);
+        if (packetLoss)
+            input.push_back(DUID::LDU1);
+        input.push_back(DUID::LDU2);
+    }
+
+    std::vector<DUID::E> output;
+    for (const auto duid : input) {
+        harness.network()->queueVoice(control, duid);
+        HostTestHooks::p25ProcessNetworkQueue(*harness.m_control);
+        uint8_t frame[P25_LDU_FRAME_LENGTH_BYTES + 2U] = {0U};
+        uint32_t length = 0U;
+        while ((length = harness.m_control->getFrame(frame)) != 0U) {
+            p25::NID nid(0x293U);
+            REQUIRE(nid.decode(frame + 2U));
+            if (nid.getDUID() == DUID::LDU1 || nid.getDUID() == DUID::LDU2) {
+                CHECK(length == sizeof(frame));
+                const size_t concealedIndex = missingLDU1 ? 2U : (startupLoss ? 1U : 3U);
+                if (packetLoss && output.size() == concealedIndex) {
+                    p25::Audio audio;
+                    for (uint32_t n = 0U; n < 9U; ++n) {
+                        uint8_t imbe[RAW_IMBE_LENGTH_BYTES] = {0U};
+                        audio.decode(frame + 2U, imbe, n);
+                        CHECK(::memcmp(imbe, NULL_IMBE, sizeof(imbe)) == 0);
+                    }
+                }
+                output.push_back(nid.getDUID());
+            }
+        }
+    }
+    const size_t expected = input.size() + (packetLoss ? 1U : 0U);
+    REQUIRE(output.size() == expected);
+    for (size_t i = 0U; i < output.size(); ++i)
+        CHECK(output[i] == (i % 2U == 0U ? DUID::LDU1 : DUID::LDU2));
 }

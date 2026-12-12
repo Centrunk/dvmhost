@@ -2370,3 +2370,41 @@ TEST_CASE("FNE unit route registry rejects SUIDs wider than 24 bits",
     CHECK_FALSE(registry.eraseSuid(network::roaming::SUID{ 0U, 0U, 0x1000001U }, 10U));
     CHECK(registry.resolve(1U, 100U).peerId == 10U);
 }
+
+TEST_CASE("FNE metadata diagnostics honor peer suppression and resume", "[fne][network][peer-diagnostics]")
+{
+    FNEHarness harness;
+    FNETestHooks::addPeer(harness.traffic, 1001U, network::NET_STAT_RUNNING, true);
+    FNETestHooks::addPeer(harness.traffic, 1002U, network::NET_STAT_RUNNING, true);
+    const std::string message("peer-diagnostic-suppression-test");
+    std::vector<uint8_t> frame(network::TRANSFER_PCKT_HDR_LEN + message.size(), 0U);
+    ::memcpy(frame.data() + network::TRANSFER_PCKT_HDR_LEN, message.data(), message.size());
+    std::ostringstream output;
+    const uint32_t previousLevel = g_logDisplayLevel;
+    // Restore the process-wide logger even when a REQUIRE aborts the test.
+    std::shared_ptr<void> restore(nullptr, [previousLevel](void*) {
+        log_internal::SetInternalOutputStream(std::cerr);
+        g_logDisplayLevel = previousLevel;
+    });
+    log_internal::SetInternalOutputStream(output);
+    g_logDisplayLevel = 0U;
+
+    FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata,
+        network::NET_FUNC::TRANSFER, network::NET_SUBFUNC::TRANSFER_SUBFUNC_DIAG, 1001U, frame);
+    REQUIRE(output.str().find(message) != std::string::npos);
+    output.str("");
+    REQUIRE(harness.traffic.peerDiagnosticRules().update(1001U, 1001U, 60U));
+    FNETestHooks::removePeer(harness.traffic, 1001U);
+    FNETestHooks::addPeer(harness.traffic, 1001U, network::NET_STAT_RUNNING, true);
+    FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata,
+        network::NET_FUNC::TRANSFER, network::NET_SUBFUNC::TRANSFER_SUBFUNC_DIAG, 1001U, frame);
+    CHECK(output.str().find(message) == std::string::npos);
+    FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata,
+        network::NET_FUNC::TRANSFER, network::NET_SUBFUNC::TRANSFER_SUBFUNC_DIAG, 1002U, frame);
+    CHECK(output.str().find(message) != std::string::npos);
+    output.str("");
+    REQUIRE(harness.traffic.peerDiagnosticRules().update(1001U, 1001U, 0U));
+    FNETestHooks::dispatchMetadata(harness.traffic, harness.metadata,
+        network::NET_FUNC::TRANSFER, network::NET_SUBFUNC::TRANSFER_SUBFUNC_DIAG, 1001U, frame);
+    CHECK(output.str().find(message) != std::string::npos);
+}

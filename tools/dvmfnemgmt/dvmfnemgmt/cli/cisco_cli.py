@@ -714,6 +714,15 @@ Press [Enter] to continue or Ctrl+C to cancel: """
     fne_roamingquery_parser.add_argument('sys_id', type=int, help='Home System ID (decimal, 0-4095)')
     fne_roamingquery_parser.add_argument('unit_id', type=int, help='Unit ID (decimal, 0-16777215)')
 
+    diagnostics_parser = fne_subparsers.add_parser(
+        'peer-diagnostics', help='Temporarily silence received peer diagnostics (requires enable)'
+    )
+    diagnostics_parser.add_argument('action', choices=['silence', 'resume'])
+    diagnostics_parser.add_argument('peer_id', type=int, help='First peer ID (inclusive)')
+    diagnostics_parser.add_argument('--end-peer', type=int, help='Last peer ID (inclusive)')
+    diagnostics_parser.add_argument('--seconds', type=int, help='Silence duration, 1..86400 (default 600)')
+
+
     # fne reset-peer
     fne_resetpeer_parser = fne_subparsers.add_parser('reset-peer', help='Reset peer connection (requires enable)')
     fne_resetpeer_parser.add_argument('peer_id', type=int, help='Peer ID')
@@ -751,39 +760,45 @@ Press [Enter] to continue or Ctrl+C to cancel: """
             return
         
         try:
-            if args.fne_cmd == 'force-update':
-                result = self.system_api.call('fne-force-update')
-                self._display_fne_result(result)
-                if result.get('success'):
-                    self.poutput("[  OK  ] FNE list update forced")
-            elif args.fne_cmd == 'roaming-query':
-                result = self.system_api.call('fne-p25-roaming-query', args.net_id, args.sys_id, args.unit_id)
-                self._display_fne_result(result)
-                if result.get('success'):
-                    self.poutput(f"[  OK  ] Forced query sent for WACN {args.net_id} SYS {args.sys_id} RID {args.unit_id}")
-            elif args.fne_cmd == 'reset-peer':
-                result = self.system_api.call('fne-reset-peer', args.peer_id)
-                self._display_fne_result(result)
-                if result.get('success'):
-                    self.poutput(f"[  OK  ] Peer {args.peer_id} connection reset")
-            
-            elif args.fne_cmd == 'rid-commit':
-                result = self.system_api.call('fne-rid-commit')
-                self._display_fne_result(result)
-                if result.get('success'):
-                    self.poutput("[  OK  ] RID ACL saved to disk")
-            
-            elif args.fne_cmd == 'tgid-commit':
-                result = self.system_api.call('fne-tgid-commit')
-                self._display_fne_result(result)
-                if result.get('success'):
-                    self.poutput("[  OK  ] TGID ACL saved to disk")
-            
-            elif args.fne_cmd == 'peer-commit':
-                result = self.system_api.call('fne-peer-commit')
-                self._display_fne_result(result)
-                if result.get('success'):
-                    self.poutput("[  OK  ] Peer ACL saved to disk")
+            if args.fne_cmd == 'peer-diagnostics':
+                if args.action == 'resume' and args.seconds is not None:
+                    self.perror('--seconds is only valid with silence')
+                    return
+                seconds = (600 if args.seconds is None else args.seconds) if args.action == 'silence' else 0
+                if args.action == 'silence' and not 1 <= seconds <= 86400:
+                    self.perror('Silence duration must be 1..86400 seconds')
+                    return
+                last = args.peer_id if args.end_peer is None else args.end_peer
+                if not 1 <= args.peer_id <= last < 999999999:
+                    self.perror('Peer range must be within 1..999999998 and ordered')
+                    return
+                self._run_peer_diagnostics(args, args.peer_id, last, seconds)
+            else:
+                commands = {
+                    'force-update': ('fne-force-update', 'FNE list update forced'),
+                    'reset-peer': ('fne-reset-peer', f"Peer {getattr(args, 'peer_id', '')} connection reset"),
+                    'roaming-query': (
+                        'fne-p25-roaming-query',
+                        f"Forced query sent for WACN {getattr(args, 'net_id', '')} SYS {getattr(args, 'sys_id', '')} "
+                        f"RID {getattr(args, 'unit_id', '')}",
+                    ),
+                    'rid-commit': ('fne-rid-commit', 'RID ACL saved to disk'),
+                    'tgid-commit': ('fne-tgid-commit', 'TGID ACL saved to disk'),
+                    'peer-commit': ('fne-peer-commit', 'Peer ACL saved to disk'),
+                    'reset-total-calls-counter': ('fne-reset-total-calls', 'Total calls counter reset'),
+                    'reset-active-calls-counter': ('fne-reset-active-calls', 'Active calls counter reset'),
+                    'reset-call-collisions-counter': ('fne-reset-call-collisions', 'Call collisions counter reset'),
+                }
+                command, message = commands[args.fne_cmd]
+                params = ()
+                if args.fne_cmd == 'reset-peer':
+                    if not 1 <= args.peer_id < 999999999:
+                        self.perror('Peer ID must be within 1..999999998')
+                        return
+                    params = (args.peer_id,)
+                elif args.fne_cmd == 'roaming-query':
+                    params = (args.net_id, args.sys_id, args.unit_id)
+                self._run_fne_command(args, command, params=params, success_message=message)
 
         except Exception as e:
             self.perror(f"Error: {e}")

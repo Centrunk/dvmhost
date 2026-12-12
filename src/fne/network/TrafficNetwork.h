@@ -426,6 +426,11 @@ namespace network
          * @param length Message length in bytes.
          */
         void processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, const uint8_t* data, uint32_t length);
+        /**
+         * @brief Gets runtime diagnostic suppression rules owned by this network.
+         * @returns Thread-safe rule store; valid for this network's lifetime.
+         */
+        PeerDiagnosticRules& peerDiagnosticRules() { return m_peerDiagnosticRules; }
 
     private:
 #if defined(CATCH2_TEST_COMPILATION)
