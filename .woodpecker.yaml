@@ -3,8 +3,8 @@
 # repo pins the tag in manifests/myctrs/base/fne-monitor.yaml, so a new build
 # runs nowhere until that pin is bumped deliberately.
 #
-# Keep SysView on the same upstream commit as the production FNE: rebase this
-# branch onto the FNE's build commit whenever the FNE image is bumped.
+# Keep SysView on upstream DVMProject/dvmhost master (the release line the
+# production FNE runs): rebase this branch onto origin/master to update.
 when:
   - event: push
     branch: master

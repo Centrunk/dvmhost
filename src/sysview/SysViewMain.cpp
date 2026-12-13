@@ -17,6 +17,7 @@
 #include "common/dmr/SlotType.h"
 #include "common/dmr/Sync.h"
 #include "common/p25/P25Defines.h"
+#include "common/p25/dfsi/LC.h"
 #include "common/p25/lc/tdulc/TDULCFactory.h"
 #include "common/p25/lc/tsbk/TSBKFactory.h"
 #include "common/nxdn/NXDNDefines.h"
@@ -93,6 +94,12 @@ public:
     uint32_t dstId = 0U;
     uint8_t slotNo = 0U;
     uint32_t streamId = 0U;
+    // P25 voice-frame call flags (OR-ed over the call; see p25VoiceFlags())
+    bool flagsKnown = false;
+    bool emergency = false;
+    bool encrypted = false;
+    uint8_t algId = P25DEF::ALGO_UNENCRYPT;
+    int group = -1;                     // -1 not seen, -2 conflicting/other, 0 private, 1 group
 };
 typedef std::pair<const uint32_t, RxStatus> StatusMapPair;
 std::unordered_map<uint32_t, RxStatus> g_dmrStatus;
@@ -187,7 +194,7 @@ std::string resolveTGID(uint32_t id)
 /* Helper to emit a call start or end event. */
 
 void emitCallStartEndEvent(uint32_t srcId, uint32_t dstId, uint8_t slotNo, uint32_t streamId, const std::string& mode,
-    bool callEnd = false, uint64_t duration = 0U)
+    bool callEnd = false, uint64_t duration = 0U, const RxStatus* flags = nullptr)
 {
     if (g_netDataEvent == nullptr)
         return;
@@ -216,7 +223,93 @@ void emitCallStartEndEvent(uint32_t srcId, uint32_t dstId, uint8_t slotNo, uint3
         event["duration"].set<uint64_t>(duration);
     }
 
+    // P25 call flags decoded from the voice frames themselves (only emitted when
+    // at least one LDU decoded, so consumers can tell "clear" from "unknown")
+    if (flags != nullptr && flags->flagsKnown) {
+        bool emergency = flags->emergency;
+        event["emergency"].set<bool>(emergency);
+        bool encrypted = flags->encrypted;
+        event["encrypted"].set<bool>(encrypted);
+        uint8_t algId = flags->algId;
+        event["algId"].set<uint8_t>(algId);
+        if (flags->group >= 0) {
+            bool group = flags->group == 1;
+            event["group"].set<bool>(group);
+        }
+    }
+
     g_netDataEvent(event);
+}
+
+/* Helper to decode the P25 call flags (emergency, encryption, group/private) from a network LDU frame. */
+
+bool p25VoiceFlags(const uint8_t* p25Buffer, uint32_t length, const uint8_t* dfsiData, uint32_t frameLength,
+    P25DEF::DUID::E duid, RxStatus& status)
+{
+    using namespace p25;
+    using namespace p25::defines;
+
+    if (duid != DUID::LDU1 && duid != DUID::LDU2)
+        return false;
+    if (dfsiData == nullptr || frameLength == 0U)
+        return false;
+
+    lc::LC control = lc::LC();
+    data::LowSpeedData lsd = data::LowSpeedData();
+    dfsi::LC dfsiLC = dfsi::LC(control, lsd);
+
+    uint8_t netLDU[9U * 25U];
+    ::memset(netLDU, 0x00U, 9U * 25U);
+    uint8_t missing = BaseNetwork::reconstructLDUVectors(dfsiData, frameLength, &dfsiLC, duid, netLDU);
+    if (missing == 9U)
+        return false;   // nothing decoded; don't trust zeroed LC fields
+
+    status.flagsKnown = true;
+
+    // the LC fields (VOICE3) default to zero, and zero LCO is GROUP: only read
+    // them from a complete LDU1
+    if (duid == DUID::LDU1 && missing == 0U) {
+        if (dfsiLC.control()->getEmergency())
+            status.emergency = true;
+        if (dfsiLC.control()->getEncrypted())
+            status.encrypted = true;
+
+        // call type only when the DVM header LCO and the decoded in-frame LC
+        // agree; a conflict anywhere in the call makes it unknown for good
+        uint8_t hdrLco = p25Buffer[4U];
+        uint8_t lcLco = dfsiLC.control()->getLCO();
+        int frameGroup = -1;
+        if (hdrLco == lcLco && hdrLco == LCO::GROUP)
+            frameGroup = 1;
+        else if (hdrLco == lcLco && hdrLco == LCO::PRIVATE)
+            frameGroup = 0;
+        else
+            frameGroup = -2;
+
+        if (status.group == -1)
+            status.group = frameGroup;
+        else if (status.group != frameGroup)
+            status.group = -2;
+    }
+
+    // first frame of a call carries the HDU crypto state in the DVM header
+    if (duid == DUID::LDU1 && length > 181U && p25Buffer[180U] == FrameType::HDU_VALID) {
+        uint8_t algId = p25Buffer[181U];
+        if (algId != ALGO_UNENCRYPT) {
+            status.algId = algId;
+            status.encrypted = true;
+        }
+    }
+
+    if (duid == DUID::LDU2) {
+        uint8_t algId = dfsiLC.control()->getAlgId();
+        if (algId != ALGO_UNENCRYPT) {
+            status.algId = algId;
+            status.encrypted = true;
+        }
+    }
+
+    return true;
 }
 
 /* Initializes peer network connectivity. */
@@ -547,7 +640,8 @@ void* threadNetworkPump(void* arg)
                 }
 
                 UInt8Array p25Buffer = g_network->readP25(netReadRet, length);
-                if (netReadRet) {
+                // header is 24 bytes; drop runt frames rather than read past the buffer
+                if (netReadRet && length >= 24U) {
                     using namespace p25;
 
                     uint32_t streamId = g_network->getRxP25StreamId();
@@ -558,6 +652,10 @@ void* threadNetworkPump(void* arg)
                     // process raw P25 data bytes
                     UInt8Array data;
                     uint8_t frameLength = p25Buffer[23U];
+                    // never trust the sender's frame length past the received buffer
+                    if (duid != P25DEF::DUID::PDU && frameLength > length - 24U) {
+                        frameLength = (uint8_t)(length - 24U);
+                    }
                     if (duid == P25DEF::DUID::PDU) {
                         frameLength = length;
                         data = std::unique_ptr<uint8_t[]>(new uint8_t[length]);
@@ -603,7 +701,7 @@ void* threadNetworkPump(void* arg)
 
                                 LogInfoEx(LOG_NET, "P25, Call End, srcId = %u (%s), dstId = %u (%s), sysId = $%03X, netId = $%05X, duration = %u",
                                     srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str(), sysId, netId, duration / 1000);
-                                emitCallStartEndEvent(srcId, dstId, 0U, status.streamId, "p25", true, duration / 1000);
+                                emitCallStartEndEvent(srcId, dstId, 0U, status.streamId, "p25", true, duration / 1000, &status);
                             }
                         }
 
@@ -622,11 +720,16 @@ void* threadNetworkPump(void* arg)
                                 status.srcId = srcId;
                                 status.dstId = dstId;
                                 status.streamId = streamId;
+                                p25VoiceFlags(p25Buffer.get(), length, data.get(), frameLength, (P25DEF::DUID::E)duid, status);
                                 g_p25Status[dstId] = status;
 
                                 LogInfoEx(LOG_NET, "P25, Call Start, srcId = %u (%s), dstId = %u (%s), sysId = $%03X, netId = $%05X", 
                                     srcId, resolveRID(srcId).c_str(), dstId, resolveTGID(dstId).c_str(), sysId, netId);
-                                emitCallStartEndEvent(srcId, dstId, 0U, status.streamId, "p25");
+                                emitCallStartEndEvent(srcId, dstId, 0U, status.streamId, "p25", false, 0U, &status);
+                            }
+                            else {
+                                // accumulate flags over the call (late entry, emergency raised mid-call, LDU2 crypto)
+                                p25VoiceFlags(p25Buffer.get(), length, data.get(), frameLength, (P25DEF::DUID::E)duid, it->second);
                             }
                         }
                     }
