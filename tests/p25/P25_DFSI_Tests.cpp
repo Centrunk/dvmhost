@@ -10,6 +10,7 @@
 #include "host/Defines.h"
 #include "common/p25/P25Defines.h"
 #include "common/p25/dfsi/DFSIDefines.h"
+#include "common/p25/dfsi/frames/BlockHeader.h"
 #include "common/p25/dfsi/frames/StartOfStream.h"
 #include "common/p25/dfsi/frames/FullRateVoice.h"
 
@@ -156,4 +157,115 @@ TEST_CASE("DFSI PDU wire lengths follow known captures", "[p25][dfsi][pdu]")
         DFSI_PDU_END_METADATA_LENGTH_BYTES == 55U);
     REQUIRE(1U + (4U * DFSI_PDU_CONFIRMED_BLOCK_LENGTH_BYTES) +
         DFSI_PDU_END_METADATA_LENGTH_BYTES == 75U);
+}
+
+TEST_CASE("DFSI verbose block header follows the documented field layout", "[p25][dfsi][frames]")
+{
+    // Verbose block header: E (1 bit), block type (7), timestamp offset (14), block length (10)
+    // (TIA-102.BAHA-A, TIA-102.BACA-B 4.2.2). Expected octets are packed by hand from documented
+    // field values: the TIA-102.CACC 11.1 block headers (E set, offset 0) and the 160 / 320 offsets
+    // TIA-102.BACA-B 4.2.2 gives the second and third full rate voice blocks of a packet.
+    struct Vector {
+        uint8_t blockType;
+        uint16_t timestampOffset;
+        uint16_t blockLength;
+        uint8_t octets[BlockHeader::VERBOSE_LENGTH];
+    };
+
+    const Vector vectors[] = {
+        { 0x01U, 0U, 4U, { 0x81U, 0x00U, 0x00U, 0x04U } },      // packet type block
+        { 0x0BU, 0U, 8U, { 0x8BU, 0x00U, 0x00U, 0x08U } },      // RF PTT control word block
+        { 0x05U, 0U, 18U, { 0x85U, 0x00U, 0x00U, 0x12U } },     // full rate ISSI header word block
+        { 0x00U, 160U, 14U, { 0x80U, 0x02U, 0x80U, 0x0EU } },   // second full rate voice block
+        { 0x00U, 320U, 14U, { 0x80U, 0x05U, 0x00U, 0x0EU } }    // third full rate voice block
+    };
+
+    SECTION("Encode produces the documented octets") {
+        for (const Vector& v : vectors) {
+            BlockHeader tx;
+            tx.setPayloadType(true);
+            tx.setBlockType((BlockType::E)v.blockType);
+            tx.setTimestampOffset(v.timestampOffset);
+            tx.setBlockLength(v.blockLength);
+
+            uint8_t buffer[BlockHeader::VERBOSE_LENGTH] = { 0U };
+            tx.encode(buffer, true);
+
+            REQUIRE(::memcmp(buffer, v.octets, BlockHeader::VERBOSE_LENGTH) == 0);
+        }
+    }
+
+    SECTION("Decode recovers the documented fields") {
+        for (const Vector& v : vectors) {
+            BlockHeader rx;
+            REQUIRE(rx.decode(v.octets, true));
+
+            REQUIRE(rx.getPayloadType());
+            REQUIRE((uint8_t)rx.getBlockType() == v.blockType);
+            REQUIRE(rx.getTimestampOffset() == v.timestampOffset);
+            REQUIRE(rx.getBlockLength() == v.blockLength);
+        }
+    }
+
+    SECTION("Maximum field values occupy exactly their widths") {
+        const uint8_t allOnes[BlockHeader::VERBOSE_LENGTH] = { 0xFFU, 0xFFU, 0xFFU, 0xFFU };
+
+        BlockHeader rx;
+        REQUIRE(rx.decode(allOnes, true));
+        REQUIRE(rx.getPayloadType());
+        REQUIRE((uint8_t)rx.getBlockType() == 0x7FU);
+        REQUIRE(rx.getTimestampOffset() == 0x3FFFU);
+        REQUIRE(rx.getBlockLength() == 0x3FFU);
+
+        // a maximum offset with E clear and every other field zero touches neither neighbour
+        BlockHeader tx;
+        tx.setPayloadType(false);
+        tx.setBlockType(BlockType::FULL_RATE_VOICE);
+        tx.setTimestampOffset(0x3FFFU);
+        tx.setBlockLength(0U);
+
+        uint8_t buffer[BlockHeader::VERBOSE_LENGTH] = { 0U };
+        tx.encode(buffer, true);
+
+        const uint8_t expected[BlockHeader::VERBOSE_LENGTH] = { 0x00U, 0xFFU, 0xFCU, 0x00U };
+        REQUIRE(::memcmp(buffer, expected, BlockHeader::VERBOSE_LENGTH) == 0);
+    }
+
+    SECTION("Values one past a field width do not spill into the neighbouring field") {
+        BlockHeader tx;
+        tx.setPayloadType(true);
+        tx.setBlockType(BlockType::FULL_RATE_VOICE);
+        tx.setTimestampOffset(0x4000U);
+        tx.setBlockLength(0x400U);
+
+        uint8_t buffer[BlockHeader::VERBOSE_LENGTH] = { 0U };
+        tx.encode(buffer, true);
+
+        const uint8_t expected[BlockHeader::VERBOSE_LENGTH] = { 0x80U, 0x00U, 0x00U, 0x00U };
+        REQUIRE(::memcmp(buffer, expected, BlockHeader::VERBOSE_LENGTH) == 0);
+    }
+
+    SECTION("Compact form uses only the first octet") {
+        BlockHeader tx;
+        tx.setPayloadType(true);
+        tx.setBlockType(BlockType::START_OF_STREAM);
+        tx.setTimestampOffset(0x3FFFU);
+        tx.setBlockLength(0x3FFU);
+
+        uint8_t buffer[BlockHeader::VERBOSE_LENGTH] = { 0x00U, 0xAAU, 0xAAU, 0xAAU };
+        tx.encode(buffer, false);
+
+        const uint8_t expected[BlockHeader::VERBOSE_LENGTH] = { 0x89U, 0xAAU, 0xAAU, 0xAAU };
+        REQUIRE(::memcmp(buffer, expected, BlockHeader::VERBOSE_LENGTH) == 0);
+
+        // a one-octet buffer is a complete compact header
+        const uint8_t compact[BlockHeader::LENGTH] = { 0x0AU };
+
+        BlockHeader rx;
+        REQUIRE(rx.decode(compact, false));
+        REQUIRE_FALSE(rx.getPayloadType());
+        REQUIRE(rx.getBlockType() == BlockType::END_OF_STREAM);
+        REQUIRE(rx.getTimestampOffset() == 0U);
+        REQUIRE(rx.getBlockLength() == 0U);
+    }
 }

@@ -51,20 +51,16 @@ bool BlockHeader::decode(const uint8_t* data, bool verbose)
 {
     assert(data != nullptr);
 
-    uint64_t value = 0U;
-
-    // combine bytes into ulong (8 byte) value
-    value = data[0U];
-    value = (value << 8) + data[1U];
-    value = (value << 8) + data[2U];
-    value = (value << 8) + data[3U];
-
     m_payloadType = (data[0U] & 0x80U) == 0x80U;                // Payload Type
     m_blockType = (BlockType::E)(data[0U] & 0x7FU);             // Block Type
 
+    // the verbose form is E (1), BT (7), TSO (14) and BL (10) bits (TIA-102.BAHA-A, TIA-102.BACA-B 4.2.2);
+    // only it holds more than the first byte, so a compact header is never read past it
     if (verbose) {
-        m_timestampOffset = (uint32_t)((value >> 10) & 0x3FFU); // Timestamp Offset
-        m_blockLength = (uint32_t)(value & 0x3FFU);             // Block Length
+        uint32_t value = GET_UINT32(data, 0U);
+
+        m_timestampOffset = (uint16_t)((value >> 10) & 0x3FFFU); // Timestamp Offset
+        m_blockLength = (uint16_t)(value & 0x3FFU);             // Block Length
     }
 
     return true;
@@ -81,17 +77,13 @@ void BlockHeader::encode(uint8_t* data, bool verbose)
             ((uint8_t)m_blockType & 0x7FU));                    // Block Type
     }
     else {
-        uint64_t value = 0;
+        uint32_t value = 0U;
 
         value = (uint8_t)((m_payloadType ? 0x80U : 0x00U) +     // Payload Type
             ((uint8_t)m_blockType & 0x7FU));                    // Block Type
-        value = (value << 24) + (m_timestampOffset & 0x3FFU);   // Timestamp Offset
+        value = (value << 14) + (m_timestampOffset & 0x3FFFU);  // Timestamp Offset
         value = (value << 10) + (m_blockLength & 0x3FFU);       // Block Length
 
-        // split ulong (8 byte) value into bytes
-        data[0U] = (uint8_t)((value >> 24) & 0xFFU);
-        data[1U] = (uint8_t)((value >> 16) & 0xFFU);
-        data[2U] = (uint8_t)((value >> 8) & 0xFFU);
-        data[3U] = (uint8_t)((value >> 0) & 0xFFU);
+        SET_UINT32(value, data, 0U);
     }
 }
