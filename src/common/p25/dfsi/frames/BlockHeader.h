@@ -71,6 +71,7 @@ namespace p25
                  * @brief Decode a block header frame.
                  * @param[in] data Buffer to containing BlockHeader to decode.
                  * @param verbose Flag indicating verbose form of BlockHeader.
+                 * @returns bool True, if the block header was decoded; this form cannot fail.
                  */
                 bool decode(const uint8_t* data, bool verbose = false);
                 /**

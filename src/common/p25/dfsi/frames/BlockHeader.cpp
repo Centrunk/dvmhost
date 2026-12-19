@@ -54,13 +54,13 @@ bool BlockHeader::decode(const uint8_t* data, bool verbose)
     m_payloadType = (data[0U] & 0x80U) == 0x80U;                // Payload Type
     m_blockType = (BlockType::E)(data[0U] & 0x7FU);             // Block Type
 
-    // the verbose form is E (1), BT (7), TSO (14) and BL (10) bits (TIA-102.BAHA-A, TIA-102.BACA-B 4.2.2);
-    // only it holds more than the first byte, so a compact header is never read past it
+    // The verbose form is E (1), BT (7), TSO (14) and BL (10) bits (TIA-102.BAHA-A, TIA-102.BACA-B 4.2.2).
+    // Only it holds more than the first octet, so a compact header is never read past it.
     if (verbose) {
         uint32_t value = GET_UINT32(data, 0U);
 
         m_timestampOffset = (uint16_t)((value >> 10) & 0x3FFFU); // Timestamp Offset
-        m_blockLength = (uint16_t)(value & 0x3FFU);             // Block Length
+        m_blockLength = (uint16_t)(value & 0x3FFU);              // Block Length
     }
 
     return true;
