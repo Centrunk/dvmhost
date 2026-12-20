@@ -150,6 +150,60 @@ namespace p25
             /** @brief Most digits accepted in an o= session id or version; an engineering bound, not normative. */
             const uint32_t  ISSI_SDP_MAX_ID_DIGITS = 20U;
 
+            // SIP methods (TIA-102.BACA-B 3.3, TIA-102.BACD-B); method names are case-sensitive
+            /** @brief INVITE method. */
+            const char      ISSI_SIP_INVITE[] = "INVITE";
+            /** @brief ACK method. */
+            const char      ISSI_SIP_ACK[] = "ACK";
+            /** @brief BYE method. */
+            const char      ISSI_SIP_BYE[] = "BYE";
+            /** @brief CANCEL method. */
+            const char      ISSI_SIP_CANCEL[] = "CANCEL";
+            /** @brief REGISTER method. */
+            const char      ISSI_SIP_REGISTER[] = "REGISTER";
+            /** @brief MESSAGE method. */
+            const char      ISSI_SIP_MESSAGE[] = "MESSAGE";
+            /** @brief OPTIONS method. */
+            const char      ISSI_SIP_OPTIONS[] = "OPTIONS";
+
+            /** @brief Max-Forwards value of every request sent (TIA-102.BACA-B 3.5.11). */
+            const uint32_t  ISSI_SIP_MAX_FORWARDS = 70U;
+
+            // SIP transactions (RFC 3261 17, TIA-102.BACA-B Annex B)
+            /** @brief Default round trip estimate T1, in milliseconds (TIA-102.BACA-B Table 58, RFC 3261 Table 4). */
+            const uint32_t  ISSI_SIP_T1_MS = 500U;
+            /** @brief Default largest retransmission interval T2, in milliseconds (TIA-102.BACA-B Table 58). */
+            const uint32_t  ISSI_SIP_T2_MS = 4000U;
+            /**
+             * @brief Default longest time a message stays in the network T4, in milliseconds (RFC 3261 Table 4);
+             *  TIA-102.BACA-B does not set it.
+             */
+            const uint32_t  ISSI_SIP_T4_MS = 5000U;
+            /** @brief Multiple of T1 that Timers B, F, H and J run for on UDP (RFC 3261 Table 4). */
+            const uint32_t  ISSI_SIP_TIMEOUT_T1_MULTIPLE = 64U;
+            /** @brief Shortest Timer D on UDP, in milliseconds (RFC 3261 17.1.1.2). */
+            const uint32_t  ISSI_SIP_TIMER_D_MIN_MS = 32000U;
+            /** @brief Largest T1, T2 or T4 accepted, in milliseconds; an engineering bound, not normative. */
+            const uint32_t  ISSI_SIP_TIMER_MAX_MS = 60000U;
+            /** @brief Most live server transactions; a request beyond it is dropped. An engineering bound. */
+            const uint32_t  ISSI_SIP_MAX_SERVER_TRANSACTIONS = 1024U;
+
+            // TIA-102.BACA-B 3.5.1, 3.5.2 and 5
+            /**
+             * @brief Allow header value: the methods every RFSS supports, and OPTIONS (TIA-102.BACA-B 3.5.2).
+             *  MESSAGE is left out, as supplementary data is not supported.
+             */
+            const char      ISSI_SIP_ALLOW[] = "ACK, BYE, CANCEL, INVITE, REGISTER, OPTIONS";
+            /**
+             * @brief Accept header value: the body types every RFSS accepts (TIA-102.BACA-B 3.5.1). Supplementary
+             *  and packet data bodies are left out, as neither service is supported.
+             */
+            const char      ISSI_SIP_ACCEPT[] = "application/sdp;level=1, application/x-tia-p25-issi";
+            /** @brief Most digits accepted in an Expires value, whose largest value is 4294967295 (RFC 3261 20.19). */
+            const uint32_t  ISSI_SIP_EXPIRES_MAX_DIGITS = 10U;
+            /** @brief Vocoder modes an r-vocodermode list can name: 0 full rate, 1 half rate, 2 native (3.8.4.8). */
+            const uint32_t  ISSI_REGISTER_VOCODER_MODES = 3U;
+
             /** @} */
 
             // TIA-102.BACA-B 3.4.1.1
@@ -215,6 +269,66 @@ namespace p25
                     FNE_SERV = 10U,                     //!< FNEserv
                     LISTENING = 11U,                    //!< Listening
                     UNKNOWN = 12U                       //!< Unknown
+                };
+            }
+
+            // RFC 3261 17.1 and 17.2, RFC 6026 7
+            /** @brief States of a SIP transaction. */
+            namespace TransactionState {
+                /** @brief States of a SIP transaction. */
+                enum E : uint8_t {
+                    TRYING = 0U,                        //!< Non-INVITE request sent or received, no response yet
+                    CALLING = 1U,                       //!< INVITE sent, no response yet
+                    PROCEEDING = 2U,                    //!< Provisional response sent or received, or INVITE received
+                    COMPLETED = 3U,                     //!< Final response (non-2xx to an INVITE) sent or received
+                    ACCEPTED = 4U,                      //!< 2xx to an INVITE sent or received (RFC 6026)
+                    CONFIRMED = 5U,                     //!< ACK received for a non-2xx final response to an INVITE
+                    TERMINATED = 6U                     //!< Finished; the owner destroys the transaction
+                };
+            }
+
+            // RFC 3261 17.1.4 and 17.2.4
+            /** @brief Reasons a SIP transaction terminated without completing. */
+            namespace TransactionError {
+                /** @brief Reasons a SIP transaction terminated without completing. */
+                enum E : uint8_t {
+                    NONE = 0U,                          //!< No error
+                    TIMEOUT = 1U,                       //!< Client: Timer F, or Timer B of an INVITE, expired
+                    TRANSPORT = 2U,                     //!< A request or response could not be sent
+                    UNANSWERED = 3U,                    //!< Server: the TU gave no final response in 64*T1
+                    NO_ACK = 4U                         //!< INVITE server: no ACK for the final response in 64*T1
+                };
+            }
+
+            // TIA-102.BACA-B 5.2
+            /** @brief Variants of the SIP REGISTER request. */
+            namespace RegisterType {
+                /** @brief Variants of the SIP REGISTER request. */
+                enum E : uint8_t {
+                    REGISTER = 0U,                      //!< Register-Register: a Contact and a non-zero Expires
+                    QUERY = 1U,                         //!< Register-Query: neither Contact nor Expires
+                    DEREGISTER = 2U                     //!< Register-Deregister: a Contact and Expires 0
+                };
+            }
+
+            // TIA-102.BACA-B-2 Table 24 and TIA-102.BACA-B Annex A Table 57
+            /** @brief P25 condition codes of mobility management, and the general codes it uses. */
+            namespace ConditionCode {
+                /** @brief P25 condition codes of mobility management, and the general codes it uses. */
+                enum E : uint8_t {
+                    MME_SU_REG_DISALLOWED = 0x18U,      //!< 403: the SU's home refuses its registration
+                    MME_SG_REG_DISALLOWED = 0x1AU,      //!< 403: the SG's home refuses its registration
+                    MME_MUST_CONFIRM_SU_PRESENCE = 0x1BU, //!< 403: unconfirmed registration of an SU served elsewhere
+                    GEN_PROC_UNSUPPORTED = 0x1CU,       //!< 403: the requested procedure is not supported
+                    MME_SG_UNKNOWN = 0x21U,             //!< 404: the SG is not known
+                    MME_SU_UNKNOWN = 0x22U,             //!< 404: the SU is not known
+                    MME_OBJECT_UNKNOWN = 0x2DU,         //!< 404: a mobility object other than an SU or SG is not known
+                    MME_OBJECT_REG_DISALLOWED = 0x2EU,  //!< 403: the object's home refuses its registration
+                    MME_SU_AUTHEN_REQUIRED = 0x2FU,     //!< 403: the SU's home requires it to be authenticated
+                    MME_PROCESSING_HOME_QUERY = 0x55U,  //!< 183: a serving RFSS is still answering a Home Query
+                    MME_SU_INFO_NOT_AUTHOR = 0x56U,     //!< 403: the querier may not have the SU's profile
+                    MME_OBJ_NOT_REG_AT_SERV = 0x57U,    //!< 403: the object is not registered at that serving RFSS
+                    GEN_MANUF_DISCRETION = 0xFFU        //!< Any status: a condition the standard does not name
                 };
             }
         } // namespace defines
