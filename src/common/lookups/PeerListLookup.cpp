@@ -268,6 +268,27 @@ bool PeerListLookup::load()
             if (parsed.size() >= 12 && !parsed[11].empty())
                 allowUnitToUnit = ::atoi(parsed[11].c_str()) == 1;
 
+            // parse ISSI gateway flag and priority; a gateway without a valid priority cannot take part in the
+            //  election, so it is loaded as an ordinary peer
+            bool issiGateway = false;
+            uint8_t issiGatewayPriority = 0U;
+            if (parsed.size() >= 13)
+                issiGateway = ::atoi(parsed[12].c_str()) == 1;
+            if (issiGateway) {
+                int priority = 0;
+                if (parsed.size() >= 14)
+                    priority = ::atoi(parsed[13].c_str());
+
+                if (priority < PEER_ISSI_GATEWAY_PRIORITY_MIN || priority > PEER_ISSI_GATEWAY_PRIORITY_MAX) {
+                    LogError(LOG_HOST, "Peer ID %u is marked as an ISSI gateway without a priority of %u - %u, not loading it as an ISSI gateway",
+                        id, PEER_ISSI_GATEWAY_PRIORITY_MIN, PEER_ISSI_GATEWAY_PRIORITY_MAX);
+                    issiGateway = false;
+                }
+                else {
+                    issiGatewayPriority = (uint8_t)priority;
+                }
+            }
+
             // parse optional password
             std::string password = "";
             if (parsed.size() >= 2)
@@ -281,6 +302,8 @@ bool PeerListLookup::load()
             entry.hasCallPriority(hasCallPriority);
             entry.telephoneInterconnect(telephoneInterconnect);
             entry.allowUnitToUnit(allowUnitToUnit);
+            entry.issiGateway(issiGateway);
+            entry.issiGatewayPriority(issiGatewayPriority);
             entry.jitterBufferEnabled(jitterBufferEnabled);
             entry.jitterBufferMaxSize(jitterBufferMaxSize);
             entry.jitterBufferMaxWait(jitterBufferMaxWait);
@@ -289,7 +312,7 @@ bool PeerListLookup::load()
 
             // log depending on what was loaded
             if (m_verbose) {
-                LogInfoEx(LOG_HOST, "Loaded peer ID %u%s into peer ID lookup table, %s%s%s%s%s%s%s%s", id,
+                LogInfoEx(LOG_HOST, "Loaded peer ID %u%s into peer ID lookup table, %s%s%s%s%s%s%s%s%s", id,
                     (!alias.empty() ? (" (" + alias + ")").c_str() : ""),
                     (!password.empty() ? "using unique peer password" : "using master password"),
                     (peerReplica) ? ", Replication Enabled" : "",
@@ -298,7 +321,8 @@ bool PeerListLookup::load()
                     (hasCallPriority) ? ", Has Call Priority" : "",
                     (jitterBufferEnabled) ? ", Jitter Buffer Enabled" : "",
                     (telephoneInterconnect) ? ", Telephone Interconnect" : "",
-                    (!allowUnitToUnit) ? ", Unit-to-Unit Disabled" : "");
+                    (!allowUnitToUnit) ? ", Unit-to-Unit Disabled" : "",
+                    (issiGateway) ? (", ISSI Gateway (priority " + std::to_string(issiGatewayPriority) + ")").c_str() : "");
             }
         }
     }
@@ -424,9 +448,18 @@ bool PeerListLookup::save(bool quiet)
         // add unit-to-unit routing permission
         bool allowUnitToUnit = entry.second.allowUnitToUnit();
         if (allowUnitToUnit) {
-            line += "1";
+            line += "1,";
         } else {
-            line += "0";
+            line += "0,";
+        }
+
+        // add ISSI gateway flag and priority (0 for a peer that is not a gateway)
+        bool issiGateway = entry.second.issiGateway();
+        if (issiGateway) {
+            line += "1,";
+            line += std::to_string(entry.second.issiGatewayPriority());
+        } else {
+            line += "0,0";
         }
 
         line += "\n";

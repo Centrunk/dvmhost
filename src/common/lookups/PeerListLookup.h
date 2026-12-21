@@ -34,6 +34,23 @@
 namespace lookups
 {
     // ---------------------------------------------------------------------------
+    //  Constants
+    // ---------------------------------------------------------------------------
+
+    /**
+     * @addtogroup lookups_peer
+     * @{
+     */
+
+    /** @brief Most preferred ISSI gateway priority; the home FNE prefers a lower value when it chooses the active
+     *  gateway. */
+    const uint8_t PEER_ISSI_GATEWAY_PRIORITY_MIN = 1U;
+    /** @brief Least preferred ISSI gateway priority (one value for each gateway of the set of up to four). */
+    const uint8_t PEER_ISSI_GATEWAY_PRIORITY_MAX = 4U;
+
+    /** @} */
+
+    // ---------------------------------------------------------------------------
     //  Class Declaration
     // ---------------------------------------------------------------------------
 
@@ -56,6 +73,8 @@ namespace lookups
             m_hasCallPriority(false),
             m_telephoneInterconnect(false),
             m_allowUnitToUnit(true),
+            m_issiGateway(false),
+            m_issiGatewayPriority(0U),
             m_jitterBufferEnabled(false),
             m_jitterBufferMaxSize(4U),
             m_jitterBufferMaxWait(40000U),
@@ -81,6 +100,8 @@ namespace lookups
             m_hasCallPriority(false),
             m_telephoneInterconnect(false),
             m_allowUnitToUnit(true),
+            m_issiGateway(false),
+            m_issiGatewayPriority(0U),
             m_jitterBufferEnabled(false),
             m_jitterBufferMaxSize(4U),
             m_jitterBufferMaxWait(40000U),
@@ -105,6 +126,8 @@ namespace lookups
                 m_hasCallPriority = data.m_hasCallPriority;
                 m_telephoneInterconnect = data.m_telephoneInterconnect;
                 m_allowUnitToUnit = data.m_allowUnitToUnit;
+                m_issiGateway = data.m_issiGateway;
+                m_issiGatewayPriority = data.m_issiGatewayPriority;
                 m_jitterBufferEnabled = data.m_jitterBufferEnabled;
                 m_jitterBufferMaxSize = data.m_jitterBufferMaxSize;
                 m_jitterBufferMaxWait = data.m_jitterBufferMaxWait;
@@ -190,6 +213,16 @@ namespace lookups
          * @brief Flag indicating whether the peer may originate, receive, or transit unit-to-unit traffic.
          */
         DECLARE_PROPERTY_PLAIN(bool, allowUnitToUnit);
+        /**
+         * @brief Flag indicating if the peer is an ISSI gateway of this FNE's system (one of the set of up to four, of
+         *  which the home FNE keeps one active).
+         */
+        DECLARE_PROPERTY_PLAIN(bool, issiGateway);
+        /**
+         * @brief ISSI gateway priority, PEER_ISSI_GATEWAY_PRIORITY_MIN (most preferred) to PEER_ISSI_GATEWAY_PRIORITY_MAX;
+         *  0 when the peer is not an ISSI gateway.
+         */
+        DECLARE_PROPERTY_PLAIN(uint8_t, issiGatewayPriority);
 
         /**
          * @brief Jitter buffer enabled flag.

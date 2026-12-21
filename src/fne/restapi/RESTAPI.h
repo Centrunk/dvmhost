@@ -534,6 +534,20 @@ namespace fne_restapi
          * @param match HTTP request matcher.
          */
         void restAPI_PutP25RoamingQuery(const HTTPPayload& request, HTTPPayload& reply, const restapi::RequestMatch& match);
+        /**
+         * @brief REST API endpoint; implements get P25 ISSI gateway set status request.
+         * @param request HTTP request.
+         * @param reply HTTP reply.
+         * @param match HTTP request matcher.
+         */
+        void restAPI_GetP25RoamingIsgw(const HTTPPayload& request, HTTPPayload& reply, const restapi::RequestMatch& match);
+        /**
+         * @brief REST API endpoint; implements put P25 ISSI gateway forced switch request.
+         * @param request HTTP request.
+         * @param reply HTTP reply.
+         * @param match HTTP request matcher.
+         */
+        void restAPI_PutP25RoamingIsgwSwitch(const HTTPPayload& request, HTTPPayload& reply, const restapi::RequestMatch& match);
 
         /**
          * @brief REST API endpoint; implements get talkgroup grant list request.

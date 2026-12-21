@@ -45,6 +45,7 @@ namespace network
         const uint32_t ROAM_SD_MAX_PARAMS = 11U;
         /** @brief Largest SD_REQ, SD_RSP or SD_SRSP in bytes. */
         const uint32_t MSG_ROAM_SD_MAX_LEN = MSG_ROAM_SD_FIXED_LEN + ROAM_SD_MAX_PARAMS;
+        static_assert(MSG_ROAM_SD_MAX_LEN <= ROAM_ISGW_INNER_MAX_LEN, "ROAM_ISGW_INNER_MAX_LEN must cover supplementary data messages");
         /** @brief Total SD_INTEREST_REG and SD_INTEREST_DEREG length in bytes. */
         const uint32_t MSG_ROAM_SD_INTEREST_LEN = 19U;
         /** @brief Total SD_INTEREST_REG_RSP length in bytes. */

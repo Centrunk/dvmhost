@@ -124,8 +124,16 @@ namespace network
      * @ingroup fne_network
      */
     struct HOST_SW_API P25RoamingLink {
-        uint32_t peerId = 0U;                           //!< Downstream peer ID, or the upstream PeerNetwork's own peer ID.
-        bool upstream = false;                          //!< True for an upstream master link (PeerNetwork).
+        uint32_t peerId = 0U;                           //!< Downstream peer ID, the upstream PeerNetwork's own peer ID, or
+                                                        //!<  for an ISSI gateway link the remote system key
+                                                        //!<  (roaming::SUID::systemKey()).
+        bool upstream = false;                          //!< True for an upstream master link (PeerNetwork), and for an ISSI
+                                                        //!<  gateway link, which like it leads to another system rather than
+                                                        //!<  to a downstream peer.
+        bool gateway = false;                           //!< True for an ISSI gateway link: the virtual link to one remote
+                                                        //!<  ISSI system, carried in ROAM_ISGW_ENVELOPE through whichever
+                                                        //!<  ISSI gateway is active when a message is sent (upstream is set
+                                                        //!<  as well).
 
         /**
          * @brief Checks whether the link names a peer.
@@ -137,7 +145,10 @@ namespace network
          * @param other Link to compare.
          * @returns bool True if both fields are equal; otherwise, false.
          */
-        bool operator==(const P25RoamingLink& other) const { return peerId == other.peerId && upstream == other.upstream; }
+        bool operator==(const P25RoamingLink& other) const
+        {
+            return peerId == other.peerId && upstream == other.upstream && gateway == other.gateway;
+        }
         /**
          * @brief Compares two links.
          * @param other Link to compare.
@@ -146,9 +157,36 @@ namespace network
         bool operator!=(const P25RoamingLink& other) const { return !(*this == other); }
         /**
          * @brief Packs the link into a map key.
-         * @returns uint64_t (upstream << 32) | peerId.
+         * @returns uint64_t (gateway << 33) | (upstream << 32) | peerId.
          */
-        uint64_t key() const { return (upstream ? 0x100000000ULL : 0ULL) | (uint64_t)peerId; }
+        uint64_t key() const { return (gateway ? 0x200000000ULL : 0ULL) | (upstream ? 0x100000000ULL : 0ULL) | (uint64_t)peerId; }
+        /**
+         * @brief Rebuilds a link from its map key.
+         * @param key Map key (see key()).
+         * @returns P25RoamingLink Link.
+         */
+        static P25RoamingLink ofKey(uint64_t key)
+        {
+            P25RoamingLink link;
+            link.peerId = (uint32_t)(key & 0xFFFFFFFFULL);
+            link.upstream = (key & 0x100000000ULL) != 0U;
+            link.gateway = (key & 0x200000000ULL) != 0U;
+            return link;
+        }
+        /**
+         * @brief Makes the ISSI gateway link of a remote system.
+         * @param netId Remote system WACN ID.
+         * @param sysId Remote system System ID.
+         * @returns P25RoamingLink ISSI gateway link.
+         */
+        static P25RoamingLink issiGateway(uint32_t netId, uint32_t sysId)
+        {
+            P25RoamingLink link;
+            link.peerId = roaming::SUID::systemKey(netId, sysId);
+            link.upstream = true;
+            link.gateway = true;
+            return link;
+        }
     };
 
     // ---------------------------------------------------------------------------
@@ -1747,11 +1785,11 @@ namespace network
      * @brief Gets a log name for a link direction.
      * @ingroup fne_network
      * @param link Link.
-     * @returns const char* "UPSTREAM" or "PEER".
+     * @returns const char* "ISSI", "UPSTREAM" or "PEER".
      */
     inline const char* linkName(const P25RoamingLink& link)
     {
-        return link.upstream ? "UPSTREAM" : "PEER";
+        return link.gateway ? "ISSI" : (link.upstream ? "UPSTREAM" : "PEER");
     }
 
     /**

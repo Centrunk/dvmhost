@@ -927,7 +927,9 @@ X-DVM-Auth-Token: {token}
       "canRequestKeys": false,
       "canIssueInhibit": false,
       "hasCallPriority": false,
-      "telephoneInterconnect": false
+      "telephoneInterconnect": false,
+      "issiGateway": false,
+      "issiGatewayPriority": 0
     }
   ]
 }
@@ -942,6 +944,8 @@ X-DVM-Auth-Token: {token}
 - `canIssueInhibit`: Whether peer can issue radio inhibit commands
 - `hasCallPriority`: Whether peer has call priority (can preempt other calls)
 - `telephoneInterconnect`: Whether peer is a telephone interconnect gateway
+- `issiGateway`: Whether peer is an ISSI gateway of this system
+- `issiGatewayPriority`: ISSI gateway priority, 1 (most preferred) to 4; 0 when the peer is not an ISSI gateway
 
 ---
 
@@ -967,7 +971,8 @@ Content-Type: application/json
   "canRequestKeys": false,
   "canIssueInhibit": false,
   "hasCallPriority": false,
-  "telephoneInterconnect": false
+  "telephoneInterconnect": false,
+  "issiGateway": false
 }
 ```
 
@@ -980,6 +985,9 @@ Content-Type: application/json
 - `canIssueInhibit` (optional): Whether peer can issue radio inhibit commands (default: false)
 - `hasCallPriority` (optional): Whether peer has call priority (default: false)
 - `telephoneInterconnect` (optional): Whether peer is a telephone interconnect gateway (default: false)
+- `issiGateway` (optional): Whether peer is an ISSI gateway of this system (default: false)
+- `issiGatewayPriority` (required when `issiGateway` is true): ISSI gateway priority, 1 (most preferred) to 4; ignored
+  when `issiGateway` is false
 
 **Response (Success):**
 ```json
@@ -1016,7 +1024,9 @@ or
   "message": "peerReplica was not a valid boolean"
 }
 ```
-or similar validation errors for `canRequestKeys`, `canIssueInhibit`, `hasCallPriority`, or `telephoneInterconnect`
+or similar validation errors for `canRequestKeys`, `canIssueInhibit`, `hasCallPriority`, `telephoneInterconnect`, or
+`issiGateway`; an ISSI gateway without a valid priority is refused with `issiGatewayPriority was not a valid integer`
+or `issiGatewayPriority was not between 1 and 4`
 
 **Notes:**
 - Changes are in-memory only until `/peer/commit` is called
@@ -1959,6 +1969,7 @@ X-DVM-Auth-Token: {token}
       "servingRfssId": 1,
       "peerId": 2001,
       "upstream": false,
+      "issiGateway": false,
       "expiresIn": 17999
     }
   ]
@@ -1968,8 +1979,10 @@ X-DVM-Auth-Token: {token}
 **Response Fields:**
 - `netId`, `sysId`, `unitId`: Home SUID of the roamer
 - `servingNetId`, `servingSysId`, `servingRfssId`: Serving RFSS identity
-- `peerId`: Link toward the serving RFSS
-- `upstream`: True if that link is an upstream master link
+- `peerId`: Link toward the serving RFSS; 0 when that link is an ISSI gateway link
+- `upstream`: True if that link is an upstream master link or an ISSI gateway link
+- `issiGateway`: True if that link is the ISSI gateway link of the serving system, reached through whichever ISSI
+  gateway is active (see 10.2.5)
 - `expiresIn`: Seconds until the record expires
 
 ---
@@ -1995,11 +2008,18 @@ X-DVM-Auth-Token: {token}
       "sysId": 546,
       "unitId": 5,
       "peerId": 1001,
-      "upstream": false
+      "upstream": false,
+      "issiGateway": false
     }
   ]
 }
 ```
+
+**Response Fields:**
+- `netId`, `sysId`, `unitId`: SUID of the roamer
+- `peerId`: Link toward the serving host; 0 when that link is an ISSI gateway link
+- `upstream`: True if that link is an upstream master link or an ISSI gateway link
+- `issiGateway`: True if that link is an ISSI gateway link
 
 ---
 
@@ -2027,6 +2047,90 @@ X-DVM-Auth-Token: {token}
 **Error Responses:**
 - JSON `status` 400 (inside an HTTP 200 response, as for every FNE endpoint): `netId`, `sysId` or `unitId` is missing, not an integer, or out of range
 - JSON `status` 400 (inside an HTTP 200 response): The SUID has no home location record
+
+---
+
+#### 10.2.5 Endpoint: GET /p25/roaming/isgw
+
+**Method:** `GET`
+
+**Description:** The ISSI gateways of this system admitted by this FNE as their home, and the election that makes one
+of them active. Only the active gateway carries ROAMING traffic to and from the remote ISSI systems, and only under the
+current epoch; every change of the active gateway takes a new epoch.
+
+**Request Headers:**
+```
+X-DVM-Auth-Token: {token}
+```
+
+**Response:**
+```json
+{
+  "status": 200,
+  "epoch": 2,
+  "activePeerId": 3001,
+  "gateways": [
+    {
+      "peerId": 3001,
+      "priority": 1,
+      "version": 1,
+      "ready": true,
+      "active": true,
+      "reported": true,
+      "reportedActive": true,
+      "reportedEpoch": 2,
+      "systems": [
+        { "netId": 674849, "sysId": 753 }
+      ]
+    }
+  ]
+}
+```
+
+**Response Fields:**
+- `epoch`: Current election epoch (never 0)
+- `activePeerId`: Active gateway once it has reported holding the role for the current epoch; 0 otherwise
+- `gateways`: Admitted gateways, in peer ID order:
+  - `peerId`: Gateway peer ID
+  - `priority`: Peer list ISSI gateway priority (1 is the most preferred)
+  - `version`: ROAMING protocol version negotiated at login
+  - `ready`: True if the gateway's last status reported it ready to serve
+  - `active`: True if this FNE gives the gateway the active role
+  - `reported`: True if the gateway has sent a status since it was admitted
+  - `reportedActive`, `reportedEpoch`: Role and epoch the gateway last reported holding
+  - `systems`: Remote ISSI systems the gateway offered at login
+
+---
+
+#### 10.2.6 Endpoint: PUT /p25/roaming/isgw/switch
+
+**Method:** `PUT`
+
+**Description:** Forces a switch of the active ISSI gateway. The active gateway loses its role at once under a new
+epoch; the target is made active once the failover guard rules allow it (`p25RoamingIssiGatewayGuardTime`), and the
+role messages go out on the next roaming clock pass. Without a forced switch the election never takes the role from a
+working active gateway.
+
+**Request Headers:**
+```
+Content-Type: application/json
+X-DVM-Auth-Token: {token}
+```
+
+**Request Body:**
+```json
+{
+  "peerId": 3002
+}
+```
+
+**Request Fields:**
+- `peerId`: Gateway to make active; absent or 0 for the most preferred ready gateway other than the active one
+
+**Error Responses:**
+- JSON `status` 400 (inside an HTTP 200 response): `peerId` is not an integer or is out of range
+- JSON `status` 400 (inside an HTTP 200 response): `peerId` is not an admitted, ready ISSI gateway, or is already active
+- JSON `status` 400 (inside an HTTP 200 response): No `peerId` was given and no other gateway is ready
 
 ---
 
@@ -2609,6 +2713,8 @@ if __name__ == "__main__":
 | GET | /p25/roaming/locations | P25 roaming home location table | Yes |
 | GET | /p25/roaming/served | P25 served roamers | Yes |
 | PUT | /p25/roaming/query | P25 roaming Forced query | Yes |
+| GET | /p25/roaming/isgw | P25 ISSI gateway set status | Yes |
+| PUT | /p25/roaming/isgw/switch | P25 ISSI gateway forced switch | Yes |
 
 ---
 

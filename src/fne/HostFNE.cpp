@@ -725,6 +725,12 @@ bool HostFNE::createMasterNetwork()
     case network::RoamingConfigLoad::INVALID_OPERATOR_PEERS:
         identityError = "system.p25RoamingOperatorPeers entries must be peer IDs (decimal, 1 - 999999999), each listed once";
         break;
+    case network::RoamingConfigLoad::INVALID_ISSI_GATEWAY_SYSTEMS:
+        identityError = "system.p25RoamingIssiGatewaySystems allows at most 64 entries, each requiring netId (hexadecimal, 1 - FFFFF, outside BEE00 - BEEFF) and sysId (hexadecimal, 1 - FFF) naming another system, listed once and not also pinned to or behind an FNE link in system.p25RoamingPeerSystems";
+        break;
+    case network::RoamingConfigLoad::ISSI_GATEWAY_GUARD_TIME_INVALID:
+        identityError = "system.p25RoamingIssiGatewayGuardTime must be 1 - 300 seconds";
+        break;
     case network::RoamingConfigLoad::INVALID_CONFIRMED_GROUPS:
         identityError = "system.p25RoamingConfirmedGroups entries require talkgroup (decimal, 1 - 65535, listed once) and setupTime (decimal tenths of a second, 1 - 32767; 32767 is infinite)";
         break;

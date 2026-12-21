@@ -254,6 +254,7 @@ class DVMMgmtCLI(Cmd):
     show_fne_subparsers.add_parser('unit-registrations', aliases=['unit-regs'], help='Show registered units')
     show_fne_subparsers.add_parser('roaming-locations', help='Show P25 roaming home location table')
     show_fne_subparsers.add_parser('roaming-served', help='Show roaming units served by this FNE')
+    show_fne_subparsers.add_parser('roaming-isgw', help='Show the ISSI gateway set and the active gateway')
     show_rids_parser = show_subparsers.add_parser('radio-ids', help='Show configured system radio IDs')
     show_calls_parser = show_subparsers.add_parser('call-records', help='Show completed calls from SQLite')
     show_calls_parser.add_argument('--tgid', type=int)
@@ -714,6 +715,11 @@ Press [Enter] to continue or Ctrl+C to cancel: """
     fne_roamingquery_parser.add_argument('sys_id', type=int, help='Home System ID (decimal, 0-4095)')
     fne_roamingquery_parser.add_argument('unit_id', type=int, help='Unit ID (decimal, 0-16777215)')
 
+    # fne roaming-isgw-switch
+    fne_isgwswitch_parser = fne_subparsers.add_parser('roaming-isgw-switch', help='Force a switch of the active ISSI gateway (requires enable)')
+    fne_isgwswitch_parser.add_argument('peer_id', type=int, nargs='?', default=0,
+                                       help='Gateway peer ID to make active; omit for the next ready gateway in priority order')
+
     diagnostics_parser = fne_subparsers.add_parser(
         'peer-diagnostics', help='Temporarily silence received peer diagnostics (requires enable)'
     )
@@ -782,6 +788,11 @@ Press [Enter] to continue or Ctrl+C to cancel: """
                         f"Forced query sent for WACN {getattr(args, 'net_id', '')} SYS {getattr(args, 'sys_id', '')} "
                         f"RID {getattr(args, 'unit_id', '')}",
                     ),
+                    'roaming-isgw-switch': (
+                        'fne-p25-roaming-isgw-switch',
+                        f"ISSI gateway switch requested to "
+                        f"{'the next ready gateway' if not getattr(args, 'peer_id', 0) else 'peer ' + str(args.peer_id)}",
+                    ),
                     'rid-commit': ('fne-rid-commit', 'RID ACL saved to disk'),
                     'tgid-commit': ('fne-tgid-commit', 'TGID ACL saved to disk'),
                     'peer-commit': ('fne-peer-commit', 'Peer ACL saved to disk'),
@@ -798,6 +809,11 @@ Press [Enter] to continue or Ctrl+C to cancel: """
                     params = (args.peer_id,)
                 elif args.fne_cmd == 'roaming-query':
                     params = (args.net_id, args.sys_id, args.unit_id)
+                elif args.fne_cmd == 'roaming-isgw-switch':
+                    if not 0 <= args.peer_id < 999999999:
+                        self.perror('Peer ID must be within 1..999999998, or 0 for the next ready gateway')
+                        return
+                    params = (args.peer_id,)
                 self._run_fne_command(args, command, params=params, success_message=message)
 
         except Exception as e:
@@ -833,6 +849,7 @@ Press [Enter] to continue or Ctrl+C to cancel: """
                 'grants': ('fne-grants', self._format_grants_output),
                 'roaming-locations': ('fne-p25-roaming-locations', self._format_roaming_locations_output),
                 'roaming-served': ('fne-p25-roaming-served', self._format_roaming_served_output),
+                'roaming-isgw': ('fne-p25-roaming-isgw', self._format_roaming_isgw_output),
             }
             command, formatter = commands[args.show_fne_cmd]
             self._run_fne_command(args, command, formatter=formatter, default_api=api)
@@ -1232,7 +1249,7 @@ Press [Enter] to continue or Ctrl+C to cancel: """
                     str(loc.get('servingNetId', 'N/A')),
                     str(loc.get('servingSysId', 'N/A')),
                     str(loc.get('servingRfssId', 'N/A')),
-                    str(loc.get('peerId', 'N/A')),
+                    "ISSI" if loc.get('issiGateway') else str(loc.get('peerId', 'N/A')),
                     "yes" if loc.get('upstream') else "no",
                     str(loc.get('expiresIn', 'N/A')),
                 )
@@ -1270,7 +1287,7 @@ Press [Enter] to continue or Ctrl+C to cancel: """
                     str(unit.get('netId', 'N/A')),
                     str(unit.get('sysId', 'N/A')),
                     str(unit.get('unitId', 'N/A')),
-                    str(unit.get('peerId', 'N/A')),
+                    "ISSI" if unit.get('issiGateway') else str(unit.get('peerId', 'N/A')),
                     "yes" if unit.get('upstream') else "no",
                 )
 
@@ -1278,6 +1295,55 @@ Press [Enter] to continue or Ctrl+C to cancel: """
             self.poutput(f"Total served roaming units: {len(sorted_served)}")
         except Exception as e:
             self.poutput(f"Error formatting roaming served output: {e}")
+
+    def _format_roaming_isgw_output(self, data: dict):
+        """Format the ISSI gateway set from JSON response."""
+        try:
+            from rich.table import Table
+
+            gateways = data.get('gateways', [])
+            active = int(data.get('activePeerId', 0))
+            self.poutput(f"Election epoch: {data.get('epoch', 'N/A')}")
+            self.poutput(f"Active gateway: {active if active else 'none'}")
+
+            if not gateways:
+                self.poutput("No ISSI gateways admitted")
+                return
+
+            sorted_gateways = sorted(gateways, key=lambda x: (int(x.get('priority', 0)), int(x.get('peerId', 0))))
+
+            table = Table(title="P25 ISSI Gateways")
+            table.add_column("Peer ID", style="cyan", no_wrap=True)
+            table.add_column("Priority", justify="right", no_wrap=True)
+            table.add_column("Ready", no_wrap=True)
+            table.add_column("Role", no_wrap=True)
+            table.add_column("Reported", no_wrap=True)
+            table.add_column("Version", justify="right", no_wrap=True)
+            table.add_column("Remote Systems", style="yellow")
+
+            for gw in sorted_gateways:
+                if not gw.get('reported'):
+                    reported = "none"
+                else:
+                    role = "active" if gw.get('reportedActive') else "standby"
+                    reported = f"{role} @ {gw.get('reportedEpoch', 'N/A')}"
+                systems = ", ".join(
+                    f"{int(s.get('netId', 0)):05X}.{int(s.get('sysId', 0)):03X}" for s in gw.get('systems', [])
+                )
+                table.add_row(
+                    str(gw.get('peerId', 'N/A')),
+                    str(gw.get('priority', 'N/A')),
+                    "yes" if gw.get('ready') else "no",
+                    "active" if gw.get('active') else "standby",
+                    reported,
+                    str(gw.get('version', 'N/A')),
+                    systems,
+                )
+
+            self.poutput(table)
+            self.poutput(f"Total ISSI gateways: {len(sorted_gateways)}")
+        except Exception as e:
+            self.poutput(f"Error formatting ISSI gateway output: {e}")
 
     def _format_stats_output(self, data: dict, fne_version: str = 'N/A'):
         """Format FNE statistics output from GET /stats API.

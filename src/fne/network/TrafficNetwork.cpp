@@ -118,6 +118,7 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_affiliationUpdateMutex(),
     m_unitRouteRegistry(),
     m_roamingConfig(),
+    m_issiGateways(),
     m_foreignAffiliations(),
     m_roamingHost(nullptr),
     m_roaming(nullptr),
@@ -129,6 +130,8 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_roamingRevalidateTimer(1000U, 5U),
     m_roamingClockTimer(1000U, 0U, ROAMING_CLOCK_INTERVAL_MS),
     m_upstreamRoamingState(),
+    m_issiGatewayLinks(),
+    m_issiGatewayLinkEpoch(0U),
     m_subscriberOperations(5, 10),
     m_subscriberOperationProxyPending(),
     m_subscriberOperationProxyMutex(),
@@ -324,6 +327,11 @@ void TrafficNetwork::setP25RoamingConfig(const P25RoamingConfig& config)
     // the idle safety net of the call roles that do not decide a call's end
     m_roamingCall->setIdleTimeout(config.callIdleTimeout() * 1000U);
     m_roamingGroupCall->setIdleTimeout(config.callIdleTimeout() * 1000U);
+
+    // the remote ISSI systems this system's gateways may serve; without roaming none is permitted, so no gateway is
+    //  admitted
+    m_issiGateways.configure(config.enabled() ? config.issiGatewaySystems() : std::vector<roaming::RfssIdentity>(),
+        static_cast<uint64_t>(config.issiGatewayGuardTime()) * 1000U);
 }
 
 /* Helper to set configuration options. */
@@ -1286,6 +1294,7 @@ void TrafficNetwork::clock(uint32_t ms)
             m_roamingCall->clock(now);
             m_roamingGroupCall->clock(now);
             m_roamingSuppData->clock(now);
+            issiGatewayClock(now);
             m_roamingClockTimer.start();
         }
 
@@ -2385,6 +2394,10 @@ void TrafficNetwork::erasePeer(uint32_t peerId)
     roamingLink.upstream = false;
     roamingLinkDown(roamingLink);
 
+    // an ISSI gateway that left loses its role; another is made active only after the guard time
+    const uint64_t removedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    m_issiGateways.remove(peerId, removedMs);
+
     // cleanup peer affiliations
     erasePeerAffiliations(peerId);
 }
@@ -2411,6 +2424,207 @@ void TrafficNetwork::dispatchRoaming(const P25RoamingLink& link, uint8_t subFunc
         m_roamingGroupCall->process(link, subFunc, data, length, now);
     else
         m_roaming->process(link, subFunc, data, length, now);
+}
+
+/* Handles a ROAM_ISGW_ROLE, ROAM_ISGW_STATUS or ROAM_ISGW_ENVELOPE received from a downstream peer. */
+
+void TrafficNetwork::processIssiGateway(uint32_t peerId, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t now)
+{
+    uint32_t suppressed = 0U;
+    if (!m_issiGateways.isGateway(peerId)) {
+        if (roamingIngressDropWarn(peerId, suppressed)) {
+            LogWarning(LOG_MASTER, "PEER %u P25 ROAMING, ISSI gateway message from a peer that is not an admitted gateway, subFunc = $%02X, dropped (%u similar suppressed)",
+                peerId, subFunc, suppressed);
+        }
+        return;
+    }
+
+    switch (subFunc) {
+    case NET_SUBFUNC::ROAM_ISGW_STATUS:
+        {
+            bool ready = false;
+            uint8_t role = roaming::RoamIsgwRole::STANDBY;
+            uint32_t epoch = 0U;
+            const roaming::RoamDecode::E result = roaming::P25Roaming::decodeIsgwStatus(data, length, ready, role, epoch);
+            if (result != roaming::RoamDecode::OK) {
+                if (roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_MASTER, "PEER %u P25 ROAMING, malformed ISSI gateway status, result = %u, dropped (%u similar suppressed)",
+                        peerId, (uint32_t)result, suppressed);
+                }
+                return;
+            }
+
+            m_issiGateways.status(peerId, ready, role, epoch, now);
+
+            // a role that changed is sent at once rather than on the next clock pass
+            issiGatewayClock(now);
+        }
+        break;
+
+    case NET_SUBFUNC::ROAM_ISGW_ENVELOPE:
+        {
+            roaming::IsgwEnvelope envelope;
+            const roaming::RoamDecode::E result = roaming::P25Roaming::decodeIsgwEnvelope(data, length, envelope);
+            if (result != roaming::RoamDecode::OK) {
+                if (roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_MASTER, "PEER %u P25 ROAMING, malformed ISSI gateway envelope, result = %u, dropped (%u similar suppressed)",
+                        peerId, (uint32_t)result, suppressed);
+                }
+                return;
+            }
+
+            // Only the confirmed active gateway, at the current epoch, carries traffic, and only for a system it offered;
+            //  a deposed gateway still sending under its old epoch is fenced off here.
+            uint32_t activePeerId = 0U;
+            uint32_t epoch = 0U;
+            uint8_t version = 0U;
+            if (!m_issiGateways.route(envelope.netId, envelope.sysId, activePeerId, epoch, version) || activePeerId != peerId ||
+                envelope.epoch != epoch) {
+                if (roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_MASTER, "PEER %u P25 ROAMING, ISSI gateway envelope for netId = $%05X, sysId = $%03X, epoch = %u from a gateway not active for it, subFunc = $%02X, dropped (%u similar suppressed)",
+                        peerId, envelope.netId, envelope.sysId, envelope.epoch, envelope.subFunc, suppressed);
+                }
+                return;
+            }
+
+            // the roaming services check that the remote system's link is up and negotiated roaming
+            dispatchRoaming(P25RoamingLink::issiGateway(envelope.netId, envelope.sysId), envelope.subFunc, envelope.message.data(),
+                (uint32_t)envelope.message.size(), now);
+        }
+        break;
+
+    case NET_SUBFUNC::ROAM_ISGW_ROLE:
+    default:
+        // only this FNE gives roles
+        if (roamingIngressDropWarn(peerId, suppressed)) {
+            LogWarning(LOG_MASTER, "PEER %u P25 ROAMING, ISSI gateway sent a message only the home sends, subFunc = $%02X, dropped (%u similar suppressed)",
+                peerId, subFunc, suppressed);
+        }
+        break;
+    }
+}
+
+/* Runs the ISSI gateway election and sends the ROAM_ISGW_ROLE messages that are due. */
+
+void TrafficNetwork::issiGatewayClock(uint64_t now)
+{
+    const std::vector<IssiGatewayRoleNotice> notices = m_issiGateways.clock(now);
+    for (const IssiGatewayRoleNotice& notice : notices) {
+        uint8_t buffer[roaming::MSG_ROAM_ISGW_ROLE_LEN];
+        const uint32_t length = roaming::P25Roaming::encodeIsgwRole(notice.version, notice.role, notice.epoch, buffer, sizeof(buffer));
+        if (length == 0U) {
+            continue;
+        }
+
+        writePeer(notice.peerId, m_peerId, { NET_FUNC::ROAMING, NET_SUBFUNC::ROAM_ISGW_ROLE }, buffer, length, RTP_END_OF_CALL_SEQ,
+            createStreamId());
+    }
+
+    updateIssiGatewayLinks();
+}
+
+/* Raises or drops the ISSI gateway links. */
+
+void TrafficNetwork::updateIssiGatewayLinks()
+{
+    // The election (status ingress) and the roaming clock both land here; the lock keeps them from raising or
+    //  dropping the same link twice. It is taken before the roaming service locks, and the arbiter's lock is a leaf.
+    std::lock_guard<std::mutex> lock(m_issiGatewayLinkMutex);
+
+    // the epoch is read first: an active gateway confirmed after it holds this epoch or a later one, which the next
+    //  pass sees as new
+    const uint32_t epoch = m_issiGateways.epoch();
+    const std::vector<IssiGatewayState> gateways = m_issiGateways.gateways();
+    const uint32_t active = m_issiGateways.activeGateway();
+
+    std::set<uint32_t> offered;
+    for (const IssiGatewayState& gateway : gateways) {
+        for (const roaming::RfssIdentity& system : gateway.systems) {
+            offered.insert(roaming::SUID::systemKey(system.netId, system.sysId));
+        }
+    }
+
+    // a remote system no admitted gateway offers any longer is gone
+    for (auto it = m_issiGatewayLinks.begin(); it != m_issiGatewayLinks.end();) {
+        if (offered.find(*it) == offered.end()) {
+            P25RoamingLink link;
+            link.peerId = *it;
+            link.upstream = true;
+            link.gateway = true;
+            LogInfoEx(LOG_MASTER, "P25 ROAMING, ISSI netId = $%05X, sysId = $%03X no longer offered by any ISSI gateway, link down",
+                *it >> 12, *it & roaming::ROAM_MAX_SYSID);
+            roamingLinkDown(link);
+            it = m_issiGatewayLinks.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    if (active == 0U) {
+        return;
+    }
+
+    // A newly confirmed active gateway knows nothing the previous one carried: every link it serves is raised again,
+    //  which sends the registrations held toward the remote system again through it (paced on the roaming clock).
+    const bool newEpoch = (epoch != m_issiGatewayLinkEpoch);
+    m_issiGatewayLinkEpoch = epoch;
+
+    for (const IssiGatewayState& gateway : gateways) {
+        if (gateway.peerId != active) {
+            continue;
+        }
+
+        for (const roaming::RfssIdentity& system : gateway.systems) {
+            const uint32_t key = roaming::SUID::systemKey(system.netId, system.sysId);
+            if (!newEpoch && m_issiGatewayLinks.find(key) != m_issiGatewayLinks.end()) {
+                continue;
+            }
+
+            // TODO(P25-ISGW): negotiate unit and group call control on the ISSI gateway links once the gateway translates
+            //  unit and group calls (phase 5 steps 9 and 10); remove when those land. Mobility only until then.
+            // a refused claim (a system another link holds, or one pinned to downstream peers) is logged by the service
+            m_roaming->linkUp(P25RoamingLink::issiGateway(system.netId, system.sysId), true, true, system.netId, system.sysId, false,
+                gateway.version);
+            m_issiGatewayLinks.insert(key);
+        }
+    }
+}
+
+/* Sends a ROAMING message on an ISSI gateway link. */
+
+bool TrafficNetwork::writeIssiGateway(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
+{
+    roaming::IsgwEnvelope envelope;
+    envelope.netId = link.peerId >> 12;
+    envelope.sysId = link.peerId & roaming::ROAM_MAX_SYSID;
+    envelope.subFunc = subFunc;
+
+    // the gateway is resolved at send time, so the link outlives any one gateway
+    uint32_t peerId = 0U;
+    uint8_t version = 0U;
+    if (!m_issiGateways.route(envelope.netId, envelope.sysId, peerId, envelope.epoch, version)) {
+        return false;
+    }
+
+    if (data == nullptr || length > roaming::ROAM_ISGW_INNER_MAX_LEN) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, ISSI netId = $%05X, sysId = $%03X message does not fit an envelope, subFunc = $%02X, len = %u, not sent",
+            envelope.netId, envelope.sysId, subFunc, length);
+        return false;
+    }
+
+    envelope.message.assign(data, data + length);
+
+    uint8_t buffer[roaming::MSG_ROAM_ISGW_ENVELOPE_MAX_LEN];
+    const uint32_t encoded = roaming::P25Roaming::encodeIsgwEnvelope(version, envelope, buffer, sizeof(buffer));
+    if (encoded == 0U) {
+        LogWarning(LOG_MASTER, "P25 ROAMING, ISSI netId = $%05X, sysId = $%03X message not encodable in an envelope, subFunc = $%02X, len = %u, not sent",
+            envelope.netId, envelope.sysId, subFunc, length);
+        return false;
+    }
+
+    return writePeer(peerId, m_peerId, { NET_FUNC::ROAMING, NET_SUBFUNC::ROAM_ISGW_ENVELOPE }, buffer, encoded, RTP_END_OF_CALL_SEQ,
+        createStreamId());
 }
 
 /* Raises or drops P25RoamingService upstream links when an upstream PeerNetwork's negotiated state changes. */
@@ -2446,10 +2660,14 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
     }
 }
 
-/* Sends an encoded ROAMING message on a downstream peer or upstream link. */
+/* Sends an encoded ROAMING message on a downstream peer, upstream or ISSI gateway link. */
 
 bool TrafficNetwork::RoamingHostAdapter::sendRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length)
 {
+    if (link.gateway) {
+        return m_network->writeIssiGateway(link, subFunc, data, length);
+    }
+
     if (link.upstream) {
         auto it = m_network->m_host->m_peerNetworks.find(link.peerId);
         if (it == m_network->m_host->m_peerNetworks.end() || it->second == nullptr) {
@@ -2517,11 +2735,11 @@ void TrafficNetwork::RoamingHostAdapter::removeLocalUnitRegistration(uint32_t pe
 
 void TrafficNetwork::RoamingHostAdapter::setUnitRoute(const roaming::SUID& suid, const P25RoamingLink& link)
 {
-    // an upstream link's ID is a PeerNetwork key, not a downstream peer ID; the unit route table only holds
-    //  downstream peers, so upstream routing is not recorded here.
+    // an upstream link's ID is a PeerNetwork key, and an ISSI gateway link's a remote system key, not a downstream peer
+    //  ID; the unit route table only holds downstream peers, so neither is recorded here.
     //  TODO(P25-ROAM): route to units behind an upstream link; remove when the upstream link key is distinct from a peer ID
     if (link.upstream) {
-        LogDebug(LOG_MASTER, "P25 ROAMING, UPSTREAM %u route for suid = $%05X.$%03X.$%06X not recorded", link.peerId, suid.netId, suid.sysId,
+        LogDebug(LOG_MASTER, "P25 ROAMING, %s %u route for suid = $%05X.$%03X.$%06X not recorded", linkName(link), link.peerId, suid.netId, suid.sysId,
             suid.unitId);
         return;
     }
@@ -4072,6 +4290,13 @@ bool TrafficNetwork::peerAcceptsP25Roaming(const PeerConnectionPtr& connection, 
 {
     const P25_ROAMING_CONTENT::ENUM content = p25RoamingContent(opcode, data, length);
     if (content == P25_ROAMING_CONTENT::NONE || connection->p25RoamingCapable()) {
+        return true;
+    }
+
+    // an ISSI gateway's link carries no roaming of its own, only the gateway sub-functions, and only while it is
+    //  admitted
+    if (opcode.first == NET_FUNC::ROAMING && roaming::P25Roaming::isIsgw(opcode.second) &&
+        m_issiGateways.isGateway(connection->id())) {
         return true;
     }
 

@@ -544,6 +544,12 @@ public:
      */
     static void teardownPeer(network::TrafficNetwork& network, uint32_t peerId);
     /**
+     * @brief Runs the ISSI gateway election, role delivery and gateway link update as the roaming clock does.
+     * @param network The TrafficNetwork instance.
+     * @param nowMs Current time in milliseconds.
+     */
+    static void issiGatewayClock(network::TrafficNetwork& network, uint64_t nowMs);
+    /**
      * @brief Clears all peers from the TrafficNetwork.
      * @param network The TrafficNetwork instance.
      */

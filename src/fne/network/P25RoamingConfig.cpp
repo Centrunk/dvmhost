@@ -40,7 +40,9 @@ P25RoamingConfig::P25RoamingConfig() :
     m_confirmedGroups(),
     m_wuidStart(0U),
     m_wuidEnd(0U),
-    m_stateFile()
+    m_stateFile(),
+    m_issiGatewaySystems(),
+    m_issiGatewayGuardTime(ROAM_ISSI_GATEWAY_GUARD_TIME_DEFAULT)
 {
     /* stub */
 }
@@ -49,8 +51,8 @@ P25RoamingConfig::P25RoamingConfig() :
    system.p25RoamingUnitCall, system.p25RoamingUnitSecure, system.p25RoamingGroupCall,
    system.p25RoamingCallIdleTimeout, system.p25RoamingGroupSystems and
    system.p25RoamingPeerSystems; and system.p25RoamingInhibitSystems, system.p25RoamingWuidStart,
-   system.p25RoamingWuidEnd, system.p25RoamingOperatorPeers, system.p25RoamingConfirmedGroups and
-   system.p25RoamingStateFile. */
+   system.p25RoamingWuidEnd, system.p25RoamingOperatorPeers, system.p25RoamingConfirmedGroups,
+   system.p25RoamingStateFile, system.p25RoamingIssiGatewaySystems and system.p25RoamingIssiGatewayGuardTime. */
 
 RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
 {
@@ -66,6 +68,8 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
     m_wuidStart = 0U;
     m_wuidEnd = 0U;
     m_stateFile.clear();
+    m_issiGatewaySystems.clear();
+    m_issiGatewayGuardTime = ROAM_ISSI_GATEWAY_GUARD_TIME_DEFAULT;
     m_expires = systemConf["p25RoamingExpires"].as<uint32_t>(ROAM_DEFAULT_EXPIRES);
 
     // BACA gives no permissive default for u-ucall (3.8.2.5: absent means no unit-to-unit permission), so the home
@@ -175,6 +179,17 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
         return RoamingConfigLoad::INVALID_CONFIRMED_GROUPS;
     }
 
+    // a malformed entry fails startup rather than silently admitting or refusing a gateway's remote system
+    std::vector<RfssIdentity> issiGatewaySystems;
+    if (!parseIssiGatewaySystems(systemConf["p25RoamingIssiGatewaySystems"], peerSystems, issiGatewaySystems)) {
+        return RoamingConfigLoad::INVALID_ISSI_GATEWAY_SYSTEMS;
+    }
+
+    const uint32_t guardTime = systemConf["p25RoamingIssiGatewayGuardTime"].as<uint32_t>(ROAM_ISSI_GATEWAY_GUARD_TIME_DEFAULT);
+    if (!setIssiGatewayGuardTime(guardTime)) {
+        return RoamingConfigLoad::ISSI_GATEWAY_GUARD_TIME_INVALID;
+    }
+
     // an absent or empty path holds the home records in memory only, as before the key existed
     m_stateFile = systemConf["p25RoamingStateFile"].as<std::string>("");
 
@@ -185,6 +200,7 @@ RoamingConfigLoad::E P25RoamingConfig::load(yaml::Node& systemConf)
     m_inhibitSystems = inhibitSystems;
     m_operatorPeers = operatorPeers;
     m_confirmedGroups = confirmedGroups;
+    m_issiGatewaySystems = issiGatewaySystems;
     m_enabled = true;
     return RoamingConfigLoad::OK;
 }
@@ -204,6 +220,7 @@ bool P25RoamingConfig::set(uint32_t netId, uint32_t sysId, uint32_t expires)
     m_operatorPeers.clear();
     m_confirmedGroups.clear();
     m_stateFile.clear();
+    m_issiGatewaySystems.clear();
 
     if (!SUID::validIdentity(netId, sysId) || expires <= ROAM_MIN_EXPIRES ||
         (netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END)) {
@@ -246,11 +263,49 @@ void P25RoamingConfig::setUnitProfile(const UnitProfile& profile)
 
 bool P25RoamingConfig::setPeerSystems(const std::vector<P25RoamingPeerSystem>& systems)
 {
-    if (!m_enabled || !validPeerSystems(systems)) {
+    // a system the gateways already serve cannot also be pinned to an FNE link
+    if (!m_enabled || !validPeerSystems(systems) || !validIssiGatewaySystems(m_issiGatewaySystems, systems)) {
         return false;
     }
 
     m_peerSystems = systems;
+    return true;
+}
+
+/* Sets the permitted remote ISSI systems directly. */
+
+bool P25RoamingConfig::setIssiGatewaySystems(const std::vector<RfssIdentity>& systems)
+{
+    if (!m_enabled || !validIssiGatewaySystems(systems, m_peerSystems)) {
+        return false;
+    }
+
+    m_issiGatewaySystems = systems;
+    return true;
+}
+
+/* Checks whether this system's ISSI gateways may serve a remote system. */
+
+bool P25RoamingConfig::issiGatewaySystemAllowed(uint32_t netId, uint32_t sysId) const
+{
+    for (const RfssIdentity& system : m_issiGatewaySystems) {
+        if (system.netId == netId && system.sysId == sysId) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/* Sets the ISSI gateway guard time directly. */
+
+bool P25RoamingConfig::setIssiGatewayGuardTime(uint32_t seconds)
+{
+    if (seconds < ROAM_ISSI_GATEWAY_GUARD_TIME_MIN || seconds > ROAM_ISSI_GATEWAY_GUARD_TIME_MAX) {
+        return false;
+    }
+
+    m_issiGatewayGuardTime = seconds;
     return true;
 }
 
@@ -379,8 +434,13 @@ RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, 
     }
 
     // Each SU has one Home RFSS (BACA 2.1.3.1.1), found from the WACN ID and System ID of its SUID, so exactly one FNE
-    // per system holds the identity. A downstream FNE offering this system's identity would be a second home.
+    // per system holds the identity. A downstream FNE offering this system's identity would be a second home, unless
+    // it offers itself as one of this system's ISSI gateways, which hold no record and speak only through this FNE.
     if (neighbor && offered && peer.netId == m_netId && peer.sysId == m_sysId) {
+        if (peer.roaming && peer.isgw) {
+            return RoamingLogin::ISSI_GATEWAY;
+        }
+
         return RoamingLogin::SAME_SYSTEM_FNE;
     }
 
@@ -409,11 +469,11 @@ RoamingLogin::E P25RoamingConfig::evaluateLogin(const json::object& peerConfig, 
 /* Builds the RPTC ACK payload. */
 
 uint32_t P25RoamingConfig::buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused, uint8_t version, bool systemWuid,
-    bool confirmedGroup, bool talkerSuid, bool groupCallPermission) const
+    bool confirmedGroup, bool talkerSuid, bool groupCallPermission, bool isgw) const
 {
     const bool capable = m_enabled && !refused;
     return P25Roaming::encodeConfigAck(payload, payloadLen, capable, m_netId, m_sysId, capable, version, capable && systemWuid,
-        capable && confirmedGroup, capable && talkerSuid, capable && groupCallPermission);
+        capable && confirmedGroup, capable && talkerSuid, capable && groupCallPermission, capable && isgw);
 }
 
 /* Sets the system WUID pool directly. */
@@ -741,6 +801,96 @@ bool P25RoamingConfig::validInhibitSystems(const std::vector<P25RoamingInhibitSy
         for (size_t j = 0U; j < i; j++) {
             if (systems[j].netId == system.netId && systems[j].sysId == system.sysId) {
                 return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+/* Parses system.p25RoamingIssiGatewaySystems. */
+
+bool P25RoamingConfig::parseIssiGatewaySystems(yaml::Node& node, const std::vector<P25RoamingPeerSystem>& peerSystems,
+    std::vector<RfssIdentity>& systems) const
+{
+    std::vector<RfssIdentity> out;
+
+    // an absent key admits no ISSI gateway
+    if (node.isNone()) {
+        systems.swap(out);
+        return true;
+    }
+
+    if (!node.isSequence()) {
+        return false;
+    }
+
+    for (size_t i = 0U; i < node.size(); i++) {
+        yaml::Node& entry = node[i];
+        if (!entry.isMap()) {
+            return false;
+        }
+
+        RfssIdentity system;
+        if (!parseHex(entry["netId"].as<std::string>(""), ROAM_MAX_WACN, system.netId) ||
+            !parseHex(entry["sysId"].as<std::string>(""), ROAM_MAX_SYSID, system.sysId)) {
+            return false;
+        }
+
+        out.push_back(system);
+    }
+
+    if (!validIssiGatewaySystems(out, peerSystems)) {
+        return false;
+    }
+
+    systems.swap(out);
+    return true;
+}
+
+/* Validates permitted remote ISSI systems. */
+
+bool P25RoamingConfig::validIssiGatewaySystems(const std::vector<RfssIdentity>& systems,
+    const std::vector<P25RoamingPeerSystem>& peerSystems) const
+{
+    // a gateway lists at most this many systems at login, so a longer list could never be served whole
+    if (systems.size() > ROAM_ISGW_MAX_SYSTEMS) {
+        return false;
+    }
+
+    for (size_t i = 0U; i < systems.size(); i++) {
+        const RfssIdentity& system = systems[i];
+        if (!SUID::validIdentity(system.netId, system.sysId)) {
+            return false;
+        }
+
+        // the protected range is refused here as everywhere else (see AGENTS.md)
+        if (system.netId >= ROAM_WACN_PROTECTED_START && system.netId <= ROAM_WACN_PROTECTED_END) {
+            return false;
+        }
+
+        // a gateway never serves this system
+        if (system.netId == m_netId && system.sysId == m_sysId) {
+            return false;
+        }
+
+        // a system is listed once
+        for (size_t j = 0U; j < i; j++) {
+            if (systems[j].netId == system.netId && systems[j].sysId == system.sysId) {
+                return false;
+            }
+        }
+
+        // a system is reached one way only: through the gateways or through an FNE link, never both
+        for (const P25RoamingPeerSystem& pin : peerSystems) {
+            if (pin.netId == system.netId && pin.sysId == system.sysId) {
+                return false;
+            }
+
+            for (const RfssIdentity& behind : pin.behind) {
+                if (behind.netId == system.netId && behind.sysId == system.sysId) {
+                    return false;
+                }
             }
         }
     }

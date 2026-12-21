@@ -733,6 +733,8 @@ void RESTAPI::initializeEndpoints()
     m_dispatcher.match(FNE_GET_P25_ROAMING_LOCATIONS).get(REST_API_BIND(RESTAPI::restAPI_GetP25RoamingLocations, this));
     m_dispatcher.match(FNE_GET_P25_ROAMING_SERVED).get(REST_API_BIND(RESTAPI::restAPI_GetP25RoamingServed, this));
     m_dispatcher.match(FNE_PUT_P25_ROAMING_QUERY).put(REST_API_BIND(RESTAPI::restAPI_PutP25RoamingQuery, this));
+    m_dispatcher.match(FNE_GET_P25_ROAMING_ISGW).get(REST_API_BIND(RESTAPI::restAPI_GetP25RoamingIsgw, this));
+    m_dispatcher.match(FNE_PUT_P25_ROAMING_ISGW_SWITCH).put(REST_API_BIND(RESTAPI::restAPI_PutP25RoamingIsgwSwitch, this));
     m_dispatcher.match(FNE_GET_GRANT_LIST).get(REST_API_BIND(RESTAPI::restAPI_GetGrantList, this));
 
     m_dispatcher.match(FNE_GET_SPANNING_TREE).get(REST_API_BIND(RESTAPI::restAPI_GetSpanningTree, this));
@@ -1160,6 +1162,8 @@ void RESTAPI::restAPI_GetPeerList(const HTTPPayload& request, HTTPPayload& reply
                 bool hasCallPriority = entry.second.hasCallPriority();
                 bool telephoneInterconnect = entry.second.telephoneInterconnect();
                 bool allowUnitToUnit = entry.second.allowUnitToUnit();
+                bool issiGateway = entry.second.issiGateway();
+                uint32_t issiGatewayPriority = entry.second.issiGatewayPriority();
                 peerObj["peerId"].set<uint32_t>(peerId);
                 peerObj["peerAlias"].set<std::string>(peerAlias);
                 peerObj["peerPassword"].set<bool>(peerPassword);
@@ -1169,6 +1173,8 @@ void RESTAPI::restAPI_GetPeerList(const HTTPPayload& request, HTTPPayload& reply
                 peerObj["hasCallPriority"].set<bool>(hasCallPriority);
                 peerObj["telephoneInterconnect"].set<bool>(telephoneInterconnect);
                 peerObj["allowUnitToUnit"].set<bool>(allowUnitToUnit);
+                peerObj["issiGateway"].set<bool>(issiGateway);
+                peerObj["issiGatewayPriority"].set<uint32_t>(issiGatewayPriority);
                 peers.push_back(json::value(peerObj));
             }
         }
@@ -1296,6 +1302,35 @@ void RESTAPI::restAPI_PutPeerAdd(const HTTPPayload& request, HTTPPayload& reply,
         allowUnitToUnit = req["allowUnitToUnit"].get<bool>();
     }
 
+    // Get issiGateway
+    bool issiGateway = false;
+    if (req.find("issiGateway") != req.end()) {
+        if (!req["issiGateway"].is<bool>()) {
+            errorPayload(reply, "issiGateway was not a valid boolean");
+            return;
+        }
+
+        issiGateway = req["issiGateway"].get<bool>();
+    }
+
+    // an ISSI gateway takes part in the election only with a priority; a priority without the flag is ignored
+    uint8_t issiGatewayPriority = 0U;
+    if (issiGateway) {
+        // untrusted JSON numbers are range-checked as doubles before any integer conversion
+        uint32_t priority = 0U;
+        if (!roaming::P25Roaming::readConfigNumber(req, "issiGatewayPriority", true, priority)) {
+            errorPayload(reply, "issiGatewayPriority was not a valid integer");
+            return;
+        }
+
+        if (priority < PEER_ISSI_GATEWAY_PRIORITY_MIN || priority > PEER_ISSI_GATEWAY_PRIORITY_MAX) {
+            errorPayload(reply, "issiGatewayPriority was not between 1 and 4");
+            return;
+        }
+
+        issiGatewayPriority = (uint8_t)priority;
+    }
+
     PeerId entry = PeerId(peerId, peerAlias, peerPassword, false);
 
     // Set additional values
@@ -1305,6 +1340,8 @@ void RESTAPI::restAPI_PutPeerAdd(const HTTPPayload& request, HTTPPayload& reply,
     entry.hasCallPriority(hasCallPriority);
     entry.telephoneInterconnect(telephoneInterconnect);
     entry.allowUnitToUnit(allowUnitToUnit);
+    entry.issiGateway(issiGateway);
+    entry.issiGatewayPriority(issiGatewayPriority);
 
     LogInfoEx(LOG_REST, "request to add peer ACL, peerId = %u", peerId);
 
@@ -2925,8 +2962,10 @@ void RESTAPI::restAPI_GetP25RoamingLocations(const HTTPPayload& request, HTTPPay
             uint32_t servingNetId = rec.serving.netId;
             uint32_t servingSysId = rec.serving.sysId;
             uint32_t servingRfssId = rec.serving.rfssId;
-            uint32_t peerId = rec.link.peerId;
+            // an ISSI gateway link names the remote system, not a peer; the serving system is that system
+            uint32_t peerId = rec.link.gateway ? 0U : rec.link.peerId;
             bool upstream = rec.link.upstream;
+            bool issiGateway = rec.link.gateway;
             uint32_t expiresIn = (rec.expiresAtMs > now) ? (uint32_t)((rec.expiresAtMs - now) / 1000U) : 0U;
 
             json::object obj = json::object();
@@ -2938,6 +2977,7 @@ void RESTAPI::restAPI_GetP25RoamingLocations(const HTTPPayload& request, HTTPPay
             obj["servingRfssId"].set<uint32_t>(servingRfssId);
             obj["peerId"].set<uint32_t>(peerId);
             obj["upstream"].set<bool>(upstream);
+            obj["issiGateway"].set<bool>(issiGateway);
             obj["expiresIn"].set<uint32_t>(expiresIn);
             locations.push_back(json::value(obj));
         }
@@ -2964,8 +3004,10 @@ void RESTAPI::restAPI_GetP25RoamingServed(const HTTPPayload& request, HTTPPayloa
             uint32_t netId = rec.suid.netId;
             uint32_t sysId = rec.suid.sysId;
             uint32_t unitId = rec.suid.unitId;
-            uint32_t peerId = rec.link.peerId;
+            // an ISSI gateway link names a remote system, not a peer
+            uint32_t peerId = rec.link.gateway ? 0U : rec.link.peerId;
             bool upstream = rec.link.upstream;
+            bool issiGateway = rec.link.gateway;
 
             json::object obj = json::object();
             obj["netId"].set<uint32_t>(netId);
@@ -2973,6 +3015,7 @@ void RESTAPI::restAPI_GetP25RoamingServed(const HTTPPayload& request, HTTPPayloa
             obj["unitId"].set<uint32_t>(unitId);
             obj["peerId"].set<uint32_t>(peerId);
             obj["upstream"].set<bool>(upstream);
+            obj["issiGateway"].set<bool>(issiGateway);
             served.push_back(json::value(obj));
         }
     }
@@ -3024,6 +3067,111 @@ void RESTAPI::restAPI_PutP25RoamingQuery(const HTTPPayload& request, HTTPPayload
     }
 
     LogInfoEx(LOG_REST, "P25 ROAMING, operator Forced query sent, suid = $%05X.$%03X.$%06X", suid.netId, suid.sysId, suid.unitId);
+}
+
+/* REST API endpoint; implements get P25 ISSI gateway set status request. */
+
+void RESTAPI::restAPI_GetP25RoamingIsgw(const HTTPPayload& request, HTTPPayload& reply, const RequestMatch& match)
+{
+    if (!validateAuth(request, reply)) {
+        return;
+    }
+
+    json::object response = json::object();
+    setResponseDefaultStatus(response);
+
+    json::array gateways = json::array();
+    uint32_t epoch = 0U;
+    uint32_t activePeerId = 0U;
+    if (m_network != nullptr) {
+        P25IssiGatewayArbiter& arbiter = m_network->issiGateways();
+        epoch = arbiter.epoch();
+        activePeerId = arbiter.activeGateway();
+
+        for (const IssiGatewayState& state : arbiter.gateways()) {
+            uint32_t peerId = state.peerId;
+            uint32_t priority = state.priority;
+            uint32_t version = state.version;
+            bool ready = state.ready;
+            bool active = (state.role == roaming::RoamIsgwRole::ACTIVE);
+            bool reported = state.reported;
+            bool reportedActive = (state.reportedRole == roaming::RoamIsgwRole::ACTIVE);
+            uint32_t reportedEpoch = state.reportedEpoch;
+
+            json::array systems = json::array();
+            for (const roaming::RfssIdentity& system : state.systems) {
+                uint32_t netId = system.netId;
+                uint32_t sysId = system.sysId;
+
+                json::object sys = json::object();
+                sys["netId"].set<uint32_t>(netId);
+                sys["sysId"].set<uint32_t>(sysId);
+                systems.push_back(json::value(sys));
+            }
+
+            json::object obj = json::object();
+            obj["peerId"].set<uint32_t>(peerId);
+            obj["priority"].set<uint32_t>(priority);
+            obj["version"].set<uint32_t>(version);
+            obj["ready"].set<bool>(ready);
+            obj["active"].set<bool>(active);
+            obj["reported"].set<bool>(reported);
+            obj["reportedActive"].set<bool>(reportedActive);
+            obj["reportedEpoch"].set<uint32_t>(reportedEpoch);
+            obj["systems"].set<json::array>(systems);
+            gateways.push_back(json::value(obj));
+        }
+    }
+
+    response["epoch"].set<uint32_t>(epoch);
+    response["activePeerId"].set<uint32_t>(activePeerId);
+    response["gateways"].set<json::array>(gateways);
+    reply.payload(response);
+}
+
+/* REST API endpoint; implements put P25 ISSI gateway forced switch request. */
+
+void RESTAPI::restAPI_PutP25RoamingIsgwSwitch(const HTTPPayload& request, HTTPPayload& reply, const RequestMatch& match)
+{
+    if (!validateAuth(request, reply)) {
+        return;
+    }
+
+    json::object req = json::object();
+    if (!parseRequestBody(request, reply, req)) {
+        return;
+    }
+
+    errorPayload(reply, "OK", HTTPPayload::OK);
+
+    // untrusted JSON numbers are range-checked as doubles before any integer conversion; absent or 0 picks the next
+    //  ready gateway in priority order
+    uint32_t peerId = 0U;
+    if (!roaming::P25Roaming::readConfigNumber(req, "peerId", false, peerId)) {
+        errorPayload(reply, "peerId must be a valid integer");
+        return;
+    }
+
+    if (m_network == nullptr) {
+        errorPayload(reply, "network is not available");
+        return;
+    }
+
+    // the role messages go out on the next roaming clock pass
+    const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    if (!m_network->issiGateways().forceSwitch(peerId, now)) {
+        if (peerId != 0U) {
+            LogWarning(LOG_REST, "P25 ROAMING, operator ISSI gateway switch to %u rejected, not an admitted ready gateway or already active", peerId);
+            errorPayload(reply, "peerId is not an admitted, ready ISSI gateway, or is already active");
+        }
+        else {
+            LogWarning(LOG_REST, "P25 ROAMING, operator ISSI gateway switch rejected, no other ready gateway");
+            errorPayload(reply, "no other ISSI gateway is ready");
+        }
+        return;
+    }
+
+    LogInfoEx(LOG_REST, "P25 ROAMING, operator ISSI gateway switch requested, peerId = %u", peerId);
 }
 
 /* REST API endpoint; implements get talkgroup grant list request. */

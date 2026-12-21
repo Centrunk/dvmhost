@@ -1251,6 +1251,16 @@ void FNETestHooks::teardownPeer(TrafficNetwork& network, uint32_t peerId)
 }
 
 /**
+ * @brief Runs the ISSI gateway clock of the specified TrafficNetwork.
+ * @param network The TrafficNetwork instance.
+ * @param nowMs Current time in milliseconds.
+ */
+void FNETestHooks::issiGatewayClock(TrafficNetwork& network, uint64_t nowMs)
+{
+    network.issiGatewayClock(nowMs);
+}
+
+/**
  * @brief Clears all peers from the specified TrafficNetwork.
  * @param network The TrafficNetwork instance.
  */

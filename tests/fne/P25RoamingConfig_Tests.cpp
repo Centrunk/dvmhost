@@ -222,3 +222,147 @@ TEST_CASE("FNE P25 roaming configuration reads the home state file path, empty w
     CHECK_FALSE(config.enabled());
     CHECK(config.stateFile().empty());
 }
+
+TEST_CASE("FNE P25 roaming configuration reads the ISSI gateway systems and guard time", "[p25][fne][roaming][config][yaml][isgw]")
+{
+    // ALL_KEYS is system DEE00.13B and pins peer 9119001 to DEE00.911
+    auto gatewaySystems = [](const std::string& entries) {
+        return ALL_KEYS + "p25RoamingIssiGatewaySystems:\n" + entries;
+    };
+
+    SECTION("Absent_Admits_No_Gateway") {
+        P25RoamingConfig config;
+        REQUIRE(loadYaml(ALL_KEYS, config) == RoamingConfigLoad::OK);
+        CHECK(config.issiGatewaySystems().empty());
+        CHECK_FALSE(config.issiGatewaySystemAllowed(0xA4C21U, 0x2F1U));
+        CHECK(config.issiGatewayGuardTime() == ROAM_ISSI_GATEWAY_GUARD_TIME_DEFAULT);
+        CHECK(config.issiGatewayGuardTime() == 10U);
+    }
+
+    SECTION("Example_Form") {
+        // the form shown in configs/fne-config.example.yml
+        P25RoamingConfig config;
+        REQUIRE(loadYaml(gatewaySystems("  - netId: \"A4C21\"\n    sysId: \"2F1\"\n  - netId: \"BEDFF\"\n    sysId: \"1\"\n"
+            "  - netId: \"BEF00\"\n    sysId: \"FFF\"\n") + "p25RoamingIssiGatewayGuardTime: 30\n", config) == RoamingConfigLoad::OK);
+        REQUIRE(config.issiGatewaySystems().size() == 3U);
+        CHECK(config.issiGatewaySystems()[0U].netId == 0xA4C21U);
+        CHECK(config.issiGatewaySystems()[0U].sysId == 0x2F1U);
+        CHECK(config.issiGatewaySystemAllowed(0xA4C21U, 0x2F1U));
+        CHECK(config.issiGatewaySystemAllowed(0xBEDFFU, 0x001U));
+        CHECK(config.issiGatewaySystemAllowed(0xBEF00U, 0xFFFU));
+        CHECK_FALSE(config.issiGatewaySystemAllowed(0xA4C21U, 0x2F2U));
+        CHECK_FALSE(config.issiGatewaySystemAllowed(0xDEE00U, 0x911U));
+        CHECK(config.issiGatewayGuardTime() == 30U);
+
+        // a reload without the keys returns to the defaults
+        REQUIRE(loadYaml(ALL_KEYS, config) == RoamingConfigLoad::OK);
+        CHECK(config.issiGatewaySystems().empty());
+        CHECK(config.issiGatewayGuardTime() == 10U);
+    }
+
+    SECTION("Malformed_Entries_Stop_The_FNE") {
+        const char* const entries[] = {
+            "  netId: \"A4C21\"\n",                                         // not a sequence
+            "  - \"A4C21\"\n",                                              // entry not a map
+            "  - netId: \"A4C21\"\n",                                       // sysId missing
+            "  - netId: \"A4C21\"\n    sysId: \"G1\"\n",                    // not hexadecimal
+            "  - netId: \"0\"\n    sysId: \"2F1\"\n",                       // WACN ID 0
+            "  - netId: \"A4C21\"\n    sysId: \"0\"\n",                     // System ID 0
+            "  - netId: \"A4C21\"\n    sysId: \"1000\"\n",                  // System ID past FFF
+            "  - netId: \"100000\"\n    sysId: \"2F1\"\n",                  // WACN ID past FFFFF
+            "  - netId: \"BEE00\"\n    sysId: \"1\"\n",                     // protected WACN, first
+            "  - netId: \"BEEFF\"\n    sysId: \"1\"\n",                     // protected WACN, last
+            "  - netId: \"DEE00\"\n    sysId: \"13B\"\n",                   // this system
+            "  - netId: \"DEE00\"\n    sysId: \"911\"\n",                   // pinned to an FNE link
+            "  - netId: \"A4C21\"\n    sysId: \"2F1\"\n  - netId: \"a4c21\"\n    sysId: \"2f1\"\n",   // listed twice
+        };
+
+        for (const char* entry : entries) {
+            INFO(entry);
+            P25RoamingConfig config;
+            CHECK(loadYaml(gatewaySystems(entry), config) == RoamingConfigLoad::INVALID_ISSI_GATEWAY_SYSTEMS);
+            CHECK_FALSE(config.enabled());
+        }
+
+        // a system listed behind an FNE link is reached through that link, never through the gateways
+        P25RoamingConfig config;
+        const std::string behind = "systemIdentityEnforcement: true\np25NetId: \"DEE00\"\np25SysId: \"13B\"\n"
+            "p25RoamingPeerSystems:\n  - peerId: 9001001\n    netId: \"DEE00\"\n    sysId: \"500\"\n    upstream: true\n"
+            "    behind:\n      - netId: \"DEE00\"\n        sysId: \"444\"\n";
+        CHECK(loadYaml(behind + "p25RoamingIssiGatewaySystems:\n  - netId: \"DEE00\"\n    sysId: \"444\"\n", config) ==
+            RoamingConfigLoad::INVALID_ISSI_GATEWAY_SYSTEMS);
+        CHECK(loadYaml(behind + "p25RoamingIssiGatewaySystems:\n  - netId: \"DEE00\"\n    sysId: \"445\"\n", config) ==
+            RoamingConfigLoad::OK);
+    }
+
+    SECTION("At_Most_64_Systems") {
+        std::string entries;
+        for (uint32_t sysId = 1U; sysId <= ROAM_ISGW_MAX_SYSTEMS; sysId++) {
+            entries += "  - netId: \"A4C21\"\n    sysId: \"" + std::to_string(sysId) + "\"\n";
+        }
+
+        P25RoamingConfig config;
+        REQUIRE(loadYaml(gatewaySystems(entries), config) == RoamingConfigLoad::OK);
+        CHECK(config.issiGatewaySystems().size() == 64U);
+
+        entries += "  - netId: \"A4C22\"\n    sysId: \"1\"\n";
+        CHECK(loadYaml(gatewaySystems(entries), config) == RoamingConfigLoad::INVALID_ISSI_GATEWAY_SYSTEMS);
+    }
+
+    SECTION("Guard_Time_Bounds") {
+        for (const uint32_t value : { 1U, 300U }) {
+            INFO("p25RoamingIssiGatewayGuardTime = " << value);
+            P25RoamingConfig config;
+            REQUIRE(loadYaml(ALL_KEYS + "p25RoamingIssiGatewayGuardTime: " + std::to_string(value) + "\n", config) == RoamingConfigLoad::OK);
+            CHECK(config.issiGatewayGuardTime() == value);
+        }
+
+        for (const uint32_t value : { 0U, 301U }) {
+            INFO("p25RoamingIssiGatewayGuardTime = " << value);
+            P25RoamingConfig config;
+            CHECK(loadYaml(ALL_KEYS + "p25RoamingIssiGatewayGuardTime: " + std::to_string(value) + "\n", config) ==
+                RoamingConfigLoad::ISSI_GATEWAY_GUARD_TIME_INVALID);
+        }
+    }
+
+    SECTION("Read_Only_With_Roaming") {
+        P25RoamingConfig config;
+        REQUIRE(loadYaml("systemIdentityEnforcement: false\np25RoamingIssiGatewayGuardTime: 0\n"
+            "p25RoamingIssiGatewaySystems:\n  - netId: \"BEE00\"\n    sysId: \"1\"\n", config) == RoamingConfigLoad::OK);
+        CHECK_FALSE(config.enabled());
+        CHECK(config.issiGatewaySystems().empty());
+        CHECK(config.issiGatewayGuardTime() == 10U);
+    }
+
+    SECTION("Setters_Keep_A_System_Reached_One_Way") {
+        P25RoamingConfig config;
+        REQUIRE(loadYaml(ALL_KEYS, config) == RoamingConfigLoad::OK);
+
+        std::vector<RfssIdentity> systems(1U);
+        systems[0U].netId = 0xDEE00U;
+        systems[0U].sysId = 0x911U;
+        CHECK_FALSE(config.setIssiGatewaySystems(systems));
+        CHECK(config.issiGatewaySystems().empty());
+
+        systems[0U].sysId = 0x912U;
+        REQUIRE(config.setIssiGatewaySystems(systems));
+        CHECK(config.issiGatewaySystemAllowed(0xDEE00U, 0x912U));
+
+        // pinning an FNE link to a system the gateways serve is refused, and the pins are kept
+        std::vector<P25RoamingPeerSystem> pins(1U);
+        pins[0U].peerId = 9119002U;
+        pins[0U].netId = 0xDEE00U;
+        pins[0U].sysId = 0x912U;
+        CHECK_FALSE(config.setPeerSystems(pins));
+        REQUIRE(config.peerSystems().size() == 1U);
+        CHECK(config.peerSystems()[0U].sysId == 0x911U);
+
+        CHECK(config.setIssiGatewayGuardTime(60U));
+        CHECK_FALSE(config.setIssiGatewayGuardTime(0U));
+        CHECK(config.issiGatewayGuardTime() == 60U);
+
+        // roaming off takes no list
+        P25RoamingConfig off;
+        CHECK_FALSE(off.setIssiGatewaySystems(systems));
+    }
+}

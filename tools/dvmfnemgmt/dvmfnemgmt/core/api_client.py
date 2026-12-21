@@ -56,6 +56,7 @@ class DVMAPIClient:
         "fne-grants": ("GET", "/report-grants"),
         "fne-p25-roaming-locations": ("GET", "/p25/roaming/locations"),
         "fne-p25-roaming-served": ("GET", "/p25/roaming/served"),
+        "fne-p25-roaming-isgw": ("GET", "/p25/roaming/isgw"),
         "fne-reload-tgs": ("GET", "/reload-tgs"),
         "fne-reload-rids": ("GET", "/reload-rids"),
         "fne-reload-peerlist": ("GET", "/reload-peers"),
@@ -458,6 +459,17 @@ class DVMAPIClient:
                 payload={'netId': net_id, 'sysId': sys_id, 'unitId': unit_id},
             )
 
+        if command == 'fne-p25-roaming-isgw-switch':
+            # no peer ID, or 0, switches to the next ready gateway in priority order
+            peer_id = int(args[0]) if args and args[0] is not None else 0
+            if not 0 <= peer_id <= 0xFFFFFFFF:
+                raise ValueError('peerId must be 0-4294967295')
+            return RequestSpec(
+                method='PUT',
+                endpoint='/p25/roaming/isgw/switch',
+                payload={'peerId': peer_id},
+            )
+
         if command == 'fne-peer-nak':
             if len(args) < 3 or args[0] is None or args[1] is None or args[2] is None:
                 raise ValueError('fne-peer-nak requires <peerId> <tag> <reason>')
@@ -593,6 +605,14 @@ class DVMAPIClient:
     def p25_roaming_query(self, net_id: int, sys_id: int, unit_id: int) -> Dict[str, Any]:
         """Send a P25 roaming Forced query for one of this system's SUs."""
         return self.call("fne-p25-roaming-query", net_id, sys_id, unit_id)
+
+    def p25_roaming_isgw(self) -> Dict[str, Any]:
+        """Get the ISSI gateway set: the election epoch, the active gateway and each admitted gateway."""
+        return self.call("fne-p25-roaming-isgw")
+
+    def p25_roaming_isgw_switch(self, peer_id: int = 0) -> Dict[str, Any]:
+        """Force a switch of the active ISSI gateway; 0 picks the next ready gateway in priority order."""
+        return self.call("fne-p25-roaming-isgw-switch", peer_id)
 
     def peer_reset_conn(self, peer_id: int) -> Dict[str, Any]:
         """Reset an upstream peer connection."""

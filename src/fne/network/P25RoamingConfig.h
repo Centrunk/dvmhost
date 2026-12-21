@@ -32,6 +32,21 @@ namespace network
     // ---------------------------------------------------------------------------
 
     /**
+     * @addtogroup fne_network
+     * @{
+     */
+
+    /** @brief Default ISSI gateway failover guard time in seconds (system.p25RoamingIssiGatewayGuardTime): the time,
+     *  after the active gateway's peer timeout, before a standby gateway is made active. */
+    const uint32_t ROAM_ISSI_GATEWAY_GUARD_TIME_DEFAULT = 10U;
+    /** @brief Shortest ISSI gateway failover guard time in seconds. */
+    const uint32_t ROAM_ISSI_GATEWAY_GUARD_TIME_MIN = 1U;
+    /** @brief Longest ISSI gateway failover guard time in seconds. */
+    const uint32_t ROAM_ISSI_GATEWAY_GUARD_TIME_MAX = 300U;
+
+    /** @} */
+
+    /**
      * @brief Result of loading the FNE P25 roaming configuration.
      * @ingroup fne_network
      */
@@ -61,8 +76,12 @@ namespace network
             INVALID_CONFIRMED_GROUPS = 11U,             //!< P25 roaming enabled with a malformed p25RoamingConfirmedGroups
                                                         //!<  entry; startup must fail
             GROUP_CALL_INVALID = 12U,                   //!< p25RoamingGroupCall outside 0 - 3; startup must fail
-            CALL_IDLE_TIMEOUT_INVALID = 13U             //!< p25RoamingCallIdleTimeout below the default (40 seconds) or
+            CALL_IDLE_TIMEOUT_INVALID = 13U,            //!< p25RoamingCallIdleTimeout below the default (40 seconds) or
                                                         //!<  above 4294967 seconds; startup must fail
+            INVALID_ISSI_GATEWAY_SYSTEMS = 14U,         //!< P25 roaming enabled with a malformed
+                                                        //!<  p25RoamingIssiGatewaySystems entry; startup must fail
+            ISSI_GATEWAY_GUARD_TIME_INVALID = 15U       //!< P25 roaming enabled with p25RoamingIssiGatewayGuardTime outside
+                                                        //!<  1 - 300 seconds; startup must fail
         };
     }
 
@@ -95,9 +114,12 @@ namespace network
             SAME_SYSTEM_FNE = 3U,                       //!< Accept without P25 roaming: a downstream FNE offered this system's
                                                         //!<  own identity (exactly one FNE per system holds it, the home)
             REJECT_PROTECTED_WACN = 4U,                 //!< Reject: the offered WACN ID lies in the protected BEE00 - BEEFF range
-            PIN_REFUSED = 5U                            //!< Accept without P25 roaming: a downstream FNE offered a system other
+            PIN_REFUSED = 5U,                           //!< Accept without P25 roaming: a downstream FNE offered a system other
                                                         //!<  than the one pinned to its peer ID, or a system pinned to other
                                                         //!<  peers (p25RoamingPeerSystems)
+            ISSI_GATEWAY = 6U                           //!< A downstream FNE offered this system's own identity with roaming and
+                                                        //!<  an "isgw" object: an ISSI gateway of this system, admitted only
+                                                        //!<  when the peer list marks it as one; otherwise SAME_SYSTEM_FNE
         };
     }
 
@@ -186,7 +208,8 @@ namespace network
          *  system.p25RoamingGroupCall, system.p25RoamingCallIdleTimeout and, while roaming is enabled,
          *  system.p25RoamingGroupSystems and system.p25RoamingPeerSystems.
          *  While roaming is enabled it also loads system.p25RoamingInhibitSystems, system.p25RoamingWuidStart,
-         *  system.p25RoamingWuidEnd, system.p25RoamingOperatorPeers and system.p25RoamingStateFile.
+         *  system.p25RoamingWuidEnd, system.p25RoamingOperatorPeers, system.p25RoamingStateFile,
+         *  system.p25RoamingIssiGatewaySystems and system.p25RoamingIssiGatewayGuardTime.
          * @param systemConf FNE system configuration node.
          * @returns RoamingConfigLoad::E Load result; roaming is enabled only on OK with enforcement on and a
          *  non-zero System ID.
@@ -260,6 +283,41 @@ namespace network
          *  pins are left unchanged).
          */
         bool setPeerSystems(const std::vector<P25RoamingPeerSystem>& systems);
+        /**
+         * @brief Gets the remote ISSI systems this system's ISSI gateways may serve (system.p25RoamingIssiGatewaySystems;
+         *  empty admits no gateway).
+         * @returns const std::vector<roaming::RfssIdentity>& Permitted remote systems (RFSS ID unused, 0).
+         */
+        const std::vector<roaming::RfssIdentity>& issiGatewaySystems() const { return m_issiGatewaySystems; }
+        /**
+         * @brief Sets the permitted remote ISSI systems directly (used by tests and harnesses); applies the same
+         *  validation as load().
+         * @param systems Permitted remote systems.
+         * @returns bool True if every entry is valid and roaming is enabled (the list is taken); otherwise, false (the
+         *  list is left unchanged).
+         */
+        bool setIssiGatewaySystems(const std::vector<roaming::RfssIdentity>& systems);
+        /**
+         * @brief Checks whether this system's ISSI gateways may serve a remote system.
+         * @param netId WACN ID.
+         * @param sysId System ID.
+         * @returns bool True if the system is listed in system.p25RoamingIssiGatewaySystems; otherwise, false.
+         */
+        bool issiGatewaySystemAllowed(uint32_t netId, uint32_t sysId) const;
+        /**
+         * @brief Gets the time, after the active ISSI gateway's peer timeout, before a standby gateway is made active
+         *  (system.p25RoamingIssiGatewayGuardTime). It lets a gateway that lost its link to this FNE stop serving before
+         *  another starts.
+         * @returns uint32_t Guard time in seconds.
+         */
+        uint32_t issiGatewayGuardTime() const { return m_issiGatewayGuardTime; }
+        /**
+         * @brief Sets the ISSI gateway guard time directly (used by tests and harnesses); applies the same validation as
+         *  load().
+         * @param seconds Guard time in seconds.
+         * @returns bool True if the value was taken; otherwise, false (the previous value is kept).
+         */
+        bool setIssiGatewayGuardTime(uint32_t seconds);
         /**
          * @brief Gets the system pinned to a downstream FNE peer (entries naming an upstream connection are skipped).
          * @param peerId Peer ID.
@@ -393,7 +451,8 @@ namespace network
          * @brief Evaluates the p25Roaming object of an RPTC configuration.
          * @param peerConfig RPTC configuration JSON.
          * @param neighbor Flag indicating the peer is a downstream FNE (expected to be another system; one offering this
-         *  system's identity is answered SAME_SYSTEM_FNE, one offering a system its pin does not allow PIN_REFUSED).
+         *  system's identity is answered ISSI_GATEWAY when it offers itself as an ISSI gateway and SAME_SYSTEM_FNE
+         *  otherwise, one offering a system its pin does not allow PIN_REFUSED).
          * @param[out] peer Offered identity (zeroed when none was offered).
          * @param peerId Peer ID of the login, checked against p25RoamingPeerSystems (0 checks no pin).
          * @returns RoamingLogin::E Login decision.
@@ -417,11 +476,13 @@ namespace network
          * @param groupCallPermission Flag indicating the peer offered the group call permission bits
          *  ("groupCallPermission": 1), which this build writes and reads whenever it answers capable; it answers bit 1
          *  only to a peer that offered them.
+         * @param isgw Flag indicating the peer is admitted as an ISSI gateway of this system (RoamingLogin::ISSI_GATEWAY
+         *  and the peer list marks it as one); the ACK then answers capable with CONFIG_ACK_ISGW.
          * @returns uint32_t Payload length (1 or roaming::CONFIG_ACK_ROAMING_LEN), or 0 on a short buffer.
          */
         uint32_t buildConfigAck(uint8_t* payload, uint32_t payloadLen, bool refused = false,
             uint8_t version = roaming::ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false,
-            bool talkerSuid = false, bool groupCallPermission = false) const;
+            bool talkerSuid = false, bool groupCallPermission = false, bool isgw = false) const;
 
         /**
          * @brief Parses a hexadecimal identity string (optional 0x prefix, hex digits only).
@@ -449,6 +510,9 @@ namespace network
         uint32_t m_wuidStart;                           //!< First WUID of the system WUID pool (0 for none).
         uint32_t m_wuidEnd;                             //!< Last WUID of the system WUID pool (0 for none).
         std::string m_stateFile;                        //!< Home state file path (empty for none).
+        std::vector<roaming::RfssIdentity> m_issiGatewaySystems; //!< Remote ISSI systems this system's gateways may
+                                                        //!<  serve.
+        uint32_t m_issiGatewayGuardTime;                //!< ISSI gateway failover guard time in seconds.
 
         /**
          * @brief Parses system.p25RoamingGroupSystems: a sequence of entries, each with netId and sysId (hexadecimal
@@ -532,6 +596,26 @@ namespace network
          * @returns bool True if every entry is valid; otherwise, false.
          */
         static bool validConfirmedGroups(const std::vector<P25RoamingConfirmedGroup>& groups);
+        /**
+         * @brief Parses system.p25RoamingIssiGatewaySystems: a sequence of entries, each with netId and sysId
+         *  (hexadecimal strings naming another system).
+         * @param node p25RoamingIssiGatewaySystems node (absent or an empty sequence admits no gateway).
+         * @param peerSystems Pinned FNE links already parsed, whose systems the gateways may not also serve.
+         * @param[out] systems Parsed entries; written only on success.
+         * @returns bool True if every entry is well formed and valid (see validIssiGatewaySystems()); otherwise, false.
+         */
+        bool parseIssiGatewaySystems(yaml::Node& node, const std::vector<P25RoamingPeerSystem>& peerSystems,
+            std::vector<roaming::RfssIdentity>& systems) const;
+        /**
+         * @brief Validates permitted remote ISSI systems: at most roaming::ROAM_ISGW_MAX_SYSTEMS, each assigned (WACN ID
+         *  1 - FFFFF, System ID 1 - FFF), outside BEE00 - BEEFF, not this system, listed once, and neither pinned to nor
+         *  listed behind an FNE link in p25RoamingPeerSystems (a system is reached one way only).
+         * @param systems Permitted remote systems.
+         * @param peerSystems Pinned FNE links.
+         * @returns bool True if every entry is valid; otherwise, false.
+         */
+        bool validIssiGatewaySystems(const std::vector<roaming::RfssIdentity>& systems,
+            const std::vector<P25RoamingPeerSystem>& peerSystems) const;
     };
 } // namespace network
 

@@ -194,6 +194,8 @@ TEST_CASE("FNE REST P25 roaming endpoints refuse a request without a token as a 
     expectRefusedAsSibling(port, HTTP_GET, FNE_GET_P25_ROAMING_LOCATIONS, FNE_GET_UNIT_REG_LIST, "", "no authentication token");
     expectRefusedAsSibling(port, HTTP_GET, FNE_GET_P25_ROAMING_SERVED, FNE_GET_UNIT_REG_LIST, "", "no authentication token");
     expectRefusedAsSibling(port, HTTP_PUT, FNE_PUT_P25_ROAMING_QUERY, FNE_PUT_RID_ADD, "", "no authentication token");
+    expectRefusedAsSibling(port, HTTP_GET, FNE_GET_P25_ROAMING_ISGW, FNE_GET_UNIT_REG_LIST, "", "no authentication token");
+    expectRefusedAsSibling(port, HTTP_PUT, FNE_PUT_P25_ROAMING_ISGW_SWITCH, FNE_PUT_RID_ADD, "", "no authentication token");
 }
 
 TEST_CASE("FNE REST P25 roaming endpoints refuse a token that was never issued as a sibling endpoint does", "[fne][restapi][roaming][auth]")
@@ -204,6 +206,8 @@ TEST_CASE("FNE REST P25 roaming endpoints refuse a token that was never issued a
     expectRefusedAsSibling(port, HTTP_GET, FNE_GET_P25_ROAMING_LOCATIONS, FNE_GET_UNIT_REG_LIST, "1234", "illegal authentication token");
     expectRefusedAsSibling(port, HTTP_GET, FNE_GET_P25_ROAMING_SERVED, FNE_GET_UNIT_REG_LIST, "1234", "illegal authentication token");
     expectRefusedAsSibling(port, HTTP_PUT, FNE_PUT_P25_ROAMING_QUERY, FNE_PUT_RID_ADD, "1234", "illegal authentication token");
+    expectRefusedAsSibling(port, HTTP_GET, FNE_GET_P25_ROAMING_ISGW, FNE_GET_UNIT_REG_LIST, "1234", "illegal authentication token");
+    expectRefusedAsSibling(port, HTTP_PUT, FNE_PUT_P25_ROAMING_ISGW_SWITCH, FNE_PUT_RID_ADD, "1234", "illegal authentication token");
 }
 
 TEST_CASE("FNE REST P25 roaming endpoints refuse a wrong token from an authenticated host as a sibling endpoint does", "[fne][restapi][roaming][auth]")
@@ -220,7 +224,9 @@ TEST_CASE("FNE REST P25 roaming endpoints refuse a wrong token from an authentic
     } cases[] = {
         { HTTP_GET, FNE_GET_P25_ROAMING_LOCATIONS, FNE_GET_UNIT_REG_LIST },
         { HTTP_GET, FNE_GET_P25_ROAMING_SERVED, FNE_GET_UNIT_REG_LIST },
-        { HTTP_PUT, FNE_PUT_P25_ROAMING_QUERY, FNE_PUT_RID_ADD }
+        { HTTP_PUT, FNE_PUT_P25_ROAMING_QUERY, FNE_PUT_RID_ADD },
+        { HTTP_GET, FNE_GET_P25_ROAMING_ISGW, FNE_GET_UNIT_REG_LIST },
+        { HTTP_PUT, FNE_PUT_P25_ROAMING_ISGW_SWITCH, FNE_PUT_RID_ADD }
     };
 
     for (const auto& testCase : cases) {

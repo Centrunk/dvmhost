@@ -608,6 +608,25 @@ system:
     #   ignored whole, and records this configuration does not allow are skipped. A restored location is used
     #   only once its link logs in again. Read only while P25 roaming is available. Restart required.
     #p25RoamingStateFile: /var/lib/dvm/p25-roaming-state.dat
+    # Remote ISSI systems this system's ISSI gateways may serve. An ISSI gateway is a downstream FNE peer marked as one
+    #   in the peer list (ISSI Gateway and ISSI Gateway Priority columns of peer_list.example.dat); up to four may log
+    #   in, and this FNE keeps one of them active and the others on standby. At login a gateway lists the remote
+    #   systems it serves; it is admitted only if every one is listed here. Each entry names one system by netId
+    #   (hexadecimal string, 1 - FFFFF, outside BEE00 - BEEFF) and sysId (hexadecimal string, 1 - FFF), each system
+    #   listed once, at most 64 entries, not this system, and not a system pinned to or listed behind an FNE link in
+    #   p25RoamingPeerSystems (a system is reached either through the gateways or through an FNE link, never both).
+    #   Absent (the default), no ISSI gateway is admitted. A malformed entry stops the FNE from starting. Read only
+    #   while P25 roaming is available. Restart required.
+    #p25RoamingIssiGatewaySystems:
+    #    - netId: "A4C21"
+    #      sysId: "2F1"
+    # Time in seconds, after the active ISSI gateway's peer timeout (pingTime x maxMissedPings), before a standby
+    #   gateway is made active. A gateway that loses its link to this FNE stops serving by itself; this time must
+    #   cover the difference between the gateway's own detection of the lost link and this FNE's, so that two gateways
+    #   never serve at once. A higher priority gateway that returns does not take over from an active one. Valid range
+    #   1 - 300; another value stops the FNE from starting. Read only while P25 roaming is available. Restart
+    #   required.
+    p25RoamingIssiGatewayGuardTime: 10
 
     # Time in seconds between pings to peers. 0 defaults to 5; values above 59 are capped at 59.
     pingTime: 5

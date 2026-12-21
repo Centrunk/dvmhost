@@ -222,6 +222,7 @@ show fne unit-registrations     # alias: unit-regs
 show fne grants
 show fne roaming-locations     # P25 roaming home location table
 show fne roaming-served        # roaming units served by this FNE
+show fne roaming-isgw          # ISSI gateway set, epoch and active gateway
 show fne health
 show radio-ids                 # configured system RID ACL entries
 ```
@@ -229,13 +230,20 @@ show radio-ids                 # configured system RID ACL entries
 `show fne affiliations` and `show fne unit-registrations` add WACN/System ID columns
 (and a by-SUID unit table) only when the FNE reports them (P25 roaming enabled).
 `show fne roaming-locations` and `show fne roaming-served` show the P25 roaming home
-location table and the roaming units registered behind this FNE.
+location table and the roaming units registered behind this FNE; a unit whose link is the
+ISSI gateway link of a remote system shows `ISSI` as its peer. `show fne roaming-isgw`
+shows the election epoch, the active ISSI gateway and each admitted gateway with its
+priority, readiness, given and reported roles and remote systems.
 
 All `fne` commands are management operations and require enable mode.
 `fne roaming-query <netId> <sysId> <unitId>` sends a P25 roaming Forced query for one
 of this system's units to its serving system. IDs are decimal: WACN 0-1048575,
 System ID 0-4095, Unit ID 0-16777215. The FNE rejects units with no home location
 record.
+`fne roaming-isgw-switch [peerId]` forces a switch of the active ISSI gateway: the active
+gateway loses its role at once, and the named gateway (or, without one, the next ready
+gateway in priority order) is made active once the failover guard time allows. The FNE
+rejects a gateway that is not admitted and ready, or is already active.
 Read-only reports are available only under `show fne`. `show fne health` reports health
 and alarms for the configured FNE health targets.
 

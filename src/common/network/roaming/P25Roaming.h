@@ -116,6 +116,25 @@ namespace network
         const uint32_t ROAM_HOST_WUID_RANGES_MAX = 16U;
         /** @brief Largest ROAM_HOST_WUID_RANGES length in bytes. */
         const uint32_t MSG_ROAM_HOST_WUID_RANGES_MAX_LEN = MSG_ROAM_HOST_WUID_RANGES_HDR_LEN + ROAM_HOST_WUID_RANGES_MAX * ROAM_HOST_WUID_RANGE_LEN;
+        /** @brief Total ROAM_ISGW_ROLE length (common header, role, epoch) in bytes. */
+        const uint32_t MSG_ROAM_ISGW_ROLE_LEN = 11U;
+        /** @brief Total ROAM_ISGW_STATUS length (common header, flags, role held, epoch held) in bytes. */
+        const uint32_t MSG_ROAM_ISGW_STATUS_LEN = 12U;
+        /** @brief Length of ROAM_ISGW_ENVELOPE before the message it carries (common header, epoch, remote WACN ID and
+         *  System ID, carried sub-function) in bytes. */
+        const uint32_t MSG_ROAM_ISGW_ENVELOPE_HDR_LEN = 16U;
+        /** @brief Largest ROAMING message one ROAM_ISGW_ENVELOPE carries, in bytes; an engineering bound above every
+         *  ROAMING message length (the protocol message headers assert they fit). */
+        const uint32_t ROAM_ISGW_INNER_MAX_LEN = 128U;
+        static_assert(MSG_ROAM_HOST_WUID_RANGES_MAX_LEN <= ROAM_ISGW_INNER_MAX_LEN, "ROAM_ISGW_INNER_MAX_LEN must cover ROAM_HOST_WUID_RANGES");
+        static_assert(MSG_ROAM_ANY_MAX_LEN <= ROAM_ISGW_INNER_MAX_LEN, "ROAM_ISGW_INNER_MAX_LEN must cover every mobility message");
+        /** @brief Largest ROAM_ISGW_ENVELOPE length in bytes. */
+        const uint32_t MSG_ROAM_ISGW_ENVELOPE_MAX_LEN = MSG_ROAM_ISGW_ENVELOPE_HDR_LEN + ROAM_ISGW_INNER_MAX_LEN;
+        /** @brief ROAM_ISGW_STATUS flags bit: the gateway is ready to serve (its SIP socket is bound and its configuration
+         *  valid). The other bits are written 0 and ignored when read. */
+        const uint8_t ROAM_ISGW_READY = 0x80U;
+        /** @brief Most remote systems an ISSI gateway lists in its RPTC isgw object; a longer list is refused. */
+        const uint32_t ROAM_ISGW_MAX_SYSTEMS = 64U;
         /** @brief Interval at which a site host repeats the group affiliation report of every unit it holds affiliated to a
          *  group homed in another system, in milliseconds. */
         const uint32_t ROAM_HOST_GRP_REFRESH_MS = 60000U;
@@ -228,6 +247,12 @@ namespace network
          *  asks the master for the roaming WUID ranges of its system (ROAM_HOST_WUID_RANGES). No ACK bit answers it: a
          *  master that does not send them leaves the host with its own configured range only. */
         const uint32_t ROAM_CONFIG_WUID_RANGES_VERSION = 1U;
+        /** @brief Value of the "version" member of the RPTC p25Roaming "isgw" object this build writes; any value of at least
+         *  1 offers the peer as an ISSI gateway for the remote systems the object lists. */
+        const uint32_t ROAM_CONFIG_ISGW_VERSION = 1U;
+        /** @brief RPTC ACK byte 0 flag: the master admits the peer as an ISSI gateway (set only with
+         *  CONFIG_ACK_ROAMING_CAPABLE, and only for a peer that offered an "isgw" object). */
+        const uint8_t CONFIG_ACK_ISGW = 0x01U;
         /** @brief Largest assignable working unit ID (TIA-102.AABD-B A.5.2.2 Table 18-5: assignable units $000001 -
          *  $FFFFFB); $FFFFFC and above are reserved addresses. */
         const uint32_t ROAM_MAX_WUID = 0xFFFFFBU;
@@ -441,6 +466,18 @@ namespace network
                 HOME_DEREGISTERED = 6U,                 //!< The group home deregistered the group
                 REJECTED = 7U                           //!< The FNE did not take the report (a group of this system, or an
                                                         //!<  invalid group or unit)
+            };
+        }
+
+        /**
+         * @brief ISSI gateway roles (ROAM_ISGW_ROLE and ROAM_ISGW_STATUS).
+         * @ingroup network_core
+         */
+        namespace RoamIsgwRole {
+            /** @brief ISSI Gateway Role */
+            enum E : uint8_t {
+                STANDBY = 0U,                           //!< Logged in to the home; sends and answers no ISSI traffic
+                ACTIVE = 1U                             //!< The one gateway of the set that serves the remote systems
             };
         }
 
@@ -741,6 +778,10 @@ namespace network
                                                         //!<  bits of the SERVING_REG_RSP flags octet (offered with roaming).
             bool wuidRanges = false;                    //!< Flag indicating the peer takes the roaming WUID ranges of the
                                                         //!<  master's system (ROAM_HOST_WUID_RANGES; offered with roaming).
+            bool isgw = false;                          //!< Flag indicating the peer offers itself as an ISSI gateway
+                                                        //!<  (offered with roaming).
+            std::vector<RfssIdentity> isgwSystems;      //!< Remote systems the ISSI gateway serves (WACN ID and System ID;
+                                                        //!<  RFSS ID 0), in offered order; empty unless isgw.
         };
 
         // ---------------------------------------------------------------------------
@@ -766,6 +807,25 @@ namespace network
              * @returns bool True if both ranges name the same first and last WUID; otherwise, false.
              */
             bool operator==(const WuidRange& other) const { return start == other.start && end == other.end; }
+        };
+
+        // ---------------------------------------------------------------------------
+        //  Structure Declaration
+        // ---------------------------------------------------------------------------
+
+        /**
+         * @brief ROAMING message carried between a home FNE and an ISSI gateway for one remote system
+         *  (ROAM_ISGW_ENVELOPE).
+         * @ingroup network_core
+         */
+        struct DVM_COMMON_API IsgwEnvelope {
+            uint32_t epoch = 0U;                        //!< Election epoch the sender holds (non-zero).
+            uint32_t netId = 0U;                        //!< WACN ID of the remote system the message concerns.
+            uint32_t sysId = 0U;                        //!< System ID of the remote system the message concerns.
+            uint8_t subFunc = 0U;                       //!< ROAMING sub-function of the carried message (never an ISGW
+                                                        //!<  sub-function).
+            std::vector<uint8_t> message;               //!< Carried ROAMING message, its common header first
+                                                        //!<  (ROAM_HEADER_LEN - ROAM_ISGW_INNER_MAX_LEN bytes).
         };
 
         // ---------------------------------------------------------------------------
@@ -821,6 +881,13 @@ namespace network
              * @returns bool True for ROAM_HOST_WUID_QUERY and ROAM_HOST_WUID_QUERY_RSP; otherwise, false.
              */
             static bool isHostWuid(uint8_t subFunc);
+            /**
+             * @brief Classifies a ROAMING sub-function as an exchange between a home FNE and an ISSI gateway (sent only on a
+             *  link the home admitted as a gateway, never relayed between FNEs).
+             * @param subFunc ROAMING sub-function.
+             * @returns bool True for ROAM_ISGW_ROLE, ROAM_ISGW_STATUS and ROAM_ISGW_ENVELOPE; otherwise, false.
+             */
+            static bool isIsgw(uint8_t subFunc);
             /**
              * @brief Encodes a ROAMING message. A SERVING_REG_RSP with hasUnitProfile set is written in its 27-byte form;
              *  a SERVING_REG with hasWuid set in its 24-byte form, and a SERVING_REG_RSP with hasWuid set in its 24-byte
@@ -917,10 +984,13 @@ namespace network
              * @param wuidEnd Last WUID of the peer's own roaming WUID pool (with systemWuid).
              * @param wuidRanges Flag indicating the peer takes the roaming WUID ranges of the master's system; adds
              *  "wuidRanges": 1 when roaming is offered.
+             * @param isgwSystems Remote systems the peer serves as an ISSI gateway; when roaming is offered and the list is
+             *  not empty, adds "isgw": { "version": 1, "systems": [ { "netId", "sysId" }, ... ] }.
              * @returns json::object p25Roaming object.
              */
             static json::object buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming = true, bool unitCall = false,
-                bool systemWuid = false, uint32_t wuidStart = 0U, uint32_t wuidEnd = 0U, bool wuidRanges = false);
+                bool systemWuid = false, uint32_t wuidStart = 0U, uint32_t wuidEnd = 0U, bool wuidRanges = false,
+                const std::vector<RfssIdentity>& isgwSystems = std::vector<RfssIdentity>());
             /**
              * @brief Parses the RPTC p25Roaming object; a missing object or a version below ROAM_MIN_VERSION means not
              *  capable.
@@ -935,6 +1005,10 @@ namespace network
              *  be a number; systemWuid offers system WUIDs only with roaming, unit call control and a pool both given.
              *  "groupCallConfirmed" follows the same rule and is an offer only with roaming and unit call control.
              *  "groupCallPermission" and "wuidRanges" follow the same rule and are an offer only with roaming.
+             *  An absent "isgw" member offers no ISSI gateway; a present one must be an object whose "version" is a number
+             *  and whose "systems" is an array of 1 - ROAM_ISGW_MAX_SYSTEMS objects, each with a "netId" and "sysId"
+             *  naming a valid system outside BEE00 - BEEFF, no two alike and none the peer's own. It is an offer only
+             *  with roaming and a version of at least ROAM_CONFIG_ISGW_VERSION.
              */
             static bool parseConfig(const json::object& config, RoamingPeerConfig& peer);
             /**
@@ -965,6 +1039,74 @@ namespace network
              */
             static std::vector<WuidRange> mergeWuidRanges(std::vector<WuidRange> ranges);
             /**
+             * @brief Encodes ROAM_ISGW_ROLE: the role the home FNE gives an ISSI gateway for an election epoch.
+             * @param version ROAMING protocol version negotiated for the link.
+             * @param role Role (RoamIsgwRole::E).
+             * @param epoch Election epoch (non-zero); every change of the active gateway takes a new one.
+             * @param[out] buffer Output buffer.
+             * @param bufferLen Output buffer length in bytes.
+             * @returns uint32_t MSG_ROAM_ISGW_ROLE_LEN, or 0 for an unknown version or role, epoch 0 or a short buffer.
+             */
+            static uint32_t encodeIsgwRole(uint8_t version, uint8_t role, uint32_t epoch, uint8_t* buffer, uint32_t bufferLen);
+            /**
+             * @brief Decodes ROAM_ISGW_ROLE.
+             * @param[in] data Message bytes.
+             * @param length Available length in bytes; must equal MSG_ROAM_ISGW_ROLE_LEN.
+             * @param[out] role Role (RoamIsgwRole::E); written only when the result is RoamDecode::OK.
+             * @param[out] epoch Election epoch; written only when the result is RoamDecode::OK.
+             * @returns RoamDecode::E RoamDecode::OK; MALFORMED_LENGTH; BAD_VERSION; or OUT_OF_RANGE for an undefined role
+             *  or epoch 0.
+             */
+            static RoamDecode::E decodeIsgwRole(const uint8_t* data, uint32_t length, uint8_t& role, uint32_t& epoch);
+            /**
+             * @brief Encodes ROAM_ISGW_STATUS: an ISSI gateway's readiness and the role and epoch it holds, sent at login, on
+             *  every change, and in answer to every ROAM_ISGW_ROLE.
+             * @param version ROAMING protocol version negotiated for the link.
+             * @param ready Flag indicating the gateway is ready to serve.
+             * @param role Role the gateway holds (RoamIsgwRole::E).
+             * @param epoch Election epoch of that role; 0 before the gateway has been given one, when the role must be
+             *  RoamIsgwRole::STANDBY.
+             * @param[out] buffer Output buffer.
+             * @param bufferLen Output buffer length in bytes.
+             * @returns uint32_t MSG_ROAM_ISGW_STATUS_LEN, or 0 for an unknown version or role, an active role without an
+             *  epoch, or a short buffer.
+             */
+            static uint32_t encodeIsgwStatus(uint8_t version, bool ready, uint8_t role, uint32_t epoch, uint8_t* buffer, uint32_t bufferLen);
+            /**
+             * @brief Decodes ROAM_ISGW_STATUS.
+             * @param[in] data Message bytes.
+             * @param length Available length in bytes; must equal MSG_ROAM_ISGW_STATUS_LEN.
+             * @param[out] ready Flag indicating the gateway is ready to serve; written only when the result is
+             *  RoamDecode::OK.
+             * @param[out] role Role held (RoamIsgwRole::E); written only when the result is RoamDecode::OK.
+             * @param[out] epoch Epoch held; written only when the result is RoamDecode::OK.
+             * @returns RoamDecode::E RoamDecode::OK; MALFORMED_LENGTH; BAD_VERSION; or OUT_OF_RANGE for an undefined role
+             *  or an active role with epoch 0.
+             */
+            static RoamDecode::E decodeIsgwStatus(const uint8_t* data, uint32_t length, bool& ready, uint8_t& role, uint32_t& epoch);
+            /**
+             * @brief Encodes ROAM_ISGW_ENVELOPE around a ROAMING message for one remote system.
+             * @param version ROAMING protocol version negotiated for the link.
+             * @param envelope Envelope: a non-zero epoch, a remote system with a valid identity outside BEE00 - BEEFF, and a
+             *  carried message of ROAM_HEADER_LEN - ROAM_ISGW_INNER_MAX_LEN bytes whose sub-function is not an ISGW one.
+             * @param[out] buffer Output buffer.
+             * @param bufferLen Output buffer length in bytes.
+             * @returns uint32_t Bytes written (MSG_ROAM_ISGW_ENVELOPE_HDR_LEN plus the carried message), or 0 for an unknown
+             *  version, an envelope that breaks a rule above, or a short buffer.
+             */
+            static uint32_t encodeIsgwEnvelope(uint8_t version, const IsgwEnvelope& envelope, uint8_t* buffer, uint32_t bufferLen);
+            /**
+             * @brief Decodes ROAM_ISGW_ENVELOPE. The carried message is copied as received; its own decoder checks it.
+             * @param[in] data Message bytes.
+             * @param length Available length in bytes: MSG_ROAM_ISGW_ENVELOPE_HDR_LEN plus ROAM_HEADER_LEN -
+             *  ROAM_ISGW_INNER_MAX_LEN.
+             * @param[out] envelope Envelope; written only when the result is RoamDecode::OK.
+             * @returns RoamDecode::E RoamDecode::OK; MALFORMED_LENGTH for a carried message too short or too long;
+             *  BAD_VERSION; OUT_OF_RANGE for epoch 0 or a remote system that is invalid or in BEE00 - BEEFF; or
+             *  UNKNOWN_SUBFUNC for a carried ISGW sub-function.
+             */
+            static RoamDecode::E decodeIsgwEnvelope(const uint8_t* data, uint32_t length, IsgwEnvelope& envelope);
+            /**
              * @brief Encodes the RPTC ACK payload.
              * @param[out] payload Output buffer (payload byte 0 is packet byte 6).
              * @param payloadLen Output buffer length in bytes.
@@ -982,12 +1124,13 @@ namespace network
              *  CONFIG_ACK_TALKER_SUID when capable).
              * @param groupCallPermission Flag indicating the master writes and reads the group call permission bits on the
              *  link (sets CONFIG_ACK_GROUP_CALL_PERMISSION when capable).
+             * @param isgw Flag indicating the master admits the peer as an ISSI gateway (sets CONFIG_ACK_ISGW when capable).
              * @returns uint32_t 1 (not capable) or CONFIG_ACK_ROAMING_LEN (capable), or 0 on a short buffer, out-of-range
              *  identity or version.
              */
             static uint32_t encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId,
                 bool unitCall = false, uint8_t version = ROAM_VERSION, bool systemWuid = false, bool confirmedGroup = false,
-                bool talkerSuid = false, bool groupCallPermission = false);
+                bool talkerSuid = false, bool groupCallPermission = false, bool isgw = false);
             /**
              * @brief Decodes the RPTC ACK payload. A capable payload of CONFIG_ACK_ROAMING_V1_LEN bytes, or one whose byte
              *  6 is zero (the ACK frame's trailing zero padding behind a master built before the version octet),
@@ -1009,12 +1152,14 @@ namespace network
              *  (written on success; true only with the roaming capable bit also set).
              * @param[out] groupCallPermission Optional flag indicating the master writes and reads the group call
              *  permission bits on the link (written on success; true only with the roaming capable bit also set).
+             * @param[out] isgw Optional flag indicating the master admits the peer as an ISSI gateway (written on success;
+             *  true only with the roaming capable bit also set).
              * @returns bool True if the payload is well formed (capable or not); false if empty, truncated or out of
              *  range.
              */
             static bool decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
                 bool* unitCall = nullptr, uint8_t* version = nullptr, bool* systemWuid = nullptr, bool* confirmedGroup = nullptr,
-                bool* talkerSuid = nullptr, bool* groupCallPermission = nullptr);
+                bool* talkerSuid = nullptr, bool* groupCallPermission = nullptr, bool* isgw = nullptr);
             /**
              * @brief Gives the SERVING_REG_RSP flags bits that state a group call permission (BACA 3.8.2.4 u-gcall).
              * @param groupCall Group call permission (RoamGroupCall::E).
@@ -1153,6 +1298,18 @@ namespace network
              * @returns bool True if the WACN ID and System ID are in range; otherwise, false.
              */
             static bool readRfss(const uint8_t* buffer, uint32_t offset, RfssIdentity& rfss);
+            /**
+             * @brief Reads the "isgw" member of an RPTC p25Roaming object.
+             * @param[in] roam p25Roaming object.
+             * @param netId WACN ID the peer offers as its own, which it may not list.
+             * @param sysId System ID the peer offers as its own, which it may not list.
+             * @param[out] isgw Flag indicating the object offers the peer as an ISSI gateway.
+             * @param[out] systems Remote systems listed, in order; empty unless isgw.
+             * @returns bool True if the member is absent or well formed; otherwise, false, and the outputs are not
+             *  meaningful.
+             */
+            static bool readIsgwConfig(const json::object& roam, uint32_t netId, uint32_t sysId, bool& isgw,
+                std::vector<RfssIdentity>& systems);
             /**
              * @brief Writes an SGID field group (WACN ID 3, System ID 2, Group ID 2). The caller must have proven the
              *  buffer holds the 7-byte group at offset.

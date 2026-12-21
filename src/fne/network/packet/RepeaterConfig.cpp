@@ -458,6 +458,46 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                             }
                         }
 
+                        // An ISSI gateway of this system joins the gateway set only when the peer list marks it as one
+                        //  and every remote system it offers is permitted. It never carries roaming of its own: its
+                        //  ROAMING messages reach the roaming services only inside ROAM_ISGW_ENVELOPE. Any other login
+                        //  of the peer ends a gateway entry it held.
+                        bool issiGateway = false;
+                        if (roamingLogin == RoamingLogin::ISSI_GATEWAY) {
+                            lookups::PeerId gatewayEntry = network->m_peerListLookup->find(peerId);
+                            const uint8_t priority = (!gatewayEntry.peerDefault() && gatewayEntry.issiGateway()) ?
+                                gatewayEntry.issiGatewayPriority() : 0U;
+                            switch (network->m_issiGateways.admit(peerId, priority, peerRoaming.isgwSystems, peerRoaming.version, now)) {
+                            case IssiGatewayAdmit::OK:
+                                issiGateway = true;
+                                LogInfoEx(LOG_MASTER, "PEER %u >> ISSI Gateway [priority %u, systems %u, version %u]", peerId, priority,
+                                    (uint32_t)peerRoaming.isgwSystems.size(), (uint32_t)peerRoaming.version);
+                                break;
+                            case IssiGatewayAdmit::NOT_GATEWAY:
+                                LogWarning(LOG_MASTER, "PEER %u downstream FNE offers itself as an ISSI gateway, but the peer list does not mark it as one, link is not roaming capable",
+                                    peerId);
+                                break;
+                            case IssiGatewayAdmit::INVALID_SYSTEMS:
+                                LogWarning(LOG_MASTER, "PEER %u ISSI gateway offers %u remote systems, not 1 - %u, link is not roaming capable", peerId,
+                                    (uint32_t)peerRoaming.isgwSystems.size(), roaming::ROAM_ISGW_MAX_SYSTEMS);
+                                break;
+                            case IssiGatewayAdmit::SYSTEM_NOT_PERMITTED:
+                                LogWarning(LOG_MASTER, "PEER %u ISSI gateway offers a remote system not listed in p25RoamingIssiGatewaySystems, link is not roaming capable",
+                                    peerId);
+                                break;
+                            case IssiGatewayAdmit::SET_FULL:
+                            default:
+                                LogWarning(LOG_MASTER, "PEER %u ISSI gateway refused, %u gateways are already admitted, link is not roaming capable", peerId,
+                                    ROAM_ISSI_GATEWAY_SET_MAX);
+                                break;
+                            }
+
+                            roamingRefused = !issiGateway;
+                        }
+                        else {
+                            network->m_issiGateways.remove(peerId, now);
+                        }
+
                         const bool roamingCapable = network->m_roaming->linkUp(roamingLink, roamingLogin == RoamingLogin::CAPABLE,
                             neighborOffer, peerRoaming.netId, peerRoaming.sysId, peerRoaming.unitCall, peerRoaming.version, systemWuid,
                             peerRoaming.confirmedGroup, peerRoaming.rfssId, peerRoaming.groupCallPermission);
@@ -476,7 +516,8 @@ void TrafficNetwork::PacketHandler::repeaterConfig(TrafficNetwork* network,
                         uint8_t buffer[roaming::CONFIG_ACK_ROAMING_LEN];
                         ::memset(buffer, 0x00U, sizeof(buffer));
                         uint32_t ackLength = roamingAware ? network->m_roamingConfig.buildConfigAck(buffer, sizeof(buffer), roamingRefused,
-                            peerRoaming.version, systemWuid, peerRoaming.confirmedGroup, talkerSuidPeer, peerRoaming.groupCallPermission) : 0U;
+                            peerRoaming.version, systemWuid, peerRoaming.confirmedGroup, talkerSuidPeer, peerRoaming.groupCallPermission,
+                            issiGateway) : 0U;
                         if (ackLength == 0U) {
                             buffer[0U] = roaming::CONFIG_ACK_ALT_DIAG_PORT;
                             ackLength = 1U;

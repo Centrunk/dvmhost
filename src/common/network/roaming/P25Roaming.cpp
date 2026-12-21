@@ -271,6 +271,14 @@ bool P25Roaming::isHostWuid(uint8_t subFunc)
     return subFunc == NET_SUBFUNC::ROAM_HOST_WUID_QUERY || subFunc == NET_SUBFUNC::ROAM_HOST_WUID_QUERY_RSP;
 }
 
+/* Classifies a ROAMING sub-function as an exchange between a home FNE and an ISSI gateway. */
+
+bool P25Roaming::isIsgw(uint8_t subFunc)
+{
+    return subFunc == NET_SUBFUNC::ROAM_ISGW_ROLE || subFunc == NET_SUBFUNC::ROAM_ISGW_STATUS ||
+        subFunc == NET_SUBFUNC::ROAM_ISGW_ENVELOPE;
+}
+
 /* Encodes a ROAMING message. */
 
 uint32_t P25Roaming::encode(const RoamingMessage& msg, uint8_t* buffer, uint32_t bufferLen)
@@ -859,7 +867,7 @@ bool P25Roaming::decodeSuidBulk(uint8_t subFunc, const uint8_t* data, uint32_t l
 /* Builds the RPTC p25Roaming JSON object. */
 
 json::object P25Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfssId, bool roaming, bool unitCall, bool systemWuid,
-    uint32_t wuidStart, uint32_t wuidEnd, bool wuidRanges)
+    uint32_t wuidStart, uint32_t wuidEnd, bool wuidRanges, const std::vector<RfssIdentity>& isgwSystems)
 {
     uint32_t version = ROAM_CONFIG_VERSION;
     uint32_t rfss = rfssId;
@@ -908,6 +916,25 @@ json::object P25Roaming::buildConfig(uint32_t netId, uint32_t sysId, uint8_t rfs
     if (roaming && wuidRanges) {
         uint32_t wuidRangesVersion = ROAM_CONFIG_WUID_RANGES_VERSION;
         roam["wuidRanges"].set<uint32_t>(wuidRangesVersion);
+    }
+
+    // absent means a peer that is no ISSI gateway, so the object of every other peer is unchanged
+    if (roaming && !isgwSystems.empty()) {
+        json::array systems = json::array();
+        for (const RfssIdentity& system : isgwSystems) {
+            uint32_t systemNetId = system.netId;
+            uint32_t systemSysId = system.sysId;
+            json::object entry = json::object();
+            entry["netId"].set<uint32_t>(systemNetId);
+            entry["sysId"].set<uint32_t>(systemSysId);
+            systems.push_back(json::value(entry));
+        }
+
+        uint32_t isgwVersion = ROAM_CONFIG_ISGW_VERSION;
+        json::object isgw = json::object();
+        isgw["version"].set<uint32_t>(isgwVersion);
+        isgw["systems"].set<json::array>(systems);
+        roam["isgw"].set<json::object>(isgw);
     }
 
     return roam;
@@ -997,7 +1024,16 @@ bool P25Roaming::parseConfig(const json::object& config, RoamingPeerConfig& peer
     peer.wuidEnd = peer.systemWuid ? wuidEnd : 0U;
     peer.confirmedGroup = peer.unitCall && confirmedGroup >= ROAM_CONFIG_CONFIRMED_GROUP_VERSION;
     peer.groupCallPermission = offersRoaming && groupCallPermission >= ROAM_CONFIG_GROUP_CALL_PERMISSION_VERSION;
+    // an ISSI gateway lists the remote systems it serves; a present but malformed object is rejected like any member
+    bool isgw = false;
+    std::vector<RfssIdentity> isgwSystems;
+    if (!readIsgwConfig(roam, netId, sysId, isgw, isgwSystems)) {
+        return false;
+    }
+
     peer.wuidRanges = offersRoaming && wuidRanges >= ROAM_CONFIG_WUID_RANGES_VERSION;
+    peer.isgw = offersRoaming && isgw;
+    peer.isgwSystems = peer.isgw ? isgwSystems : std::vector<RfssIdentity>();
     peer.roaming = offersRoaming;
     peer.netId = netId;
     peer.sysId = sysId;
@@ -1086,6 +1122,162 @@ RoamDecode::E P25Roaming::decodeHostWuidRanges(const uint8_t* data, uint32_t len
     return RoamDecode::OK;
 }
 
+/* Encodes ROAM_ISGW_ROLE. */
+
+uint32_t P25Roaming::encodeIsgwRole(uint8_t version, uint8_t role, uint32_t epoch, uint8_t* buffer, uint32_t bufferLen)
+{
+    if (buffer == nullptr || bufferLen < MSG_ROAM_ISGW_ROLE_LEN || !knownVersion(version) || role > RoamIsgwRole::ACTIVE ||
+        epoch == 0U) {
+        return 0U;
+    }
+
+    ::memset(buffer, 0x00U, MSG_ROAM_ISGW_ROLE_LEN);
+
+    // unsolicited and never relayed: no transaction to match, and the hop count is the originator's
+    buffer[0U] = version;                                                           // Version
+    buffer[1U] = ROAM_DEFAULT_HOP_COUNT;                                            // Hop Count
+    SET_UINT32(0U, buffer, 2U);                                                     // Transaction ID
+    buffer[6U] = role;                                                              // Role
+    SET_UINT32(epoch, buffer, 7U);                                                  // Epoch
+    return MSG_ROAM_ISGW_ROLE_LEN;
+}
+
+/* Decodes ROAM_ISGW_ROLE. */
+
+RoamDecode::E P25Roaming::decodeIsgwRole(const uint8_t* data, uint32_t length, uint8_t& role, uint32_t& epoch)
+{
+    if (data == nullptr || length != MSG_ROAM_ISGW_ROLE_LEN) {
+        return RoamDecode::MALFORMED_LENGTH;
+    }
+
+    if (!knownVersion(data[0U])) {
+        return RoamDecode::BAD_VERSION;
+    }
+
+    // epoch 0 names no election, so no role can be held for it
+    const uint32_t decodedEpoch = GET_UINT32(data, 7U);
+    if (data[6U] > RoamIsgwRole::ACTIVE || decodedEpoch == 0U) {
+        return RoamDecode::OUT_OF_RANGE;
+    }
+
+    role = data[6U];
+    epoch = decodedEpoch;
+    return RoamDecode::OK;
+}
+
+/* Encodes ROAM_ISGW_STATUS. */
+
+uint32_t P25Roaming::encodeIsgwStatus(uint8_t version, bool ready, uint8_t role, uint32_t epoch, uint8_t* buffer, uint32_t bufferLen)
+{
+    if (buffer == nullptr || bufferLen < MSG_ROAM_ISGW_STATUS_LEN || !knownVersion(version) || role > RoamIsgwRole::ACTIVE ||
+        (role == RoamIsgwRole::ACTIVE && epoch == 0U)) {
+        return 0U;
+    }
+
+    ::memset(buffer, 0x00U, MSG_ROAM_ISGW_STATUS_LEN);
+
+    buffer[0U] = version;                                                           // Version
+    buffer[1U] = ROAM_DEFAULT_HOP_COUNT;                                            // Hop Count
+    SET_UINT32(0U, buffer, 2U);                                                     // Transaction ID
+    buffer[6U] = ready ? ROAM_ISGW_READY : 0x00U;                                   // Flags
+    buffer[7U] = role;                                                              // Role Held
+    SET_UINT32(epoch, buffer, 8U);                                                  // Epoch Held
+    return MSG_ROAM_ISGW_STATUS_LEN;
+}
+
+/* Decodes ROAM_ISGW_STATUS. */
+
+RoamDecode::E P25Roaming::decodeIsgwStatus(const uint8_t* data, uint32_t length, bool& ready, uint8_t& role, uint32_t& epoch)
+{
+    if (data == nullptr || length != MSG_ROAM_ISGW_STATUS_LEN) {
+        return RoamDecode::MALFORMED_LENGTH;
+    }
+
+    if (!knownVersion(data[0U])) {
+        return RoamDecode::BAD_VERSION;
+    }
+
+    // a gateway may hold the standby role before its first epoch, never the active one
+    const uint32_t decodedEpoch = GET_UINT32(data, 8U);
+    if (data[7U] > RoamIsgwRole::ACTIVE || (data[7U] == RoamIsgwRole::ACTIVE && decodedEpoch == 0U)) {
+        return RoamDecode::OUT_OF_RANGE;
+    }
+
+    // the flags bits other than ready are reserved; they are ignored so a later build may define them
+    ready = (data[6U] & ROAM_ISGW_READY) != 0x00U;
+    role = data[7U];
+    epoch = decodedEpoch;
+    return RoamDecode::OK;
+}
+
+/* Encodes ROAM_ISGW_ENVELOPE. */
+
+uint32_t P25Roaming::encodeIsgwEnvelope(uint8_t version, const IsgwEnvelope& envelope, uint8_t* buffer, uint32_t bufferLen)
+{
+    const uint32_t messageLen = (uint32_t)envelope.message.size();
+    if (buffer == nullptr || !knownVersion(version) || envelope.epoch == 0U || isIsgw(envelope.subFunc) ||
+        messageLen < ROAM_HEADER_LEN || messageLen > ROAM_ISGW_INNER_MAX_LEN) {
+        return 0U;
+    }
+
+    // a system of a WACN in BEE00 - BEEFF is never carried (see AGENTS.md)
+    if (!SUID::validIdentity(envelope.netId, envelope.sysId) ||
+        (envelope.netId >= ROAM_WACN_PROTECTED_START && envelope.netId <= ROAM_WACN_PROTECTED_END)) {
+        return 0U;
+    }
+
+    const uint32_t length = MSG_ROAM_ISGW_ENVELOPE_HDR_LEN + messageLen;
+    if (bufferLen < length) {
+        return 0U;
+    }
+
+    // never relayed: the carried message keeps its own transaction ID and hop count
+    buffer[0U] = version;                                                           // Version
+    buffer[1U] = ROAM_DEFAULT_HOP_COUNT;                                            // Hop Count
+    SET_UINT32(0U, buffer, 2U);                                                     // Transaction ID
+    SET_UINT32(envelope.epoch, buffer, 6U);                                         // Epoch
+    SET_UINT24(envelope.netId, buffer, 10U);                                        // Remote WACN ID
+    SET_UINT16(envelope.sysId, buffer, 13U);                                        // Remote System ID
+    buffer[15U] = envelope.subFunc;                                                 // Carried Sub-Function
+    ::memcpy(buffer + MSG_ROAM_ISGW_ENVELOPE_HDR_LEN, envelope.message.data(), messageLen);  // Carried Message
+    return length;
+}
+
+/* Decodes ROAM_ISGW_ENVELOPE. */
+
+RoamDecode::E P25Roaming::decodeIsgwEnvelope(const uint8_t* data, uint32_t length, IsgwEnvelope& envelope)
+{
+    if (data == nullptr || length < MSG_ROAM_ISGW_ENVELOPE_HDR_LEN + ROAM_HEADER_LEN ||
+        length > MSG_ROAM_ISGW_ENVELOPE_MAX_LEN) {
+        return RoamDecode::MALFORMED_LENGTH;
+    }
+
+    if (!knownVersion(data[0U])) {
+        return RoamDecode::BAD_VERSION;
+    }
+
+    const uint32_t epoch = GET_UINT32(data, 6U);
+    const uint32_t netId = GET_UINT24(data, 10U);
+    const uint32_t sysId = GET_UINT16(data, 13U);
+    if (epoch == 0U || !SUID::validIdentity(netId, sysId) ||
+        (netId >= ROAM_WACN_PROTECTED_START && netId <= ROAM_WACN_PROTECTED_END)) {
+        return RoamDecode::OUT_OF_RANGE;
+    }
+
+    // an envelope never carries another, nor a role or status, which belong to the gateway link itself
+    const uint8_t subFunc = data[15U];
+    if (isIsgw(subFunc)) {
+        return RoamDecode::UNKNOWN_SUBFUNC;
+    }
+
+    envelope.epoch = epoch;
+    envelope.netId = netId;
+    envelope.sysId = sysId;
+    envelope.subFunc = subFunc;
+    envelope.message.assign(data + MSG_ROAM_ISGW_ENVELOPE_HDR_LEN, data + length);
+    return RoamDecode::OK;
+}
+
 /* Sorts ranges by first WUID and joins those that overlap or adjoin. */
 
 std::vector<WuidRange> P25Roaming::mergeWuidRanges(std::vector<WuidRange> ranges)
@@ -1112,7 +1304,7 @@ std::vector<WuidRange> P25Roaming::mergeWuidRanges(std::vector<WuidRange> ranges
 /* Encodes the RPTC ACK payload. */
 
 uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool capable, uint32_t netId, uint32_t sysId, bool unitCall,
-    uint8_t version, bool systemWuid, bool confirmedGroup, bool talkerSuid, bool groupCallPermission)
+    uint8_t version, bool systemWuid, bool confirmedGroup, bool talkerSuid, bool groupCallPermission, bool isgw)
 {
     if (payload == nullptr || payloadLen < 1U) {
         return 0U;
@@ -1135,7 +1327,8 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
         ((unitCall && systemWuid) ? CONFIG_ACK_SYSTEM_WUID : 0U) |
         ((unitCall && confirmedGroup) ? CONFIG_ACK_CONFIRMED_GROUP : 0U) |
         (talkerSuid ? CONFIG_ACK_TALKER_SUID : 0U) |
-        (groupCallPermission ? CONFIG_ACK_GROUP_CALL_PERMISSION : 0U);              // Flags
+        (groupCallPermission ? CONFIG_ACK_GROUP_CALL_PERMISSION : 0U) |
+        (isgw ? CONFIG_ACK_ISGW : 0U);                                              // Flags
     SET_UINT24(netId, payload, 1U);                                                 // Master WACN ID
     SET_UINT16(sysId, payload, 4U);                                                 // Master System ID
     payload[6U] = version;                                                          // Negotiated Version
@@ -1145,7 +1338,7 @@ uint32_t P25Roaming::encodeConfigAck(uint8_t* payload, uint32_t payloadLen, bool
 /* Decodes the RPTC ACK payload. */
 
 bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& capable, uint32_t& netId, uint32_t& sysId,
-    bool* unitCall, uint8_t* version, bool* systemWuid, bool* confirmedGroup, bool* talkerSuid, bool* groupCallPermission)
+    bool* unitCall, uint8_t* version, bool* systemWuid, bool* confirmedGroup, bool* talkerSuid, bool* groupCallPermission, bool* isgw)
 {
     if (payload == nullptr || length < 1U) {
         return false;
@@ -1167,6 +1360,9 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
         }
         if (groupCallPermission != nullptr) {
             *groupCallPermission = false;
+        }
+        if (isgw != nullptr) {
+            *isgw = false;
         }
         return true;
     }
@@ -1206,6 +1402,9 @@ bool P25Roaming::decodeConfigAck(const uint8_t* payload, uint32_t length, bool& 
     }
     if (groupCallPermission != nullptr) {
         *groupCallPermission = (payload[0U] & CONFIG_ACK_GROUP_CALL_PERMISSION) != 0x00U;
+    }
+    if (isgw != nullptr) {
+        *isgw = (payload[0U] & CONFIG_ACK_ISGW) != 0x00U;
     }
     if (version != nullptr) {
         *version = (masterVersion < ROAM_VERSION) ? masterVersion : ROAM_VERSION;
@@ -1331,6 +1530,76 @@ bool P25Roaming::readConfigNumber(const json::object& object, const char* key, b
     }
 
     value = (uint32_t)number;
+    return true;
+}
+
+/* Reads the "isgw" member of an RPTC p25Roaming object. */
+
+bool P25Roaming::readIsgwConfig(const json::object& roam, uint32_t netId, uint32_t sysId, bool& isgw,
+    std::vector<RfssIdentity>& systems)
+{
+    isgw = false;
+    systems.clear();
+
+    auto it = roam.find("isgw");
+    if (it == roam.end()) {
+        return true;
+    }
+
+    if (!it->second.is<json::object>()) {
+        return false;
+    }
+
+    const json::object& object = it->second.get<json::object>();
+    uint32_t version = 0U;
+    if (!readConfigNumber(object, "version", true, version)) {
+        return false;
+    }
+
+    auto listIt = object.find("systems");
+    if (listIt == object.end() || !listIt->second.is<json::array>()) {
+        return false;
+    }
+
+    const json::array& list = listIt->second.get<json::array>();
+    if (list.empty() || list.size() > ROAM_ISGW_MAX_SYSTEMS) {
+        return false;
+    }
+
+    std::vector<RfssIdentity> listed;
+    for (const json::value& value : list) {
+        if (!value.is<json::object>()) {
+            return false;
+        }
+
+        RfssIdentity system;
+        const json::object& entry = value.get<json::object>();
+        if (!readConfigNumber(entry, "netId", true, system.netId) || !readConfigNumber(entry, "sysId", true, system.sysId)) {
+            return false;
+        }
+
+        // a gateway never speaks for its own system, for a system of a WACN in BEE00 - BEEFF (see AGENTS.md), or for
+        //  one system twice
+        if (!SUID::validIdentity(system.netId, system.sysId) || (system.netId == netId && system.sysId == sysId) ||
+            (system.netId >= ROAM_WACN_PROTECTED_START && system.netId <= ROAM_WACN_PROTECTED_END)) {
+            return false;
+        }
+
+        for (const RfssIdentity& other : listed) {
+            if (other.netId == system.netId && other.sysId == system.sysId) {
+                return false;
+            }
+        }
+
+        listed.push_back(system);
+    }
+
+    // a well formed object of a version below the one this build reads offers nothing
+    isgw = version >= ROAM_CONFIG_ISGW_VERSION;
+    if (isgw) {
+        systems = listed;
+    }
+
     return true;
 }
 

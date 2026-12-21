@@ -205,7 +205,8 @@ bool P25RoamingService::linkUp(const P25RoamingLink& link, bool capable, bool fn
         m_systems[claimKey] = link;
     }
 
-    if (capable && link.upstream && !m_upstreamDefault.valid()) {
+    // an ISSI gateway link leads to one remote system only and is never the route to the systems nothing else holds
+    if (capable && link.upstream && !link.gateway && !m_upstreamDefault.valid()) {
         m_upstreamDefault = link;
     }
     else if (!capable && m_upstreamDefault == link) {
@@ -1543,6 +1544,7 @@ bool P25RoamingService::loadState(uint64_t nowMs)
         rec.serving = e.serving;
         rec.link.peerId = e.peerId;
         rec.link.upstream = e.upstream;
+        rec.link.gateway = e.gateway;
         rec.expiresAtMs = std::min(e.expiresAtMs, latestExpiry);
         rec.lastTxnId = 0U;
         rec.profile = profiles[i];
@@ -1628,6 +1630,7 @@ bool P25RoamingService::saveState(uint64_t nowMs, bool force)
             e.serving = rec.serving;
             e.peerId = rec.link.peerId;
             e.upstream = rec.link.upstream;
+            e.gateway = rec.link.gateway;
             e.expiresAtMs = rec.expiresAtMs;
             contents.home.push_back(e);
         }
@@ -2040,7 +2043,7 @@ void P25RoamingService::selectUpstreamDefault()
 {
     m_upstreamDefault = P25RoamingLink();
     for (const auto& entry : m_links) {
-        if (entry.second.capable && entry.second.link.upstream &&
+        if (entry.second.capable && entry.second.link.upstream && !entry.second.link.gateway &&
             (!m_upstreamDefault.valid() || entry.second.link.peerId < m_upstreamDefault.peerId)) {
             m_upstreamDefault = entry.second.link;
         }

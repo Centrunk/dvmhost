@@ -70,6 +70,8 @@ lies inside the pool is refused.
 | `p25RoamingOperatorPeers` | absent | Peer IDs (decimal) of this system's site hosts allowed to send an operator's radio inhibit or uninhibit of a roaming SU to the SU's home (see [Operator inhibit and uninhibit of a roamer](#operator-inhibit-and-uninhibit-of-a-roamer)). Absent or empty refuses every such request. Read only while roaming is available; an entry that is not a peer ID of 1 - 999999999 or a peer listed twice stops the FNE from starting. |
 | `p25RoamingConfirmedGroups` | absent | Talkgroups of this system whose calls between systems are confirmed, each a map of `talkgroup` (decimal 1 - 65535) and `setupTime` (g-ccsetupT in tenths of a second, decimal 1 - 32767; 32767 waits without limit). The group home sends the value in the group service profile it gives a serving registration (see [Confirmed group calls](#confirmed-group-calls)). Absent, or a talkgroup not listed, is setup time 0: unconfirmed, as before. Read only while roaming is available; a malformed entry or a talkgroup listed twice stops the FNE from starting. |
 | `p25RoamingStateFile` | absent | Path of the home state file that keeps this system's home location records and radio inhibit records across an FNE restart (see [Home state file](#home-state-file)). Absent or empty keeps them in memory only, as before. Read only while roaming is available. Restart required. |
+| `p25RoamingIssiGatewaySystems` | absent | Remote ISSI systems this system's ISSI gateways may serve, each a `netId` and `sysId` (hexadecimal, outside BEE00 - BEEFF, not this system, listed once, at most 64, and not pinned to or behind an FNE link in `p25RoamingPeerSystems`). An ISSI gateway is a peer marked as one in the peer list; it is admitted only if every remote system it lists at login is listed here. Absent admits no gateway. A malformed entry stops the FNE. Read only while roaming is available. Restart required. |
+| `p25RoamingIssiGatewayGuardTime` | `10` | Seconds, after the active ISSI gateway's peer timeout, before a standby gateway is made active, so that two gateways never serve at once. 1 - 300; another value stops the FNE. Read only while roaming is available. Restart required. |
 
 The three keys give three modes:
 
@@ -518,13 +520,15 @@ passwords or authentication material: unit and peer IDs, RFSS identities and exp
 ```text
 # DVM FNE P25 roaming home state, written by the FNE; do not edit
 DVMP25ROAMSTATE,1,<WACN ID>,<System ID>
-H,<Unit ID>,<serving WACN ID>,<serving System ID>,<serving RFSS ID>,<peer ID>,<upstream 0|1>,<expiry ms>
+H,<Unit ID>,<serving WACN ID>,<serving System ID>,<serving RFSS ID>,<peer ID>,<link 0|1|2>,<expiry ms>
 I,<Unit ID>,INHIBITED|UNINHIBIT_PENDING
 END,<H record count>,<I record count>
 ```
 
 Identities are hexadecimal (5, 3 and 2 digits when written); Unit IDs, peer IDs, counts and the expiry are
-decimal. The units of the `H` and `I` lines are of the system the header names.
+decimal. The units of the `H` and `I` lines are of the system the header names. The link field is 0 for a
+downstream peer, 1 for an upstream master link and 2 for an ISSI gateway link, whose peer ID is then the
+remote system key (WACN ID shifted left 12 bits, plus the System ID).
 
 ## Admission order
 

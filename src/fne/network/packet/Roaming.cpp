@@ -42,11 +42,18 @@ void TrafficNetwork::PacketHandler::roaming(TrafficNetwork* network, NetPacketRe
         return;
     }
 
+    const uint8_t subFunc = req->fneHeader.getSubFunction();
+    const uint32_t length = static_cast<uint32_t>(req->length);
+
+    // an ISSI gateway's messages go to the gateway arbiter, never to the roaming services
+    if (roaming::P25Roaming::isIsgw(subFunc)) {
+        network->processIssiGateway(peerId, subFunc, req->buffer, length, now);
+        return;
+    }
+
     // the service checks the link's negotiated capability before parsing
     P25RoamingLink link;
     link.peerId = peerId;
     link.upstream = false;
-    const uint8_t subFunc = req->fneHeader.getSubFunction();
-    const uint32_t length = static_cast<uint32_t>(req->length);
     network->dispatchRoaming(link, subFunc, req->buffer, length, now);
 }

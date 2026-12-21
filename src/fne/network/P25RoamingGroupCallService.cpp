@@ -594,9 +594,7 @@ void P25RoamingGroupCallService::clock(uint64_t nowMs)
             }
         }
         for (const P25RoamingAckList::Repeat& repeat : m_acks.due(nowMs)) {
-            P25RoamingLink link;
-            link.peerId = (uint32_t)(repeat.linkKey & 0xFFFFFFFFULL);
-            link.upstream = (repeat.linkKey >> 32) != 0U;
+            const P25RoamingLink link = P25RoamingLink::ofKey(repeat.linkKey);
             bool fne = false;
             if (m_roaming->linkCallControl(link, fne) && fne) {
                 queueRoamingSend(actions, m_host, link, repeat.subFunc, repeat.bytes.data(), (uint32_t)repeat.bytes.size());

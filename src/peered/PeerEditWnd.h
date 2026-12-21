@@ -157,6 +157,11 @@ private:
     FCheckBox m_telIntEnabled{"Interconnect", &m_configGroup};
     FCheckBox m_allowU2UEnabled{"Allow U2U", &m_configGroup};
 
+    FButtonGroup m_issiGatewayGroup{"ISSI Gateway", this};
+    FCheckBox m_issiGatewayEnabled{"Gateway", &m_issiGatewayGroup};
+    FLabel m_issiGatewayPriorityLabel{"Priority:", &m_issiGatewayGroup};
+    FLineEdit m_issiGatewayPriority{&m_issiGatewayGroup};
+
     FButtonGroup m_jitterGroup{"Adaptive Jitter Buffer", this};
     FCheckBox m_jitterEnabled{"Enabled", &m_jitterGroup};
     FLabel m_jitterMaxFramesLabel{"Max Frames:", &m_jitterGroup};
@@ -170,7 +175,7 @@ private:
     void initLayout() override
     {
         FDialog::setText("Peer ID");
-        FDialog::setSize(FSize{65, 19});
+        FDialog::setSize(FSize{65, 23});
 
         m_enableSetButton = false;
         CloseWndBase::initLayout();
@@ -312,6 +317,63 @@ private:
             });
         }
 
+        // ISSI gateway
+        {
+            m_issiGatewayGroup.setGeometry(FPoint(39, 13), FSize(23, 4));
+
+            m_issiGatewayEnabled.setGeometry(FPoint(2, 1), FSize(10, 1));
+            m_issiGatewayEnabled.setChecked(m_rule.issiGateway());
+            m_issiGatewayEnabled.addCallback("toggled", [&]() {
+                m_rule.issiGateway(m_issiGatewayEnabled.isChecked());
+
+                // a gateway always holds a priority, so the saved row is one the peer list loads as a gateway
+                if (m_issiGatewayEnabled.isChecked()) {
+                    if (m_rule.issiGatewayPriority() < lookups::PEER_ISSI_GATEWAY_PRIORITY_MIN) {
+                        m_rule.issiGatewayPriority(lookups::PEER_ISSI_GATEWAY_PRIORITY_MIN);
+                        m_issiGatewayPriority.setText(std::to_string(m_rule.issiGatewayPriority()));
+                    }
+
+                    m_issiGatewayPriority.setEnable();
+                } else {
+                    m_rule.issiGatewayPriority(0U);
+                    m_issiGatewayPriority.setText("0");
+                    m_issiGatewayPriority.setDisable();
+                }
+
+                redraw();
+            });
+
+            m_issiGatewayPriorityLabel.setGeometry(FPoint(2, 2), FSize(10, 1));
+            m_issiGatewayPriority.setGeometry(FPoint(12, 2), FSize(5, 1));
+            m_issiGatewayPriority.setAlignment(finalcut::Align::Right);
+            m_issiGatewayPriority.setText(std::to_string(m_rule.issiGatewayPriority()));
+            m_issiGatewayPriority.setShadow(false);
+            m_issiGatewayPriority.setEnable(m_rule.issiGateway());
+            m_issiGatewayPriority.addCallback("changed", [&]() {
+                if (!m_issiGatewayEnabled.isChecked()) {
+                    return;
+                }
+
+                if (m_issiGatewayPriority.getText().getLength() == 0) {
+                    m_rule.issiGatewayPriority(lookups::PEER_ISSI_GATEWAY_PRIORITY_MIN);
+                    return;
+                }
+
+                uint32_t priority = ::atoi(m_issiGatewayPriority.getText().c_str());
+                if (priority < lookups::PEER_ISSI_GATEWAY_PRIORITY_MIN) {
+                    priority = lookups::PEER_ISSI_GATEWAY_PRIORITY_MIN;
+                }
+
+                if (priority > lookups::PEER_ISSI_GATEWAY_PRIORITY_MAX) {
+                    priority = lookups::PEER_ISSI_GATEWAY_PRIORITY_MAX;
+                }
+
+                m_issiGatewayPriority.setText(std::to_string(priority));
+
+                m_rule.issiGatewayPriority((uint8_t)priority);
+            });
+        }
+
         // jitter buffer
         {
             m_jitterGroup.setGeometry(FPoint(2, 10), FSize(35, 5));
@@ -400,9 +462,11 @@ private:
         bool hasCallPriority = m_rule.hasCallPriority();
         bool telephoneInterconnect = m_rule.telephoneInterconnect();
         bool allowUnitToUnit = m_rule.allowUnitToUnit();
+        bool issiGateway = m_rule.issiGateway();
+        uint32_t issiGatewayPriority = m_rule.issiGatewayPriority();
         bool jitterBufferEnabled = m_rule.jitterBufferEnabled();
 
-        ::LogInfoEx(LOG_HOST, "Peer ALIAS: %s PEERID: %u REPLICA: %u CAN REQUEST KEYS: %u CAN ISSUE INHIBIT: %u HAS CALL PRIORITY: %u TELEPHONE INTERCONNECT: %u ALLOW UNIT-TO-UNIT: %u JITTER BUFFER ENABLED: %u", peerAlias.c_str(), peerId, peerReplica, canRequestKeys, canIssueInhibit, hasCallPriority, telephoneInterconnect, allowUnitToUnit, jitterBufferEnabled);
+        ::LogInfoEx(LOG_HOST, "Peer ALIAS: %s PEERID: %u REPLICA: %u CAN REQUEST KEYS: %u CAN ISSUE INHIBIT: %u HAS CALL PRIORITY: %u TELEPHONE INTERCONNECT: %u ALLOW UNIT-TO-UNIT: %u ISSI GATEWAY: %u ISSI GATEWAY PRIORITY: %u JITTER BUFFER ENABLED: %u", peerAlias.c_str(), peerId, peerReplica, canRequestKeys, canIssueInhibit, hasCallPriority, telephoneInterconnect, allowUnitToUnit, issiGateway, issiGatewayPriority, jitterBufferEnabled);
     }
 
     /*
@@ -475,6 +539,8 @@ private:
                     entry.hasCallPriority(m_rule.hasCallPriority());
                     entry.telephoneInterconnect(m_rule.telephoneInterconnect());
                     entry.allowUnitToUnit(m_rule.allowUnitToUnit());
+                    entry.issiGateway(m_rule.issiGateway());
+                    entry.issiGatewayPriority(m_rule.issiGatewayPriority());
 
                     entry.jitterBufferEnabled(m_rule.jitterBufferEnabled());
                     entry.jitterBufferMaxSize(m_rule.jitterBufferMaxSize());
@@ -518,6 +584,8 @@ private:
                 entry.hasCallPriority(m_rule.hasCallPriority());
                 entry.telephoneInterconnect(m_rule.telephoneInterconnect());
                 entry.allowUnitToUnit(m_rule.allowUnitToUnit());
+                entry.issiGateway(m_rule.issiGateway());
+                entry.issiGatewayPriority(m_rule.issiGatewayPriority());
 
                 entry.jitterBufferEnabled(m_rule.jitterBufferEnabled());
                 entry.jitterBufferMaxSize(m_rule.jitterBufferMaxSize());

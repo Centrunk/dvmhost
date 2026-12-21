@@ -639,10 +639,7 @@ CallMessage P25RoamingCallService::messageFor(const Call& call, uint8_t subFunc)
 
 P25RoamingLink P25RoamingCallService::linkOfKey(uint64_t key)
 {
-    P25RoamingLink link;
-    link.peerId = (uint32_t)(key & 0xFFFFFFFFULL);
-    link.upstream = (key & 0x100000000ULL) != 0U;
-    return link;
+    return P25RoamingLink::ofKey(key);
 }
 
 /* Checks that a message names a call record's call. */

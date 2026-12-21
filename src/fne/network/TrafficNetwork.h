@@ -48,6 +48,7 @@
 #include "fne/network/SubscriberOperationStore.h"
 #include "fne/network/UnitRouteRegistry.h"
 #include "fne/network/P25RoamingConfig.h"
+#include "fne/network/P25IssiGatewayArbiter.h"
 #include "fne/lookups/P25ForeignAffiliationLookup.h"
 #include "fne/network/P25RoamingService.h"
 #include "fne/network/P25RoamingCallService.h"
@@ -68,6 +69,7 @@
 #include <shared_mutex>
 #include <atomic>
 #include <array>
+#include <set>
 #if defined(CATCH2_TEST_COMPILATION)
 #include <functional>
 #endif
@@ -409,6 +411,11 @@ namespace network
          */
         P25RoamingService* roaming() const { return m_roaming; }
         /**
+         * @brief Gets the arbiter of this system's ISSI gateway set.
+         * @returns P25IssiGatewayArbiter& ISSI gateway arbiter.
+         */
+        P25IssiGatewayArbiter& issiGateways() { return m_issiGateways; }
+        /**
          * @brief Gets the P25 roaming unit-to-unit call control service.
          * @returns P25RoamingCallService* Call control service (never nullptr).
          */
@@ -514,6 +521,7 @@ namespace network
         mutable std::mutex m_affiliationUpdateMutex;
         UnitRouteRegistry m_unitRouteRegistry;
         P25RoamingConfig m_roamingConfig;
+        P25IssiGatewayArbiter m_issiGateways;
         fne_lookups::P25ForeignAffiliationLookup m_foreignAffiliations;
 
         /**
@@ -710,6 +718,12 @@ namespace network
         Timer m_roamingClockTimer;
         std::unordered_map<uint32_t, bool> m_upstreamRoamingState;
         std::mutex m_upstreamRoamingMutex;
+        /** @brief Remote system keys (roaming::SUID::systemKey()) whose ISSI gateway links are up. */
+        std::set<uint32_t> m_issiGatewayLinks;
+        /** @brief Election epoch whose confirmed active gateway last raised the ISSI gateway links (0 for none). */
+        uint32_t m_issiGatewayLinkEpoch;
+        /** @brief Lock for m_issiGatewayLinks; taken before any roaming service lock, never while one is held. */
+        std::mutex m_issiGatewayLinkMutex;
         /** @brief Time (ms since the epoch) of the last warning per peer for P25 roaming traffic not sent to it. */
         mutable std::unordered_map<uint32_t, uint64_t> m_roamingDropWarnTime;
         /** @brief Lock for m_roamingDropWarnTime (writePeerQueue() runs on several threads). */
@@ -1209,6 +1223,41 @@ namespace network
          * @param now Current time in milliseconds.
          */
         void dispatchRoaming(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t now);
+        /**
+         * @brief Handles a ROAM_ISGW_ROLE, ROAM_ISGW_STATUS or ROAM_ISGW_ENVELOPE received from a downstream peer.
+         * @param peerId Peer ID.
+         * @param subFunc ROAMING sub-function (an ISGW one).
+         * @param[in] data Encoded message.
+         * @param length Message length in bytes.
+         * @param now Current time in milliseconds.
+         */
+        void processIssiGateway(uint32_t peerId, uint8_t subFunc, const uint8_t* data, uint32_t length, uint64_t now);
+        /**
+         * @brief Runs the ISSI gateway election, sends the ROAM_ISGW_ROLE messages that are due and raises or drops the
+         *  ISSI gateway links.
+         * @param now Current time in milliseconds.
+         */
+        void issiGatewayClock(uint64_t now);
+        /**
+         * @brief Raises the ISSI gateway link of each remote system the confirmed active gateway serves, and drops the
+         *  link of each remote system no admitted gateway offers any longer. The links are raised again for every newly
+         *  confirmed epoch, so the registrations sent toward each remote system are sent again through the new active
+         *  gateway, which holds none of the previous gateway's state (see P25RoamingService::linkUp()). A link stays up
+         *  while no gateway is active (during a failover), so the records and transactions bound to it survive; what is
+         *  sent on it meanwhile is lost and left to the roaming services' own retransmission and timeouts.
+         */
+        void updateIssiGatewayLinks();
+        /**
+         * @brief Sends a ROAMING message on an ISSI gateway link: wrapped in ROAM_ISGW_ENVELOPE with the current epoch
+         *  to the confirmed active gateway serving the link's remote system.
+         * @param link ISSI gateway link.
+         * @param subFunc ROAMING sub-function.
+         * @param[in] data Encoded message.
+         * @param length Message length in bytes.
+         * @returns bool True if sent; false when no confirmed active gateway serves the system, or the message does not
+         *  fit an envelope.
+         */
+        bool writeIssiGateway(const P25RoamingLink& link, uint8_t subFunc, const uint8_t* data, uint32_t length);
         /**
          * @brief Raises or drops P25RoamingService upstream links when an upstream PeerNetwork's negotiated state changes.
          */

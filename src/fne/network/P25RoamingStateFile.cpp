@@ -61,7 +61,7 @@ std::string P25RoamingStateFile::encode(const Contents& contents)
     for (size_t i = 0U; i < homeCount; i++) {
         const HomeEntry& e = contents.home[i];
         ::snprintf(line, sizeof(line), "H,%u,%05X,%03X,%02X,%u,%u,%llu\n", e.unitId & ROAM_MAX_UNIT_ID, e.serving.netId & ROAM_MAX_WACN,
-            e.serving.sysId & ROAM_MAX_SYSID, e.serving.rfssId, e.peerId, e.upstream ? 1U : 0U, (unsigned long long)e.expiresAtMs);
+            e.serving.sysId & ROAM_MAX_SYSID, e.serving.rfssId, e.peerId, e.gateway ? 2U : (e.upstream ? 1U : 0U), (unsigned long long)e.expiresAtMs);
         text += line;
     }
 
@@ -151,7 +151,7 @@ bool P25RoamingStateFile::decode(const std::string& text, Contents& contents, st
             uint64_t peerId = 0U;
             uint64_t expires = 0U;
             if (f.size() != 8U || !parseDec(f[1U], ROAM_MAX_UNIT_ID, unitId) || !parseHex(f[2U], 5U, netId) || !parseHex(f[3U], 3U, sysId) ||
-                !parseHex(f[4U], 2U, rfssId) || !parseDec(f[5U], 0xFFFFFFFFULL, peerId) || (f[6U] != "0" && f[6U] != "1") ||
+                !parseHex(f[4U], 2U, rfssId) || !parseDec(f[5U], 0xFFFFFFFFULL, peerId) || (f[6U] != "0" && f[6U] != "1" && f[6U] != "2") ||
                 !parseDec(f[7U], UINT64_MAX, expires)) {
                 error = "line " + std::to_string(lineNo) + " malformed home location record";
                 return false;
@@ -167,7 +167,8 @@ bool P25RoamingStateFile::decode(const std::string& text, Contents& contents, st
             e.serving.sysId = sysId;
             e.serving.rfssId = (uint8_t)rfssId;
             e.peerId = (uint32_t)peerId;
-            e.upstream = (f[6U] == "1");
+            e.upstream = (f[6U] == "1" || f[6U] == "2");
+            e.gateway = (f[6U] == "2");
             e.expiresAtMs = expires;
             out.home.push_back(e);
         }

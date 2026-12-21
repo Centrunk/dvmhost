@@ -84,6 +84,8 @@
 #define FNE_GET_P25_ROAMING_LOCATIONS   "/p25/roaming/locations"
 #define FNE_GET_P25_ROAMING_SERVED      "/p25/roaming/served"
 #define FNE_PUT_P25_ROAMING_QUERY       "/p25/roaming/query"
+#define FNE_GET_P25_ROAMING_ISGW        "/p25/roaming/isgw"
+#define FNE_PUT_P25_ROAMING_ISGW_SWITCH "/p25/roaming/isgw/switch"
 
 #define FNE_GET_SPANNING_TREE           "/spanning-tree"
 

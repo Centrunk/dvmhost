@@ -450,6 +450,56 @@ TEST_CASE("FNE REST peer endpoints query, persist, and delete ACL entries", "[fn
     CHECK(lookup.find(9001U).peerDefault());
 }
 
+TEST_CASE("FNE REST peer endpoints carry the ISSI gateway flag and priority", "[fne][restapi][peer][isgw]")
+{
+    ScopedACLFile aclFile;
+    lookups::PeerListLookup lookup(aclFile.path, 0U, true, false);
+    const uint16_t port = reserveLoopbackPort();
+    ScopedRESTAPI server(port, nullptr, nullptr, nullptr, &lookup);
+
+    json::object add = json::object();
+    add["peerId"] = json::value((double)9101U);
+    add["issiGateway"] = json::value(true);
+    add["issiGatewayPriority"] = json::value((double)2U);
+    sendRequest(port, HTTP_PUT, FNE_PUT_PEER_ADD, add);
+    CHECK(lookup.find(9101U).issiGateway());
+    CHECK(lookup.find(9101U).issiGatewayPriority() == 2U);
+
+    json::object query = sendRequest(port, HTTP_GET, FNE_GET_PEER_LIST);
+    REQUIRE(query["peers"].get<json::array>().size() == 1U);
+    json::object listed = query["peers"].get<json::array>()[0U].get<json::object>();
+    CHECK(listed["issiGateway"].get<bool>());
+    CHECK(listed["issiGatewayPriority"].get<uint32_t>() == 2U);
+
+    // a priority without the flag is ignored, and an omitted flag leaves the peer an ordinary one
+    json::object plain = json::object();
+    plain["peerId"] = json::value((double)9102U);
+    plain["issiGatewayPriority"] = json::value((double)3U);
+    sendRequest(port, HTTP_PUT, FNE_PUT_PEER_ADD, plain);
+    CHECK_FALSE(lookup.find(9102U).issiGateway());
+    CHECK(lookup.find(9102U).issiGatewayPriority() == 0U);
+
+    // validation failures are rejected with 400 and a specific message, and add nothing
+    const std::string token = authenticateRaw(port);
+    auto expectRejected = [&](const std::string& body, const std::string& message) {
+        INFO(body);
+        RawResponse rsp = sendRaw(port, HTTP_PUT, FNE_PUT_PEER_ADD, token, body);
+        CHECK(rsp.body["status"].get<int>() == 400);
+        CHECK(rsp.body["message"].get<std::string>() == message);
+        CHECK(lookup.find(9103U).peerDefault());
+    };
+
+    const std::string numberMessage = "issiGatewayPriority was not a valid integer";
+    const std::string rangeMessage = "issiGatewayPriority was not between 1 and 4";
+    expectRejected("{\"peerId\":9103,\"issiGateway\":1,\"issiGatewayPriority\":1}", "issiGateway was not a valid boolean");
+    expectRejected("{\"peerId\":9103,\"issiGateway\":true}", numberMessage);
+    expectRejected("{\"peerId\":9103,\"issiGateway\":true,\"issiGatewayPriority\":\"1\"}", numberMessage);
+    expectRejected("{\"peerId\":9103,\"issiGateway\":true,\"issiGatewayPriority\":-1}", numberMessage);
+    expectRejected("{\"peerId\":9103,\"issiGateway\":true,\"issiGatewayPriority\":1.5}", numberMessage);
+    expectRejected("{\"peerId\":9103,\"issiGateway\":true,\"issiGatewayPriority\":0}", rangeMessage);
+    expectRejected("{\"peerId\":9103,\"issiGateway\":true,\"issiGatewayPriority\":5}", rangeMessage);
+}
+
 TEST_CASE("FNE REST talkgroup endpoints query, persist, and delete rules", "[fne][restapi][tg]")
 {
     ScopedACLFile rulesFile;
@@ -779,6 +829,129 @@ TEST_CASE("FNE REST reports P25 roaming locations and served roamers and starts 
     expectRejected("{\"netId\":912896,\"sysId\":2321,\"unitId\":99}", "SUID has no home location record");
     CHECK(writes.size() == 1U);
     FNETestHooks::clearPeerWriteCapture(traffic);
+}
+
+TEST_CASE("FNE REST reports the ISSI gateway set and forces a gateway switch", "[fne][restapi][roaming][isgw]")
+{
+    using namespace network::roaming;
+
+    HostFNE host("fne-test.yml");
+    lookups::RadioIdLookup radios("", 0U, true, false);
+    lookups::TalkgroupRulesLookup talkgroups("", 0U, true, false);
+    radios.addEntry(0x0F4240U, true, "home roamer");
+    network::TrafficNetwork traffic(&host, "127.0.0.1", 62051U, 999999U, "test-password", "test-fne",
+        false, false, false, false, true, true, true, true, true, 0U, false, true, true, true, 5U, 10U, 2U);
+    traffic.setLookups(&radios, nullptr, &talkgroups, nullptr, nullptr, nullptr);
+
+    network::P25RoamingConfig config;
+    REQUIRE(config.set(0xDEE00U, 0x911U, ROAM_DEFAULT_EXPIRES));
+    REQUIRE(config.setIssiGatewaySystems({ RfssIdentity{ 0xA4C21U, 0x2F1U, 0U } }));
+    traffic.setP25RoamingConfig(config);
+
+    const uint16_t port = reserveLoopbackPort();
+    ScopedRESTAPI server(port, &radios);
+    server.api.setNetwork(&traffic);
+
+    // no gateway admitted yet
+    json::object status = sendRequest(port, HTTP_GET, FNE_GET_P25_ROAMING_ISGW);
+    CHECK(status["epoch"].get<uint32_t>() == 1U);
+    CHECK(status["activePeerId"].get<uint32_t>() == 0U);
+    REQUIRE(status["gateways"].is<json::array>());
+    CHECK(status["gateways"].get<json::array>().empty());
+
+    // gateways 3001 (priority 1) and 3002 (priority 2) report ready; 3001 is elected for epoch 2 and confirms it
+    const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    network::P25IssiGatewayArbiter& arbiter = traffic.issiGateways();
+    const std::vector<RfssIdentity> systems = { RfssIdentity{ 0xA4C21U, 0x2F1U, 0U } };
+    REQUIRE(arbiter.admit(3001U, 1U, systems, ROAM_VERSION, now) == network::IssiGatewayAdmit::OK);
+    REQUIRE(arbiter.admit(3002U, 2U, systems, ROAM_VERSION, now) == network::IssiGatewayAdmit::OK);
+    arbiter.status(3001U, true, RoamIsgwRole::STANDBY, 1U, now);
+    arbiter.status(3002U, true, RoamIsgwRole::STANDBY, 1U, now);
+    arbiter.clock(now);
+    arbiter.status(3001U, true, RoamIsgwRole::ACTIVE, 2U, now);
+    REQUIRE(arbiter.activeGateway() == 3001U);
+
+    status = sendRequest(port, HTTP_GET, FNE_GET_P25_ROAMING_ISGW);
+    CHECK(status["epoch"].get<uint32_t>() == 2U);
+    CHECK(status["activePeerId"].get<uint32_t>() == 3001U);
+    json::array gateways = status["gateways"].get<json::array>();
+    REQUIRE(gateways.size() == 2U);
+    json::object first = gateways[0U].get<json::object>();
+    CHECK(first["peerId"].get<uint32_t>() == 3001U);
+    CHECK(first["priority"].get<uint32_t>() == 1U);
+    CHECK(first["version"].get<uint32_t>() == ROAM_VERSION);
+    CHECK(first["ready"].get<bool>());
+    CHECK(first["active"].get<bool>());
+    CHECK(first["reported"].get<bool>());
+    CHECK(first["reportedActive"].get<bool>());
+    CHECK(first["reportedEpoch"].get<uint32_t>() == 2U);
+    json::array firstSystems = first["systems"].get<json::array>();
+    REQUIRE(firstSystems.size() == 1U);
+    CHECK(firstSystems[0U].get<json::object>()["netId"].get<uint32_t>() == 0xA4C21U);
+    CHECK(firstSystems[0U].get<json::object>()["sysId"].get<uint32_t>() == 0x2F1U);
+    json::object second = gateways[1U].get<json::object>();
+    CHECK(second["peerId"].get<uint32_t>() == 3002U);
+    CHECK(second["priority"].get<uint32_t>() == 2U);
+    CHECK_FALSE(second["active"].get<bool>());
+    CHECK_FALSE(second["reportedActive"].get<bool>());
+    CHECK(second["reportedEpoch"].get<uint32_t>() == 1U);
+
+    // a home record over the remote system's ISSI gateway link names no peer
+    const network::P25RoamingLink remote = network::P25RoamingLink::issiGateway(0xA4C21U, 0x2F1U);
+    traffic.roaming()->linkUp(remote, true, true, 0xA4C21U, 0x2F1U);
+    RoamingMessage reg;
+    reg.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG;
+    reg.txnId = 0x5001U;
+    reg.suid = SUID{ 0xDEE00U, 0x911U, 0x0F4240U };
+    reg.serving = RfssIdentity{ 0xA4C21U, 0x2F1U, 0x01U };
+    reg.presence = RoamPresence::CONFIRMED;
+    uint8_t buffer[MSG_ROAM_MAX_LEN];
+    const uint32_t length = P25Roaming::encode(reg, buffer, sizeof(buffer));
+    REQUIRE(length > 0U);
+    traffic.roaming()->process(remote, reg.subFunc, buffer, length, now);
+
+    json::object locations = sendRequest(port, HTTP_GET, FNE_GET_P25_ROAMING_LOCATIONS);
+    json::array list = locations["locations"].get<json::array>();
+    REQUIRE(list.size() == 1U);
+    json::object location = list[0U].get<json::object>();
+    CHECK(location["servingNetId"].get<uint32_t>() == 0xA4C21U);
+    CHECK(location["servingSysId"].get<uint32_t>() == 0x2F1U);
+    CHECK(location["peerId"].get<uint32_t>() == 0U);
+    CHECK(location["upstream"].get<bool>());
+    CHECK(location["issiGateway"].get<bool>());
+
+    // refused switches leave the active gateway in place
+    const std::string token = authenticateRaw(port);
+    auto expectRejected = [&](const std::string& body, const std::string& message) {
+        INFO(body);
+        RawResponse rsp = sendRaw(port, HTTP_PUT, FNE_PUT_P25_ROAMING_ISGW_SWITCH, token, body);
+        CHECK(rsp.body["status"].get<int>() == 400);
+        CHECK(rsp.body["message"].get<std::string>() == message);
+    };
+    const std::string notReady = "peerId is not an admitted, ready ISSI gateway, or is already active";
+    expectRejected("{\"peerId\":3001}", notReady);
+    expectRejected("{\"peerId\":9999}", notReady);
+    expectRejected("{\"peerId\":\"3002\"}", "peerId must be a valid integer");
+    expectRejected("{\"peerId\":-1}", "peerId must be a valid integer");
+    expectRejected("{\"peerId\":4294967296}", "peerId must be a valid integer");
+    expectRejected("[3002]", "Request was not a valid JSON object.");
+    CHECK(arbiter.activeGateway() == 3001U);
+    CHECK(arbiter.epoch() == 2U);
+
+    // a switch to 3002 takes the role from 3001 at once, under a new epoch
+    json::object target = json::object();
+    uint32_t targetPeerId = 3002U;
+    target["peerId"].set<uint32_t>(targetPeerId);
+    sendRequest(port, HTTP_PUT, FNE_PUT_P25_ROAMING_ISGW_SWITCH, target);
+    CHECK(arbiter.activeGateway() == 0U);
+    CHECK(arbiter.epoch() == 3U);
+
+    // with no gateway other than the active one ready, a switch to the next has nowhere to go
+    arbiter.remove(3001U, now);
+    arbiter.clock(now + 60000U);
+    arbiter.status(3002U, true, RoamIsgwRole::ACTIVE, arbiter.epoch(), now + 60000U);
+    REQUIRE(arbiter.activeGateway() == 3002U);
+    expectRejected("{}", "no other ISSI gateway is ready");
 }
 
 TEST_CASE("FNE REST diagnostic suppression validates and updates peer ranges", "[fne][restapi][peer-diagnostics]")

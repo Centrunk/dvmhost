@@ -32,6 +32,7 @@
 #include "common/yaml/Yaml.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -4156,4 +4157,364 @@ TEST_CASE("FNE caps the foreign SUs one peer may announce at what its bulk snaps
     announce(2001U, network::NET_SUBFUNC::ANNC_SUBFUNC_UNIT_REG_SUID, unitBytes(another));
     REQUIRE(FNETestHooks::findSuidRegistration(harness.traffic, roamer(another), entry));
     CHECK(entry.peerId == 2001U);
+}
+
+TEST_CASE("FNE admits an ISSI gateway of this system marked in the peer list and gives it its role", "[p25][fne][roaming][login][isgw]")
+{
+    RoamingFNEHarness harness;
+    P25RoamingConfig config = configFor(0xDEE00U, 0x13BU);
+    REQUIRE(config.setIssiGatewaySystems({ RfssIdentity{ 0xA4C21U, 0x2F1U, 0U } }));
+    harness.traffic.setP25RoamingConfig(config);
+
+    // peer 3001 is marked as a gateway of priority 1, peer 3002 is not marked
+    lookups::PeerId marked(3001U, "GW 1", "", false);
+    marked.issiGateway(true);
+    marked.issiGatewayPriority(1U);
+    harness.peers.addEntry(3001U, marked);
+    harness.peers.addEntry(3002U, lookups::PeerId(3002U, "GW 2", "", false));
+
+    std::vector<FNETestHooks::PeerWrite> writes;
+    FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+    auto ackFor = [&](uint32_t peerId) -> const FNETestHooks::PeerWrite* {
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == peerId && write.function == network::NET_FUNC::ACK)
+                return &write;
+        }
+        return nullptr;
+    };
+    const std::string login = "{\"identity\": \"ISGW\", \"peerClass\": 1, \"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 315, "
+        "\"rfssId\": 0, \"isgw\": {\"version\": 1, \"systems\": [{\"netId\": 674849, \"sysId\": 753}]}}}";
+
+    SECTION("Marked_Gateway_Is_Admitted") {
+        network::FNEPeerConnection& gateway = FNETestHooks::addPeer(harness.traffic, 3001U, network::NET_STAT_WAITING_CONFIG);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, 3001U, rptcPacket(login));
+        REQUIRE(FNETestHooks::hasPeer(harness.traffic, 3001U));
+        CHECK(harness.traffic.issiGateways().isGateway(3001U));
+
+        // the ACK answers capable with the gateway bit, but the link itself carries no roaming
+        const FNETestHooks::PeerWrite* ack = ackFor(3001U);
+        REQUIRE(ack != nullptr);
+        REQUIRE(ack->data.size() > 6U);
+        CHECK((ack->data[6U] & CONFIG_ACK_ROAMING_CAPABLE) != 0U);
+        CHECK((ack->data[6U] & CONFIG_ACK_ISGW) != 0U);
+        CHECK_FALSE(gateway.p25RoamingCapable());
+        CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(P25RoamingLink{ 3001U, false }));
+
+        // its ready status elects it, and the role goes out at once
+        writes.clear();
+        uint8_t status[MSG_ROAM_ISGW_STATUS_LEN];
+        REQUIRE(P25Roaming::encodeIsgwStatus(ROAM_VERSION, true, RoamIsgwRole::STANDBY, 1U, status, sizeof(status)) == sizeof(status));
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_ISGW_STATUS, 3001U,
+            std::vector<uint8_t>(status, status + sizeof(status)));
+
+        const FNETestHooks::PeerWrite* role = nullptr;
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.peerId == 3001U && write.function == network::NET_FUNC::ROAMING && write.subFunction == network::NET_SUBFUNC::ROAM_ISGW_ROLE)
+                role = &write;
+        }
+        REQUIRE(role != nullptr);
+        uint8_t given = RoamIsgwRole::STANDBY;
+        uint32_t epoch = 0U;
+        REQUIRE(P25Roaming::decodeIsgwRole(role->data.data(), static_cast<uint32_t>(role->data.size()), given, epoch) == RoamDecode::OK);
+        CHECK(given == RoamIsgwRole::ACTIVE);
+        CHECK(epoch == 2U);
+
+        REQUIRE(P25Roaming::encodeIsgwStatus(ROAM_VERSION, true, RoamIsgwRole::ACTIVE, 2U, status, sizeof(status)) == sizeof(status));
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_ISGW_STATUS, 3001U,
+            std::vector<uint8_t>(status, status + sizeof(status)));
+        CHECK(harness.traffic.issiGateways().activeGateway() == 3001U);
+
+        // a gateway that leaves loses its role
+        FNETestHooks::teardownPeer(harness.traffic, 3001U);
+        CHECK_FALSE(harness.traffic.issiGateways().isGateway(3001U));
+        CHECK(harness.traffic.issiGateways().activeGateway() == 0U);
+    }
+
+    SECTION("Unmarked_Gateway_Is_Refused") {
+        network::FNEPeerConnection& gateway = FNETestHooks::addPeer(harness.traffic, 3002U, network::NET_STAT_WAITING_CONFIG);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, 3002U, rptcPacket(login));
+        REQUIRE(FNETestHooks::hasPeer(harness.traffic, 3002U));
+        CHECK_FALSE(harness.traffic.issiGateways().isGateway(3002U));
+        CHECK_FALSE(gateway.p25RoamingCapable());
+
+        // a refused gateway gets the 1 byte payload a peer without roaming gets
+        const FNETestHooks::PeerWrite* ack = ackFor(3002U);
+        REQUIRE(ack != nullptr);
+        CHECK(ack->data.size() == 6U + 1U + 4U);
+        CHECK(ack->data[6U] == CONFIG_ACK_ALT_DIAG_PORT);
+
+        // and its gateway messages are dropped
+        writes.clear();
+        uint8_t status[MSG_ROAM_ISGW_STATUS_LEN];
+        REQUIRE(P25Roaming::encodeIsgwStatus(ROAM_VERSION, true, RoamIsgwRole::STANDBY, 1U, status, sizeof(status)) == sizeof(status));
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_ISGW_STATUS, 3002U,
+            std::vector<uint8_t>(status, status + sizeof(status)));
+        CHECK(writes.empty());
+        CHECK(harness.traffic.issiGateways().epoch() == 1U);
+    }
+
+    SECTION("Remote_System_Not_Permitted") {
+        FNETestHooks::addPeer(harness.traffic, 3001U, network::NET_STAT_WAITING_CONFIG);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, 3001U,
+            rptcPacket("{\"identity\": \"ISGW\", \"peerClass\": 1, \"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 315, "
+                "\"rfssId\": 0, \"isgw\": {\"version\": 1, \"systems\": [{\"netId\": 674849, \"sysId\": 754}]}}}"));
+        REQUIRE(FNETestHooks::hasPeer(harness.traffic, 3001U));
+        CHECK_FALSE(harness.traffic.issiGateways().isGateway(3001U));
+    }
+
+    SECTION("Login_Without_Gateway_Offer_Ends_Its_Entry") {
+        FNETestHooks::addPeer(harness.traffic, 3001U, network::NET_STAT_WAITING_CONFIG);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, 3001U, rptcPacket(login));
+        REQUIRE(harness.traffic.issiGateways().isGateway(3001U));
+
+        FNETestHooks::addPeer(harness.traffic, 3001U, network::NET_STAT_WAITING_CONFIG);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, 3001U,
+            rptcPacket("{\"identity\": \"FNE315B\", \"peerClass\": 1, \"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 315, \"rfssId\": 0}}"));
+        CHECK_FALSE(harness.traffic.issiGateways().isGateway(3001U));
+    }
+
+    SECTION("Role_From_A_Gateway_Is_Dropped") {
+        FNETestHooks::addPeer(harness.traffic, 3001U, network::NET_STAT_WAITING_CONFIG);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, 3001U, rptcPacket(login));
+
+        writes.clear();
+        uint8_t role[MSG_ROAM_ISGW_ROLE_LEN];
+        REQUIRE(P25Roaming::encodeIsgwRole(ROAM_VERSION, RoamIsgwRole::ACTIVE, 5U, role, sizeof(role)) == sizeof(role));
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_ISGW_ROLE, 3001U,
+            std::vector<uint8_t>(role, role + sizeof(role)));
+        CHECK(writes.empty());
+        CHECK(harness.traffic.issiGateways().epoch() == 1U);
+    }
+}
+
+TEST_CASE("FNE carries a remote ISSI system's ROAMING messages over its gateway link through the active gateway", "[p25][fne][roaming][isgw]")
+{
+    RoamingFNEHarness harness;
+    P25RoamingConfig config = configFor(0xDEE00U, 0x13BU);
+    REQUIRE(config.setIssiGatewaySystems({ RfssIdentity{ 0xA4C21U, 0x2F1U, 0U } }));
+    harness.traffic.setP25RoamingConfig(config);
+    harness.radios.addEntry(0x001234U, true, "home unit");
+
+    // peers 3001 and 3002 are gateways of priority 1 and 2
+    lookups::PeerId first(3001U, "GW 1", "", false);
+    first.issiGateway(true);
+    first.issiGatewayPriority(1U);
+    harness.peers.addEntry(3001U, first);
+    lookups::PeerId second(3002U, "GW 2", "", false);
+    second.issiGateway(true);
+    second.issiGatewayPriority(2U);
+    harness.peers.addEntry(3002U, second);
+
+    std::vector<FNETestHooks::PeerWrite> writes;
+    FNETestHooks::capturePeerWriteData(harness.traffic, writes);
+    const std::string login = "{\"identity\": \"ISGW\", \"peerClass\": 1, \"p25Roaming\": {\"version\": 1, \"netId\": 912896, \"sysId\": 315, "
+        "\"rfssId\": 0, \"isgw\": {\"version\": 1, \"systems\": [{\"netId\": 674849, \"sysId\": 753}]}}}";
+    for (uint32_t peerId : { 3001U, 3002U }) {
+        FNETestHooks::addPeer(harness.traffic, peerId, network::NET_STAT_WAITING_CONFIG);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::RPTC, network::NET_SUBFUNC::NOP, peerId, rptcPacket(login));
+        REQUIRE(harness.traffic.issiGateways().isGateway(peerId));
+    }
+
+    auto status = [&](uint32_t peerId, uint8_t role, uint32_t epoch) {
+        uint8_t bytes[MSG_ROAM_ISGW_STATUS_LEN];
+        REQUIRE(P25Roaming::encodeIsgwStatus(ROAM_VERSION, true, role, epoch, bytes, sizeof(bytes)) == sizeof(bytes));
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_ISGW_STATUS, peerId,
+            std::vector<uint8_t>(bytes, bytes + sizeof(bytes)));
+    };
+    auto envelope = [&](uint32_t peerId, uint32_t epoch, uint32_t netId, uint32_t sysId, const RoamingMessage& msg) {
+        uint8_t inner[MSG_ROAM_MAX_LEN];
+        const uint32_t innerLen = P25Roaming::encode(msg, inner, sizeof(inner));
+        REQUIRE(innerLen > 0U);
+        IsgwEnvelope env;
+        env.epoch = epoch;
+        env.netId = netId;
+        env.sysId = sysId;
+        env.subFunc = msg.subFunc;
+        env.message.assign(inner, inner + innerLen);
+        uint8_t bytes[MSG_ROAM_ISGW_ENVELOPE_MAX_LEN];
+        const uint32_t length = P25Roaming::encodeIsgwEnvelope(ROAM_VERSION, env, bytes, sizeof(bytes));
+        REQUIRE(length > 0U);
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_ISGW_ENVELOPE, peerId,
+            std::vector<uint8_t>(bytes, bytes + length));
+    };
+    auto sent = [&](uint32_t peerId) {
+        std::vector<IsgwEnvelope> envelopes;
+        for (const FNETestHooks::PeerWrite& write : writes) {
+            if (write.function != network::NET_FUNC::ROAMING || write.subFunction != network::NET_SUBFUNC::ROAM_ISGW_ENVELOPE)
+                continue;
+            REQUIRE(write.peerId == peerId);
+            IsgwEnvelope env;
+            REQUIRE(P25Roaming::decodeIsgwEnvelope(write.data.data(), static_cast<uint32_t>(write.data.size()), env) == RoamDecode::OK);
+            envelopes.push_back(env);
+        }
+        return envelopes;
+    };
+
+    const P25RoamingLink remote = P25RoamingLink::issiGateway(0xA4C21U, 0x2F1U);
+    const SUID home = { 0xDEE00U, 0x13BU, 0x001234U };
+    RoamingMessage reg;
+    reg.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG;
+    reg.txnId = 0x00000100U;
+    reg.suid = home;
+    reg.serving = RfssIdentity{ 0xA4C21U, 0x2F1U, 0x01U };
+    reg.presence = RoamPresence::CONFIRMED;
+
+    // no link before a gateway holds the active role
+    status(3001U, RoamIsgwRole::STANDBY, 1U);
+    status(3002U, RoamIsgwRole::STANDBY, 1U);
+    CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(remote));
+
+    // the elected gateway confirms the role for epoch 2, and the remote system's link comes up
+    status(3001U, RoamIsgwRole::ACTIVE, 2U);
+    REQUIRE(harness.traffic.issiGateways().activeGateway() == 3001U);
+    REQUIRE(harness.traffic.roaming()->isLinkCapable(remote));
+    P25RoamingService::HomeRecord record;
+
+    SECTION("Link_Key_Is_Distinct") {
+        // the link names the system, not a peer, and round trips through its map key
+        CHECK(remote.peerId == SUID::systemKey(0xA4C21U, 0x2F1U));
+        CHECK(remote.upstream);
+        CHECK(remote.gateway);
+        CHECK(P25RoamingLink::ofKey(remote.key()) == remote);
+        P25RoamingLink upstream;
+        upstream.peerId = remote.peerId;
+        upstream.upstream = true;
+        CHECK(upstream != remote);
+        CHECK(upstream.key() != remote.key());
+    }
+
+    SECTION("Envelope_From_The_Active_Gateway_Reaches_The_Home") {
+        writes.clear();
+        envelope(3001U, 2U, 0xA4C21U, 0x2F1U, reg);
+        REQUIRE(harness.traffic.roaming()->homeRecord(home, record));
+        CHECK(record.link == remote);
+
+        // the answer goes back over the link, wrapped for the active gateway at the current epoch
+        const std::vector<IsgwEnvelope> envelopes = sent(3001U);
+        REQUIRE(envelopes.size() == 1U);
+        CHECK(envelopes[0U].epoch == 2U);
+        CHECK(envelopes[0U].netId == 0xA4C21U);
+        CHECK(envelopes[0U].sysId == 0x2F1U);
+        CHECK(envelopes[0U].subFunc == network::NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+        RoamingMessage rsp;
+        REQUIRE(P25Roaming::decode(envelopes[0U].subFunc, envelopes[0U].message.data(), static_cast<uint32_t>(envelopes[0U].message.size()),
+            rsp) == RoamDecode::OK);
+        CHECK(rsp.txnId == reg.txnId);
+        CHECK(rsp.suid == home);
+        CHECK(rsp.result == RoamResult::SUCCESS);
+    }
+
+    SECTION("Envelope_Is_Fenced") {
+        writes.clear();
+
+        // a standby gateway, a stale epoch and a system the active gateway did not offer are all dropped
+        envelope(3002U, 2U, 0xA4C21U, 0x2F1U, reg);
+        envelope(3001U, 1U, 0xA4C21U, 0x2F1U, reg);
+        envelope(3001U, 2U, 0xA4C21U, 0x2F2U, reg);
+        CHECK_FALSE(harness.traffic.roaming()->homeRecord(home, record));
+        CHECK(writes.empty());
+    }
+
+    SECTION("Failover_Keeps_The_Link_And_Its_Records") {
+        envelope(3001U, 2U, 0xA4C21U, 0x2F1U, reg);
+        REQUIRE(harness.traffic.roaming()->homeRecord(home, record));
+
+        // the active gateway declines its role, which takes epoch 3; the next is elected at once for epoch 4 and confirms it
+        status(3001U, RoamIsgwRole::STANDBY, 2U);
+        status(3002U, RoamIsgwRole::ACTIVE, 4U);
+        REQUIRE(harness.traffic.issiGateways().activeGateway() == 3002U);
+
+        // the link and the record bound to it outlived the switch
+        CHECK(harness.traffic.roaming()->isLinkCapable(remote));
+        REQUIRE(harness.traffic.roaming()->homeRecord(home, record));
+        CHECK(record.link == remote);
+
+        // the deposed gateway is fenced off; the new one carries the traffic both ways
+        writes.clear();
+        envelope(3001U, 2U, 0xA4C21U, 0x2F1U, reg);
+        CHECK(writes.empty());
+        reg.txnId = 0x00000101U;
+        envelope(3002U, 4U, 0xA4C21U, 0x2F1U, reg);
+        const std::vector<IsgwEnvelope> envelopes = sent(3002U);
+        REQUIRE(envelopes.size() == 1U);
+        CHECK(envelopes[0U].epoch == 4U);
+        CHECK(envelopes[0U].subFunc == network::NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+    }
+
+    SECTION("New_Active_Gateway_Gets_The_Registrations_Again") {
+        // a unit of the remote system registers at site 4001; its Serving Registration goes to its home through 3001
+        FNETestHooks::addPeer(harness.traffic, 4001U, network::NET_STAT_RUNNING);
+        FNETestHooks::roamingLinkUp(harness.traffic, 4001U, false, false, 0xDEE00U, 0x13BU);
+        const SUID roamer = { 0xA4C21U, 0x2F1U, 0x000055U };
+        RoamingMessage visit;
+        visit.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG;
+        visit.txnId = 0x00000200U;
+        visit.suid = roamer;
+        visit.serving = RfssIdentity{ 0xDEE00U, 0x13BU, 0x01U };
+        visit.presence = RoamPresence::CONFIRMED;
+        uint8_t bytes[MSG_ROAM_MAX_LEN];
+        const uint32_t length = P25Roaming::encode(visit, bytes, sizeof(bytes));
+        REQUIRE(length > 0U);
+        writes.clear();
+        FNETestHooks::dispatchTraffic(harness.traffic, network::NET_FUNC::ROAMING, network::NET_SUBFUNC::ROAM_SERVING_REG, 4001U,
+            std::vector<uint8_t>(bytes, bytes + length));
+
+        std::vector<IsgwEnvelope> envelopes = sent(3001U);
+        REQUIRE(envelopes.size() == 1U);
+        CHECK(envelopes[0U].subFunc == network::NET_SUBFUNC::ROAM_SERVING_REG);
+        RoamingMessage forwarded;
+        REQUIRE(P25Roaming::decode(envelopes[0U].subFunc, envelopes[0U].message.data(), static_cast<uint32_t>(envelopes[0U].message.size()),
+            forwarded) == RoamDecode::OK);
+
+        // the home accepts it through the active gateway
+        RoamingMessage accepted;
+        accepted.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG_RSP;
+        accepted.txnId = forwarded.txnId;
+        accepted.suid = roamer;
+        accepted.result = RoamResult::SUCCESS;
+        accepted.expires = ROAM_DEFAULT_EXPIRES;
+        accepted.access = RoamAccess::FULL;
+        envelope(3001U, 2U, 0xA4C21U, 0x2F1U, accepted);
+        P25RoamingService::ServingRecord serving;
+        REQUIRE(harness.traffic.roaming()->servingRecord(roamer, serving));
+        CHECK(serving.homeLink == remote);
+
+        // the active gateway declines; once 3002 confirms epoch 4 the registration goes to the home again through it
+        status(3001U, RoamIsgwRole::STANDBY, 2U);
+        status(3002U, RoamIsgwRole::ACTIVE, 4U);
+        REQUIRE(harness.traffic.issiGateways().activeGateway() == 3002U);
+
+        writes.clear();
+        const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        harness.traffic.roaming()->clock(now + 1000U);
+        envelopes = sent(3002U);
+        REQUIRE(envelopes.size() == 1U);
+        CHECK(envelopes[0U].epoch == 4U);
+        CHECK(envelopes[0U].subFunc == network::NET_SUBFUNC::ROAM_SERVING_REG);
+        RoamingMessage again;
+        REQUIRE(P25Roaming::decode(envelopes[0U].subFunc, envelopes[0U].message.data(), static_cast<uint32_t>(envelopes[0U].message.size()),
+            again) == RoamDecode::OK);
+        CHECK(again.suid == roamer);
+
+        // confirming the same epoch again sends nothing more
+        writes.clear();
+        status(3002U, RoamIsgwRole::ACTIVE, 4U);
+        harness.traffic.roaming()->clock(now + 2000U);
+        CHECK(sent(3002U).empty());
+    }
+
+    SECTION("Link_Stays_Up_With_No_Active_Gateway_And_Goes_Down_With_The_Last") {
+        const uint64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+
+        // while a gateway that offers the system is admitted, the link stays up, though nothing can be sent on it
+        FNETestHooks::teardownPeer(harness.traffic, 3001U);
+        FNETestHooks::issiGatewayClock(harness.traffic, now);
+        CHECK(harness.traffic.issiGateways().activeGateway() == 0U);
+        CHECK(harness.traffic.roaming()->isLinkCapable(remote));
+
+        // once no admitted gateway offers it, the system's link goes down
+        FNETestHooks::teardownPeer(harness.traffic, 3002U);
+        FNETestHooks::issiGatewayClock(harness.traffic, now);
+        CHECK_FALSE(harness.traffic.roaming()->isLinkCapable(remote));
+    }
 }

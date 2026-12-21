@@ -360,6 +360,41 @@ TEST_CASE("Home state file: a hand-built file is decoded field by field", "[p25]
     CHECK_FALSE(P25RoamingStateFile::decode("DVMP25ROAMSTATE,1,DEE00,911\nH,1,DEE00,13B,01,1,0,18446744073709551616\nEND,1,0\n", contents, error));
 }
 
+TEST_CASE("Home state file: an ISSI gateway link is written as link 2 and read back", "[p25][fne][roaming][persist][isgw]")
+{
+    // the link names the remote system $A4C21.$2F1, key (0xA4C21 << 12) | 0x2F1 = 2764182257
+    P25RoamingStateFile::Contents contents;
+    contents.netId = 0xDEE00U;
+    contents.sysId = 0x911U;
+    P25RoamingStateFile::HomeEntry home;
+    home.unitId = 1000000U;
+    home.serving = RfssIdentity{ 0xA4C21U, 0x2F1U, 0x01U };
+    home.peerId = 2764182257U;
+    home.upstream = true;
+    home.gateway = true;
+    home.expiresAtMs = 1765000123456ULL;
+    contents.home.push_back(home);
+
+    const std::string text = "# DVM FNE P25 roaming home state, written by the FNE; do not edit\n"
+        "DVMP25ROAMSTATE,1,DEE00,911\n"
+        "H,1000000,A4C21,2F1,01,2764182257,2,1765000123456\n"
+        "END,1,0\n";
+    CHECK(P25RoamingStateFile::encode(contents) == text);
+
+    P25RoamingStateFile::Contents decoded;
+    std::string error;
+    REQUIRE(P25RoamingStateFile::decode(text, decoded, error));
+    REQUIRE(decoded.home.size() == 1U);
+    CHECK(decoded.home[0U].peerId == 2764182257U);
+    CHECK(decoded.home[0U].upstream);
+    CHECK(decoded.home[0U].gateway);
+
+    // the links of earlier files read as before
+    REQUIRE(P25RoamingStateFile::decode(validFile(1765000123456ULL), decoded, error));
+    CHECK(decoded.home[0U].upstream);
+    CHECK_FALSE(decoded.home[0U].gateway);
+}
+
 TEST_CASE("Home state file: save then load restores home location and inhibit records, routed only once the link is up",
     "[p25][fne][roaming][persist]")
 {
@@ -448,7 +483,7 @@ TEST_CASE("Home state file: truncated, corrupt, oversized and wrong-version file
         { "non-hex WACN", header + "H,1000000,DEE0G,13B,01,2001,1,1\nEND,1,0\n" },
         { "WACN too wide", header + "H,1000000,DEE000,13B,01,2001,1,1\nEND,1,0\n" },
         { "signed unit", header + "H,-1,DEE00,13B,01,2001,1,1\nEND,1,0\n" },
-        { "upstream 2", header + "H,1000000,DEE00,13B,01,2001,2,1\nEND,1,0\n" },
+        { "link 3", header + "H,1000000,DEE00,13B,01,2001,3,1\nEND,1,0\n" },
         { "missing field", header + "H,1000000,DEE00,13B,01,2001,1\nEND,1,0\n" },
         { "extra field", header + "H,1000000,DEE00,13B,01,2001,1,1,9\nEND,1,0\n" },
         { "bad inhibit state", header + "I,1000001,BLOCKED\nEND,0,1\n" },

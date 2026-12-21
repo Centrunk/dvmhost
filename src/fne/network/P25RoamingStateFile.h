@@ -67,9 +67,12 @@ namespace network
      *
      *      # comment (ignored, as are empty lines)
      *      DVMP25ROAMSTATE,<version>,<WACN ID hex>,<System ID hex>
-     *      H,<Unit ID>,<serving WACN ID hex>,<serving System ID hex>,<serving RFSS ID hex>,<peer ID>,<upstream 0|1>,<expires ms>
+     *      H,<Unit ID>,<serving WACN ID hex>,<serving System ID hex>,<serving RFSS ID hex>,<peer ID>,<link 0|1|2>,<expires ms>
      *      I,<Unit ID>,INHIBITED|UNINHIBIT_PENDING
      *      END,<H record count>,<I record count>
+     *
+     *  The link field is 0 for a downstream peer, 1 for an upstream master link and 2 for an ISSI gateway link, whose
+     *  peer ID is the remote system key; a file without ISSI gateway links reads as before.
      *
      *  Unit IDs, peer IDs, counts and the expiry time (milliseconds since the Unix epoch, the FNE's wall clock) are
      *  decimal; identities are hexadecimal. Decoding checks the syntax and the field widths only; whether a record is
@@ -87,7 +90,10 @@ namespace network
                                                         //!<  the file's).
             roaming::RfssIdentity serving;              //!< Serving RFSS the unit is registered at.
             uint32_t peerId = 0U;                       //!< Peer ID of the link toward the serving RFSS.
-            bool upstream = false;                      //!< Flag indicating the link is an upstream master link.
+            bool upstream = false;                      //!< Flag indicating the link is an upstream master link or an ISSI
+                                                        //!<  gateway link.
+            bool gateway = false;                       //!< Flag indicating the link is an ISSI gateway link; peerId then
+                                                        //!<  holds the remote system key (upstream is set as well).
             uint64_t expiresAtMs = 0U;                  //!< Registration expiry, in milliseconds since the Unix epoch.
         };
 
