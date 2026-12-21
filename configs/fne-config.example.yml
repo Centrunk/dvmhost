@@ -624,7 +624,8 @@ system:
     # Remote ISSI systems this system's ISSI gateways may serve. An ISSI gateway is a downstream FNE peer marked as one
     #   in the peer list (ISSI Gateway and ISSI Gateway Priority columns of peer_list.example.dat); up to four may log
     #   in, and this FNE keeps one of them active and the others on standby. At login a gateway lists the remote
-    #   systems it serves; it is admitted only if every one is listed here. Each entry names one system by netId
+    #   systems it serves (issi.systems in the gateway's configuration); it is admitted only if every one is listed
+    #   here. Each entry names one system by netId
     #   (hexadecimal string, 1 - FFFFF, outside BEE00 - BEEFF) and sysId (hexadecimal string, 1 - FFF), each system
     #   listed once, at most 64 entries, not this system, and not a system pinned to or listed behind an FNE link in
     #   p25RoamingPeerSystems (a system is reached either through the gateways or through an FNE link, never both).
@@ -718,6 +719,31 @@ system:
         time: 2
         # Flag indicating whether or not the peer ACL updates are logged.
         verbose: true
+
+#
+# P25 ISSI Gateway Configuration
+#   (This FNE serves as one of its system's ISSI gateways: a separate FNE, peered to its system's home FNE through
+#    an entry in peers, that connects the system to other P25 systems over ISSI. A system has up to four gateways,
+#    one active and the others on standby, chosen by the home FNE.)
+#
+issi:
+    # Flag indicating this FNE serves as an ISSI gateway. Requires P25 roaming in the system section: enable
+    #   systemIdentityEnforcement and set p25NetId and p25SysId to the identity of this system's home FNE, which
+    #   admits a gateway only of its own system. The home FNE's peer list must mark this FNE as an ISSI gateway
+    #   with a priority, and its p25RoamingIssiGatewaySystems must list every system in systems below. A gateway
+    #   serves no sites of its own; connect no hosts to it. Restart required.
+    enable: false
+    # Peer ID (peerId, 1 - 999999999) of the entry in peers that connects this FNE to its system's home FNE. The
+    #   entry must be enabled; the FNE will not start without it. Only that link offers this FNE as a gateway.
+    #   Restart required.
+    homePeerId: 9000990
+    # Remote ISSI systems this gateway serves, offered to the home FNE at login. Each entry names one system by netId
+    #   (hexadecimal string, 1 - FFFFF, outside BEE00 - BEEFF) and sysId (hexadecimal string, 1 - FFF), each system
+    #   listed once, at most 64 entries, and not this system. Required while enable is true; an absent, empty or
+    #   malformed list stops the FNE from starting. Restart required.
+    #systems:
+    #    - netId: "A4C21"
+    #      sysId: "2F1"
 
 #
 # Packet Data Virtual Network Tunnel Configuration

@@ -18,6 +18,8 @@ file(GLOB dvmfne_SRC CONFIGURE_DEPENDS
     "src/fne/network/callhandler/packetdata/p25/*.cpp"
     "src/fne/network/influxdb/*.h"
     "src/fne/network/influxdb/*.cpp"
+    "src/fne/network/issi/*.h"
+    "src/fne/network/issi/*.cpp"
     "src/fne/network/packet/*.h"
     "src/fne/network/packet/*.cpp"
     "src/fne/network/*.h"

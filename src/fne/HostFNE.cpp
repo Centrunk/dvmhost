@@ -791,7 +791,42 @@ bool HostFNE::createMasterNetwork()
         }
     }
 
+    // an FNE serving as one of its system's ISSI gateways offers its system identity and the remote systems it serves
+    //  to its home FNE
+    network::issi::GatewayConfig issiGatewayConfig;
+    const char* issiError = nullptr;
+    switch (issiGatewayConfig.load(m_conf["issi"], roamingConfig)) {
+    case network::issi::GatewayConfigLoad::ROAMING_REQUIRED:
+        issiError = "issi.enable requires P25 roaming: system.systemIdentityEnforcement with the system.p25NetId and system.p25SysId of this system's home FNE";
+        break;
+    case network::issi::GatewayConfigLoad::INVALID_HOME_PEER:
+        issiError = "issi.homePeerId must be the peerId (1 - 999999999) of the peers entry that connects this FNE to its system's home FNE";
+        break;
+    case network::issi::GatewayConfigLoad::INVALID_SYSTEMS:
+        issiError = "issi.systems requires 1 - 64 entries, each with netId (hexadecimal, 1 - FFFFF, outside BEE00 - BEEFF) and sysId (hexadecimal, 1 - FFF) naming another system, listed once";
+        break;
+    case network::issi::GatewayConfigLoad::OK:
+    default:
+        break;
+    }
+
+    if (issiError != nullptr) {
+        LogError(LOG_HOST, "%s", issiError);
+        delete m_network;
+        m_network = nullptr;
+        return false;
+    }
+
+    LogInfo("    ISSI Gateway: %s", issiGatewayConfig.enabled() ? "enabled" : "disabled");
+    if (issiGatewayConfig.enabled()) {
+        LogInfo("    ISSI Gateway Home Link: PEER %u", issiGatewayConfig.homePeerId());
+        for (const network::roaming::RfssIdentity& system : issiGatewayConfig.systems()) {
+            LogInfo("    ISSI Gateway System: $%05X.$%03X", system.netId, system.sysId);
+        }
+    }
+
     m_network->setP25RoamingConfig(roamingConfig);
+    m_network->setIssiGatewayConfig(issiGatewayConfig);
 
     bool ret = m_network->open();
     if (!ret) {
@@ -1041,6 +1076,12 @@ bool HostFNE::createPeerNetworks()
                 network->setP25RoamingIdentity(m_network->p25RoamingConfig().netId(), m_network->p25RoamingConfig().sysId(), 0U);
                 network->setP25RoamingUnitCall(true);
             }
+            // an ISSI gateway offers the remote systems it serves on its link to its home FNE only
+            const bool issiHomeLink = m_network != nullptr && m_network->issiGatewayConfig().enabled() &&
+                id == m_network->issiGatewayConfig().homePeerId();
+            if (issiHomeLink) {
+                network->setP25RoamingIssiGateway(m_network->issiGatewayConfig().systems());
+            }
             network->setRadioAliasLookups(m_ridAliasLookup);
             network->setPeerLookups(m_peerListLookup);
             network->setPeerReplicationSaveACL(m_peerReplicaSavesACL);
@@ -1100,6 +1141,16 @@ bool HostFNE::createPeerNetworks()
 
             if (network != nullptr)
                 m_peerNetworks[id] = network;
+        }
+    }
+
+    // a gateway without its home link could never be admitted
+    if (m_network != nullptr && m_network->issiGatewayConfig().enabled()) {
+        auto home = m_peerNetworks.find(m_network->issiGatewayConfig().homePeerId());
+        if (home == m_peerNetworks.end() || home->second == nullptr || !home->second->isEnabled()) {
+            LogError(LOG_HOST, "issi.homePeerId %u names no enabled peers entry, an ISSI gateway needs its link to its system's home FNE",
+                m_network->issiGatewayConfig().homePeerId());
+            return false;
         }
     }
 

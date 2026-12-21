@@ -1273,6 +1273,111 @@ TEST_CASE("Network handles a 1-byte config ack and an out-of-range master identi
     rig.masterReceiver.close();
 }
 
+TEST_CASE("Network offers itself as an ISSI gateway and learns its admission from the config ack", "[network][loopback][roaming][isgw]")
+{
+    LoopbackRig rig(9015U, 0x0000U, 0xF3F6U);
+    TestableNetwork& network = rig.network;
+    FrameQueue& masterSenderQueue = rig.masterSenderQueue;
+    sockaddr_storage& networkDestination = rig.networkDestination;
+    uint32_t& networkDestinationLen = rig.networkDestinationLen;
+    network.clock(11000U);
+
+    // payload byte 6 flags: $C0 roaming capable with the alternate diagnostics port, $01 CONFIG_ACK_ISGW; bytes 7-11
+    //  WACN $DEE00 and System ID $13B; byte 12 version 1
+    const std::vector<uint8_t> admittedAck = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0xC1U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U };
+    const std::vector<uint8_t> capableAck = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0xC0U, 0x0DU, 0xEEU, 0x00U, 0x01U, 0x3BU, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U };
+    const std::vector<uint8_t> refusedAck = { 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U };
+
+    auto sendConfigAck = [&](const std::vector<uint8_t>& payload) {
+        network.setStatusForTest(NET_STAT_WAITING_CONFIG);
+        REQUIRE(sendLoopbackFrame(masterSenderQueue, networkDestination, networkDestinationLen, payload,
+            { NET_FUNC::ACK, NET_SUBFUNC::NOP }, 0x12345678U, 9015U, 9015U, 0U));
+        network.clock(1000U);
+        REQUIRE(network.getStatusForTest() == NET_STAT_RUNNING);
+    };
+
+    const std::vector<roaming::RfssIdentity> systems = { roaming::RfssIdentity{ 0xA4C21U, 0x2F1U, 0x00U }, roaming::RfssIdentity{ 0xDEE00U, 0x911U, 0x00U } };
+
+    SECTION("Offer_Lists_The_Systems_And_The_Bit_Admits") {
+        network.setP25RoamingIdentity(0xDEE00U, 0x13BU, 0x00U);
+        network.setP25RoamingIssiGateway(systems);
+        CHECK(network.isP25RoamingIssiGatewayOffered());
+
+        json::object config = network.roamingConfigForTest();
+        REQUIRE(config["p25Roaming"].is<json::object>());
+        json::object roam = config["p25Roaming"].get<json::object>();
+        REQUIRE(roam["isgw"].is<json::object>());
+        json::object isgw = roam["isgw"].get<json::object>();
+        CHECK(isgw["version"].get<uint32_t>() == roaming::ROAM_CONFIG_ISGW_VERSION);
+        REQUIRE(isgw["systems"].is<json::array>());
+        json::array offered = isgw["systems"].get<json::array>();
+        REQUIRE(offered.size() == 2U);
+        json::object first = offered[0U].get<json::object>();
+        CHECK(first["netId"].get<uint32_t>() == 0xA4C21U);
+        CHECK(first["sysId"].get<uint32_t>() == 0x2F1U);
+        json::object second = offered[1U].get<json::object>();
+        CHECK(second["netId"].get<uint32_t>() == 0xDEE00U);
+        CHECK(second["sysId"].get<uint32_t>() == 0x911U);
+
+        // the codec reads back what was offered
+        roaming::RoamingPeerConfig peer;
+        REQUIRE(roaming::P25Roaming::parseConfig(config, peer));
+        CHECK(peer.isgw);
+        REQUIRE(peer.isgwSystems.size() == 2U);
+        CHECK(peer.isgwSystems[0U].netId == 0xA4C21U);
+        CHECK(peer.isgwSystems[1U].sysId == 0x911U);
+
+        sendConfigAck(admittedAck);
+        CHECK(network.isP25RoamingActive());
+        CHECK(network.isMasterP25IssiGateway());
+
+        // a capable master that does not set the bit has not admitted the gateway, and every login learns it again
+        sendConfigAck(capableAck);
+        CHECK(network.isP25RoamingActive());
+        CHECK_FALSE(network.isMasterP25IssiGateway());
+
+        sendConfigAck(admittedAck);
+        REQUIRE(network.isMasterP25IssiGateway());
+        sendConfigAck(refusedAck);
+        CHECK_FALSE(network.isP25RoamingActive());
+        CHECK_FALSE(network.isMasterP25IssiGateway());
+    }
+
+    SECTION("No_Offer_Without_Systems_Or_Roaming") {
+        // a peer that offers no gateway is never admitted as one, whatever the master sets
+        network.setP25RoamingIdentity(0xDEE00U, 0x13BU, 0x00U);
+        CHECK_FALSE(network.isP25RoamingIssiGatewayOffered());
+        json::object plain = network.roamingConfigForTest()["p25Roaming"].get<json::object>();
+        CHECK(plain.find("isgw") == plain.end());
+        sendConfigAck(admittedAck);
+        CHECK(network.isP25RoamingActive());
+        CHECK_FALSE(network.isMasterP25IssiGateway());
+
+        // an identity offered for the login check only carries no gateway offer
+        network.setP25RoamingIdentity(0xDEE00U, 0x13BU, 0x00U, false);
+        network.setP25RoamingIssiGateway(systems);
+        CHECK_FALSE(network.isP25RoamingIssiGatewayOffered());
+        json::object identityOnly = network.roamingConfigForTest()["p25Roaming"].get<json::object>();
+        CHECK(identityOnly.find("isgw") == identityOnly.end());
+        sendConfigAck(admittedAck);
+        CHECK_FALSE(network.isP25RoamingActive());
+        CHECK_FALSE(network.isMasterP25IssiGateway());
+
+        // an empty list withdraws the offer
+        network.setP25RoamingIdentity(0xDEE00U, 0x13BU, 0x00U);
+        network.setP25RoamingIssiGateway(std::vector<roaming::RfssIdentity>());
+        CHECK_FALSE(network.isP25RoamingIssiGatewayOffered());
+        json::object withdrawn = network.roamingConfigForTest()["p25Roaming"].get<json::object>();
+        CHECK(withdrawn.find("isgw") == withdrawn.end());
+        sendConfigAck(admittedAck);
+        CHECK_FALSE(network.isMasterP25IssiGateway());
+    }
+
+    rig.masterReceiver.close();
+}
+
 TEST_CASE("Network carries P25 roaming frames and SUID announcements only on a negotiated link", "[network][loopback][roaming]")
 {
     LoopbackRig rig(9011U, 0x4141U, 0x4242U);

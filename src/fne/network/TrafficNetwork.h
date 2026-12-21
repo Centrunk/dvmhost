@@ -49,6 +49,7 @@
 #include "fne/network/UnitRouteRegistry.h"
 #include "fne/network/P25RoamingConfig.h"
 #include "fne/network/P25IssiGatewayArbiter.h"
+#include "fne/network/issi/GatewayConfig.h"
 #include "fne/lookups/P25ForeignAffiliationLookup.h"
 #include "fne/network/P25RoamingService.h"
 #include "fne/network/P25RoamingCallService.h"
@@ -417,6 +418,17 @@ namespace network
          */
         P25IssiGatewayArbiter& issiGateways() { return m_issiGateways; }
         /**
+         * @brief Sets this FNE's configuration as one of its system's ISSI gateways. Call before the upstream peers are
+         *  created.
+         * @param config Loaded ISSI gateway configuration (disabled when this FNE is no gateway).
+         */
+        void setIssiGatewayConfig(const issi::GatewayConfig& config) { m_issiGatewayConfig = config; }
+        /**
+         * @brief Gets this FNE's configuration as one of its system's ISSI gateways.
+         * @returns const issi::GatewayConfig& ISSI gateway configuration.
+         */
+        const issi::GatewayConfig& issiGatewayConfig() const { return m_issiGatewayConfig; }
+        /**
          * @brief Gets the P25 roaming unit-to-unit call control service.
          * @returns P25RoamingCallService* Call control service (never nullptr).
          */
@@ -523,6 +535,7 @@ namespace network
         UnitRouteRegistry m_unitRouteRegistry;
         P25RoamingConfig m_roamingConfig;
         P25IssiGatewayArbiter m_issiGateways;
+        issi::GatewayConfig m_issiGatewayConfig;
         fne_lookups::P25ForeignAffiliationLookup m_foreignAffiliations;
 
         /**

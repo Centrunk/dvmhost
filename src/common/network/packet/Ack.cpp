@@ -68,6 +68,7 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
             network->m_masterP25Version = roaming::ROAM_VERSION;
             network->m_masterP25Capable = false;
             network->m_masterP25TalkerSuid = false;
+            network->m_masterP25IssiGateway = false;
             if (length > 6) {
                 bool capable = false;
                 bool unitCall = false;
@@ -75,11 +76,12 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
                 bool confirmedGroup = false;
                 bool talkerSuid = false;
                 bool groupCallPermission = false;
+                bool isgw = false;
                 uint32_t masterNetId = 0U;
                 uint32_t masterSysId = 0U;
                 uint8_t masterVersion = roaming::ROAM_VERSION;
                 const bool decoded = roaming::P25Roaming::decodeConfigAck(buffer + 6U, static_cast<uint32_t>(length - 6), capable, masterNetId, masterSysId,
-                    &unitCall, &masterVersion, &systemWuid, &confirmedGroup, &talkerSuid, &groupCallPermission);
+                    &unitCall, &masterVersion, &systemWuid, &confirmedGroup, &talkerSuid, &groupCallPermission, &isgw);
 
                 // a master that answers capable understands parties named by home identity and the protocol tag of a
                 //  unit registration, whether or not this peer offered roaming; an older master never sets the bit
@@ -98,12 +100,22 @@ bool Network::PacketHandler::ack(Network* network, uint32_t peerId, uint32_t str
                     // this build offers the group call permission bits wherever it offers roaming
                     network->m_masterP25GroupCallPermission = groupCallPermission;
                     network->m_masterP25Version = masterVersion;
+                    // a gateway serves only when the master admitted it; the master never admits a peer that did not offer
+                    network->m_masterP25IssiGateway = isgw && !network->m_p25RoamingIsgwSystems.empty();
                     network->m_p25RoamingActive = true;
                     LogInfoEx(LOG_NET, "PEER %u RPTC ACK, P25 roaming negotiated, master netId = $%05X, sysId = $%03X, version = %u, systemWuid = %u",
                         network->m_peerId, masterNetId, masterSysId, (uint32_t)masterVersion, network->m_masterP25SystemWuid ? 1U : 0U);
+                    if (!network->m_p25RoamingIsgwSystems.empty() && !network->m_masterP25IssiGateway) {
+                        LogWarning(LOG_NET, "PEER %u RPTC ACK, master did not admit this FNE as an ISSI gateway, check its peer list and p25RoamingIssiGatewaySystems",
+                            network->m_peerId);
+                    }
                 }
                 else if (network->m_p25RoamingOffered && !decoded) {
                     LogWarning(LOG_NET, "PEER %u RPTC ACK, malformed P25 roaming payload, roaming not negotiated", network->m_peerId);
+                }
+                else if (network->m_p25RoamingOffered && !network->m_p25RoamingIsgwSystems.empty()) {
+                    LogWarning(LOG_NET, "PEER %u RPTC ACK, master refused this FNE as an ISSI gateway, check its peer list, p25RoamingIssiGatewaySystems and system identity",
+                        network->m_peerId);
                 }
                 else if (network->m_p25RoamingOffered) {
                     LogWarning(LOG_NET, "PEER %u RPTC ACK, master is not P25 roaming capable, roamer registrations will fail until the FNE enables P25 roaming",

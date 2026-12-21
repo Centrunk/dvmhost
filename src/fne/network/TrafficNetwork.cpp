@@ -119,6 +119,7 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_unitRouteRegistry(),
     m_roamingConfig(),
     m_issiGateways(),
+    m_issiGatewayConfig(),
     m_foreignAffiliations(),
     m_roamingHost(nullptr),
     m_roaming(nullptr),
@@ -1527,6 +1528,12 @@ void TrafficNetwork::setPeerReplica(bool replica)
 
 void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, const uint8_t* data, uint32_t length)
 {
+    // TODO(P25-ISGW): hand the home link's ROAMING messages to the ISSI gateway role client (phase 5 piece 7b); remove
+    //  when it lands. The home link of a gateway is no roaming link, so the mobility service never sees its messages.
+    if (m_issiGatewayConfig.enabled() && peerId == m_issiGatewayConfig.homePeerId()) {
+        return;
+    }
+
     // the link may have negotiated since the last clock pass
     updateUpstreamRoamingLinks();
 
@@ -2646,6 +2653,12 @@ void TrafficNetwork::updateUpstreamRoamingLinks()
     std::lock_guard<std::mutex> lock(m_upstreamRoamingMutex);
 
     for (auto& entry : m_host->m_peerNetworks) {
+        // The home link of an ISSI gateway offers this system's own identity and carries only the gateway messages; it
+        //  is never a roaming link of this FNE.
+        if (m_issiGatewayConfig.enabled() && entry.first == m_issiGatewayConfig.homePeerId()) {
+            continue;
+        }
+
         network::PeerNetwork* peer = entry.second;
         const bool active = (peer != nullptr) && peer->isEnabled() && peer->isP25RoamingActive();
         auto state = m_upstreamRoamingState.find(entry.first);

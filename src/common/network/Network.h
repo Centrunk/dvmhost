@@ -34,6 +34,7 @@
 #include <functional>
 #include <utility>
 #include <unordered_map>
+#include <vector>
 
 namespace network
 {
@@ -557,6 +558,25 @@ namespace network
          */
         void setP25RoamingWuidRanges(bool wuidRanges) { m_p25RoamingWuidRanges = wuidRanges; }
         /**
+         * @brief Sets the remote ISSI systems this peer serves as one of the master's ISSI gateways, offered with its P25
+         *  roaming offer (the RPTC p25Roaming isgw object). The master's system identity must be the identity this peer
+         *  offers. An empty list withdraws the gateway offer. Set before the link is opened; a later change is sent at
+         *  the next login.
+         * @param systems Remote ISSI systems served (RFSS ID unused); at most roaming::ROAM_ISGW_MAX_SYSTEMS.
+         */
+        void setP25RoamingIssiGateway(const std::vector<roaming::RfssIdentity>& systems) { m_p25RoamingIsgwSystems = systems; }
+        /**
+         * @brief Gets whether this peer offers itself to the master as an ISSI gateway.
+         * @returns bool True if remote ISSI systems are set and P25 roaming is offered; otherwise, false.
+         */
+        bool isP25RoamingIssiGatewayOffered() const { return m_p25RoamingOffered && !m_p25RoamingIsgwSystems.empty(); }
+        /**
+         * @brief Gets whether the master admitted this peer as one of its ISSI gateways.
+         * @returns bool True if this peer offered itself as an ISSI gateway and the master's RPTC ACK confirmed it with
+         *  CONFIG_ACK_ISGW; otherwise, false.
+         */
+        bool isMasterP25IssiGateway() const { return m_masterP25IssiGateway; }
+        /**
          * @brief Gets the number of logins to the master completed since this instance was created. A value read with
          *  data received from the master identifies the login it belongs to: data of an earlier login no longer holds.
          * @returns uint32_t Count of RPTC ACKs that completed a login.
@@ -835,6 +855,8 @@ namespace network
         uint32_t m_p25RoamingWuidEnd;
         /** @brief Flag indicating the P25 roaming offer asks for the roaming WUID ranges of the master's system. */
         bool m_p25RoamingWuidRanges;
+        /** @brief Remote ISSI systems offered as one of the master's ISSI gateways (empty for no gateway offer). */
+        std::vector<roaming::RfssIdentity> m_p25RoamingIsgwSystems;
         /** @brief Count of completed logins to the master (written by the RPTC ACK receive path, read from other threads). */
         std::atomic<uint32_t> m_loginCount;
         /**
@@ -865,6 +887,8 @@ namespace network
         std::atomic<bool> m_masterP25Capable;
         /** @brief Flag indicating the RPTC ACK carried the talker SUID bit with the P25 roaming capability bit. */
         std::atomic<bool> m_masterP25TalkerSuid;
+        /** @brief Flag indicating the master admitted this peer as an ISSI gateway in the RPTC ACK. */
+        std::atomic<bool> m_masterP25IssiGateway;
 
         /**
          * @brief P25 Roaming Message Callback.

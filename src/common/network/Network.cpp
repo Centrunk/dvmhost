@@ -103,6 +103,7 @@ Network::Network(const std::string& address, uint16_t port, uint16_t localPort, 
     m_p25RoamingWuidStart(0U),
     m_p25RoamingWuidEnd(0U),
     m_p25RoamingWuidRanges(false),
+    m_p25RoamingIsgwSystems(),
     m_loginCount(0U),
     m_p25RoamingActive(false),
     m_masterP25NetId(0U),
@@ -114,6 +115,7 @@ Network::Network(const std::string& address, uint16_t port, uint16_t localPort, 
     m_masterP25Version(roaming::ROAM_VERSION),
     m_masterP25Capable(false),
     m_masterP25TalkerSuid(false),
+    m_masterP25IssiGateway(false),
     m_p25RoamingCallback(nullptr)
 {
     assert(!address.empty());
@@ -933,7 +935,8 @@ void Network::appendP25RoamingConfig(json::object& config) const
     }
 
     json::object roam = roaming::P25Roaming::buildConfig(m_p25RoamingNetId, m_p25RoamingSysId, m_p25RoamingRfssId, m_p25RoamingOffered,
-        m_p25RoamingUnitCall, m_p25RoamingSystemWuid, m_p25RoamingWuidStart, m_p25RoamingWuidEnd, m_p25RoamingWuidRanges);
+        m_p25RoamingUnitCall, m_p25RoamingSystemWuid, m_p25RoamingWuidStart, m_p25RoamingWuidEnd, m_p25RoamingWuidRanges,
+        m_p25RoamingIsgwSystems);
     config["p25Roaming"].set<json::object>(roam);
 }
 

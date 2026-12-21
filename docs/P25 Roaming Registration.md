@@ -173,6 +173,24 @@ master. The master answers in the RPTC ACK. A link carries roaming messages only
 advertised roaming; a link that did not negotiate it behaves exactly as before and stays silent in
 the roaming log.
 
+## ISSI gateway FNE (`issi`)
+
+An FNE that serves as one of its system's ISSI gateways is configured in its own top-level `issi`
+section. It is a separate FNE, peered to its system's home FNE through one `peers` entry.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enable` | `false` | Serve as an ISSI gateway. Requires roaming in the gateway's own `system` section, with `p25NetId` and `p25SysId` set to the home FNE's identity; the FNE will not start otherwise. Restart required. |
+| `homePeerId` | `0` (example: `9000990`) | `peerId` of the enabled `peers` entry that connects this FNE to its home FNE (1 - 999999999). Only that link offers the gateway; the FNE will not start without it. Restart required. |
+| `systems` | absent | Remote ISSI systems served, each a `netId` and `sysId` (hexadecimal, outside BEE00 - BEEFF, not this system, listed once, 1 - 64 entries). Required while `enable` is `true`; an absent, empty or malformed list stops the FNE. Restart required. |
+
+On the home link the gateway offers its system identity with an `isgw` object listing `systems`. The
+home FNE admits it to the gateway set only when its peer list marks the gateway as one, with a
+priority, and every system it lists is in the home's `p25RoamingIssiGatewaySystems`; the RPTC ACK then
+answers roaming capable with `CONFIG_ACK_ISGW` set. A refused gateway gets the 1-byte ACK and logs that
+it was refused. The home link is never a roaming link of the gateway FNE itself. A gateway serves no
+sites of its own.
+
 ## Home authorization (Serving Registration)
 
 1. The site runs the local checks above. Failures answer REG_DENY.
