@@ -50,6 +50,7 @@
 #include "fne/network/P25RoamingConfig.h"
 #include "fne/network/P25IssiGatewayArbiter.h"
 #include "fne/network/issi/GatewayConfig.h"
+#include "fne/network/issi/RoleClient.h"
 #include "fne/lookups/P25ForeignAffiliationLookup.h"
 #include "fne/network/P25RoamingService.h"
 #include "fne/network/P25RoamingCallService.h"
@@ -419,15 +420,21 @@ namespace network
         P25IssiGatewayArbiter& issiGateways() { return m_issiGateways; }
         /**
          * @brief Sets this FNE's configuration as one of its system's ISSI gateways. Call before the upstream peers are
-         *  created.
+         *  created. An enabled configuration makes the gateway ready to serve.
          * @param config Loaded ISSI gateway configuration (disabled when this FNE is no gateway).
          */
-        void setIssiGatewayConfig(const issi::GatewayConfig& config) { m_issiGatewayConfig = config; }
+        void setIssiGatewayConfig(const issi::GatewayConfig& config);
         /**
          * @brief Gets this FNE's configuration as one of its system's ISSI gateways.
          * @returns const issi::GatewayConfig& ISSI gateway configuration.
          */
         const issi::GatewayConfig& issiGatewayConfig() const { return m_issiGatewayConfig; }
+        /**
+         * @brief Gets this FNE's role in its system's ISSI gateway set, as its home FNE gives it; the ISSI transport
+         *  sends and answers traffic only while it reports the gateway active.
+         * @returns const issi::RoleClient& ISSI gateway role client.
+         */
+        const issi::RoleClient& issiRoleClient() const { return m_issiRoleClient; }
         /**
          * @brief Gets the P25 roaming unit-to-unit call control service.
          * @returns P25RoamingCallService* Call control service (never nullptr).
@@ -536,6 +543,7 @@ namespace network
         P25RoamingConfig m_roamingConfig;
         P25IssiGatewayArbiter m_issiGateways;
         issi::GatewayConfig m_issiGatewayConfig;
+        issi::RoleClient m_issiRoleClient;
         fne_lookups::P25ForeignAffiliationLookup m_foreignAffiliations;
 
         /**
@@ -1254,6 +1262,24 @@ namespace network
          * @param now Current time in milliseconds.
          */
         void issiGatewayClock(uint64_t now);
+        /**
+         * @brief Handles a ROAMING message received on this ISSI gateway's link to its home FNE.
+         * @param peerId Home link's own peer ID (the HostFNE peer network key).
+         * @param subFunc ROAMING sub-function.
+         * @param[in] data Encoded message.
+         * @param length Message length in bytes.
+         */
+        void processIssiGatewayHome(uint32_t peerId, uint8_t subFunc, const uint8_t* data, uint32_t length);
+        /**
+         * @brief Follows this ISSI gateway's link to its home FNE: reports the gateway's status after each login that
+         *  admitted it, and demotes the gateway at once when the link is down.
+         */
+        void syncIssiGatewayHome();
+        /**
+         * @brief Sends ROAM_ISGW_STATUS to the home FNE on this ISSI gateway's home link.
+         * @param notice Status to send.
+         */
+        void writeIssiGatewayStatus(const issi::RoleStatusNotice& notice);
         /**
          * @brief Raises the ISSI gateway link of each remote system the confirmed active gateway serves, and drops the
          *  link of each remote system no admitted gateway offers any longer. The links are raised again for every newly

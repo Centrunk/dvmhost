@@ -290,7 +290,8 @@ bool Network::isP25RoamingActive() const
 
 bool Network::writeRoaming(NET_SUBFUNC::ENUM subFunc, const uint8_t* data, uint32_t length)
 {
-    if (!isP25RoamingActive()) {
+    // the ISSI gateway sub-functions belong to an admitted gateway link only (writeIssiGateway())
+    if (!isP25RoamingActive() || roaming::P25Roaming::isIsgw((uint8_t)subFunc)) {
         return false;
     }
 
@@ -298,6 +299,26 @@ bool Network::writeRoaming(NET_SUBFUNC::ENUM subFunc, const uint8_t* data, uint3
     const uint32_t maxLen = roaming::P25RoamingSuppData::isSuppDataSubFunc((uint8_t)subFunc) ? roaming::MSG_ROAM_SD_MAX_LEN :
         roaming::MSG_ROAM_ANY_MAX_LEN;
     if (data == nullptr || length == 0U || length > maxLen) {
+        return false;
+    }
+
+    return writeMaster({ NET_FUNC::ROAMING, subFunc }, data, length, RTP_END_OF_CALL_SEQ, createStreamId());
+}
+
+/* Writes a ROAM_ISGW_STATUS or ROAM_ISGW_ENVELOPE to the master. */
+
+bool Network::writeIssiGateway(NET_SUBFUNC::ENUM subFunc, const uint8_t* data, uint32_t length)
+{
+    if (!isP25RoamingActive() || !m_masterP25IssiGateway) {
+        return false;
+    }
+
+    // only the home gives roles
+    if (subFunc != NET_SUBFUNC::ROAM_ISGW_STATUS && subFunc != NET_SUBFUNC::ROAM_ISGW_ENVELOPE) {
+        return false;
+    }
+
+    if (data == nullptr || length == 0U || length > roaming::MSG_ROAM_ISGW_ENVELOPE_MAX_LEN) {
         return false;
     }
 

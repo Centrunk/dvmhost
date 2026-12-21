@@ -1271,6 +1271,15 @@ void FNETestHooks::issiGatewayClock(TrafficNetwork& network, uint64_t nowMs)
 }
 
 /**
+ * @brief Follows the ISSI gateway home link of the specified TrafficNetwork.
+ * @param network The TrafficNetwork instance.
+ */
+void FNETestHooks::syncIssiGatewayHome(TrafficNetwork& network)
+{
+    network.syncIssiGatewayHome();
+}
+
+/**
  * @brief Clears all peers from the specified TrafficNetwork.
  * @param network The TrafficNetwork instance.
  */

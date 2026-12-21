@@ -632,9 +632,20 @@ namespace network
          * @param[in] data Encoded ROAMING message.
          * @param length Message length in bytes (at most roaming::MSG_ROAM_ANY_MAX_LEN, or roaming::MSG_ROAM_SD_MAX_LEN
          *  for a supplementary data sub-function).
-         * @returns bool True if the message was sent; false if roaming is not negotiated or the message is invalid.
+         * @returns bool True if the message was sent; false if roaming is not negotiated, the sub-function is one of the
+         *  ISSI gateway sub-functions (see writeIssiGateway()) or the message is invalid.
          */
         virtual bool writeRoaming(NET_SUBFUNC::ENUM subFunc, const uint8_t* data, uint32_t length);
+        /**
+         * @brief Writes a ROAM_ISGW_STATUS or ROAM_ISGW_ENVELOPE to the master, on a link the master admitted this peer
+         *  as one of its ISSI gateways.
+         * @param subFunc ROAMING sub-function (ROAM_ISGW_STATUS or ROAM_ISGW_ENVELOPE).
+         * @param[in] data Encoded ROAMING message.
+         * @param length Message length in bytes (at most roaming::MSG_ROAM_ISGW_ENVELOPE_MAX_LEN).
+         * @returns bool True if the message was sent; false if the master did not admit this peer as an ISSI gateway,
+         *  the sub-function is not one a gateway sends or the message is invalid.
+         */
+        bool writeIssiGateway(NET_SUBFUNC::ENUM subFunc, const uint8_t* data, uint32_t length);
         /**
          * @brief Announces the registration of a foreign SU by SUID (ANNC_SUBFUNC_UNIT_REG_SUID).
          * @param suid Foreign SUID.

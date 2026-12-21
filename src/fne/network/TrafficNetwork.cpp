@@ -120,6 +120,7 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_roamingConfig(),
     m_issiGateways(),
     m_issiGatewayConfig(),
+    m_issiRoleClient(),
     m_foreignAffiliations(),
     m_roamingHost(nullptr),
     m_roaming(nullptr),
@@ -1310,6 +1311,10 @@ void TrafficNetwork::clock(uint32_t ms)
         }
 
         updateUpstreamRoamingLinks();
+        if (m_issiGatewayConfig.enabled()) {
+            syncIssiGatewayHome();
+        }
+
         m_roamingRevalidateTimer.clock(ms);
         if (m_roamingRevalidateTimer.isRunning() && m_roamingRevalidateTimer.hasExpired()) {
             m_roaming->revalidateHomeRecords(now);
@@ -1524,13 +1529,35 @@ void TrafficNetwork::setPeerReplica(bool replica)
     }
 }
 
+/* Sets this FNE's configuration as one of its system's ISSI gateways. */
+
+void TrafficNetwork::setIssiGatewayConfig(const issi::GatewayConfig& config)
+{
+    m_issiGatewayConfig = config;
+
+    // TODO(P25-ISGW): report ready only once the ISSI SIP transport is bound as well as configured; change when the
+    //  gateway's SIP transport lands.
+    issi::RoleStatusNotice notice;
+    m_issiRoleClient.setReady(config.enabled(), notice);
+}
+
 /* Processes a ROAMING message received from an upstream master. */
 
 void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, const uint8_t* data, uint32_t length)
 {
-    // TODO(P25-ISGW): hand the home link's ROAMING messages to the ISSI gateway role client (phase 5 piece 7b); remove
-    //  when it lands. The home link of a gateway is no roaming link, so the mobility service never sees its messages.
+    // the home link of a gateway is no roaming link; it carries only the gateway's exchange with its home
     if (m_issiGatewayConfig.enabled() && peerId == m_issiGatewayConfig.homePeerId()) {
+        processIssiGatewayHome(peerId, subFunc, data, length);
+        return;
+    }
+
+    // the ISSI gateway sub-functions belong to the home link of an admitted gateway only
+    if (roaming::P25Roaming::isIsgw(subFunc)) {
+        uint32_t suppressed = 0U;
+        if (roamingIngressDropWarn(peerId, suppressed)) {
+            LogWarning(LOG_PEER, "PEER %u P25 ROAMING, ISSI gateway message on a link that is no ISSI gateway home link, subFunc = $%02X, dropped (%u similar suppressed)",
+                peerId, subFunc, suppressed);
+        }
         return;
     }
 
@@ -2538,6 +2565,94 @@ void TrafficNetwork::issiGatewayClock(uint64_t now)
     }
 
     updateIssiGatewayLinks();
+}
+
+/* Handles a ROAMING message received on this ISSI gateway's link to its home FNE. */
+
+void TrafficNetwork::processIssiGatewayHome(uint32_t peerId, uint8_t subFunc, const uint8_t* data, uint32_t length)
+{
+    // a role sent after a new login is read against that login, not the one before it
+    syncIssiGatewayHome();
+
+    uint32_t suppressed = 0U;
+    switch (subFunc) {
+    case NET_SUBFUNC::ROAM_ISGW_ROLE:
+        {
+            uint8_t role = roaming::RoamIsgwRole::STANDBY;
+            uint32_t epoch = 0U;
+            const roaming::RoamDecode::E result = roaming::P25Roaming::decodeIsgwRole(data, length, role, epoch);
+            if (result != roaming::RoamDecode::OK) {
+                if (roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_PEER, "PEER %u P25 ROAMING, malformed ISSI gateway role, result = %u, dropped (%u similar suppressed)",
+                        peerId, (uint32_t)result, suppressed);
+                }
+                return;
+            }
+
+            issi::RoleStatusNotice notice;
+            if (!m_issiRoleClient.role(role, epoch, notice)) {
+                if (roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_PEER, "PEER %u P25 ROAMING, ISSI gateway role on a home link that did not admit this FNE, role = %u, epoch = %u, dropped (%u similar suppressed)",
+                        peerId, role, epoch, suppressed);
+                }
+                return;
+            }
+
+            writeIssiGatewayStatus(notice);
+        }
+        break;
+
+    case NET_SUBFUNC::ROAM_ISGW_ENVELOPE:
+        // TODO(P25-ISGW): hand the envelope's ROAMING message to the ISSI transport of its remote system while this
+        //  gateway holds the envelope's epoch (phase 5 piece 7c); remove when it lands.
+        break;
+
+    default:
+        // only the home gives roles, and the home link carries no roaming of this FNE's own
+        if (roamingIngressDropWarn(peerId, suppressed)) {
+            LogWarning(LOG_PEER, "PEER %u P25 ROAMING, ISSI gateway home link carries only the gateway messages, subFunc = $%02X, dropped (%u similar suppressed)",
+                peerId, subFunc, suppressed);
+        }
+        break;
+    }
+}
+
+/* Follows this ISSI gateway's link to its home FNE. */
+
+void TrafficNetwork::syncIssiGatewayHome()
+{
+    auto it = m_host->m_peerNetworks.find(m_issiGatewayConfig.homePeerId());
+    network::PeerNetwork* home = (it != m_host->m_peerNetworks.end()) ? it->second : nullptr;
+
+    const bool up = (home != nullptr) && home->isEnabled() && home->isP25RoamingActive();
+    issi::RoleStatusNotice notice;
+    if (up) {
+        if (m_issiRoleClient.sync(true, home->getLoginCount(), home->isMasterP25IssiGateway(), home->getMasterP25Version(), notice)) {
+            writeIssiGatewayStatus(notice);
+        }
+    }
+    else {
+        m_issiRoleClient.sync(false, 0U, false, 0U, notice);
+    }
+}
+
+/* Sends ROAM_ISGW_STATUS to the home FNE on this ISSI gateway's home link. */
+
+void TrafficNetwork::writeIssiGatewayStatus(const issi::RoleStatusNotice& notice)
+{
+    auto it = m_host->m_peerNetworks.find(m_issiGatewayConfig.homePeerId());
+    if (it == m_host->m_peerNetworks.end() || it->second == nullptr) {
+        return;
+    }
+
+    uint8_t buffer[roaming::MSG_ROAM_ISGW_STATUS_LEN];
+    const uint32_t length = roaming::P25Roaming::encodeIsgwStatus(notice.version, notice.ready, notice.role, notice.epoch, buffer,
+        sizeof(buffer));
+    if (length == 0U) {
+        return;
+    }
+
+    it->second->writeIssiGateway(NET_SUBFUNC::ROAM_ISGW_STATUS, buffer, length);
 }
 
 /* Raises or drops the ISSI gateway links. */

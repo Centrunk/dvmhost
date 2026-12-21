@@ -569,6 +569,12 @@ public:
      */
     static void issiGatewayClock(network::TrafficNetwork& network, uint64_t nowMs);
     /**
+     * @brief Follows an ISSI gateway FNE's link to its home FNE as the roaming clock does: reports the gateway's status
+     *  after a login that admitted it, and demotes it when the link is down.
+     * @param network The TrafficNetwork instance of the ISSI gateway FNE.
+     */
+    static void syncIssiGatewayHome(network::TrafficNetwork& network);
+    /**
      * @brief Clears all peers from the TrafficNetwork.
      * @param network The TrafficNetwork instance.
      */

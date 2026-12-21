@@ -13,6 +13,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
+
 using namespace roamloop;
 using namespace network::roaming;
 
@@ -166,4 +168,52 @@ TEST_CASE("ISSI gateway FNE is refused by a home FNE that does not permit a syst
     CHECK_FALSE(world.linkG->isP25RoamingActive());
     CHECK_FALSE(world.linkG->isMasterP25IssiGateway());
     CHECK_FALSE(world.homeAdmitted());
+}
+
+TEST_CASE("ISSI gateway FNE takes the active role from its home FNE and gives it up when its home link is lost", "[p25][fne][roaming][loopback][isgw]")
+{
+    GatewayAndHome world(true, RfssIdentity{ REMOTE_NET, REMOTE_SYS, 0U });
+    const network::issi::RoleClient& client = world.fneGateway.traffic.issiRoleClient();
+    CHECK_FALSE(client.active());
+
+    // the gateway reports itself ready at login; the home, with no active gateway, elects it at once, and the gateway
+    //  confirms the role it was given
+    FNETestHooks::syncIssiGatewayHome(world.fneGateway.traffic);
+    CHECK(client.linked());
+    REQUIRE(world.fabric.pump());
+    const uint32_t epoch = world.fneHome.traffic.issiGateways().epoch();
+    CHECK(world.fneHome.traffic.issiGateways().activeGateway() == LINK_G_ID);
+    CHECK(client.active());
+    CHECK(client.holds(epoch));
+
+    SECTION("Home_Link_Lost") {
+        // the gateway stops serving as soon as it sees the link down, before the home times the link out
+        world.linkG->enable(false);
+        FNETestHooks::syncIssiGatewayHome(world.fneGateway.traffic);
+        CHECK_FALSE(client.active());
+        CHECK_FALSE(client.holds(epoch));
+        CHECK_FALSE(client.linked());
+
+        // up again, it reports standby as at a new login; the home, which never saw the link go, gives it the active
+        //  role again at the same epoch
+        world.linkG->enable(true);
+        FNETestHooks::syncIssiGatewayHome(world.fneGateway.traffic);
+        REQUIRE(world.fabric.pump());
+        const uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        FNETestHooks::issiGatewayClock(world.fneHome.traffic, now + network::ROAM_ISSI_GATEWAY_ROLE_RETRY_MS);
+        REQUIRE(world.fabric.pump());
+        CHECK(world.fneHome.traffic.issiGateways().epoch() == epoch);
+        CHECK(client.holds(epoch));
+    }
+
+    SECTION("Forced_Switch_Without_Another_Ready_Gateway_Keeps_The_Role") {
+        // an operator forces a switch with no other gateway ready: the home refuses, and the gateway keeps its role
+        const uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        CHECK_FALSE(world.fneHome.traffic.issiGateways().forceSwitch(0U, now));
+        FNETestHooks::issiGatewayClock(world.fneHome.traffic, now);
+        REQUIRE(world.fabric.pump());
+        CHECK(client.holds(epoch));
+    }
 }

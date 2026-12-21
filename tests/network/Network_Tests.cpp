@@ -1345,6 +1345,41 @@ TEST_CASE("Network offers itself as an ISSI gateway and learns its admission fro
         CHECK_FALSE(network.isMasterP25IssiGateway());
     }
 
+    SECTION("Gateway_Messages_Go_Only_On_An_Admitted_Link") {
+        network.setP25RoamingIdentity(0xDEE00U, 0x13BU, 0x00U);
+        network.setP25RoamingIssiGateway(systems);
+
+        uint8_t status[roaming::MSG_ROAM_ISGW_STATUS_LEN];
+        REQUIRE(roaming::P25Roaming::encodeIsgwStatus(1U, true, roaming::RoamIsgwRole::STANDBY, 0U, status, sizeof(status)) ==
+            roaming::MSG_ROAM_ISGW_STATUS_LEN);
+        uint8_t role[roaming::MSG_ROAM_ISGW_ROLE_LEN];
+        REQUIRE(roaming::P25Roaming::encodeIsgwRole(1U, roaming::RoamIsgwRole::ACTIVE, 3U, role, sizeof(role)) ==
+            roaming::MSG_ROAM_ISGW_ROLE_LEN);
+
+        sendConfigAck(capableAck);
+        REQUIRE(network.isP25RoamingActive());
+        CHECK_FALSE(network.writeIssiGateway(NET_SUBFUNC::ROAM_ISGW_STATUS, status, sizeof(status)));
+
+        sendConfigAck(admittedAck);
+        CHECK(network.writeIssiGateway(NET_SUBFUNC::ROAM_ISGW_STATUS, status, sizeof(status)));
+
+        // only the master gives roles, and the mobility write never carries a gateway message
+        CHECK_FALSE(network.writeIssiGateway(NET_SUBFUNC::ROAM_ISGW_ROLE, role, sizeof(role)));
+        CHECK_FALSE(network.writeIssiGateway(NET_SUBFUNC::ROAM_SERVING_REG, status, sizeof(status)));
+        CHECK_FALSE(network.writeRoaming(NET_SUBFUNC::ROAM_ISGW_STATUS, status, sizeof(status)));
+        CHECK_FALSE(network.writeIssiGateway(NET_SUBFUNC::ROAM_ISGW_STATUS, nullptr, sizeof(status)));
+        CHECK_FALSE(network.writeIssiGateway(NET_SUBFUNC::ROAM_ISGW_STATUS, status, 0U));
+
+        // the longest envelope fits, one byte more does not
+        std::vector<uint8_t> envelope(roaming::MSG_ROAM_ISGW_ENVELOPE_MAX_LEN, 0x00U);
+        CHECK(network.writeIssiGateway(NET_SUBFUNC::ROAM_ISGW_ENVELOPE, envelope.data(), (uint32_t)envelope.size()));
+        envelope.push_back(0x00U);
+        CHECK_FALSE(network.writeIssiGateway(NET_SUBFUNC::ROAM_ISGW_ENVELOPE, envelope.data(), (uint32_t)envelope.size()));
+
+        sendConfigAck(refusedAck);
+        CHECK_FALSE(network.writeIssiGateway(NET_SUBFUNC::ROAM_ISGW_STATUS, status, sizeof(status)));
+    }
+
     SECTION("No_Offer_Without_Systems_Or_Roaming") {
         // a peer that offers no gateway is never admitted as one, whatever the master sets
         network.setP25RoamingIdentity(0xDEE00U, 0x13BU, 0x00U);
