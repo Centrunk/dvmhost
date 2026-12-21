@@ -920,11 +920,10 @@ TEST_CASE("FNE REST reports the ISSI gateway set and forces a gateway switch", "
     CHECK(location["upstream"].get<bool>());
     CHECK(location["issiGateway"].get<bool>());
 
-    // refused switches leave the active gateway in place
-    const std::string token = authenticateRaw(port);
+    // refused switches leave the active gateway in place; each logs in afresh, since sendRequest() replaces the token
     auto expectRejected = [&](const std::string& body, const std::string& message) {
         INFO(body);
-        RawResponse rsp = sendRaw(port, HTTP_PUT, FNE_PUT_P25_ROAMING_ISGW_SWITCH, token, body);
+        RawResponse rsp = sendRaw(port, HTTP_PUT, FNE_PUT_P25_ROAMING_ISGW_SWITCH, authenticateRaw(port), body);
         CHECK(rsp.body["status"].get<int>() == 400);
         CHECK(rsp.body["message"].get<std::string>() == message);
     };

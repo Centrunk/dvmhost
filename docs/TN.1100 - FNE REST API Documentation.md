@@ -2050,7 +2050,7 @@ X-DVM-Auth-Token: {token}
 
 ---
 
-#### 10.2.5 Endpoint: GET /p25/roaming/isgw
+#### 10.2.5 Endpoint: GET /p25/roaming/isgw/gateways
 
 **Method:** `GET`
 
@@ -2713,7 +2713,7 @@ if __name__ == "__main__":
 | GET | /p25/roaming/locations | P25 roaming home location table | Yes |
 | GET | /p25/roaming/served | P25 served roamers | Yes |
 | PUT | /p25/roaming/query | P25 roaming Forced query | Yes |
-| GET | /p25/roaming/isgw | P25 ISSI gateway set status | Yes |
+| GET | /p25/roaming/isgw/gateways | P25 ISSI gateway set status | Yes |
 | PUT | /p25/roaming/isgw/switch | P25 ISSI gateway forced switch | Yes |
 
 ---

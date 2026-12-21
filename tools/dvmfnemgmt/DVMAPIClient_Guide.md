@@ -448,7 +448,7 @@ def get_peer_count():
 | GET | `/report-grants` | fne-grants |
 | GET | `/p25/roaming/locations` | fne-p25-roaming-locations |
 | GET | `/p25/roaming/served` | fne-p25-roaming-served |
-| GET | `/p25/roaming/isgw` | fne-p25-roaming-isgw |
+| GET | `/p25/roaming/isgw/gateways` | fne-p25-roaming-isgw |
 
 ### Configuration Management
 | Method | Endpoint | Command |

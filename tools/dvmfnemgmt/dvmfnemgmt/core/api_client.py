@@ -56,7 +56,7 @@ class DVMAPIClient:
         "fne-grants": ("GET", "/report-grants"),
         "fne-p25-roaming-locations": ("GET", "/p25/roaming/locations"),
         "fne-p25-roaming-served": ("GET", "/p25/roaming/served"),
-        "fne-p25-roaming-isgw": ("GET", "/p25/roaming/isgw"),
+        "fne-p25-roaming-isgw": ("GET", "/p25/roaming/isgw/gateways"),
         "fne-reload-tgs": ("GET", "/reload-tgs"),
         "fne-reload-rids": ("GET", "/reload-rids"),
         "fne-reload-peerlist": ("GET", "/reload-peers"),

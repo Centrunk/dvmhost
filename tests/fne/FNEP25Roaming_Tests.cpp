@@ -4443,7 +4443,7 @@ TEST_CASE("FNE carries a remote ISSI system's ROAMING messages over its gateway 
 
     SECTION("New_Active_Gateway_Gets_The_Registrations_Again") {
         // a unit of the remote system registers at site 4001; its Serving Registration goes to its home through 3001
-        FNETestHooks::addPeer(harness.traffic, 4001U, network::NET_STAT_RUNNING);
+        FNETestHooks::addPeer(harness.traffic, 4001U, network::NET_STAT_RUNNING, true);
         FNETestHooks::roamingLinkUp(harness.traffic, 4001U, false, false, 0xDEE00U, 0x13BU);
         const SUID roamer = { 0xA4C21U, 0x2F1U, 0x000055U };
         RoamingMessage visit;
@@ -4496,7 +4496,9 @@ TEST_CASE("FNE carries a remote ISSI system's ROAMING messages over its gateway 
             again) == RoamDecode::OK);
         CHECK(again.suid == roamer);
 
-        // confirming the same epoch again sends nothing more
+        // the home answers it through the new gateway; confirming the same epoch again then sends nothing more
+        accepted.txnId = again.txnId;
+        envelope(3002U, 4U, 0xA4C21U, 0x2F1U, accepted);
         writes.clear();
         status(3002U, RoamIsgwRole::ACTIVE, 4U);
         harness.traffic.roaming()->clock(now + 2000U);
