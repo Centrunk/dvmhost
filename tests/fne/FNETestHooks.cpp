@@ -40,6 +40,16 @@ bool g_promiscuousHub = false;
 //  Public Class Members
 // ---------------------------------------------------------------------------
 
+/* Registers or removes a non-owning upstream peer for packet-data tests. */
+
+void FNETestHooks::setUpstreamPeer(HostFNE& host, uint32_t peerId, PeerNetwork* peer)
+{
+    if (peer != nullptr)
+        host.m_peerNetworks[peerId] = peer;
+    else
+        host.m_peerNetworks.erase(peerId);
+}
+
 /* Determines whether an outbound P25 PDU requires a new LLC send sequence. */
 
 bool FNETestHooks::p25RequiresSendSequence(uint8_t format, bool retransmit)
@@ -1691,4 +1701,16 @@ bool FNETestHooks::nameP25TalkerForLocalPeer(TrafficNetwork& network, std::vecto
 {
     return network.m_tagP25->nameTalkerForLocalPeer(message.data(), static_cast<uint32_t>(message.size()),
         static_cast<p25::defines::DUID::E>(duid));
+}
+
+/* Configures the provisioning server without starting normal peer registration. */
+void FNETestHooks::configureProvisioning(MetadataNetwork& metadata, TrafficNetwork& traffic,
+    lookups::PeerListLookup& peers, const std::string& directory, uint16_t port)
+{
+    yaml::Node options;
+    options["provisioning"]["enable"] = "true";
+    options["provisioning"]["filePath"] = directory;
+    traffic.setOptions(options, false);
+    metadata.m_port = port;
+    traffic.m_peerListLookup = &peers;
 }

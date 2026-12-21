@@ -256,6 +256,17 @@ namespace network
             static void subscriberOperation(TrafficNetwork* network, MetadataNetwork* mdNetwork, NetPacketRequest* req, uint32_t peerId, uint32_t ssrc, uint32_t streamId);
 
             /**
+             * @brief Handles NET_FUNC::PROVISION packets.
+             * @param network Parent traffic network; non-owning.
+             * @param mdNetwork Metadata transport and publication repository; non-owning.
+             * @param req Complete request and source endpoint; valid for this callback.
+             * @param peerId Frame peer identity, checked against the authenticated payload.
+             * @param ssrc Request sender SSRC.
+             * @param streamId Transaction stream identifier echoed in the response.
+             */
+            static void provision(TrafficNetwork* network, MetadataNetwork* mdNetwork, NetPacketRequest* req, uint32_t peerId, uint32_t ssrc, uint32_t streamId);
+
+            /**
              * @brief Handles NET_FUNC::KEYS_INVENTORY packets.
              * @param network Instance of the TrafficNetwork class.
              * @param mdNetwork Instance of the MetadataNetwork class.

@@ -55,6 +55,7 @@
 #include "fne/network/P25RoamingGroupCallService.h"
 #include "fne/network/P25RoamingSuppDataService.h"
 #include "fne/network/HAParameters.h"
+#include "fne/network/ProvisioningStore.h"
 #include "fne/network/PeerDiagnosticRules.h"
 #include "fne/PatchStatusRegistry.h"
 #include "fne/CryptoContainer.h"
@@ -813,6 +814,8 @@ namespace network
         bool m_jitterBufferEnabled;
         uint16_t m_jitterMaxSize;
         uint32_t m_jitterMaxWait;
+
+        ProvisioningStore m_provisioningStore;
 
         ThreadPool m_threadPool;
         ThreadPool m_metadataUpdateThreadPool;
