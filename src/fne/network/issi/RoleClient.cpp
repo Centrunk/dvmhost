@@ -140,6 +140,19 @@ bool RoleClient::holds(uint32_t epoch) const
     return m_linked && m_ready && m_role == RoamIsgwRole::ACTIVE && epoch != 0U && epoch == m_epoch;
 }
 
+/* Gets the epoch and ROAMING protocol version with which the gateway sends ISSI traffic to its home. */
+
+bool RoleClient::fence(uint32_t& epoch, uint8_t& version) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_linked || !m_ready || m_role != RoamIsgwRole::ACTIVE || m_epoch == 0U)
+        return false;
+
+    epoch = m_epoch;
+    version = m_version;
+    return true;
+}
+
 /* Gets the epoch of the role held. */
 
 uint32_t RoleClient::epoch() const

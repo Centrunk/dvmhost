@@ -101,6 +101,12 @@ TEST_CASE("ISSI gateway role client takes the role the home gives", "[fne][issi]
         CHECK_FALSE(client.holds(6U));
         CHECK_FALSE(client.holds(0U));
 
+        uint32_t epoch = 0U;
+        uint8_t version = 0U;
+        REQUIRE(client.fence(epoch, version));
+        CHECK(epoch == 5U);
+        CHECK(version == VERSION);
+
         // a repeated role is answered again with the same status
         REQUIRE(client.role(RoamIsgwRole::ACTIVE, 5U, notice));
         CHECK(notice.role == RoamIsgwRole::ACTIVE);
@@ -125,6 +131,11 @@ TEST_CASE("ISSI gateway role client takes the role the home gives", "[fne][issi]
         CHECK(notice.epoch == 2U);
         CHECK_FALSE(client.active());
         CHECK_FALSE(client.holds(2U));
+
+        uint32_t epoch = 0U;
+        uint8_t version = 0U;
+        CHECK_FALSE(client.fence(epoch, version));
+        CHECK(epoch == 0U);
     }
 
     SECTION("Older_Epoch_Crossing_A_Newer_One_Changes_Nothing") {
@@ -167,6 +178,9 @@ TEST_CASE("ISSI gateway role client demotes itself", "[fne][issi][isgw][role]")
         CHECK_FALSE(client.active());
         CHECK_FALSE(client.holds(9U));
         CHECK_FALSE(client.linked());
+        uint32_t epoch = 0U;
+        uint8_t version = 0U;
+        CHECK_FALSE(client.fence(epoch, version));
 
         // a role cannot arrive without the link, and is not taken if it does
         CHECK_FALSE(client.role(RoamIsgwRole::ACTIVE, 9U, notice));

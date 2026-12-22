@@ -250,3 +250,22 @@ TEST_CASE("ISSI gateway configuration set applies the validation of load", "[fne
     CHECK(GatewayConfig::validSystems(systems, 0xDEE00U, 0x13BU));
     CHECK_FALSE(GatewayConfig::validSystems(systems, 0xA4C21U, 0x2F1U));
 }
+
+TEST_CASE("ISSI gateway configuration serves only the remote systems it lists", "[fne][issi][isgw][config]")
+{
+    const P25RoamingConfig roamingConfig = roamingSystem();
+    GatewayConfig config;
+    CHECK_FALSE(config.serves(0xA4C21U, 0x2F1U));
+
+    REQUIRE(config.set(9000990U, { RfssIdentity{ 0xA4C21U, 0x2F1U, 0x00U }, RfssIdentity{ 0xA4C22U, 0x001U, 0x00U } },
+        roamingConfig) == GatewayConfigLoad::OK);
+    CHECK(config.serves(0xA4C21U, 0x2F1U));
+    CHECK(config.serves(0xA4C22U, 0x001U));
+    CHECK_FALSE(config.serves(0xA4C21U, 0x2F2U));
+    CHECK_FALSE(config.serves(0xA4C22U, 0x2F1U));
+    CHECK_FALSE(config.serves(0xDEE00U, 0x13BU));
+
+    // a failed set leaves nothing served
+    REQUIRE(config.set(0U, { RfssIdentity{ 0xA4C21U, 0x2F1U, 0x00U } }, roamingConfig) == GatewayConfigLoad::INVALID_HOME_PEER);
+    CHECK_FALSE(config.serves(0xA4C21U, 0x2F1U));
+}

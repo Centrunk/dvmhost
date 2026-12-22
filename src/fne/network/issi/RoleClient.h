@@ -106,6 +106,15 @@ namespace network
              */
             bool holds(uint32_t epoch) const;
             /**
+             * @brief Gets the epoch and ROAMING protocol version with which the gateway sends ISSI traffic to its home,
+             *  read together while it serves.
+             * @param[out] epoch Epoch of the active role held; written only when the result is true.
+             * @param[out] version ROAMING protocol version negotiated on the home link; written only when the result is
+             *  true.
+             * @returns bool True if the gateway serves; otherwise, false.
+             */
+            bool fence(uint32_t& epoch, uint8_t& version) const;
+            /**
              * @brief Gets the epoch of the role held.
              * @returns uint32_t Epoch; 0 before one was given on this login.
              */

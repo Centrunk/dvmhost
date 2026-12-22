@@ -121,6 +121,7 @@ TrafficNetwork::TrafficNetwork(HostFNE* host, const std::string& address, uint16
     m_issiGateways(),
     m_issiGatewayConfig(),
     m_issiRoleClient(),
+    m_issiGatewayHomeHandler(),
     m_foreignAffiliations(),
     m_roamingHost(nullptr),
     m_roaming(nullptr),
@@ -1541,6 +1542,50 @@ void TrafficNetwork::setIssiGatewayConfig(const issi::GatewayConfig& config)
     m_issiRoleClient.setReady(config.enabled(), notice);
 }
 
+/* Sends a ROAMING message from a remote ISSI system to the home FNE. */
+
+bool TrafficNetwork::writeIssiGatewayHome(uint32_t netId, uint32_t sysId, uint8_t subFunc, const uint8_t* data, uint32_t length)
+{
+    if (!m_issiGatewayConfig.serves(netId, sysId)) {
+        LogWarning(LOG_PEER, "P25 ROAMING, ISSI netId = $%05X, sysId = $%03X is no system this gateway serves, subFunc = $%02X, not sent",
+            netId, sysId, subFunc);
+        return false;
+    }
+
+    // a standby or deposed gateway sends nothing; the epoch and version are read together with the role
+    roaming::IsgwEnvelope envelope;
+    uint8_t version = 0U;
+    if (!m_issiRoleClient.fence(envelope.epoch, version)) {
+        return false;
+    }
+
+    if (data == nullptr || length > roaming::ROAM_ISGW_INNER_MAX_LEN) {
+        LogWarning(LOG_PEER, "P25 ROAMING, ISSI netId = $%05X, sysId = $%03X message does not fit an envelope, subFunc = $%02X, len = %u, not sent",
+            netId, sysId, subFunc, length);
+        return false;
+    }
+
+    envelope.netId = netId;
+    envelope.sysId = sysId;
+    envelope.subFunc = subFunc;
+    envelope.message.assign(data, data + length);
+
+    uint8_t buffer[roaming::MSG_ROAM_ISGW_ENVELOPE_MAX_LEN];
+    const uint32_t encoded = roaming::P25Roaming::encodeIsgwEnvelope(version, envelope, buffer, sizeof(buffer));
+    if (encoded == 0U) {
+        LogWarning(LOG_PEER, "P25 ROAMING, ISSI netId = $%05X, sysId = $%03X message not encodable in an envelope, subFunc = $%02X, len = %u, not sent",
+            netId, sysId, subFunc, length);
+        return false;
+    }
+
+    auto it = m_host->m_peerNetworks.find(m_issiGatewayConfig.homePeerId());
+    if (it == m_host->m_peerNetworks.end() || it->second == nullptr) {
+        return false;
+    }
+
+    return it->second->writeIssiGateway(NET_SUBFUNC::ROAM_ISGW_ENVELOPE, buffer, encoded);
+}
+
 /* Processes a ROAMING message received from an upstream master. */
 
 void TrafficNetwork::processUpstreamRoaming(uint32_t peerId, uint8_t subFunc, const uint8_t* data, uint32_t length)
@@ -2603,8 +2648,39 @@ void TrafficNetwork::processIssiGatewayHome(uint32_t peerId, uint8_t subFunc, co
         break;
 
     case NET_SUBFUNC::ROAM_ISGW_ENVELOPE:
-        // TODO(P25-ISGW): hand the envelope's ROAMING message to the ISSI transport of its remote system while this
-        //  gateway holds the envelope's epoch (phase 5 piece 7c); remove when it lands.
+        {
+            roaming::IsgwEnvelope envelope;
+            const roaming::RoamDecode::E result = roaming::P25Roaming::decodeIsgwEnvelope(data, length, envelope);
+            if (result != roaming::RoamDecode::OK) {
+                if (roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_PEER, "PEER %u P25 ROAMING, malformed ISSI gateway envelope, result = %u, dropped (%u similar suppressed)",
+                        peerId, (uint32_t)result, suppressed);
+                }
+                return;
+            }
+
+            // Only the active role at the envelope's own epoch carries traffic; an envelope the home sent before an
+            //  election this gateway has since lost, or before one it has yet to learn of, is fenced off here.
+            if (!m_issiRoleClient.holds(envelope.epoch) || !m_issiGatewayConfig.serves(envelope.netId, envelope.sysId)) {
+                if (roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_PEER, "PEER %u P25 ROAMING, ISSI gateway envelope for netId = $%05X, sysId = $%03X, epoch = %u this gateway does not serve, subFunc = $%02X, dropped (%u similar suppressed)",
+                        peerId, envelope.netId, envelope.sysId, envelope.epoch, envelope.subFunc, suppressed);
+                }
+                return;
+            }
+
+            // TODO(P25-ISGW): the mobility translation (phase 6) installs the handler that carries the message to the
+            //  remote system over ISSI; remove this drop when it lands.
+            if (m_issiGatewayHomeHandler == nullptr) {
+                if (roamingIngressDropWarn(peerId, suppressed)) {
+                    LogWarning(LOG_PEER, "PEER %u P25 ROAMING, ISSI gateway envelope for netId = $%05X, sysId = $%03X has no ISSI transport, subFunc = $%02X, dropped (%u similar suppressed)",
+                        peerId, envelope.netId, envelope.sysId, envelope.subFunc, suppressed);
+                }
+                return;
+            }
+
+            m_issiGatewayHomeHandler(envelope);
+        }
         break;
 
     default:

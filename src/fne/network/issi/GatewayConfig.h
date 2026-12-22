@@ -122,6 +122,13 @@ namespace network
              *  disabled.
              */
             const std::vector<roaming::RfssIdentity>& systems() const { return m_systems; }
+            /**
+             * @brief Checks whether this gateway serves a remote ISSI system.
+             * @param netId Remote system WACN ID.
+             * @param sysId Remote system System ID.
+             * @returns bool True if the system is listed in issi.systems; otherwise, false (always while disabled).
+             */
+            bool serves(uint32_t netId, uint32_t sysId) const;
 
             /**
              * @brief Validates the remote ISSI systems of a gateway: 1 - roaming::ROAM_ISGW_MAX_SYSTEMS entries, each

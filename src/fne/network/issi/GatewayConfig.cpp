@@ -75,6 +75,21 @@ GatewayConfigLoad::E GatewayConfig::set(uint32_t homePeerId, const std::vector<R
     return GatewayConfigLoad::OK;
 }
 
+/* Checks whether this gateway serves a remote ISSI system. */
+
+bool GatewayConfig::serves(uint32_t netId, uint32_t sysId) const
+{
+    if (!m_enabled)
+        return false;
+
+    for (const RfssIdentity& system : m_systems) {
+        if (system.netId == netId && system.sysId == sysId)
+            return true;
+    }
+
+    return false;
+}
+
 /* Validates the remote ISSI systems of a gateway. */
 
 bool GatewayConfig::validSystems(const std::vector<RfssIdentity>& systems, uint32_t netId, uint32_t sysId)

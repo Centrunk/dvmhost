@@ -436,6 +436,25 @@ namespace network
          */
         const issi::RoleClient& issiRoleClient() const { return m_issiRoleClient; }
         /**
+         * @brief Sets the handler that receives each ROAMING message the home FNE sends this ISSI gateway for one of the
+         *  remote ISSI systems it serves, once the envelope passed the gateway's epoch fence. Set before the upstream
+         *  peers are opened; the handler runs on the home link's thread.
+         * @param handler Handler receiving the envelope: its remote system, epoch, carried sub-function and message.
+         */
+        void setIssiGatewayHomeHandler(std::function<void(const roaming::IsgwEnvelope&)>&& handler) { m_issiGatewayHomeHandler = handler; }
+        /**
+         * @brief Sends a ROAMING message from a remote ISSI system to the home FNE, wrapped in ROAM_ISGW_ENVELOPE at the
+         *  epoch of the active role this ISSI gateway holds.
+         * @param netId Remote system WACN ID.
+         * @param sysId Remote system System ID.
+         * @param subFunc ROAMING sub-function of the carried message (never an ISGW one).
+         * @param[in] data Encoded ROAMING message, its common header first.
+         * @param length Message length in bytes (roaming::ROAM_HEADER_LEN - roaming::ROAM_ISGW_INNER_MAX_LEN).
+         * @returns bool True if sent; false when this FNE does not serve as the active gateway, does not serve the
+         *  system, or the message does not fit an envelope.
+         */
+        bool writeIssiGatewayHome(uint32_t netId, uint32_t sysId, uint8_t subFunc, const uint8_t* data, uint32_t length);
+        /**
          * @brief Gets the P25 roaming unit-to-unit call control service.
          * @returns P25RoamingCallService* Call control service (never nullptr).
          */
@@ -544,6 +563,7 @@ namespace network
         P25IssiGatewayArbiter m_issiGateways;
         issi::GatewayConfig m_issiGatewayConfig;
         issi::RoleClient m_issiRoleClient;
+        std::function<void(const roaming::IsgwEnvelope&)> m_issiGatewayHomeHandler;
         fne_lookups::P25ForeignAffiliationLookup m_foreignAffiliations;
 
         /**

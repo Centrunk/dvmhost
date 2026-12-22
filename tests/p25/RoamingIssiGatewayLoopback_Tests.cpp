@@ -14,6 +14,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <vector>
 
 using namespace roamloop;
 using namespace network::roaming;
@@ -39,6 +40,9 @@ namespace {
 
     const uint32_t REMOTE_NET = 0xA4C21U;                                           // the remote ISSI system served
     const uint32_t REMOTE_SYS = 0x2F1U;
+
+    const uint32_t HOME_UNIT = 0x0F4240U;                                           // a unit of the home system roaming in
+                                                                                    //  the remote system
 
     // ---------------------------------------------------------------------------
     //  Class Declaration
@@ -215,5 +219,96 @@ TEST_CASE("ISSI gateway FNE takes the active role from its home FNE and gives it
         FNETestHooks::issiGatewayClock(world.fneHome.traffic, now);
         REQUIRE(world.fabric.pump());
         CHECK(client.holds(epoch));
+    }
+}
+
+TEST_CASE("ISSI gateway FNE and its home FNE exchange envelopes at the current epoch", "[p25][fne][roaming][loopback][isgw]")
+{
+    GatewayAndHome world(true, RfssIdentity{ REMOTE_NET, REMOTE_SYS, 0U });
+    world.fneHome.radios.addEntry(HOME_UNIT, true, "home roamer");
+
+    std::vector<IsgwEnvelope> received;
+    world.fneGateway.traffic.setIssiGatewayHomeHandler([&received](const IsgwEnvelope& envelope) {
+        received.push_back(envelope);
+    });
+
+    const network::issi::RoleClient& client = world.fneGateway.traffic.issiRoleClient();
+    FNETestHooks::syncIssiGatewayHome(world.fneGateway.traffic);
+    REQUIRE(world.fabric.pump());
+    const uint32_t epoch = world.fneHome.traffic.issiGateways().epoch();
+    REQUIRE(client.holds(epoch));
+
+    // a home unit registers in the remote system, whose serving RFSS registers it with this system's home
+    RoamingMessage reg;
+    reg.subFunc = network::NET_SUBFUNC::ROAM_SERVING_REG;
+    reg.txnId = 0x5EED0001U;
+    reg.suid = SUID{ WACN, SYS, HOME_UNIT };
+    reg.serving = RfssIdentity{ REMOTE_NET, REMOTE_SYS, 0x01U };
+    reg.presence = RoamPresence::CONFIRMED;
+    uint8_t buffer[ROAM_ISGW_INNER_MAX_LEN];
+    const uint32_t length = P25Roaming::encode(reg, buffer, sizeof(buffer));
+    REQUIRE(length > 0U);
+
+    SECTION("Registration_Answered_Through_The_Gateway") {
+        REQUIRE(world.fneGateway.traffic.writeIssiGatewayHome(REMOTE_NET, REMOTE_SYS, reg.subFunc, buffer, length));
+        REQUIRE(world.fabric.pump());
+
+        // the home answers in an envelope at the same epoch, for the remote system the registration came from
+        REQUIRE(received.size() == 1U);
+        CHECK(received[0U].epoch == epoch);
+        CHECK(received[0U].netId == REMOTE_NET);
+        CHECK(received[0U].sysId == REMOTE_SYS);
+        CHECK(received[0U].subFunc == network::NET_SUBFUNC::ROAM_SERVING_REG_RSP);
+
+        RoamingMessage answer;
+        REQUIRE(P25Roaming::decode(received[0U].subFunc, received[0U].message.data(), (uint32_t)received[0U].message.size(),
+            answer) == RoamDecode::OK);
+        CHECK(answer.txnId == reg.txnId);
+        CHECK(answer.suid.unitId == HOME_UNIT);
+        CHECK(answer.result == RoamResult::SUCCESS);
+    }
+
+    SECTION("Nothing_Sent_For_A_System_Not_Served_Or_Without_The_Active_Role") {
+        CHECK_FALSE(world.fneGateway.traffic.writeIssiGatewayHome(REMOTE_NET, REMOTE_SYS + 1U, reg.subFunc, buffer, length));
+        CHECK_FALSE(world.fneGateway.traffic.writeIssiGatewayHome(REMOTE_NET, REMOTE_SYS, network::NET_SUBFUNC::ROAM_ISGW_STATUS,
+            buffer, length));
+
+        world.linkG->enable(false);
+        FNETestHooks::syncIssiGatewayHome(world.fneGateway.traffic);
+        CHECK_FALSE(world.fneGateway.traffic.writeIssiGatewayHome(REMOTE_NET, REMOTE_SYS, reg.subFunc, buffer, length));
+        CHECK(received.empty());
+    }
+
+    SECTION("Home_Envelopes_Fenced_To_The_Epoch_Held") {
+        auto deliver = [&](uint32_t envelopeEpoch, uint32_t sysId) {
+            IsgwEnvelope envelope;
+            envelope.epoch = envelopeEpoch;
+            envelope.netId = REMOTE_NET;
+            envelope.sysId = sysId;
+            envelope.subFunc = reg.subFunc;
+            envelope.message.assign(buffer, buffer + length);
+
+            uint8_t encoded[MSG_ROAM_ISGW_ENVELOPE_MAX_LEN];
+            const uint32_t encodedLen = P25Roaming::encodeIsgwEnvelope(1U, envelope, encoded, sizeof(encoded));
+            REQUIRE(encodedLen > 0U);
+            world.fneGateway.traffic.processUpstreamRoaming(LINK_G_ID, network::NET_SUBFUNC::ROAM_ISGW_ENVELOPE, encoded, encodedLen);
+        };
+
+        // an envelope of an earlier or a later epoch, or for a system the gateway does not serve, is dropped
+        deliver(epoch - 1U, REMOTE_SYS);
+        deliver(epoch + 1U, REMOTE_SYS);
+        deliver(epoch, REMOTE_SYS + 1U);
+        CHECK(received.empty());
+
+        deliver(epoch, REMOTE_SYS);
+        REQUIRE(received.size() == 1U);
+        CHECK(received[0U].subFunc == reg.subFunc);
+        CHECK(received[0U].message.size() == length);
+
+        // after the link is lost, nothing is taken at the epoch it held
+        world.linkG->enable(false);
+        FNETestHooks::syncIssiGatewayHome(world.fneGateway.traffic);
+        deliver(epoch, REMOTE_SYS);
+        CHECK(received.size() == 1U);
     }
 }
