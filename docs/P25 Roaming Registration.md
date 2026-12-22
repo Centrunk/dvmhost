@@ -191,6 +191,79 @@ answers roaming capable with `CONFIG_ACK_ISGW` set. A refused gateway gets the 1
 it was refused. The home link is never a roaming link of the gateway FNE itself. A gateway serves no
 sites of its own.
 
+## ISSI gateway set
+
+A system reaches other systems over ISSI through a set of up to four ISSI gateways. Each gateway is a
+separate FNE, configured as above and peered downstream to the system's home FNE, and each presents the
+home's system identity. The set serves every remote ISSI system its gateways list; exactly one gateway
+of the set is active at a time and the others stand by. The home FNE decides which, and it alone holds
+the system's home records: a gateway holds none and speaks for the system only through the home.
+
+**Peer list.** The home's peer list marks each gateway with two columns after Allow Unit-to-Unit: ISSI
+Gateway (`1`) and ISSI Gateway Priority, `1` (most preferred) to `4`. A peer marked as a gateway without
+a priority of 1 - 4 is not loaded as one. The REST peer list endpoints (`issiGateway`,
+`issiGatewayPriority`; see TN.1100) and the peer list editor (`peered`) show and set both columns.
+
+**Admission.** A gateway joins the set at login when the peer list marks it, every remote system it
+lists is in the home's `p25RoamingIssiGatewaySystems`, and fewer than four gateways are already
+admitted. Otherwise its link logs in without roaming and the home logs the reason. A gateway that logs
+in again is first removed and then admitted afresh, and a gateway leaves the set when its link closes or
+times out. The link of an admitted gateway carries only the gateway's role, status and envelope messages
+(TN.1000, sub-functions 0x20, 0x22 and 0x24); it is not a roaming link of either FNE.
+
+**Election.** The home makes the most preferred ready gateway active: the lowest priority number, then
+the lowest peer ID. The election does not preempt: an active gateway keeps the role when a more
+preferred one logs in or becomes ready, until it leaves, reports that it is not ready, declines the role
+or an operator forces a switch. Every change of the active gateway, including to none, advances a 32-bit
+election epoch, which starts at 1 when the home starts and skips 0. The home sends each gateway its role
+and the current epoch, and repeats it every second (`ROAM_ISSI_GATEWAY_ROLE_RETRY_MS`) until the
+gateway's status reports holding that role at that epoch. A gateway reports its status when the home
+admits it, on every change and in answer to every role message. It takes the active role only while it
+is ready; offered it otherwise, it holds standby at the new epoch, and the home passes it over until it
+next reports ready. A gateway is ready while its `issi` configuration is enabled. The home treats a
+gateway as active, and carries traffic through it, only once its status confirms the active role at the
+current epoch.
+
+**Failover guard.** A gateway that lost the active role may still be serving until it says otherwise, so
+the home never makes another active while one might be:
+
+- An active gateway that leaves (its link closes or times out) cannot report standby: the next election
+  waits `p25RoamingIssiGatewayGuardTime` seconds from its removal.
+- An active gateway that is still connected but loses the role (not ready, declined, or a forced switch)
+  ends the wait as soon as it reports standby at the new epoch, and otherwise at the guard time.
+- A standby gateway that claims the active role it was not given is logged and delays the next election
+  the same way, until it reports standby or the guard time passes.
+
+**Forced switch.** An operator can force a switch with `PUT /p25/roaming/isgw/switch` or `fne
+roaming-isgw-switch [peerId]` in `dvmfnemgmt`. The active gateway loses the role at once under a new
+epoch, and the named gateway, or with no peer ID the most preferred other ready gateway, is made active
+under the guard rules above. A target that is not an admitted, ready gateway, or is already active, is
+refused. Without another ready gateway the switch is refused and the active gateway keeps the role.
+`GET /p25/roaming/isgw/gateways` and `show fne roaming-isgw` report the set, the epoch and the active
+gateway.
+
+**Remote systems at the home.** The home keeps one ISSI gateway link per remote system the admitted
+gateways list. It is a link of its own kind (`issiGateway` in the REST location and served reports, `ISSI` in
+`dvmfnemgmt`, link 2 in the home state file) and it does not belong to any one gateway: the gateway that carries a message is
+resolved when the message is sent, as the confirmed active gateway, which must list the remote system.
+Every ROAMING message toward the remote system is wrapped in an envelope at the current epoch. With no
+confirmed active gateway the message is not sent; a request is still retransmitted under the usual
+timers, so a retransmission after the next gateway is confirmed goes through it (see [Delivery: retransmission and resynchronization](#delivery-retransmission-and-resynchronization)).
+An envelope from a gateway is taken only from the confirmed active gateway, only at the current epoch,
+and only for a remote system it listed; the carried message is then handled as if it had arrived on that
+remote system's link. The link stays up through a failover, so home and served records behind it
+survive. When a new active gateway is confirmed, every link it serves is raised again, which sends the
+registrations held toward each remote system again through the new gateway. A link goes down only when
+no admitted gateway lists its remote system any longer. The links currently carry mobility and
+supplementary data only: they negotiate no unit or group call control.
+
+**At the gateway.** A gateway follows its home link by its login count: every login starts it on standby
+at epoch 0, and losing the link makes it drop the active role at once. A role message of an older epoch
+than the one it holds (in serial number order) changes nothing and is answered with its status. A
+gateway sends an envelope to its home only while it holds the active role and is ready, at the epoch it
+holds, and only for a remote system it serves; it accepts one from its home only at exactly the epoch it
+holds and for a remote system it serves.
+
 ## Home authorization (Serving Registration)
 
 1. The site runs the local checks above. Failures answer REG_DENY.
@@ -2379,6 +2452,13 @@ The sections above describe each limitation in context. In summary:
   upstream link is not recorded.
 - Whether subscribers follow the unit-to-unit grant that brings them back onto a call after in-call
   roaming is unverified.
+- The ISSI gateway set elects, fences and carries ROAMING messages between the home FNE and the active
+  gateway, but a gateway does not yet speak ISSI to a remote system: an envelope the home sends is
+  dropped at the gateway with a warning that it has no ISSI transport, and nothing reaches the home from
+  a remote system. The ISSI gateway links negotiate no unit or group call control. A gateway is ready
+  whenever its `issi` configuration is enabled, not yet when its ISSI side is serviceable. The gateway set
+  has been tested only in-process and over loopback between FNEs, never against another ISSI
+  implementation.
 
 ## Compatibility with older peers
 
@@ -2414,6 +2494,9 @@ systems are not carried through it.
 - `"groupCallPermission": 1` in the `p25Roaming` object offers the u-gcall bits of the Serving
   Registration response; the FNE answers with bit `0x02` of the extended ACK. A peer without it never
   receives the bits (see [Unit service profile](#unit-service-profile)).
+- `"isgw"` in the `p25Roaming` object offers an FNE as one of its system's ISSI gateways, on its link to
+  its home FNE only; the home answers with bit `0x01` of the extended ACK when it admits the gateway (see
+  [ISSI gateway set](#issi-gateway-set) and TN.1000). Only that link carries the gateway messages.
 - A host learns whether its FNE knows the control bits from the ACK's roaming capable bit. A
   1 byte ACK leaves it clear.
 
@@ -2485,6 +2568,7 @@ it were one of this system's.
 | Current FNE with a system WUID pool, older control channel host | As before | The host assigns from its own pool; give it a range outside the system pool |
 | Current FNE without a system WUID pool, or older FNE, current host | As before | The host assigns from its own pool, as before |
 | Current FNE, FNE or host of an earlier roaming revision, confirmed group | As before | That link runs the group's calls unconfirmed; its servings count as ready once their segment is up, and its hosts get no queued response |
+| ISSI gateway FNE, home FNE without the ISSI gateway set | As before | The home never sets bit `0x01`: the gateway logs that it was refused and serves nothing |
 
 ### Upgrade order
 

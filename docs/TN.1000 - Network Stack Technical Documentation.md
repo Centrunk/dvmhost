@@ -871,6 +871,26 @@ Two further login keys belong to roaming:
   both (for example flags `0xEC` with unit call control). An
   FNE's own upstream login does not offer it. Older peers ignore the key and bit 3, so an older host
   or FNE keeps receiving a zero packet pad and 24-byte grant requests.
+- `"isgw": { "version": 1, "systems": [ { "netId": <WACN ID>, "sysId": <System ID> }, ... ] }` inside
+  `p25Roaming` offers the peer as one of its system's ISSI gateways for the remote ISSI systems listed
+  (see "ISSI gateway set" in `docs/P25 Roaming Registration.md`). Only an FNE configured as an ISSI
+  gateway (`issi.enable`) adds it, only on its link to its home FNE (`issi.homePeerId`), with its roaming
+  offer naming the home's own `netId` and `sysId`. A present member must be an object whose `version` is a
+  number and whose `systems` is an array of 1 - 64 (`ROAM_ISGW_MAX_SYSTEMS`) objects, each with a numeric
+  `netId` and `sysId` naming a valid system that is not the offered system, not in BEE00 - BEEFF and not
+  listed twice; anything else makes the whole `p25Roaming` object unreadable, as for the other members. A
+  well formed object with a `version` of 0 offers nothing. The master reads the offer only from a
+  downstream FNE that offers roaming with the master's own identity (a downstream FNE offering that
+  identity without it is refused as a second home), and a host's object is ignored. It admits the peer to the gateway set when the peer list marks the
+  peer as an ISSI gateway with a priority of 1 - 4, every listed system is in
+  `system.p25RoamingIssiGatewaySystems`, and fewer than 4 gateways (`ROAM_ISSI_GATEWAY_SET_MAX`) are
+  admitted; it then sets RPTC ACK payload byte 0 bit 0 (`0x01`, `CONFIG_ACK_ISGW`) with bit 6. A refused
+  gateway gets the 1-byte `0x80` payload, and the master logs why. Bit 0 is set only toward a peer that
+  offered the object, and a peer reads it only with bit 6. The link of an admitted gateway carries only
+  the ISSI gateway messages 0x20, 0x22 and 0x24 in either direction; it is never a roaming link of the
+  master or of the gateway, so every other ROAMING message, SUID announcement and party named by home
+  identity is dropped on it. Older masters ignore the member and never set bit 0, and an older gateway
+  does not exist.
 
 **System identity of a downstream FNE.** The identity a downstream FNE offers is its own claim. A claim
 is refused (the login proceeds with the 1-byte `0x80` payload, the link carries no roaming, and one
@@ -994,6 +1014,9 @@ is exact.
 | 0x14 | ROAM_HOST_WUID_QUERY | site host to its FNE | system WUID | 9 |
 | 0x15 | ROAM_HOST_WUID_QUERY_RSP | FNE to site host | system WUID, result, unit SUID, SGID | 25 |
 | 0x17 | ROAM_HOST_WUID_RANGES | FNE to site host (unsolicited, not answered) | range count, ranges (first and last WUID) | 7 + 6 per range, at most 103 |
+| 0x20 | ROAM_ISGW_ROLE | home FNE to ISSI gateway (unsolicited, not answered) | role, election epoch | 11 |
+| 0x22 | ROAM_ISGW_STATUS | ISSI gateway to home FNE (unsolicited, not answered) | flags (ready), role held, epoch held | 12 |
+| 0x24 | ROAM_ISGW_ENVELOPE | either direction, home FNE and ISSI gateway | epoch, remote WACN ID and System ID, carried sub-function, carried ROAMING message | 16 + 6-128, at most 144 |
 | 0x40 | ROAM_CALL_SETUP | toward the called side | unit call setup | 37 |
 | 0x41 | ROAM_CALL_PROGRESS | toward the calling side | unit call progress | 33 |
 | 0x43 | ROAM_CALL_RESULT | toward the calling side | unit call result | 35 |
@@ -1025,9 +1048,12 @@ is exact.
 
 **Sub-function numbering.** An even sub-function is a request or an unsolicited message that may be
 answered with ROAM_GEN_RSP; an odd one is a response or an indication, which is never answered. A new
-sub-function must follow that rule. Unassigned values inside the assigned ranges: 0x42, 0x45, 0x48-0x4F,
-0x5E, 0x5F, 0x62 and 0x68-0x6F. Free ranges: 0x16-0x3F and 0x70-0x7E (0x7F is ROAM_GEN_RSP), and
-0x80-0xFF. Sub-functions 0x40-0x4F, 0x50-0x5F and 0x60-0x6F are handled by
+sub-function must follow that rule. Unassigned values inside the assigned ranges: 0x21, 0x23, 0x42, 0x45,
+0x48-0x4F, 0x5E, 0x5F, 0x62 and 0x68-0x6F. Free ranges: 0x16, 0x18-0x1F, 0x25-0x3F and 0x70-0x7E (0x7F is
+ROAM_GEN_RSP), and 0x80-0xFF. The ISSI gateway messages (0x20, 0x22, 0x24) are even, but they are written
+only on a link whose RPTC ACK carried bit 0 (`CONFIG_ACK_ISGW`, below), so no peer that predates them
+receives one, and they are never answered with ROAM_GEN_RSP: an FNE handles them apart from the roaming
+services and drops one it cannot take. Sub-functions 0x40-0x4F, 0x50-0x5F and 0x60-0x6F are handled by
 unit call control, group call control and supplementary data respectively. Unit and group call control
 are used only on a link that also negotiated call control (`unitCall`), and group call control only on a
 link between FNEs, except the two host messages 0x5C and 0x5D; supplementary data needs only P25 roaming. The octet layouts of all of these messages,
@@ -1112,6 +1138,7 @@ would reject, except where a table below says otherwise.
 | 0x10-0x13 | host group reports | P25 roaming | host links only: 0x10 and 0x12 toward the FNE, 0x11 and 0x13 toward the host | exact |
 | 0x14-0x15 | WUID binding query | P25 roaming and system WUIDs (RPTC ACK bit 4); sent only by a host whose FNE assigns its WUIDs, and an FNE that predates it answers 0x7F with 0x1C | host links only: 0x14 toward the FNE, 0x15 toward the host | exact |
 | 0x17 | roaming WUID ranges | P25 roaming and the host's RPTC `"wuidRanges"` request (no ACK bit) | host links only, toward the host; an FNE drops one it receives | 7 + 6 x the count octet, exact |
+| 0x20, 0x22, 0x24 | ISSI gateway role, status and envelope | P25 roaming and the ISSI gateway admission (RPTC ACK bits 6 and 0) | only the link between a home FNE and a gateway it admitted: 0x20 toward the gateway, 0x22 toward the home, 0x24 both ways; dropped on any other link | 0x20 and 0x22 exact; 0x24: 16 plus a carried message of 6 - 128 |
 | 0x40-0x47 | unit call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | host links and FNE links that negotiated both | exact |
 | 0x50-0x56, 0x58, 0x59 | group call control | P25 roaming and `unitCall` (RPTC ACK bit 5) | FNE links only | exact |
 | 0x57, 0x5A, 0x5B | confirmed group call control | as 0x50-0x59, and the confirmed group call procedures (RPTC ACK bit 3) | FNE links only | exact |
@@ -1121,7 +1148,9 @@ would reject, except where a table below says otherwise.
 A ROAM_GEN_RSP (0x7F) is handled by the family of the sub-function it rejects (octet 6). Decoders accept
 only message version 1; the link's negotiated version is the one every message on it carries. A peer's
 write of one ROAMING message to its master is limited to 39 octets (`MSG_ROAM_ANY_MAX_LEN`), and to 60
-octets for the supplementary data messages (`MSG_ROAM_SD_MAX_LEN`).
+octets for the supplementary data messages (`MSG_ROAM_SD_MAX_LEN`). An ISSI gateway's write of
+ROAM_ISGW_STATUS or ROAM_ISGW_ENVELOPE to its home is limited to 144 octets
+(`MSG_ROAM_ISGW_ENVELOPE_MAX_LEN`), and the gateway writes nothing else through that path.
 
 **Common header.** The first 6 octets of every message except the call control, group call control and
 supplementary data transaction messages.
@@ -1915,6 +1944,61 @@ Interest Result (SD_INTEREST_REG_RSP and SD_INTEREST_DEREG_RSP octet 19):
 | 0x2D | MME_OBJECT_UNKNOWN | the group is not homed at the receiving RFSS |
 | 0x2E | MME_OBJECT_REG_DISALLOWED | the group home disallows the registration |
 | 0x57 | MME_OBJ_NOT_REG_AT_SERV | no interest from the named serving RFSS is registered |
+
+**ISSI gateway, 0x20-0x24.** These messages travel only between a home FNE and an ISSI gateway it
+admitted (see "ISSI gateway set" in `docs/P25 Roaming Registration.md`). Octets 0-5 are the common header,
+written with Transaction ID 0 and Hop Count 8; the messages cover one hop and are never relayed, and
+neither field is read. A home FNE drops all three from a peer that is not an admitted gateway, and drops a
+ROAM_ISGW_ROLE from a gateway; a gateway drops all three on every link except its home link while the home
+admits it, and drops a ROAM_ISGW_STATUS from its home. A malformed message is dropped with a rate-limited
+warning and never answered.
+
+ROAM_ISGW_ROLE (0x20, 11 octets), the role the home gives a gateway for an election epoch:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | |
+| 6 | 1 | Role | 0 STANDBY (logged in, serves nothing) or 1 ACTIVE (the one gateway that serves the remote systems); another value is rejected |
+| 7-10 | 4 | Epoch | election epoch the role holds for, 1 - 0xFFFFFFFF; 0 is rejected |
+
+ROAM_ISGW_STATUS (0x22, 12 octets), the gateway's readiness and the role it holds, sent when the home
+admits it, on every change, and in answer to every ROAM_ISGW_ROLE:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | |
+| 6 | 1 | Flags | bit 7 (`0x80`, `ROAM_ISGW_READY`) the gateway is ready to serve; bits 6-0 are written 0 and ignored on receive, the one ROAMING field whose reserved bits are not rejected, so that a later build may define them |
+| 7 | 1 | Role Held | 0 STANDBY or 1 ACTIVE; another value is rejected |
+| 8-11 | 4 | Epoch Held | epoch of the last role the gateway took; 0 only with STANDBY, before the gateway has taken a role on this login (an ACTIVE status with epoch 0 is rejected) |
+
+ROAM_ISGW_ENVELOPE (0x24, 22 - 144 octets), one ROAMING message for one remote ISSI system:
+
+| Offset | Length | Field | Description |
+|--------|--------|-------|-------------|
+| 0-5 | 6 | Common header | |
+| 6-9 | 4 | Epoch | epoch the sender holds; 0 is rejected |
+| 10-12 | 3 | Remote WACN ID | WACN ID of the remote system the message concerns; an unassigned value or one in BEE00 - BEEFF is rejected |
+| 13-14 | 2 | Remote System ID | System ID of the remote system; an unassigned value is rejected |
+| 15 | 1 | Carried Sub-Function | ROAMING sub-function of the carried message; 0x20, 0x22 and 0x24 are rejected (an envelope never carries another, nor a role or status) |
+| 16- | 6 - 128 | Carried Message | the complete ROAMING message, from its own octet 0, with its own version, hop count and transaction ID; copied as received and checked by its own decoder where it is handled (`ROAM_ISGW_INNER_MAX_LEN` is an engineering bound above every ROAMING message) |
+
+The epoch fences a gateway that lost the active role but may still be sending. The home starts at epoch 1
+whenever it starts and advances it by one, skipping 0, on every change of the active gateway, including to
+none. A gateway starts every login at epoch 0 and takes the epoch of each ROAM_ISGW_ROLE, ignoring (but
+answering with its status) one whose epoch is older than the one it holds in serial number order: older
+when it differs and the held epoch minus it, modulo 2^32, is below 2^31. A gateway takes ACTIVE only while
+it is ready; offered it when not ready, it holds STANDBY at that epoch, which the home reads as a refusal.
+The home accepts an envelope only from the gateway that has confirmed the active role at the current epoch,
+only at that epoch, and only for a remote system that gateway offered at login. The gateway sends one only
+while it holds ACTIVE and is ready, at the epoch it holds, for a remote system it serves, and accepts one
+only at exactly the epoch it holds and for a system it serves. A gateway that loses its home link holds
+STANDBY at once. Example messages, from the codec's exact-byte tests:
+
+- ROAM_ISGW_ROLE ACTIVE, epoch 0x01020304: `01 08 00 00 00 00 01 01 02 03 04`
+- ROAM_ISGW_STATUS ready, ACTIVE, epoch 42: `01 08 00 00 00 00 80 01 00 00 00 2A`
+- ROAM_ISGW_ENVELOPE at epoch 7 for `$DEE00.$13B`, carrying a 15-octet message of sub-function 0x06:
+  `01 08 00 00 00 00 00 00 00 07 0D EE 00 01 3B 06` followed by the carried message
+  `01 08 00 00 00 2A 10 11 12 13 14 15 16 17 18`
 
 **Home identity in the P25 traffic header.** Two control byte flags (offset 14) name a party by its
 home identity: `NET_CTRL_SRC_SUID` (`0x04`) for the source and `NET_CTRL_DST_SUID` (`0x02`) for the
