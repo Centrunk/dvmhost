@@ -55,6 +55,8 @@ bool Network::PacketHandler::protocol(Network* network, uint32_t peerId, uint32_
                     break;
                 }
 
+                network->m_rxDMRSSRC[slotNo] = rtpHeader.getSSRC();
+
                 if (network->m_promiscuousPeer) {
                     network->m_rxDMRStreamId[slotNo] = streamId;
                     network->m_pktLastSeq = network->m_pktSeq;
@@ -141,6 +143,8 @@ bool Network::PacketHandler::protocol(Network* network, uint32_t peerId, uint32_
                 if (network->m_p25RxPacketPreprocessor && network->m_p25RxPacketPreprocessor(buffer, length, streamId, network->m_rxP25StreamId) == RX_PACKET_PREPROCESS_RESULT::DROP) {
                     break;
                 }
+
+                network->m_rxP25SSRC = rtpHeader.getSSRC();
 
                 if (network->m_promiscuousPeer) {
                     network->m_rxP25StreamId = streamId;
@@ -340,6 +344,8 @@ bool Network::PacketHandler::protocol(Network* network, uint32_t peerId, uint32_
                     break;
                 }
 
+                network->m_rxNXDNSSRC = rtpHeader.getSSRC();
+
                 if (network->m_promiscuousPeer) {
                     network->m_rxNXDNStreamId = streamId;
                     network->m_pktLastSeq = network->m_pktSeq;
@@ -432,6 +438,8 @@ bool Network::PacketHandler::protocol(Network* network, uint32_t peerId, uint32_
                 if (network->m_analogRxPacketPreprocessor && network->m_analogRxPacketPreprocessor(buffer, length, streamId, network->m_rxAnalogStreamId) == RX_PACKET_PREPROCESS_RESULT::DROP) {
                     break;
                 }
+
+                network->m_rxAnalogSSRC = rtpHeader.getSSRC();
 
                 if (network->m_promiscuousPeer) {
                     network->m_rxAnalogStreamId = streamId;

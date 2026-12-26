@@ -99,6 +99,28 @@ namespace network
         uint32_t getRxAnalogStreamId() const { return m_rxAnalogStreamId; }
 
         /**
+         * @brief Gets the RTP SSRC (originating peer ID) of the last received DMR frame on a slot.
+         * @param slotNo DMR slot (1 or 2).
+         * @return uint32_t SSRC, 0 if unknown.
+         */
+        uint32_t getRxDMRSSRC(uint32_t slotNo) const { return m_rxDMRSSRC[(slotNo == 1U) ? 0U : 1U]; }
+        /**
+         * @brief Gets the RTP SSRC (originating peer ID) of the last received P25 frame.
+         * @return uint32_t SSRC, 0 if unknown.
+         */
+        uint32_t getRxP25SSRC() const { return m_rxP25SSRC; }
+        /**
+         * @brief Gets the RTP SSRC (originating peer ID) of the last received NXDN frame.
+         * @return uint32_t SSRC, 0 if unknown.
+         */
+        uint32_t getRxNXDNSSRC() const { return m_rxNXDNSSRC; }
+        /**
+         * @brief Gets the RTP SSRC (originating peer ID) of the last received analog frame.
+         * @return uint32_t SSRC, 0 if unknown.
+         */
+        uint32_t getRxAnalogSSRC() const { return m_rxAnalogSSRC; }
+
+        /**
          * @brief Map of peer status.
          */
         std::unordered_map<uint32_t, json::object> peerStatus;

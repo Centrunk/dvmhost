@@ -102,6 +102,12 @@ Network::Network(const std::string& address, uint16_t port, uint16_t localPort, 
     m_rxP25P2StreamId[1U] = 0U;
     m_rxNXDNStreamId = 0U;
     m_rxAnalogStreamId = 0U;
+    m_rxDMRSSRC = new uint32_t[2U];
+    m_rxDMRSSRC[0U] = 0U;
+    m_rxDMRSSRC[1U] = 0U;
+    m_rxP25SSRC = 0U;
+    m_rxNXDNSSRC = 0U;
+    m_rxAnalogSSRC = 0U;
 
     m_metadata = new PeerMetadata();
     m_mux = new RTPStreamMultiplex();
@@ -117,6 +123,7 @@ Network::~Network()
     }
     delete[] m_salt;
     delete[] m_rxDMRStreamId;
+    delete[] m_rxDMRSSRC;
     delete[] m_rxP25P2StreamId;
     delete m_metadata;
     delete m_mux;

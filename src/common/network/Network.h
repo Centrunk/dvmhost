@@ -498,6 +498,12 @@ namespace network
         uint32_t m_rxNXDNStreamId;
         uint32_t m_rxAnalogStreamId;
 
+        // RTP SSRC (originating peer ID) of the last received frame, per protocol
+        uint32_t* m_rxDMRSSRC;
+        uint32_t m_rxP25SSRC;
+        uint32_t m_rxNXDNSSRC;
+        uint32_t m_rxAnalogSSRC;
+
         uint16_t m_pktSeq;
         uint32_t m_loginStreamId;
 
